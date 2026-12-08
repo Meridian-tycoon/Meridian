@@ -887,7 +887,19 @@ function oldLook(){try{const cs=n=>css(n)||"#888",st=MM.getStyle();if(!st||MM.ge
   MM.addLayer({id:"m-land",type:"fill",source:"m-land",paint:{"fill-color":cs("--land"),"fill-opacity":fade(1)}},b);
   MM.addLayer({id:"m-grat",type:"line",source:"m-grat",paint:{"line-color":cs("--border"),"line-width":.5,"line-opacity":fade(.3)}},b);
   MM.addLayer({id:"m-border",type:"line",source:"m-land",paint:{"line-color":cs("--border"),"line-width":.6,"line-opacity":fade(1)}},b);
+  earthTex(b);
   for(const l of st.layers)if(l.type==="symbol")MM.setLayerZoomRange(l.id,Math.max(l.minzoom||0,OLD0+.5),l.maxzoom||24)}catch(e){console.warn("old look",e)}}
+/* the Blender-made Earth surface (data/earth.jpg: oceans with shallows, forests, deserts, tundra and ice, painted on the game's own coastlines).
+   It is equirectangular; remapped once to Web Mercator rows for a MapLibre image layer that sits over the flat land fill and fades out with it */
+let _earthMerc=null,_earthWait=false;
+function earthTex(b){const add=()=>{try{if(!MM.getLayer("m-land")||MM.getSource("m-earth"))return;
+    MM.addSource("m-earth",{type:"image",url:_earthMerc,coordinates:[[-180,85.0511],[180,85.0511],[180,-85.0511],[-180,-85.0511]]});
+    MM.addLayer({id:"m-earth",type:"raster",source:"m-earth",paint:{"raster-opacity":["interpolate",["linear"],["zoom"],OLD0,1,OLD1,0],"raster-fade-duration":0}},MM.getLayer("m-grat")?"m-grat":b)}catch(e){console.warn("earth tex",e)}};
+  if(_earthMerc)return add();if(_earthWait)return;_earthWait=true;const im=new Image();
+  im.onload=()=>{const W=im.width,H=2048,c=document.createElement("canvas");c.width=W;c.height=H;const x=c.getContext("2d"),ym=Math.log(Math.tan(Math.PI/4+85.0511*Math.PI/360));
+    for(let r=0;r<H;r++){const y=ym*(1-2*(r+.5)/H),lat=(2*Math.atan(Math.exp(y))-Math.PI/2)*180/Math.PI;x.drawImage(im,0,Math.max(0,Math.min(im.height-1,(90-lat)/180*im.height)),W,1,0,r,W,1)}
+    _earthMerc=c.toDataURL("image/jpeg",.9);_earthWait=false;add()};
+  im.onerror=()=>{_earthWait=false};im.src="data/earth.jpg"}
 /* the old globe's glow around the rim and soft shading toward the edge, drawn on the game canvas */
 function globeDisc(){const c=MM.getCenter(),o=MM.project(c),r=d3.geoRotation([-c.lng,-c.lat]).invert([0,Math.min(89.5,_hz)]),q=MM.project(r),R=Math.hypot(q.x-o.x,q.y-o.y);
   return R>10?{o,R}:null}
