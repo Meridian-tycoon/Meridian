@@ -443,6 +443,9 @@ html.th-ledger #dcard>div{border-radius:2px;box-shadow:6px 6px 0 rgba(31,26,20,.
 #statsw .sw-bars i.neg{background:var(--bad)}
 #statsw.folded{width:auto}#statsw.folded .sw-body{display:none}#statsw.folded .sw-top{border:0}
 @media (max-width:600px){#wwarban{left:12px!important;transform:none!important;max-width:calc(100% - 74px);overflow:hidden;text-overflow:ellipsis;font-size:11px!important;padding:4px 9px!important;letter-spacing:.02em!important}}
+#gclock{position:absolute;left:50%;top:8px;transform:translateX(-50%);z-index:48;display:flex;align-items:baseline;gap:10px;padding:5px 14px;border-radius:999px;background:rgba(10,15,25,.78);border:1px solid rgba(255,255,255,.14);color:#e5e7eb;font:600 13px Figtree,sans-serif;white-space:nowrap;pointer-events:auto;backdrop-filter:blur(6px)}
+#gclock #gc-time{font-family:var(--mono);font-size:14px;color:#fff}#gclock #gc-day{color:#fbbf24}#gclock small{color:#9ca3af;font-size:11px}
+@media (max-width:600px){#gclock{font-size:11px;gap:6px;padding:4px 10px;top:46px;left:auto;right:12px;transform:none}#gclock small,#gclock #gc-date{display:none}}
 </style>
 </head>
 <body>
@@ -458,6 +461,7 @@ html.th-ledger #dcard>div{border-radius:2px;box-shadow:6px 6px 0 rgba(31,26,20,.
     <button id="fsbtn" class="fsbtn" aria-label="Fullscreen" title="Fullscreen (Esc to exit)" hidden>⛶</button>
   </header>
   <div id="mapwrap">
+    <div id="gclock" aria-live="off" title="Game time follows your real clock: a new day starts at your local midnight"><b id="gc-day">Day 1</b><span id="gc-date"></span><b id="gc-time">--:--</b><small id="gc-next"></small></div>
     <div id="gl"></div>
     <canvas id="map"></canvas>
     <div id="ticker"></div>
@@ -4250,6 +4254,10 @@ const hourOf=t=>Math.floor(t/DAYMS);
 /* real-clock calendar: the hourly world tick (DAYMS) keeps money flowing at the same speed, but the Day counter follows the player's local calendar (a new day at local midnight). S.dayOff keeps old saves' day numbers continuous. */
 function calDay(now){now=now||Date.now();if(!Number.isFinite(S.dayOff))S.dayOff=(S.day||1)-dayIdx(now);const d=dayIdx(now)+S.dayOff;if(d>(S.day||0))S.day=d}
 const nextDayMs=()=>{const d=new Date();d.setHours(24,0,0,0);return d-Date.now()};
+function gclockTick(){try{const el=document.getElementById("gclock");if(!el||typeof S==="undefined"||!S)return;calDay();const d=new Date(),ms=nextDayMs(),h=Math.floor(ms/36e5),m=Math.floor(ms%36e5/6e4);
+  el.querySelector("#gc-day").textContent="Day "+(S.day||1);el.querySelector("#gc-date").textContent=d.toLocaleDateString([],{weekday:"short",month:"short",day:"numeric",year:"numeric"});
+  el.querySelector("#gc-time").textContent=d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit",second:"2-digit"});el.querySelector("#gc-next").textContent=`Day ${(S.day||1)+1} in ${h}h ${m}m`}catch(e){}}
+setInterval(gclockTick,1000);setTimeout(gclockTick,0);
 /* business sales trickle in every second; accrue() settles any remainder via the same clock, so nothing is counted twice */
 function saleTick(now,from){if(!S.saleT)S.saleT=from||now;const d=Math.max(0,Math.min(now-S.saleT,OFFCAP*DAYMS));S.saleT=now;if(!d)return 0;const g=(totals().inc+(typeof ishFinHr==="function"?ishFinHr():0))*d/DAYMS;S.cash+=g;if(g>0)S.earned=(S.earned||0)+g;return g}
 /* offline catch-up: income and the hourly world both run for the same span (30 game days), so the world stays continuous */
@@ -5489,7 +5497,7 @@ function wwStory(k,c,quiet){try{const w=S.wwar||c.w;if(!w)return;
     S.wwLast={days:c.days,wars:seen.length,peak:w.peak||0,top:top?top[0]:"",you}}}catch(e){console.warn("wwstory",e)}}
 function wwarBan(){const mw=document.getElementById("mapwrap");if(!mw)return;try{if(S.wwar&&wwarCount().n<WWCFG.off){wwarDay(false);return}}catch(e){}let b=document.getElementById("wwarban");const w=wwShown();
   if(!w){if(b){b.remove();try{if(ON.user&&devUid(ON.user.uid))wf().dirty=1}catch(e){}}return}
-  if(!b){b=document.createElement("div");b.id="wwarban";b.style.cssText="position:absolute;left:50%;top:8px;transform:translateX(-50%);z-index:49;background:#7f1d1d;color:#fff;border:2px solid #ef4444;border-radius:10px;padding:5px 12px;font:800 13px Figtree,sans-serif;letter-spacing:.06em;pointer-events:none;box-shadow:0 0 18px #ef444488;white-space:nowrap";mw.appendChild(b)}
+  if(!b){b=document.createElement("div");b.id="wwarban";b.style.cssText="position:absolute;left:50%;top:46px;transform:translateX(-50%);z-index:49;background:#7f1d1d;color:#fff;border:2px solid #ef4444;border-radius:10px;padding:5px 12px;font:800 13px Figtree,sans-serif;letter-spacing:.06em;pointer-events:none;box-shadow:0 0 18px #ef444488;white-space:nowrap";mw.appendChild(b)}
   const t=`🔥 WORLD WAR · ${w.n} wars raging · day ${w.d}`;if(b.textContent!==t){b.textContent=t;try{if(ON.user&&devUid(ON.user.uid))wf().dirty=1}catch(e){}}}
 const dipPhase=n=>{const ph=S.dip&&S.dip.ph&&S.dip.ph[n];return ph?(ph.g>0?"BOOM":"RECESSION"):"STABLE"};
 function dipRows(n){const d=dip(),r=d.gr[n]||0,rk=COUNTRIES.slice().sort((a,b)=>dipPower(b)-dipPower(a)).indexOf(n)+1,ph=dipPhase(n);
