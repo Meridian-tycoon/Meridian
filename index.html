@@ -644,6 +644,7 @@ function bizBlock(b,c){if(!capDev()){if(ONE_PER_CITY.includes(b.k)&&(S.own[c.id]
 
 /* ---------- state ---------- */
 const DAYMS=3600000, BASEKEY="meridian-tycoon-v1", SLOTKEY="meridian-active-slot";
+const dayIdx=t=>{const d=new Date(t);return Math.round(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/864e5)}; // local calendar day number (a new day at the player's midnight)
 /* save packing: LZ (lz-string UTF16 format, MIT) so big empires fit in the browser's ~5MB save space */
 const LZS=(()=>{const f=String.fromCharCode;
 function comp(u,bits,gc){if(u==null)return"";let i,v,D={},C={},c="",wc="",w="",en=2,ds=3,nb=2,data=[],dv=0,dp=0;
@@ -3649,7 +3650,7 @@ function cancelPlace(){if(!placing)return;const p=placing;placing=null;placeBar.
   mode=p.mode;tab=p.tab;sel=p.city;renderSheet();sheet.classList.add("open")}
 /* ---------- for-sale rental listings on the streets: tap a pin, buy it on the spot ---------- */
 /* each city has a few listings that change every game day; some are priced below market */
-function listings(c){const day=Math.floor(Date.now()/DAYMS),n=3+(c.size>=4?2:c.size>=2?1:0),out=[];S.sold=S.sold||{};
+function listings(c){const day=dayIdx(Date.now()),n=3+(c.size>=4?2:c.size>=2?1:0),out=[];S.sold=S.sold||{};
   for(let i=0;i<n;i++){const id=`ls:${c.id}:${day}:${i}`;if(S.sold[id])continue;
     const P=PROPS[Math.floor(hash01(id+"k")*PROPS.length)],m=.82+hash01(id+"m")*.33,pos=autoPos(id,c,.3,3.2);
     out.push({id,c,P,price:Math.round(propCost(P,c)*m),deal:m<.92,lat:pos.lat,lon:pos.lon})}
@@ -3666,7 +3667,7 @@ async function openOffer(o){offer=o;const c=o.c,P=o.P,rent=Math.round(P.rent*PRI
 function closeOffer(){offer=null;placeBar.hidden=true;placeBar.classList.remove("offer")}
 function buyListing(o){if(S.sold&&S.sold[o.id])return closeOffer();if(S.cash<o.price){toast(`You need ${fmt(o.price)} for this ${o.P.n.toLowerCase()}`);return}
   S.cash-=o.price;S.sold=S.sold||{};S.sold[o.id]=1;
-  for(const k in S.sold)if(!k.includes(":"+Math.floor(Date.now()/DAYMS)+":"))delete S.sold[k];  // forget old days' listings
+  for(const k in S.sold)if(!k.includes(":"+dayIdx(Date.now())+":"))delete S.sold[k];  // forget old days' listings
   const pr={id:S.nid++,city:o.c.id,k:o.P.k,pct:75,occ:0,furn:0};S.props.push(pr);
   S.pos[`prop:${pr.id}`]={lat:o.lat,lon:o.lon,city:o.c.id,addr:o.addr||""};
   closeOffer();save();hud();renderPins();if(sheet.classList.contains("open")&&sel)renderSheet();
@@ -3957,7 +3958,7 @@ every(4*60000,worldNews);setTimeout(worldNews,20000);
 /* ---------- economy tick ---------- */
 /* real time: money accrues every second; the world (rivals, booms, chart) updates on the hour */
 let pops=[]; // floating income labels
-function simDay(quiet){const{nw}=totals();try{wrDay(nw,quiet)}catch(e){console.warn("wrDay",e)}S.day++;try{gldDay()}catch(e){}try{slvDay()}catch(e){}if(typeof hrDay==="function")hrDay(quiet);driftPrices();lxDay(quiet);try{lxSnap()}catch(e){console.warn("lxSnap",e)}try{fxDay(quiet)}catch(e){console.warn("fxDay",e)}try{pandDay(quiet)}catch(e){console.warn("pandDay",e)}try{gxDay(quiet)}catch(e){console.warn("gxDay",e)}try{spyTick(quiet)}catch(e){console.warn("spyTick",e)}try{flipDay(quiet)}catch(e){console.warn("flipDay",e)}try{skyDay(quiet)}catch(e){console.warn("skyDay",e)}try{wevDay()}catch(e){console.warn("wevDay",e)}try{lcDay(quiet)}catch(e){console.warn("lcDay",e)}try{ipoDay(quiet)}catch(e){console.warn("ipoDay",e)}
+function simDay(quiet){const{nw}=totals();try{wrDay(nw,quiet)}catch(e){console.warn("wrDay",e)}calDay();try{gldDay()}catch(e){}try{slvDay()}catch(e){}if(typeof hrDay==="function")hrDay(quiet);driftPrices();lxDay(quiet);try{lxSnap()}catch(e){console.warn("lxSnap",e)}try{fxDay(quiet)}catch(e){console.warn("fxDay",e)}try{pandDay(quiet)}catch(e){console.warn("pandDay",e)}try{gxDay(quiet)}catch(e){console.warn("gxDay",e)}try{spyTick(quiet)}catch(e){console.warn("spyTick",e)}try{flipDay(quiet)}catch(e){console.warn("flipDay",e)}try{skyDay(quiet)}catch(e){console.warn("skyDay",e)}try{wevDay()}catch(e){console.warn("wevDay",e)}try{lcDay(quiet)}catch(e){console.warn("lcDay",e)}try{ipoDay(quiet)}catch(e){console.warn("ipoDay",e)}
   try{mktDay()}catch(e){console.warn("mktDay",e)}audits(quiet);simProps(quiet);
   for(const id in S.own){const c=CITIES[id];for(const b of BIZ){const lv=S.own[id][b.k];if(!lv||Math.random()>.004)continue;
     const kinds=[["Break-in at your",.04],["Equipment breakdown at your",.03],["Health inspection fine at your",.02],["Customer lawsuit against your",.06]],[t,f]=kinds[Math.floor(Math.random()*kinds.length)];
@@ -4246,11 +4247,14 @@ new MutationObserver(()=>{if(!sheet.firstElementChild||sheet.firstElementChild.c
     if(dy<-40)sheet.classList.add("full");else if(dy>60){if(sheet.classList.contains("full"))sheet.classList.remove("full");else closeSheet()}});
   sheet.addEventListener("pointercancel",()=>{y0=null;sheet.style.transform=""})})();
 const hourOf=t=>Math.floor(t/DAYMS);
+/* real-clock calendar: the hourly world tick (DAYMS) keeps money flowing at the same speed, but the Day counter follows the player's local calendar (a new day at local midnight). S.dayOff keeps old saves' day numbers continuous. */
+function calDay(now){now=now||Date.now();if(!Number.isFinite(S.dayOff))S.dayOff=(S.day||1)-dayIdx(now);const d=dayIdx(now)+S.dayOff;if(d>(S.day||0))S.day=d}
+const nextDayMs=()=>{const d=new Date();d.setHours(24,0,0,0);return d-Date.now()};
 /* business sales trickle in every second; accrue() settles any remainder via the same clock, so nothing is counted twice */
 function saleTick(now,from){if(!S.saleT)S.saleT=from||now;const d=Math.max(0,Math.min(now-S.saleT,OFFCAP*DAYMS));S.saleT=now;if(!d)return 0;const g=(totals().inc+(typeof ishFinHr==="function"?ishFinHr():0))*d/DAYMS;S.cash+=g;if(g>0)S.earned=(S.earned||0)+g;return g}
 /* offline catch-up: income and the hourly world both run for the same span (30 game days), so the world stays continuous */
 const OFFCAP=720;
-function accrue(){if(S.dead)return 0;const now=Date.now();if(!S.acc)S.acc=now;
+function accrue(){if(S.dead)return 0;const now=Date.now();if(!S.acc)S.acc=now;try{calDay(now)}catch(e){}
   const dt=Math.min(now-S.acc,OFFCAP*DAYMS);S.acc=now;if(S.job&&wageMult()>0)S.exp=(S.exp||0)+dt/DAYMS;runNeeds(dt/DAYMS);if(typeof popTick==="function")popTick(dt/DAYMS);if(typeof careerTick==="function")careerTick(dt/DAYMS);
   if(typeof runTrip==="function")runTrip(now);const{g,sold}=alRun(now,dt,Math.min(now-(S.shopT||now-dt),OFFCAP*DAYMS)/DAYMS);runTax(dt/DAYMS,now);try{const mh=S.mnyH;if(!mh||!mh.length||now-mh[mh.length-1][0]>=6e4)mnyHist(moneyRows())}catch(e){}runMarket(now);if(typeof runLogi==="function"){runLogi();runHired(now);ugTick()}try{lxTick(now)}catch(e){console.warn("lxTick",e)}try{if(typeof ofTick==="function")ofTick(now)}catch(e){console.warn("ofTick",e)}try{spAcc(dt)}catch(e){console.warn("spAcc",e)}try{colAcc(dt);colTick(now)}catch(e){console.warn("col",e)}try{flipTick(now)}catch(e){console.warn("flipTick",e)}try{skyTick(now)}catch(e){console.warn("skyTick",e)}try{crtTick(now)}catch(e){console.warn("crtTick",e)}try{ipoAcc(dt)}catch(e){console.warn("ipoAcc",e)}if(S.gig&&S.gig.ride)gigState();if(typeof obTick==="function")obTick(now);if(typeof cardCover==="function"){cardCover();S.debt=bankDebt()}
   // run hourly world updates for every real hour boundary crossed
@@ -4274,7 +4278,7 @@ const LAWS={
   police:{n:"Policing",v:["Lenient","Standard","Strict"],e:["35% arrest chance, sentences ×0.6, private prisons earn −30%","55% arrest chance, normal sentences","80% arrest chance, sentences ×1.6, private prisons earn +40%"]},
   grant:{n:"Small-business grants",v:["Off","On"],e:["No support","Carts, kiosks, corner shops and gas stations earn +10%"]}};
 const RETAIL=["cart","coffeecart","icecream","taco","pretzel","noodle","smoothie","kiosk","shop","gasstation","rest"],SMALL=["cart","coffeecart","icecream","taco","pretzel","noodle","smoothie","kiosk","shop","gasstation"];
-const ELECT=90*DAYMS; // elections every 3 game months (90 game days = 90 real hours)
+const ELECT=90*DAYMS; // elections every 90 world hours (money/world tick); the Day counter itself follows the real calendar
 const COUNTRIES=[...new Set(CITIES.map(c=>c.country))];
 const ctyCities=n=>CITIES.filter(c=>c.country===n);
 const ctyScale=n=>ctyCities(n).reduce((a,c)=>a+c.size,0);
@@ -5566,7 +5570,7 @@ function mclRender(){const main=DX.el&&DX.el.querySelector("#mdx-main");if(!main
   DX.el.querySelectorAll("[data-lx=page]").forEach(b=>b.classList.toggle("on",b.dataset.v==="mcl"));if(main.dataset.mode!=="mcl"){main.dataset.mode="mcl";main._lxh=""}
   let h;try{h=mclPage()}catch(e){console.warn("mcl",e);h=`<div class="mdx-card"><div class="mdx-empty">The contracts log hit a snag (${dxE(e.message)}).</div></div>`}if(h!==main._lxh){main._lxh=h;main.innerHTML=h}}
 function mnyRender(){const main=DX.el&&DX.el.querySelector("#mdx-main");if(!main)return;DX.el.classList.add("lx-on");
-  const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day in ${dxIn((S.hour+1)*DAYMS-Date.now())}`;
+  const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day at midnight, in ${dxIn(nextDayMs())}`;
   DX.el.querySelectorAll("[data-lx=page]").forEach(b=>b.classList.toggle("on",b.dataset.v==="mny"));if(main.dataset.mode!=="mny"){main.dataset.mode="mny";main._lxh=""}
   let h;try{h=moneyPage()}catch(e){console.warn("mny",e);h=`<div class="mdx-card"><div class="mdx-empty">The money page hit a snag (${dxE(e.message)}).</div></div>`}if(h!==main._lxh){main._lxh=h;main.innerHTML=h}}
 function incomeHr(){let v=0;if(S.job)v+=wage(JK[S.job.k],CITIES[S.job.city])*(typeof rankMult==="function"?rankMult():1);for(const id in S.own){const c=CITIES[id];for(const b of BIZ){const lv=S.own[id][b.k];if(lv)v+=uSum(id,b.k,l=>Math.max(0,profit(b,c,l)))}if(S.own[id].airline&&typeof airFlightsHr==="function")v+=Math.max(0,airFlightsHr(id))}return v}
@@ -6157,7 +6161,7 @@ sheet.addEventListener("click",e=>{const b=e.target.closest("[data-jail]");if(!b
 const fmtc=v=>v<100?"$"+v.toFixed(2):fmt(v);
 const GIGS=[{n:"Flyers",v:"Hand out flyer",p:.25,u:0},{n:"Deliveries",v:"Deliver order",p:.6,u:300},{n:"Courier",v:"Run a parcel",p:1.4,u:1500},{n:"Freelance",v:"Ship a task",p:3,u:5000}];
 function gigState(){const g=S.gig=S.gig||{i:0,taps:0,combo:0,last:0,en:100,today:0,day:0,t:Date.now()};
-  const now=Date.now();if(g.ride&&now>=g.ride.end){const v=g.ride.pay;g.ride=null;g.rides=(g.rides||0)+1;S.cash+=v;S.earned=(S.earned||0)+v;g.today+=v;toast("Ride complete · +"+fmtc(v))}g.en=Math.min(100,g.en+(now-g.t)/1000*.5);g.t=now;if(now-g.last>1500)g.combo=0;const d=Math.floor(now/(24*DAYMS));if(d!==g.day){g.day=d;g.today=0}return g}
+  const now=Date.now();if(g.ride&&now>=g.ride.end){const v=g.ride.pay;g.ride=null;g.rides=(g.rides||0)+1;S.cash+=v;S.earned=(S.earned||0)+v;g.today+=v;toast("Ride complete · +"+fmtc(v))}g.en=Math.min(100,g.en+(now-g.t)/1000*.5);g.t=now;if(now-g.last>1500)g.combo=0;const d=dayIdx(now);if(d!==g.day){g.day=d;g.today=0}return g}
 function gigPay(){const g=gigState(),c=CITIES[(S.loc||{city:0}).city];if(jailed())return .1;
   return Math.round(GIGS[g.i].p*COL(c)*(1+Math.min(1,g.combo/50))*(g.en<10?.05:1)*(1+Math.min(.5,(S.exp||0)*.002))*(gearOwn().laptop?1.05:1)*100)/100}
 /* rideshare: car owners only; one ride at a time on a timer so it can't be autoclicked */
@@ -6555,7 +6559,7 @@ const MKT_TRADE_CAP=800e9;
 function mktCapFree(){try{const u=ON.user&&ON.user.uid;return !!u&&(devUid(u)||!!MODERATORS[u])}catch(e){return false}}
 /* buy limits (Mark, 2026-11-10): per player, at most $5B held in one company/coin, $20B in all stocks and crypto together, and $1B bought of one company per day */
 const MKT_LIM={one:5e9,all:20e9,day:1e9};
-function mktDayBuys(){const m=MK(),d=Math.floor(Date.now()/864e5);if(!m.bd||m.bd.d!==d)m.bd={d,s:{}};return m.bd}
+function mktDayBuys(){const m=MK(),d=dayIdx(Date.now());if(!m.bd||m.bd.d!==d)m.bd={d,s:{}};return m.bd}
 function mktBuyRoom(s){if(mktCapFree())return{v:Infinity};const m=MK(),px=m.px;let all=0;for(const k in m.hold)all+=(px[k]||0)*(m.hold[k].q||0);
   const one=(px[s]||0)*((m.hold[s]&&m.hold[s].q)||0),day=mktDayBuys().s[s]||0,r=[[MKT_LIM.one-one,`You can hold at most ${fmt(MKT_LIM.one)} of ${s}`],[MKT_LIM.all-all,`Your stocks and crypto are capped at ${fmt(MKT_LIM.all)} in total`],[MKT_LIM.day-day,`You can buy at most ${fmt(MKT_LIM.day)} of ${s} per day`]];
   r.sort((a,b)=>a[0]-b[0]);return{v:Math.max(0,r[0][0]),why:r[0][1]}}
@@ -8994,7 +8998,7 @@ function dxTipShow(el){const box=DX.el&&DX.el.querySelector("#mdx-bars");if(!box
 const dxAgo=t=>{const s=Math.max(0,(Date.now()-t)/1000);return s<60?"just now":s<3600?Math.round(s/60)+" min ago":(s/3600).toFixed(1)+" days ago"};
 const dxIn=ms=>ms<=0?"now":ms<60000?Math.ceil(ms/1000)+"s":ms<DAYMS?Math.ceil(ms/60000)+" min":(ms/DAYMS).toFixed(1)+" days";
 function dxRender(){if(!DX.open||!DX.el)return;if(DX.page==="log"){lxRender();return}if(DX.page==="truck"){txRender();return}if(DX.page==="air"){axRender();return}if(DX.page==="off"){ofRender();return}if(DX.page==="mny"){mnyRender();return}if(DX.page==="mcl"){mclRender();return}if(DX.page==="frn"){frnRender();return}if(DX.page==="ind"){isRender();return}const reg=!!DX.reg,T=dxData(reg),main=DX.el.querySelector("#mdx-main");if(!main)return;
-  const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day in ${dxIn((S.hour+1)*DAYMS-Date.now())}`;
+  const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day at midnight, in ${dxIn(nextDayMs())}`;
   DX.el.querySelectorAll("[data-dx=reg]").forEach(b=>b.classList.toggle("on",(b.dataset.v==="1")===reg));
   if(!T.n){if(main.dataset.mode!=="empty"){main.dataset.mode="empty";DX.sig=null}const any=dxData(false).n;
     main.innerHTML=`<div class="mdx-card mdx-hero"><span class="mdx-ic" style="display:inline-grid;background:#e0ecff;color:#2563eb;width:56px;height:56px">${dxI("biz",26)}</span><h3>${reg&&any?"No registered businesses yet":"No businesses yet"}</h3><p>${reg&&any?`You own ${any} business${any>1?"es":""}, but none are registered. Register them at a city HQ (Business tab) to cut their tax from 40% to 20% and see them here, or switch to “All owned”.`:"Buy a business in any city and its revenue, wages, stock and status show up here live."}</p>${reg&&any?`<p style="margin-top:14px"><button class="mdx-sel" data-dx="reg" data-v="0">Show all owned</button></p>`:""}</div>`;return}
@@ -11752,7 +11756,7 @@ function lxHistTab(lg){const X=LX();let tc=0,tv=0,tb=0,tq=0;const rts=Object.val
   return h+`</div>`}
 function lxRender(){return pcScope(lxRender0)}
 function lxRender0(){const main=DX.el&&DX.el.querySelector("#mdx-main");if(!main)return;const lg=LGS();
-  DX.el.classList.add("lx-on");const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day in ${dxIn((S.hour+1)*DAYMS-Date.now())}`;
+  DX.el.classList.add("lx-on");const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day at midnight, in ${dxIn(nextDayMs())}`;
   DX.el.querySelectorAll("[data-lx=page]").forEach(b=>b.classList.toggle("on",b.dataset.v==="log"));
   if(main.dataset.mode!=="log"){main.dataset.mode="log";main._lxh=""}
   const ae=document.activeElement;if(!lg.force&&ae&&main.contains(ae)&&/^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName))return;lg.force=false;
@@ -11874,7 +11878,7 @@ function txPage(tg){const now=Date.now();if(!hubs().length)return txEmpty();
   return h+({hubs:txHubs,board:txBoard,fleet:txFleet,hist:txHist}[tg.tab]||txHubs)(tg)}
 function txRender(){return pcScope(txRender0)}
 function txRender0(){const main=DX.el&&DX.el.querySelector("#mdx-main");if(!main)return;const tg=TGS();
-  DX.el.classList.add("lx-on");const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day in ${dxIn((S.hour+1)*DAYMS-Date.now())}`;
+  DX.el.classList.add("lx-on");const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day at midnight, in ${dxIn(nextDayMs())}`;
   DX.el.querySelectorAll("[data-lx=page]").forEach(b=>b.classList.toggle("on",b.dataset.v==="truck"));
   if(main.dataset.mode!=="tx"){main.dataset.mode="tx";main._lxh=""}
   const ae=document.activeElement;if(!tg.force&&ae&&main.contains(ae)&&/^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName))return;tg.force=false;
@@ -12187,7 +12191,7 @@ function ofPage(){const hq=ofHq(),o=ofS(),E=dxE,team=OFD.filter(d=>o.d[d[0]]).le
     ${OF.note&&Date.now()-OF.nt<8000?`<div class="mdx-note">${E(OF.note)}</div>`:""}<div class="mdx-note" style="color:var(--dxmut)">Each head runs their department's automation for less and levels up every 24 game days (perks +25% per level, salary +10%). Salaries are paid every game day with your HQ upkeep.</div></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:12px">${OFD.map(room).join("")}</div>`+bdHtml()+wrHtml()}
 function ofRender(){const main=DX.el&&DX.el.querySelector("#mdx-main");if(!main)return;DX.el.classList.add("lx-on");
-  const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day in ${dxIn((S.hour+1)*DAYMS-Date.now())}`;
+  const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day at midnight, in ${dxIn(nextDayMs())}`;
   DX.el.querySelectorAll("[data-lx=page]").forEach(b=>b.classList.toggle("on",b.dataset.v==="off"));if(main.dataset.mode!=="of"){main.dataset.mode="of";main._lxh=""}
   let h;try{h=ofPage()}catch(e){console.warn("of",e);h=`<div class="mdx-card"><div class="mdx-empty">The office page hit a snag (${dxE(e.message)}).</div></div>`}if(h!==main._lxh){main._lxh=h;main.innerHTML=h}}
 function ofWire(el){el.addEventListener("click",e=>{const b=e.target.closest("[data-of]");if(!b||b.getAttribute("aria-disabled")==="true")return;const a=b.dataset.of,k=b.dataset.k;
@@ -12195,7 +12199,7 @@ function ofWire(el){el.addEventListener("click",e=>{const b=e.target.closest("[d
   save();hud();if(PH.open)phRender();ofRender()})}
 function axRender(){return pcScope(axRender0)}
 function axRender0(){const main=DX.el&&DX.el.querySelector("#mdx-main");if(!main)return;const ag=AGS();
-  DX.el.classList.add("lx-on");const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day in ${dxIn((S.hour+1)*DAYMS-Date.now())}`;
+  DX.el.classList.add("lx-on");const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day at midnight, in ${dxIn(nextDayMs())}`;
   DX.el.querySelectorAll("[data-lx=page]").forEach(b=>b.classList.toggle("on",b.dataset.v==="air"));
   if(main.dataset.mode!=="ax"){main.dataset.mode="ax";main._lxh=""}
   const ae=document.activeElement;if(!ag.force&&ae&&main.contains(ae)&&/^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName))return;ag.force=false;
@@ -12407,7 +12411,7 @@ function ishPage(is){const s=ishWk(),l=LG(),e=ishE();
     ISH.filter(i=>i.cat===is.cat).map(ishCard).join("")+`</div>`;
   return h}
 function isRender(){const main=DX.el&&DX.el.querySelector("#mdx-main");if(!main)return;const is=ISS();
-  DX.el.classList.add("lx-on");const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day in ${dxIn((S.hour+1)*DAYMS-Date.now())}`;
+  DX.el.classList.add("lx-on");const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day at midnight, in ${dxIn(nextDayMs())}`;
   DX.el.querySelectorAll("[data-lx=page]").forEach(b=>b.classList.toggle("on",b.dataset.v==="ind"));
   if(main.dataset.mode!=="is"){main.dataset.mode="is";main._lxh=""}
   is.force=false;let h;try{h=ishPage(is)}catch(e){console.warn("ish",e);h=`<div class="mdx-card"><div class="mdx-empty">The shop hit a snag (${dxE(e.message)}). Close and reopen the dashboard.</div></div>`}
@@ -12865,7 +12869,7 @@ html.th-glass #gxpop .gx-card{backdrop-filter:blur(14px);background:color-mix(in
 html.set-rm .lt-cov:not(.lt-idle){display:none}html.set-rm .lt-res{animation:none}
 @media (prefers-reduced-motion:reduce){.lt-cov:not(.lt-idle){display:none}.lt-res{animation:none}}
 .gx-pr{display:flex;justify-content:space-between}`;document.head.appendChild(st)})();
-window.__gx={S:()=>S,dz:(id,k,sev)=>dzHit(CITIES[id],k||"quake",false,sev),day:q=>gxDay(!!q),season:()=>{S.day=(Math.floor(((S.day||1)-1)/GXCFG.ssn.len)+1)*GXCFG.ssn.len+1;gxDay(false);hud();return SSN[ssnIdx(null)][1]},
+window.__gx={S:()=>S,calDay:t=>calDay(t),nextDayMs:()=>nextDayMs(),accrue:()=>accrue(),dz:(id,k,sev)=>dzHit(CITIES[id],k||"quake",false,sev),day:q=>gxDay(!!q),season:()=>{S.day=(Math.floor(((S.day||1)-1)/GXCFG.ssn.len)+1)*GXCFG.ssn.len+1;gxDay(false);hud();return SSN[ssnIdx(null)][1]},
   draw:()=>ltDraw(false),sport:()=>spSeason(false),mult:(id,k)=>gxMult(CITIES[id],BIZ.find(b=>b.k===k)),upk:()=>gxUpk(),cfg:GXCFG};
 
 /* ---------- auction house: 3 lots per real UTC week (Mon 00:00 to Sun 23:59), the same for every player (seeded by the week number).
@@ -15671,7 +15675,7 @@ function smRender(){const c=SMW.c,el=SMW.el;if(!c||!el)return;const t=smS(c),tr=
       <div class="tile s2"><h4>Counters</h4>${Object.entries(SM_ADD).map(([k,d])=>{const cst=Math.round(d.cost*P),sh=d.g.filter(g=>inS.includes(g)).length/d.g.length,g=pr*.12*sh;return `<div class="staff"><div><b>${d.ic} ${d.n}</b><div class="mut">Up to +12% sales with ${d.g.map(x=>G[x]?G[x][0].toLowerCase():x).join(", ")} on the shelves (${Math.round(sh*100)}% stocked now)</div>${t.add[k]?"":`<div class="mut">≈ +${fmt(g)}/hr · ${pb(cst,g)}</div>`}</div>${t.add[k]?`<button disabled>✓ Built</button>`:`<button data-sm="add" data-g="${k}"${S.cash<cst?" disabled":""}>Build · ${fmt(cst)}</button>`}</div>`}).join("")}<small>Payback is an estimate from today's profit; it ignores price swings.</small></div>`}
   else{const ch=smChain(),bb=Math.min(.3,.06*(ch-1));
     h+=`<div class="tile s2"><h4>Pricing</h4><select data-smc="mk" aria-label="Price level">${SM_MK.map((x,i)=>`<option value="${i}"${i===t.mk?" selected":""}>${x.n} (${x.p<1?"−":"+"}${Math.round(Math.abs(x.p-1)*100)}% vs market)</option>`).join("")}</select><div class="f"><span>Pricing effect on sales</span><b class="${r.price>=1?"gn":"rd"}">${pct(r.price)}</b></div><small>Higher prices earn more per sale but bring fewer customers. Undercutting (Discount/Low) starts a short price war with ${smEsc(rv.n)} and slowly wins their share.</small></div>
-      <div class="tile s2"><h4>Weekly deal flyer</h4><div class="smrow"><button class="g" data-sm="promo"${S.day<t.pcd||S.cash<SM_PROMO_FEE*P?" disabled":""}>📣 Send flyer · ${fmt(SM_PROMO_FEE*P)}</button><small>${S.day<t.pu?`Running · ends in ${t.pu-S.day} day (≈${fmtDur(Math.max(0,(S.hour+1)*DAYMS-Date.now()))})`:S.day<t.pcd?`Cooldown · ready in ${t.pcd-S.day} day${t.pcd-S.day>1?"s":""} (day ${t.pcd})`:"Ready"}</small></div><small>+40% customers for a day at thinner margins. Once a week.</small></div>
+      <div class="tile s2"><h4>Weekly deal flyer</h4><div class="smrow"><button class="g" data-sm="promo"${S.day<t.pcd||S.cash<SM_PROMO_FEE*P?" disabled":""}>📣 Send flyer · ${fmt(SM_PROMO_FEE*P)}</button><small>${S.day<t.pu?`Running · ends in ${t.pu-S.day} day (at midnight, ≈${fmtDur(nextDayMs())})`:S.day<t.pcd?`Cooldown · ready in ${t.pcd-S.day} day${t.pcd-S.day>1?"s":""} (day ${t.pcd})`:"Ready"}</small></div><small>+40% customers for a day at thinner margins. Once a week.</small></div>
       <div class="tile s2"><h4>Loyalty card</h4><div class="smrow"><button data-sm="loy"${t.loy?"":' class="g"'}>${t.loy?"✓ On · switch off":"Start loyalty card"}</button><small>${fmt(SM_LOY_FEE*P)}/hr</small></div><div class="f"><span>Members</span><b>${Math.round(t.mem*100)}%</b></div><div class="bar"><i style="width:${Math.round(t.mem*100)}%;background:#22c55e"></i></div><small>Up to +15% sales when everyone is a member.</small></div>
       <div class="tile s2"><h4>Store brand &amp; chain</h4><div class="smrow"><button data-sm="sb">${t.sb?"✓ Store brand on":"Launch store brand · "+fmt(SM_SB_FEE*P)}</button><small>+8% margin, 5% fewer shoppers. Needs 2+ stores.</small></div><div class="f"><span>Chain bonus · ${ch} supermarket${ch===1?"":"s"}</span><b class="${bb>0?"gn":"mut"}">+${Math.round(bb*100)}%</b></div><div class="bar"><i style="width:${Math.round(bb/.3*100)}%;background:#7dd3fc"></i></div><small>+6% per extra city, max +30% at 6 stores.</small></div>`}
   h+=`</div>`;const sc=el.querySelector(".bd"),y=sc&&SMW._lt===tab?sc.scrollTop:0;el.innerHTML=h;SMW._lt=tab;const n2=el.querySelector(".bd");if(n2)n2.scrollTop=y}
