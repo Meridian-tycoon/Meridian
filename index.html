@@ -3768,7 +3768,7 @@ function selfOp(c,b,lv){const k=bkey(c,b.k),st=S.staff[k],o=S.opf[k];S.staff[k]=
 // and orders that arrived while away are delivered at the step they land. Online ticks are one step.
 const MGR_WAIT=3600000; // manager buys at the market only after a business has been empty this long (ms)
 const SHOPCAP=720; // offline catch-up cap in game hours, same as earnings in accrue(): managers don't restock beyond it
-function runShops(h,now,quiet){now=now||Date.now();S.shopT=now;S.mgrShort=S.mgrShort||{};S.mgrEmpty=S.mgrEmpty||{};h=Math.min(Math.max(0,h||0),SHOPCAP);
+function runShops(h,now,quiet){try{smMgrAll()}catch(e){}now=now||Date.now();S.shopT=now;S.mgrShort=S.mgrShort||{};S.mgrEmpty=S.mgrEmpty||{};h=Math.min(Math.max(0,h||0),SHOPCAP);
   const n=h>1?Math.min(SHOPCAP,Math.ceil(h)):1,sh=h/n;
   for(let i=1;i<=n;i++)shopStep(sh,now-(n-i)*sh*DAYMS,now);if(!quiet)try{stockAlerts(now,h>1)}catch(e){console.warn("stockAlerts",e)}}
 function shopStep(h,t,now){const short=[];
@@ -15504,6 +15504,9 @@ function smParts(c){const t=smS(c),tr=SM_TIER[t.tier],inS=smIn(t),n=inS.length,v
 function smMult(c){if(!S.smkt||!S.smkt[c.id])return .35*(1-smRival(c).base);let m=1;const r=smParts(c);for(const k in r)m*=r[k];return m}
 function smWage(c){if(!S.smkt||!S.smkt[c.id])return 0;const t=S.smkt[c.id],st=t.st||{},P=PRICE[c.size]||1;let w=0;for(const k in SM_JOB)w+=(+st[k]||0)*smPay(t,k,P);return w+(t.loy?SM_LOY_FEE*P:0)}
 /* stock moves */
+/* store manager keeps on-sale goods without a Keep-at target topped up from the depot; runs on every shop tick, not just the hourly sale (Mark, 2026-12-08) */
+function smMgrPull(c,t){if(!(t.st&&t.st.mgr>0))return 0;let n=0;for(const g of t.ls||[])if(!(+(t.keep||{})[g]>0))n+=smPull(c,t,g);return n}
+function smMgrAll(){if(!S.smkt)return;for(const id in S.smkt){const c=CITIES[id];if(!c||!smLv(c))continue;try{smMgrPull(c,smS(c))}catch(e){}}}
 function smPull(c,t,g){const inv=S.inv[c.id];if(!inv||!(inv[g]>0))return 0;const q=Math.min(inv[g],smCap(c,t)-(t.sh[g]||0));if(q<=0)return 0;inv[g]-=q;if(inv[g]<1e-6)delete inv[g];t.sh[g]=(t.sh[g]||0)+q;return q}
 function smBuy(c,t,g,fee){const q=Math.floor(smCap(c,t)-(t.sh[g]||0));if(q<1)return 0;const b=buyGood(c,g,q),v=b.v*(1+(fee||0));if(S.cash<v)return -1;S.cash-=v;b.commit();t.sh[g]=(t.sh[g]||0)+q;return v}
 /* keep-stocked refill: top good g up to its keep target, depot first (free), then market at +5% if auto-buy is on, within today's cap. Returns spend */
@@ -15515,7 +15518,7 @@ function smFill(c,t,g,buy){const k=smKeepT(c,t,g);let need=k-(t.sh[g]||0);if(nee
   S.cash-=v;b.commit();t.sh[g]=(t.sh[g]||0)+q;t.abd.v+=v;return v}
 function smHour(quiet){if(!S.smkt)return;for(const id in S.smkt){const c=CITIES[id];if(!c)continue;const lv=smLv(c);if(!lv)continue;if(typeof unhOn==="function"&&unhOn(c))continue;const t=smS(c),tr=SM_TIER[t.tier];if(t.alc)try{smAutoLco(c,t)}catch(e){}
     let ctSp=0;for(const g of t.ls)ctSp+=smFill(c,t,g,1);
-    if(t.st.mgr>0)for(const g of t.ls)if(!(+t.keep[g]>0))smPull(c,t,g);   // store manager restocks on-sale goods with no Keep-at target from the depot, up to shelf max (Mark, 2026-12-08)
+    smMgrPull(c,t);   // store manager restocks on-sale goods with no Keep-at target from the depot, up to shelf max (Mark, 2026-12-08)
     const inS=smIn(t),fav=smFav(c),cu=smCust(t)*(.35+.65*smStaffF(t))*(1-t.rv)*(1+.15*t.mem),q0=.5*(1+.55*(lv-1))*Math.sqrt(tr.m)*cu;let units=0,top="",tq=0;
     for(const g of inS){const q=Math.min(t.sh[g],q0*(fav.includes(g)?1.3:1)*smGF(t,g));t.sh[g]-=q;units+=q;if(q>tq){tq=q;top=g}}
     let th="";const pth=.05*(t.st.sec>0?.4*(1-.15*(smSL(t,"sec")-1)):1)*(hasT(S.own[id],"secfirm")?.5:1);if(inS.length&&Math.random()<pth){const g=inS[Math.floor(Math.random()*inS.length)],q=t.sh[g]*(.1+Math.random()*.15);t.sh[g]-=q;th=`${Math.round(q)} ${G[g][0].toLowerCase()}`;if(!quiet){S.log.unshift(`🛒 Shoplifters took ${th} from your supermarket in ${c.name}`);S.log=S.log.slice(0,3)}}
