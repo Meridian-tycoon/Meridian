@@ -807,6 +807,7 @@ function _totals(){let inc=0,assets=0;
   const upk=typeof indUpkeep==="function"?indUpkeep():0;assets+=typeof indAssets==="function"?indAssets():0;
   const rent=rentTotal();if(typeof lifeIncome==="function"){inc+=lifeIncome();assets+=lifeAssets()}if(typeof propIncome==="function"){inc+=propIncome();assets+=propAssets()}if(typeof skyIncome==="function"){inc+=skyIncome();assets+=skyAssets()}/* exchange owner: the exchange building, its account (vault) and the player-account pool are the exchange's money, not the owner's, so they stay out of net worth (Mark, 2026-10-31) */if(typeof flipUpk==="function"){inc-=flipUpk();assets+=flipAssets()}if(typeof polIncome==="function")inc+=polIncome();if(typeof luxIncome==="function"){inc+=luxIncome();assets+=luxAssets()}if(typeof gxUpk==="function")inc-=gxUpk();if(typeof ofUpk==="function")inc-=ofUpk();if(typeof hqTotalUpkeep==="function"){inc-=hqTotalUpkeep();for(const id in S.hq)if(S.hq[id])assets+=hqCost(CITIES[id])*.6}
   if(typeof airFleetVal==="function")assets+=airFleetVal();if(typeof holdVal==="function")assets+=holdVal();if(typeof obEquity==="function")assets+=obEquity()+(S.ob&&S.ob.pacct>0?S.ob.pacct:0);if(typeof gearAssets==="function")assets+=gearAssets();if(typeof ishIncome==="function"){inc+=ishIncome();assets+=ishAssets()}if(typeof rigIncome==="function"){inc+=rigIncome();assets+=rigAssets()}if(typeof aucIncome==="function"){inc+=aucIncome();assets+=aucAssets()+aucEscrow()}if(typeof franIncome==="function")inc+=franIncome();if(typeof royIncome==="function")inc+=royIncome();try{if(typeof mbIncome==="function")inc+=mbIncome();if(typeof colIncome==="function")inc+=colIncome()}catch(e){}
+  if(typeof coBalTotal==="function")assets+=coBalTotal();
   if(typeof futEquity==="function")assets+=futEquity(); // margin held in open futures + unrealized P/L (never below 0 per position)
   let owed=0;try{assets+=ipoHoldVal();owed=ipoOwed()}catch(e){}
   return{inc:inc-(typeof bankPayHr==="function"?0:interest)-upk-rent,interest,upk,rent,owed,nw:S.cash+assets-S.debt-owed}}
@@ -4260,7 +4261,7 @@ function gclockTick(){try{const el=document.getElementById("gclock");if(!el||typ
   el.querySelector("#gc-time").textContent=d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit",second:"2-digit"});el.querySelector("#gc-next").textContent=`Day ${(S.day||1)+1} in ${h}h ${m}m`}catch(e){}}
 setInterval(gclockTick,1000);setTimeout(gclockTick,0);
 /* business sales trickle in every second; accrue() settles any remainder via the same clock, so nothing is counted twice */
-function saleTick(now,from){if(!S.saleT)S.saleT=from||now;const d=Math.max(0,Math.min(now-S.saleT,OFFCAP*DAYMS));S.saleT=now;if(!d)return 0;const g=(totals().inc+(typeof ishFinHr==="function"?ishFinHr():0))*d/DAYMS;S.cash+=g;if(g>0)S.earned=(S.earned||0)+g;return g}
+function saleTick(now,from){if(!S.saleT)S.saleT=from||now;const d=Math.max(0,Math.min(now-S.saleT,OFFCAP*DAYMS));S.saleT=now;if(!d)return 0;const g=(totals().inc+(typeof ishFinHr==="function"?ishFinHr():0))*d/DAYMS;S.cash+=g;if(g>0)S.earned=(S.earned||0)+g;try{coAcc(d)}catch(e){console.warn("coAcc",e)}return g}
 /* offline catch-up: income and the hourly world both run for the same span (30 game days), so the world stays continuous */
 const OFFCAP=720;
 function accrue(){if(S.dead)return 0;const now=Date.now();if(!S.acc)S.acc=now;try{calDay(now)}catch(e){}
@@ -8339,8 +8340,8 @@ const dxE=s=>String(s).replace(/[&<>"]/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;"
 function dxRegAny(){for(const id in S.own){const c=CITIES[id];if(!c)continue;for(const b of BIZ)if(S.own[id][b.k]&&bizReg(c,b.k))return true}return false}
 /* every owned business with its real hourly money flows; reg=true keeps registered ones only */
 function dxData(reg){const rows=[];const cats={wages:0,stock:0,rent:0,tax:0};
-  for(const id in S.own){const c=CITIES[id];if(!c)continue;if(DX.co&&document.body.classList.contains("ofc-desk")&&c.country!==DX.co)continue;const o=S.own[id];
-    for(const b of BIZ){const lv=o[b.k];if(!lv)continue;const r=bizReg(c,b.k);if(reg&&!r)continue;const key=bkey(c,b.k);
+  for(const id in S.own){const c=CITIES[id];if(!c)continue;const o=S.own[id];
+    for(const b of BIZ){const lv=o[b.k];if(!lv)continue;if(DX.co&&document.body.classList.contains("ofc-desk")&&!coIn(c,b.k,DX.co))continue;const r=bizReg(c,b.k);if(reg&&!r)continue;const key=bkey(c,b.k);
       const nu=uLv(id,b.k).length,wage=uSum(id,b.k,l=>bizWage(b,c,l)),p=uSum(id,b.k,l=>profit(b,c,l)),rev=Math.max(0,p+wage),sup=!!SUP[b.k],st=sup?stockOf(c,b.k):0,use=sup?uSum(id,b.k,l=>useRate(b,l,c)):0;
       const stock=sup?use*(S.opf[key]||0)*unitCost(b,c):0,rent=isLeased(c,b.k)?bizRent(b,c):0,tax=uSum(id,b.k,l=>Math.max(0,profit(b,c,l)))*(r?taxRateC(c):taxRateC(c)+.2);
       const tenant=tenantRun(b.k),staffed=tenant||isStaffed(c,b.k),pend=sup&&S.orders.some(x=>x.key===key);
@@ -9767,7 +9768,7 @@ const flagSvg=n=>FLG[n]?`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60
    notification bell, Messages app and a taskbar with one tab per open window (minimise / restore / focus).
    Company apps use DX (business dashboard) pages, government apps use MX (Military dashboard) pages, phone apps open the
    phone as a desktop window. The taskbar company switcher sets DX.co (HQ country), which filters dxData while the desktop is open. */
-const PCAPPS=[["fin","📊","Finance","#2563eb"],["mny","💸","Money","#dc2626"],["off","👥","Office","#0e7490"],["log","📦","Logistics","#b45309"],["mcl","📒","Contracts log","#7c3aed"],["truck","🚚","Trucking","#15803d"],["air","✈️","Airline","#0369a1"],["ind","🏭","Industrial Shop","#7c3aed"],
+const PCAPPS=[["cos","🏢","My Companies","#1d4ed8"],["fin","📊","Finance","#2563eb"],["mny","💸","Money","#dc2626"],["off","👥","Office","#0e7490"],["log","📦","Logistics","#b45309"],["mcl","📒","Contracts log","#7c3aed"],["truck","🚚","Trucking","#15803d"],["air","✈️","Airline","#0369a1"],["ind","🏭","Industrial Shop","#7c3aed"],
   ["stocks","📈","Stocks","#16a34a"],["props","🏠","Properties","#166534"],["msg","💬","Messages","#0891b2"],["govt","🏛","Government","#7c2d12"],
   ["cal","📅","Calendar","#0e7490"],["th","🎨","Themes","#475569"],
   ["eo","🖋","Executive Orders","#7c2d12",1],["bud","💰","Budget","#a16207",1],["poll","🗳","Polls & Elections","#1d4ed8",1],["dip","🤝","Diplomacy","#047857",1],["red","☎️","Red Phone","#b91c1c",1],["nuke","☢️","Nuclear Briefcase","#3f3f46",1],["cc","🚨","Command Center","#7f1d1d",1],["mba","🏰","Military Base","#365314",1],["spy","🛰","Spy Feed","#1e3a8a",1],["space","🚀","Space Agency","#312e81",1],
@@ -9853,7 +9854,7 @@ function pcDesk(){pcCss();OFC.keys={};OFC.joy=null;try{if(OFC.on)ofPanel(null)}c
       if(a==="bell"){PC.bell=!PC.bell;PC.start=false;for(const n of pcNotes())PC.seen[n.id]=1;pcBar();return}if(a==="tab"){pcTab(b.dataset.k);return}
       PC.start=PC.bell=false;pcApp(a);pcBar()});
     el.addEventListener("input",e=>{if(e.target.id==="pcd-q"){PC.q=e.target.value;const l=document.getElementById("pcd-sl");if(l)l.innerHTML=pcStartList()}});
-    el.addEventListener("change",e=>{if(e.target.id==="pcd-cty"){const v=e.target.value;e.target.blur();presSwitch(v);return}if(e.target.id==="pcd-co"){e.target.blur();DX.co=e.target.value||"";if(DX.open)dxRender();toast(DX.co?`Managing ${DX.co} company`:"Managing all companies")}});
+    el.addEventListener("change",e=>{if(e.target.id==="pcd-cty"){const v=e.target.value;e.target.blur();presSwitch(v);return}if(e.target.id==="pcd-co"){e.target.blur();DX.co=e.target.value||"";if(DX.open)dxRender();toast(DX.co?`Managing ${DX.co[0]==="#"?(coGet(DX.co.slice(1))||{}).n:DX.co+" company"}`:"Managing all companies")}});
     for(const [k,sel] of [["dx",".mdx-win:not(.mx-win)"],["mx",".mx-win"],["ph","#phone"],["msg","#pcmsg"]])document.addEventListener("pointerdown",e=>{if(document.body.classList.contains("ofc-desk")&&e.target.closest&&e.target.closest(sel)&&PC.focus!==k){pcFocus(k);pcBar()}},true);
     document.addEventListener("keydown",e=>{if(!document.body.classList.contains("ofc-desk")||OFC.on&&e.key!=="Escape")return;if(PC.lock&&(e.key==="Enter"||e.key===" ")){PC.lock=false;pcRender();return}
       if(e.key!=="Escape"||OFC.on)return;if(PC.start||PC.bell){PC.start=PC.bell=false;pcBar()}else if(MX.open)mxClose();else if(DX.open)dxClose();else pcClose()})}
@@ -9863,13 +9864,13 @@ function pcBar(){const bar=document.getElementById("pcd-bar");if(!bar)return;con
   const ae=document.activeElement;if(ae&&ae.tagName==="SELECT"&&bar.contains(ae)){const c=document.getElementById("pcd-clk");if(c)c.textContent=new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return}const keepQ=document.activeElement&&document.activeElement.id==="pcd-q";if(keepQ&&PC.start){const c=document.getElementById("pcd-clk");if(c)c.textContent=new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return}
   bar.innerHTML=`<button class="pcd-btn" data-pc="start" aria-expanded="${PC.start}">🏛 Start</button>
   ${(()=>{const p=pol(),ow=Object.keys(p.own||{});return ow.length&&p.c?`<select id="pcd-cty" aria-label="Country to govern" title="Country this office governs"><option value="${wfE(p.c)}" selected>👑 ${wfE(p.c)}</option>${ow.map(n=>`<option value="${wfE(n)}">${wfE(n)}</option>`).join("")}</select>`:""})()}
-  <select id="pcd-co" aria-label="Company to manage"><option value="">All companies</option>${cos.map(c=>`<option value="${wfE(c.country)}"${DX.co===c.country?" selected":""}>${wfE(c.name)} HQ · ${wfE(c.country)}</option>`).join("")}</select>
+  <select id="pcd-co" aria-label="Company to manage"><option value="">All companies</option>${coSt().l.map(x=>`<option value="#${x.id}"${DX.co==="#"+x.id?" selected":""}>🏢 ${coE(x.n)}</option>`).join("")}${cos.map(c=>`<option value="${wfE(c.country)}"${DX.co===c.country?" selected":""}>${wfE(c.name)} HQ · ${wfE(c.country)}</option>`).join("")}</select>
   <div class="pcd-tabs">${ws.map(([k,a])=>`<button class="pcd-tab${PC.focus===k&&!pcMin(k)?" on":""}${pcMin(k)?" min":""}" data-pc="tab" data-k="${k}" title="${pcMin(k)?"Restore":"Minimise"}">${a[1]} ${a[2]}</button>`).join("")}</div>
   <button class="pcd-btn" data-pc="bell" aria-label="Notifications" aria-expanded="${PC.bell}">🔔${un?`<span class="pcd-n">${un}</span>`:""}</button>
   <span class="pcd-clk" id="pcd-clk">${new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</span><button class="pcd-x" data-pc="x">Shut down</button>
   ${PC.start?`<div class="pcd-pop" style="left:8px"><input id="pcd-q" placeholder="Search apps" value="${wfE(PC.q)}" autocomplete="off"><div id="pcd-sl">${pcStartList()}</div></div>`:""}
   ${PC.bell?`<div class="pcd-pop" style="right:8px">${ns.length?ns.map(n=>`<button class="pcd-li" data-pc="${n.app}"><span style="font-size:20px">${n.ic}</span><span>${wfE(n.t)}<small>${wfE(n.d)}</small></span></button>`).join(""):`<div class="pcd-li">Nothing needs you right now.</div>`}</div>`:""}`}
-function pcRender(){const el=document.getElementById("pcd");if(!el)return;const cos=pcCos();if(DX.co&&!cos.some(c=>c.country===DX.co))DX.co="";const fu=pcFlagUrl(),wu=pcWall(),p=pol();el.classList.toggle("pc-light",pres().th.bar==="light");
+function pcRender(){const el=document.getElementById("pcd");if(!el)return;const cos=pcCos();if(DX.co&&(DX.co[0]==="#"?!coGet(DX.co.slice(1)):!cos.some(c=>c.country===DX.co)))DX.co="";const fu=pcFlagUrl(),wu=pcWall(),p=pol();el.classList.toggle("pc-light",pres().th.bar==="light");
   const ap=x=>`<button class="pcd-app" data-pc="${x[0]}"><span class="pcd-ic" style="background:${x[3]}">${x[1]}</span>${x[2]}</button>`;
   el.innerHTML=`<div class="pcd-wall" style="background-image:${wu.replace(/"/g,"&quot;")}"></div><div class="pcd-main"><div class="pcd-grid"><div class="pcd-sec">Companies</div>${PCAPPS.filter(x=>!x[4]).map(ap).join("")}<div class="pcd-sec">Government · ${wfE(p.c||"")}</div>${PCAPPS.filter(x=>x[4]).map(ap).join("")}</div>
   <div class="pcd-wid" id="pcd-wid">${pcWidgets()}</div></div><div class="pcd-bar" id="pcd-bar"></div>
@@ -9981,6 +9982,60 @@ function ccSoft(el,D){const bd=el.querySelector(".bd");if(!bd)return;const t=doc
 const pcwOpenIds=()=>Object.keys(PCW).filter(id=>{const el=document.getElementById("pcw-"+id);return el&&el.style.display!=="none"});
 const pk=(l,v,c)=>`<div class="pcd-kv"><span>${l}</span><b${c?` style="color:${c}"`:""}>${v}</b></div>`;
 const pbtn=(a,t,x,dis,st)=>`<button class="pw-b${st?" "+st:""}" data-pw="${a}"${x||""}${dis?" disabled":""}>${t}</button>`;
+/* ---------- Companies (Mark, 2026-12-08): register several named companies, move businesses between them, each company keeps its own
+   profits account (business profit lands there, not in your personal cash) and you withdraw to personal from the company dashboard.
+   State S.cos={l:[{id,n,t,bal,rev,pr,wd}],b:{"cityId:bizKey":coId},nx}. l[0] is the main company; unassigned businesses belong to it. */
+const COCFG={fee:250000,max:12,nm:32};
+function coSt(){let s=S.cos;if(!s||!Array.isArray(s.l)||!s.l.length){s=S.cos={l:[{id:"m",n:"My Company",t:Date.now(),bal:0,rev:0,pr:0,wd:0}],b:(s&&s.b)||{},nx:1}}if(!s.b)s.b={};return s}
+const coGet=id=>coSt().l.find(x=>x.id===id);
+const coOf=k=>{const s=coSt(),id=s.b[k];return id&&s.l.some(x=>x.id===id)?id:s.l[0].id};
+const coClean=n=>String(n||"").replace(/[<>"'`&]/g,"").replace(/\s+/g," ").trim().slice(0,COCFG.nm);
+const coTaken=(n,skip)=>coSt().l.some(x=>x.id!==skip&&x.n.toLowerCase()===n.toLowerCase());
+/* per company, per game hour: revenue, profit and number of businesses */
+function coHr(){const o={};for(const x of coSt().l)o[x.id]={rev:0,pr:0,n:0};
+  for(const id in S.own){const c=CITIES[id];if(!c)continue;for(const b of BIZ){if(!S.own[id][b.k])continue;const r=o[coOf(bkey(c,b.k))];if(!r)continue;const p=uSum(id,b.k,l=>profit(b,c,l)),w=uSum(id,b.k,l=>bizWage(b,c,l));r.pr+=p;r.rev+=Math.max(0,p+w);r.n++}}return o}
+/* called from saleTick after income was paid: move each company's business profit from personal cash into its profits account; a loss is covered from personal cash */
+function coAcc(d){if(!(d>0))return;const s=coSt(),h=coHr(),f=d/DAYMS;
+  for(const x of s.l){const r=h[x.id];if(!r)continue;const p=r.pr*f;S.cash-=p;x.bal=(x.bal||0)+p;x.pr=(x.pr||0)+p;x.rev=(x.rev||0)+r.rev*f;if(x.bal<0){S.cash+=x.bal;x.bal=0}}}
+const coBalTotal=()=>S.cos&&Array.isArray(S.cos.l)?S.cos.l.reduce((a,x)=>a+Math.max(0,+x.bal||0),0):0;
+function coNew(n){const s=coSt();n=coClean(n);if(n.length<2)return toast("Give the company a name (2+ letters)"),false;if(coTaken(n))return toast("You already have a company with that name"),false;
+  if(s.l.length>=COCFG.max)return toast(`You can run up to ${COCFG.max} companies`),false;const fee=devGod&&devGod()?0:COCFG.fee;if(S.cash<fee)return toast(`Registering a company costs ${fmt(fee)}`),false;
+  S.cash-=fee;const id="c"+(s.nx++);s.l.push({id,n,t:Date.now(),bal:0,rev:0,pr:0,wd:0});toast(`🏢 ${n} registered${fee?` for ${fmt(fee)}`:""}`);save();return id}
+function coWithdraw(id,amt){const x=coGet(id);if(!x)return;amt=Math.min(Math.max(0,Math.floor(+amt||0)),Math.floor(x.bal||0));if(!amt)return toast("Nothing to withdraw");x.bal-=amt;x.wd=(x.wd||0)+amt;S.cash+=amt;toast(`💸 ${fmt(amt)} withdrawn from ${x.n} to your personal account`);save();hud()}
+function coMove(k,id){const s=coSt();if(!coGet(id))return;if(id===s.l[0].id)delete s.b[k];else s.b[k]=id;save()}
+function coClose(id){const s=coSt(),x=coGet(id);if(!x||x===s.l[0])return;S.cash+=Math.max(0,x.bal||0);for(const k in s.b)if(s.b[k]===id)delete s.b[k];s.l=s.l.filter(y=>y!==x);if(COS.sel===id)COS.sel=s.l[0].id;if(DX.co==="#"+id)DX.co="";toast(`${x.n} closed: businesses moved to ${s.l[0].n}, balance paid to you`);save()}
+/* is business k of city c in the company/country picked on the desk (DX.co: "" all, "#id" a company, else an HQ country) */
+function coIn(c,k,co){if(!co)return true;if(co[0]==="#")return coOf(bkey(c,k))===co.slice(1);return c.country===co}
+const COS={sel:"m",ren:null};
+const coE=t=>String(t).replace(/[&<>"]/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[m]);
+PCW.cos={t:"My Companies",ic:"🏢",r(){const s=coSt(),h=coHr();
+  return `<p class="pw-m">Each company has its own businesses and profits account. Pick one to log in and open its dashboard.</p>`+s.l.map((x,i)=>{const r=h[x.id];return `<div class="pw-it"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>${coE(x.n)}${i?"":" <small>(main)</small>"}</b><span style="font-family:var(--mono,monospace)">${fmt(x.bal||0)}</span></div>
+    <small>${r.n} business${r.n===1?"":"es"} · profit ${fmt(r.pr)}/hr · revenue ${fmt(r.rev)}/hr</small>
+    ${COS.ren===x.id?`<div class="pw-row"><input id="co-rn" maxlength="${COCFG.nm}" value="${coE(x.n)}" style="flex:1;min-width:120px;background:#111a2e;color:#fff;border:1px solid #2a3750;border-radius:8px;padding:6px 8px"><button class="pw-b on" data-pw="corn" data-v="${x.id}">Save</button><button class="pw-b" data-pw="corx">Cancel</button></div>`:
+    `<div class="pw-row"><button class="pw-b on" data-pw="coopen" data-v="${x.id}">Log in · Dashboard</button><button class="pw-b" data-pw="coren" data-v="${x.id}">Rename</button>${i?`<button class="pw-b red" data-pw="cocl" data-v="${x.id}">Close</button>`:""}</div>`}</div>`}).join("")+
+  `<div class="pw-it"><b>Register a new company</b><small>Fee ${fmt(COCFG.fee)} · up to ${COCFG.max} companies</small><div class="pw-row"><input id="co-nm" maxlength="${COCFG.nm}" placeholder="Company name" style="flex:1;min-width:140px;background:#111a2e;color:#fff;border:1px solid #2a3750;border-radius:8px;padding:6px 8px"><button class="pw-b on" data-pw="conew">Register</button></div></div>`},
+  a(a,b,el){const v=b.dataset.v;
+    if(a==="conew"){const id=coNew((el.querySelector("#co-nm")||{}).value);if(id){COS.sel=id}}
+    else if(a==="coopen"){COS.sel=v;pcwOpen("codash")}
+    else if(a==="coren"){COS.ren=v}else if(a==="corx"){COS.ren=null}
+    else if(a==="corn"){const n=coClean((el.querySelector("#co-rn")||{}).value),x=coGet(v);if(!x)return;if(n.length<2)return toast("Name too short");if(coTaken(n,v))return toast("You already have a company with that name");x.n=n;COS.ren=null;save();pcBar();if(document.getElementById("pcw-codash"))pcwPaint("codash")}
+    else if(a==="cocl"){if(!b.dataset.arm){b.dataset.arm=1;b.textContent="Tap again to close";el._h="";return}coClose(v);pcBar()}}};
+PCW.codash={t:"Company Dashboard",ic:"📊",r(){const s=coSt();let x=coGet(COS.sel);if(!x){x=s.l[0];COS.sel=x.id}const h=coHr()[x.id];
+  const rows=[];for(const id in S.own){const c=CITIES[id];if(!c)continue;for(const b of BIZ){if(!S.own[id][b.k])continue;const k=bkey(c,b.k);if(coOf(k)!==x.id)continue;
+    const p=uSum(id,b.k,l=>profit(b,c,l)),w=uSum(id,b.k,l=>bizWage(b,c,l));rows.push({k,c,b,p,rev:Math.max(0,p+w),lv:uLv(id,b.k),reg:bizReg(c,b.k)})}}
+  rows.sort((a,b)=>b.p-a.p);const kv=(l,v,col)=>`<div style="flex:1;min-width:120px;background:#111a2e;border:1px solid #2a3750;border-radius:10px;padding:8px 10px"><small style="color:#9aa8bd;font-size:11px">${l}</small><div style="font:700 15px var(--mono,monospace);${col?`color:${col}`:""}">${v}</div></div>`;
+  const opt=k=>`<select data-co-mv="${k}" style="background:#111a2e;color:#fff;border:1px solid #2a3750;border-radius:6px;padding:3px 4px;max-width:140px">${s.l.map(y=>`<option value="${y.id}"${y.id===x.id?" selected":""}>${coE(y.n)}</option>`).join("")}</select>`;
+  return `<style>#pcw-codash{width:min(880px,calc(100vw - 24px))!important;max-width:none!important}</style><div class="pw-row" style="align-items:center"><b style="font-size:16px;flex:1">🏢 ${coE(x.n)}</b><select id="co-sw" style="background:#111a2e;color:#fff;border:1px solid #2a3750;border-radius:8px;padding:5px 8px">${s.l.map(y=>`<option value="${y.id}"${y.id===x.id?" selected":""}>${coE(y.n)}</option>`).join("")}</select><button class="pw-b" data-pw="cofin">Finance apps for this company</button></div>
+  <div class="sec" style="font:700 11px Figtree,sans-serif;letter-spacing:.12em;text-transform:uppercase;opacity:.7;margin-top:8px">Accounts</div>
+  <div class="pw-row">${kv("Profits account",fmt(x.bal||0),"#4ade80")}${kv("Revenue / hr",fmt(h.rev))}${kv("Profit / hr",fmt(h.pr),h.pr<0?"#f87171":"")}${kv("Lifetime revenue",fmt(x.rev||0))}${kv("Lifetime profit",fmt(x.pr||0))}${kv("Withdrawn",fmt(x.wd||0))}</div>
+  <div class="pw-it"><b>Withdraw to personal account</b><small>Your personal cash: ${fmt(S.cash)}</small><div class="pw-row"><input id="co-wd" type="number" min="0" placeholder="Amount" style="width:130px;background:#111a2e;color:#fff;border:1px solid #2a3750;border-radius:8px;padding:6px 8px"><button class="pw-b on" data-pw="cowd">Withdraw</button><button class="pw-b" data-pw="cowp" data-v=".25">25%</button><button class="pw-b" data-pw="cowp" data-v=".5">50%</button><button class="pw-b" data-pw="cowp" data-v="1">All</button></div></div>
+  <div class="sec" style="font:700 11px Figtree,sans-serif;letter-spacing:.12em;text-transform:uppercase;opacity:.7;margin-top:8px">Businesses (${rows.length})</div>
+  ${rows.length?`<table style="width:100%;border-collapse:collapse;font-size:12px"><tr style="color:#9aa8bd;text-align:left"><th>Business</th><th>City</th><th>Units</th><th style="text-align:right">Revenue/hr</th><th style="text-align:right">Profit/hr</th><th>Company</th></tr>${rows.map(r=>`<tr style="border-top:1px solid #1f2a40"><td>${r.b.i||""} ${r.b.n}${r.reg?"":` <small style="color:#fbbf24">unregistered</small>`}</td><td>${coE(r.c.name)}</td><td>${r.lv.length} · Lv ${r.lv.join("/")}</td><td style="text-align:right;font-family:var(--mono,monospace)">${fmt(r.rev)}</td><td style="text-align:right;font-family:var(--mono,monospace);color:${r.p<0?"#f87171":"#4ade80"}">${fmt(r.p)}</td><td>${opt(r.k)}</td></tr>`).join("")}</table>`:`<p class="pw-m">No businesses in this company yet. Move some here from another company's dashboard.</p>`}`},
+  a(a,b,el){const x=coGet(COS.sel);if(!x)return;
+    if(a==="cowd")coWithdraw(x.id,(el.querySelector("#co-wd")||{}).value);
+    else if(a==="cowp")coWithdraw(x.id,(x.bal||0)*(+b.dataset.v||0));
+    else if(a==="cofin"){DX.co="#"+x.id;DX.page=null;dxOpen();pcFocus("dx");pcBar()}},
+  c(t,el){if(t.id==="co-sw"){COS.sel=t.value;return}const k=t.dataset&&t.dataset.coMv;if(k){const y=coGet(t.value);coMove(k,t.value);if(y)toast(`Moved to ${y.n}`);if(document.getElementById("pcw-cos"))pcwPaint("cos")}}};
 PCW.eo={t:"Executive Orders",ic:"🖋",r(){const x=pres(),now=Date.now();return `<p class="pw-m">Sign decrees straight from the desk. Each one lasts a few days, then needs a cooldown before you can sign it again.</p>`+Object.entries(PRESCFG.eo).map(([k,C])=>{const on=presEoOn(k),cd=(x.eoCd[k]||0)>now;
   return `<div class="pw-it"><b>${C.ic} ${C.n}</b>${on?`<span class="pw-tag on">IN FORCE · ${fmtDur(x.eo[k]-now)}</span>`:cd?`<span class="pw-tag">cooldown ${fmtDur(x.eoCd[k]-now)}</span>`:""}<small>${C.d}</small>${pbtn("sign","Sign order",` data-v="${k}"`,on||cd||!polLeader())}</div>`}).join("")},a(a,b){if(a==="sign")presEo(b.dataset.v)}};
 PCW.bud={t:"National Budget",ic:"💰",r(){const b=pres().bud,L={def:["🪖 Defence","Above 30%: invasion defence grows every day"],hea:["🏥 Health","Above 25%: approval rises every day; below, it falls"],inf:["🏗 Infrastructure","Above 25%: GDP grows faster"],intl:["🕵️ Intelligence","Above 25%: more counterintelligence cover"]};
@@ -10128,7 +10183,7 @@ function pcWall(){const th=pres().th,me=pol().c||"",U=x=>`url('data:image/svg+xm
   return pcFlagUrl()}
 /* item 1: the company switcher also scopes Logistics, Trucking and Airline (their data is read from S.own and S.fleet while rendering) */
 function pcScope(fn){if(!(DX.co&&document.body.classList.contains("ofc-desk")))return fn();const o=S.own,f=S.fleet,co=DX.co,in_=id=>CITIES[id]&&CITIES[id].country===co,fo={};
-  for(const id in o)if(in_(id))fo[id]=o[id];S.own=fo;S.fleet=(f||[]).filter(v=>v&&(in_(v.city)||in_(v.dest)||in_(v.home)));try{return fn()}finally{S.own=o;S.fleet=f}}
+  if(co[0]==="#"){for(const id in o){const c=CITIES[id];if(!c)continue;const x={};let n=0;for(const k in o[id]){if(BIZ.some(b=>b.k===k)&&!coIn(c,k,co))continue;x[k]=o[id][k];n++}if(n)fo[id]=x}S.own=fo;try{return fn()}finally{S.own=o}}for(const id in o)if(in_(id))fo[id]=o[id];S.own=fo;S.fleet=(f||[]).filter(v=>v&&(in_(v.city)||in_(v.dest)||in_(v.home)));try{return fn()}finally{S.own=o;S.fleet=f}}
 /* Country switcher (presidential computer taskbar): govern one of the countries you own. Your seat moves there and the old country becomes an owned country, so every office tool keeps working on pol().c.
    Each country keeps its own army, arsenal, wars and occupations (pol().mil): the old one is parked in own[old].mil and the new one is loaded (empty for a newly bought country). */
 function presSwitch(n){const p=pol(),own=p.own||{};if(!polLeader()||!p.c||n===p.c||!own[n])return pcBar();if(typeof TKS!=="undefined"&&TKS.out.some(x=>x.c===n))return toast(`Cancel the sale offer for ${n} first`),pcBar();
