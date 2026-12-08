@@ -887,7 +887,22 @@ function oldLook(){try{const cs=n=>css(n)||"#888",st=MM.getStyle();if(!st||MM.ge
   MM.addLayer({id:"m-land",type:"fill",source:"m-land",paint:{"fill-color":cs("--land"),"fill-opacity":fade(1)}},b);
   MM.addLayer({id:"m-grat",type:"line",source:"m-grat",paint:{"line-color":cs("--border"),"line-width":.5,"line-opacity":fade(.3)}},b);
   MM.addLayer({id:"m-border",type:"line",source:"m-land",paint:{"line-color":cs("--border"),"line-width":.6,"line-opacity":fade(1)}},b);
+  earthTex(b);
   for(const l of st.layers)if(l.type==="symbol")MM.setLayerZoomRange(l.id,Math.max(l.minzoom||0,OLD0+.5),l.maxzoom||24)}catch(e){console.warn("old look",e)}}
+/* the Blender-made Earth surface (data/earth.jpg: oceans with shallows, forests, deserts, tundra and ice, painted on the game's own coastlines).
+   It is equirectangular; remapped once to Web Mercator rows for a MapLibre image layer that sits over the flat land fill and fades out with it */
+let _earthMerc=null,_earthWait=false;
+/* Settings › Earth: Detailed (this texture) or Classic (the flat sea and land colours underneath) */
+function earthOn(){try{return +setG().earth!==0}catch(e){return true}}
+function earthVis(){try{if(MM.getLayer("m-earth"))MM.setLayoutProperty("m-earth","visibility",earthOn()?"visible":"none")}catch(e){}}
+function earthTex(b){const add=()=>{try{if(!MM.getLayer("m-land")||MM.getSource("m-earth"))return;
+    MM.addSource("m-earth",{type:"image",url:_earthMerc,coordinates:[[-180,85.0511],[180,85.0511],[180,-85.0511],[-180,-85.0511]]});
+    MM.addLayer({id:"m-earth",type:"raster",source:"m-earth",paint:{"raster-opacity":["interpolate",["linear"],["zoom"],OLD0,1,OLD1,0],"raster-fade-duration":0},layout:{visibility:earthOn()?"visible":"none"}},MM.getLayer("m-grat")?"m-grat":b)}catch(e){console.warn("earth tex",e)}};
+  if(_earthMerc)return add();if(_earthWait)return;_earthWait=true;const im=new Image();
+  im.onload=()=>{const W=im.width,H=2048,c=document.createElement("canvas");c.width=W;c.height=H;const x=c.getContext("2d"),ym=Math.log(Math.tan(Math.PI/4+85.0511*Math.PI/360));
+    for(let r=0;r<H;r++){const y=ym*(1-2*(r+.5)/H),lat=(2*Math.atan(Math.exp(y))-Math.PI/2)*180/Math.PI;x.drawImage(im,0,Math.max(0,Math.min(im.height-1,(90-lat)/180*im.height)),W,1,0,r,W,1)}
+    _earthMerc=c.toDataURL("image/jpeg",.9);_earthWait=false;add()};
+  im.onerror=()=>{_earthWait=false};im.src="data/earth.jpg"}
 /* the old globe's glow around the rim and soft shading toward the edge, drawn on the game canvas */
 function globeDisc(){const c=MM.getCenter(),o=MM.project(c),r=d3.geoRotation([-c.lng,-c.lat]).invert([0,Math.min(89.5,_hz)]),q=MM.project(r),R=Math.hypot(q.x-o.x,q.y-o.y);
   return R>10?{o,R}:null}
@@ -12544,11 +12559,11 @@ every(2000,()=>{try{if(_cfPop){const el=document.getElementById("cfpop");if(el&&
     if((card?card.dataset.bgsig:"")!==sig){if(Date.now()-(PH.touched||0)>=3000&&!(document.activeElement&&PH.el.contains(document.activeElement)&&/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)))phRender()}
     else bgFill(PH.el)}}catch(e){console.warn("bgfill",e)}});
 /* ---------- Settings app (device prefs in S.set; UI theme mirrored to localStorage for first paint) ---------- */
-var SET_DEF={gfx:"high",ui:"classic",fs:1,rm:0,vib:1,toast:1,tick:1,snd:0,vol:.5,fov:37,vd:0,sat:1,pfx:1,colov:1,gov:1,alarm:1};
+var SET_DEF={earth:1,gfx:"high",ui:"classic",fs:1,rm:0,vib:1,toast:1,tick:1,snd:0,vol:.5,fov:37,vd:0,sat:1,pfx:1,colov:1,gov:1,alarm:1};
 var SET_UI=[["classic","Classic","The original look"],["glass","Glass","Frosted dark panels, violet glow"],["ledger","Ledger","Cream paper, ink and serif type"],["command","Command","Neon HUD, cyan and magenta"]];
 var SET_FONT="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&family=JetBrains+Mono:wght@500;700&family=Playfair+Display:wght@700;900&family=Source+Serif+4:wght@400;600&family=IBM+Plex+Mono:wght@400;600&family=Chakra+Petch:wght@500;700&display=swap";
 var _setSig="";
-function setG(){const s=(S.set&&typeof S.set==="object")?S.set:(S.set={});for(const k in SET_DEF)if(s[k]==null)s[k]=SET_DEF[k];if(!SET_UI.some(u=>u[0]===s.ui))s.ui="classic";if(![.9,1,1.15].includes(+s.fs))s.fs=1;if(![.2,.5,.8,1].includes(+s.vol))s.vol=.5;if(!GFXQ[s.gfx])s.gfx="high";if(![30,37,50,60,75].includes(+s.fov))s.fov=37;if(![0,1,2,3,4,5].includes(+s.vd))s.vd=0;return s}
+function setG(){const s=(S.set&&typeof S.set==="object")?S.set:(S.set={});for(const k in SET_DEF)if(s[k]==null)s[k]=SET_DEF[k];if(!SET_UI.some(u=>u[0]===s.ui))s.ui="classic";if(![.9,1,1.15].includes(+s.fs))s.fs=1;if(![.2,.5,.8,1].includes(+s.vol))s.vol=.5;if(!GFXQ[s.gfx])s.gfx="high";if(![30,37,50,60,75].includes(+s.fov))s.fov=37;if(![0,1,2,3,4,5].includes(+s.vd))s.vd=0;if(![0,1].includes(+s.earth))s.earth=1;return s}
 let _setGfx=null;function setApply(force){const s=setG(),sig=JSON.stringify(s);if(!force&&sig===_setSig)return;_setSig=sig;const H=document.documentElement;
   for(const [k] of SET_UI)H.classList.toggle("th-"+k,k!=="classic"&&s.ui===k);
   if(s.ui!=="classic"&&!document.getElementById("th-font")){const l=document.createElement("link");l.id="th-font";l.rel="stylesheet";l.href=SET_FONT;document.head.appendChild(l)}
@@ -12558,6 +12573,7 @@ let _setGfx=null;function setApply(force){const s=setG(),sig=JSON.stringify(s);i
   try{if(MM.getVerticalFieldOfView&&Math.abs(MM.getVerticalFieldOfView()-s.fov)>.5)MM.setVerticalFieldOfView(s.fov)}catch(e){}try{bldZoomApply();/* graphics level changed: rebuild street buildings so Low drops (or High brings back) the extras */if(typeof detReset==="function"&&_setGfx!==null&&_setGfx!==s.gfx)detReset();_setGfx=s.gfx;if(typeof refreshDetail==="function")refreshDetail(1)}catch(e){}
   try{localStorage.setItem("meridian-uitheme",s.ui)}catch(e){}
   const m=document.querySelector('meta[name="theme-color"]');if(m&&s.ui!=="classic")m.content={glass:"#0b1020",ledger:"#fbf5e6",command:"#000000"}[s.ui];else if(m)m.content=themeGet()==="light"?"#fbfaf5":"#141f21";
+  try{earthVis()}catch(e){}
   try{if(typeof satChip==="function")satChip()}catch(e){}try{if(typeof plChip==="function")plChip()}catch(e){}
   try{if(typeof draw==="function")draw()}catch(e){}}
 function setPut(k,v){const s=setG();if(k==="mode"){themeSet(v);setApply(1);return}
@@ -12568,6 +12584,7 @@ function setApp(){const s=setG(),seg=(k,opts,cur)=>`<div class="set-seg" role="g
   return `<div class="ph-sub">Display</div>
   <div class="set-themes">${SET_UI.map(([k,n,d])=>`<button class="set-th set-th-${k}" data-ph="setv" data-k="ui" data-v="${k}" aria-pressed="${s.ui===k}"><i></i><span><b>${n}</b><small>${d}</small></span></button>`).join("")}</div>
   ${s.ui==="classic"?`<div class="set-row"><span>Light or dark<small>Classic theme only</small></span>${seg("mode",[["light","Light"],["dark","Dark"]],themeGet())}</div>`:""}
+  <div class="set-row"><span>Earth<small>How the planet looks from space</small></span>${seg("earth",[[1,"Detailed"],[0,"Classic"]],s.earth)}</div>
   <div class="set-row"><span>Graphics<small>Lower uses less CPU, GPU and battery</small></span>${seg("gfx",[["low","Low"],["med","Medium"],["high","High"]],s.gfx)}</div>
   <div class="set-row"><span>Field of view<small>How wide the 3D map camera sees when tilted</small></span>${seg("fov",[[30,"Narrow"],[37,"Normal"],[50,"Wide"],[60,"Ultra"],[75,"Max"]],s.fov)}</div>
   <div class="set-row set-row-col"><span>View distance<small>How far out 3D buildings are built in street view; farther costs more speed</small></span>${seg("vd",[[0,"Auto"],[1,"Short"],[2,"Medium"],[3,"Far"],[4,"Very far"],[5,"Max"]],s.vd).replace('class="set-seg"','class="set-seg set-seg-w"')}</div>
