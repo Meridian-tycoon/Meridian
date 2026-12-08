@@ -194,7 +194,11 @@ function glLoad(T){if(W.gl)return Promise.resolve();const done=()=>{W.gl=W.gl||{
   const ld=T.GLTFLoader?Promise.resolve():new Promise((res,rej)=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js";s.onload=res;s.onerror=rej;document.head.appendChild(s)});
   return ld.then(()=>{const L0=new T.GLTFLoader(),G0={};return Promise.all(GLK.map(k=>new Promise(res=>L0.load("data/sm/"+k+".glb",gl=>{const o=gl.scene;
     o.traverse(m=>{if(!m.isMesh)return;m.userData.gl=1;const mm=m.material;if(mm&&mm.color)mm.color.convertLinearToSRGB();if(mm&&mm.emissive)mm.emissive.convertLinearToSRGB();if(mm&&mm.transparent)mm.depthWrite=false});G0[k]=o;res()},undefined,()=>res())))).then(()=>{W.gl=G0})}).catch(done)}
-function glPut(par,k,x,z,ry){const A=W.gl&&W.gl[k];if(!A)return;const o=A.clone();o.position.set(x,0,z);o.rotation.y=ry||0;par.add(o)}
+const ACC={};function accMat(m,hex){const key=m.uuid+hex;if(!ACC[key]){ACC[key]=m.clone();ACC[key].color.setHex(hex)}return ACC[key]}
+const TINT={shelf:["powder","edge"],fridge:["fblue"],freezer:["zband"],checkout:["cgreen"],endcap:[],produce:[],trolley:["tred"]};
+function glPut(par,k,x,z,ry,acc){const A=W.gl&&W.gl[k];if(!A)return;const o=A.clone();o.position.set(x,0,z);o.rotation.y=ry||0;
+  if(acc!=null){const tn=TINT[k]||[];o.traverse(m=>{if(m.isMesh&&m.material&&tn.includes(m.material.name))m.material=accMat(m.material,m.material.name==="powder"?new W.T.Color(acc).lerp(new W.T.Color(0xffffff),.35).getHex():acc)})}par.add(o)}
+const VIV=[0xe53935,0xfb8c00,0xfdd835,0x43a047,0x00acc1,0x1e88e5,0x8e24aa,0xd81b60];
 /* ---------- build the store ---------- */
 function build(){const T=W.T,c=city(),t=smS(c),tr=SM_TIER[t.tier],[w,d]=SM_DIM[t.tier]||SM_DIM[0],hw=W.hw=w/2,hd=W.hd=d/2,hi=W.q>0,promo=S.day<t.pu,ins=smIn(t);
   if(W.world){W.scene.remove(W.world);W.world.traverse(o=>{if(o.geometry&&!o.userData.gl)o.geometry.dispose()})}
@@ -203,9 +207,18 @@ function build(){const T=W.T,c=city(),t=smS(c),tr=SM_TIER[t.tier],[w,d]=SM_DIM[t
   // floor, pavement and the street outside the front windows
   const fm=mat("floor");fm.map.repeat.set(w,d);const fl=new T.Mesh(new T.PlaneGeometry(w,d),fm);fl.rotation.x=-PI/2;g.add(fl);
   bx(B,w+30,.04,12,0x9ca3af,0,-.06,hd+6);bx(B,w+30,.14,.3,0xd6d3d1,0,-.06,hd+11.8);const sW=w+34,st=new T.Mesh(new T.PlaneGeometry(sW,sW/4),mat("street"));st.position.set(0,sW/8-.4,hd+12);st.rotation.y=PI;g.add(st);
-  // walls: warm white, dark skirting, teal accent band
+  // walls: warm white, dark skirting, teal accent band; section-coloured wall panels with stripes (life pass, Mark 2026-12-08)
   const WC=0xf5efe3,SK=0x475569,AC=0x0f766e;bx(B,w,3.6,.2,WC,0,0,-hd);bx(B,.2,3.6,d,WC,-hw,0,0);bx(B,.2,3.6,d,WC,hw,0,0);
   bx(B,w,.14,.24,SK,0,0,-hd);bx(B,.24,.14,d,SK,-hw,0,0);bx(B,.24,.14,d,SK,hw,0,0);bx(B,w,.22,.23,AC,0,2.3,-hd);bx(B,.23,.22,d,AC,-hw,2.3,0);bx(B,.23,.22,d,AC,hw,2.3,0);
+  {const pnl=(col,col2,x,z,ry,len)=>{bPush(B,x,0,z,ry);bx(B,len,2.05,.03,col,0,.14,0);for(let i=0;i<3;i++)bx(B,len,.06,.035,col2,0,.4+i*.12,0);bx(B,len,.1,.04,0xffffff,0,2.15,0,"e");bPop(B)};
+    pnl(0x2e7d32,0x9ccc65,-hw+.12,hd*.15-1,PI/2,d*.55);pnl(0x1565c0,0x64b5f6,-hw+.12,-hd*.6,PI/2,d*.35);pnl(0x6a1b9a,0xce93d8,hw-.12,0,-PI/2,d*.8);
+    pnl(0xef6c00,0xffcc80,-hw/2,-hd+.12,0,w/3-.2);pnl(0xc62828,0xef9a9a,0,-hd+.12,0,w/3-.2);pnl(0x0277bd,0x81d4fa,hw/2,-hd+.12,0,w/3-.2);
+    // floor runners: coloured aisle lanes and a welcome mat
+    for(const [x0,col] of [[-hw*.55,0xc8e6c9],[0,0xfff3e0],[hw*.55,0xe1f5fe]])bx(B,2.2,.004,d-8,col,x0,.002,-2,"s");bx(B,3,.01,1.6,0x1b5e20,0,.003,hd-1);
+    // potted plants and a flower bucket stand by the door
+    for(const [x,z] of [[-hw+.6,hd-.6],[hw-.6,hd-.6],[-hw+.6,-hd+.6],[hw-.6,-hd+.6]]){cy(B,.22,.45,0x8d6e63,x,0,z);for(let i=0;i<7;i++)sp(B,.22,.32,.22,i%2?0x2e7d32:0x43a047,x+.14*Math.cos(i),.75+.1*(i%3),z+.14*Math.sin(i))}
+    bPush(B,-2.3,0,hd-1.2,0);bx(B,1.2,.5,.5,0x5d4037,0,0,0);for(let i=0;i<10;i++){const xx=-.45+(i%5)*.22,zz=(i<5?-.1:.12);cy(B,.08,.18,0x37474f,xx,.5,zz);for(let k=0;k<4;k++)sp(B,.06,.06,.06,[0xff4081,0xffeb3b,0xff7043,0xba68c8,0xf44336][(i+k)%5],xx+.05*Math.cos(k*1.6),.78+.04*k,zz+.05*Math.sin(k*1.6))}
+    sg(B,["💐 Fresh flowers"],1.1,.26,0,.95,-.3,0,{bg:"#d81b60"},true);bPop(B);ob(-2.95,-1.65,hd-1.5,hd-.9)}
   // front: low wall, big windows with mullions, door frame and the brand sign
   const sw=(w-3)/2;for(const s of [-1,1]){const cx=s*(1.5+sw/2);bx(B,sw,.6,.2,WC,cx,0,hd);bx(B,sw,.6,.2,WC,cx,3,hd);bx(B,sw,2.4,.04,0xbfdbfe,cx,.6,hd,"g");bx(B,sw,.05,.16,0x64748b,cx,.58,hd,"m");
     for(let x=1.5;x<hw+.01;x+=1.5)bx(B,.08,2.4,.14,0x64748b,s*Math.min(x,hw-.06),.6,hd,"m")}
@@ -232,7 +245,7 @@ function build(){const T=W.T,c=city(),t=smS(c),tr=SM_TIER[t.tier],[w,d]=SM_DIM[t
   bPush(B,-hw+.45,0,hd-1.35,PI/2);bx(B,.6,1.55,.5,0x334155,0,0,0);bx(B,.62,.2,.52,0x1d4ed8,0,1.55,0);sg(B,["🏧 ATM","Cash 24/7"],.56,.18,0,1.65,.27,0,{bg:"#1d4ed8"});bx(B,.38,.28,.02,0x38bdf8,0,1.08,.26,"e",{rx:-.15});
   bx(B,.3,.04,.18,0x94a3b8,0,.92,.3,"m");bx(B,.12,.02,.02,0x22c55e,.16,1.0,.26,"e");bx(B,.2,.03,.02,0x111827,0,.75,.26);bPop(B);ob(-hw,-hw+.8,hd-1.7,hd-1);
   // fixtures from the saved layout
-  for(const f of t.lay){bPush(B,f.x,0,f.z,-f.r*PI/2);drawFx(B,f,c,t,hi,promo);bPop(B);glPut(g,f.k,f.x,f.z,-f.r*PI/2);const r=smFxR(f);ob(r.x0,r.x1,r.z0,r.z1)}
+  for(const f of t.lay){bPush(B,f.x,0,f.z,-f.r*PI/2);drawFx(B,f,c,t,hi,promo);bPop(B);glPut(g,f.k,f.x,f.z,-f.r*PI/2,VIV[(f.i*3)%VIV.length]);const r=smFxR(f);ob(r.x0,r.x1,r.z0,r.z1)}
   const AC2=["#1d4ed8","#0f766e","#7c3aed","#b45309","#be123c","#0369a1"];t.lay.filter(f=>f.k==="shelf"||f.k==="fridge"||f.k==="freezer").sort((a,b)=>a.x-b.x||a.z-b.z).forEach((f,i)=>{bPush(C,f.x,0,f.z,-f.r*PI/2);
     for(const a of [-.55,.55])cy(C,.008,.06,0x64748b,a,3.5,0,"m");sg(C,[`AISLE ${i+1}`,f.g.filter(Boolean).map(x=>G[x][0]).join(" · ")||"Empty"],1.3,.4,0,3.3,0,0,{bg:AC2[i%AC2.length]},true);bPop(C)});
   // section banners on the walls
@@ -275,6 +288,8 @@ function build(){const T=W.T,c=city(),t=smS(c),tr=SM_TIER[t.tier],[w,d]=SM_DIM[t
   for(const [x,z] of [[-hw*.45,0],[hw*.3,-hd*.3],[-hw*.2,hd*.25],[hw*.5,hd*.1],[0,-hd*.5]]){if(!navFree(x,z,.6))continue;bPush(B,x,0,z,.6);bx(B,.32,.62,.015,0xfacc15,0,0,.08,"s",{rx:-.13});bx(B,.32,.62,.015,0xfacc15,0,0,-.08,"s",{rx:.13});
     const u=lab(W.atl,["⚠ CAUTION","WET FLOOR"],{bg:"#facc15",fg:"#111827"},.7);pp(B,"t","pl",.26,.36,1,0,.33,.052,0xffffff,{rx:-.13,uv:u});pp(B,"t","pl",.26,.36,1,0,.33,-.052,0xffffff,{rx:-.13,ry:PI,uv:u});bx(B,1.1,.004,.7,0xbfdbfe,.5,.001,.3,"g");bPop(B);ob(x-.3,x+.3,z-.25,z+.25);break}
   // flyer promo: window posters and bunting
+  for(const z of [-hd*.55,-hd*.05,hd*.35]){bx(C,w-1,.012,.012,0x334155,0,3.45,z);for(let x=-hw+1;x<hw-.8;x+=.32)bx(C,.14,.14,.01,VIV[Math.round((x+hw)/.32)%VIV.length],x,3.33,z,"s",{rz:PI/4})}
+  for(const [x,z,L,col] of [[-hw*.5,-hd*.3,["🍓 FRESH DAILY"],"#e53935"],[hw*.5,-hd*.3,["💰 LOW PRICES"],"#fb8c00"],[0,hd*.05,["😊 WELCOME!"],"#43a047"]]){cy(C,.006,.3,0x64748b,x,3.3,z,"m");sg(C,L,1.3,.4,x,3.1,z,0,{bg:col,fg:"#ffffff"},true)}
   if(promo){for(const s of [-1,1]){const x=s*(1.5+sw/2);sg(B,["🔥 FLYER DEALS","Up to 30% off this week"],Math.min(2,sw-.4),1.1,x,1.75,hd-.05,PI,{bg:"#dc2626",fg:"#fef08a",ph:128});sg(B,["🔥 FLYER DEALS","Up to 30% off"],Math.min(2,sw-.4),1.1,x,1.75,hd+.05,0,{bg:"#dc2626",fg:"#fef08a",ph:128})}
     for(const z of [-hd*.35,hd*.15]){bx(C,w-1,.012,.012,0x334155,0,3.5,z);for(let x=-hw+1;x<hw-.8;x+=.3)bx(C,.12,.12,.01,[0xdc2626,0xfacc15,0x2563eb][Math.round((x+hw)/.3)%3],x,3.38,z,"s",{rz:PI/4})}
     sg(B,["SALE","Flyer prices inside"],2.2,.7,hw-.12,1.6,hd*.35,-PI/2,{bg:"#dc2626",fg:"#fef08a"})}
@@ -433,7 +448,7 @@ function open(cid){if(W.on)return;const c=CITIES[cid];if(!c||!smLv(c))return toa
   el.addEventListener("contextmenu",e=>{if(W.bm){e.preventDefault();bmKey("escape")}});
   loadThree().then(T=>{if(!W.on||W.el!==el)return;W.T=T;let ren;try{ren=new T.WebGLRenderer({antialias:true,powerPreference:"low-power"})}catch(e){close();toast("3D isn't available on this device. Opening the store panel instead.");smOpen(c);return}
     W.ren=ren;W.q=lowEnd()?0:1;ren.setPixelRatio(Math.min(W.q?2:1.25,devicePixelRatio||1));el.insertBefore(ren.domElement,el.firstChild);const sc=W.scene=new T.Scene();sc.background=new T.Color(0xbfdbfe);W.cam=new T.PerspectiveCamera(60,1,.1,200);
-    sc.add(new T.HemisphereLight(0xffffff,0xb8b0a4,1.05));const dl=new T.DirectionalLight(0xfff7ed,.45);dl.position.set(5,10,6);sc.add(dl);
+    sc.add(new T.HemisphereLight(0xfffaf0,0xc9b8a0,1.0));const dl=new T.DirectionalLight(0xfff1dc,.6);dl.position.set(5,10,6);sc.add(dl);
     W.mats={};W.figs=[];W.staff=[];W.lanes=[];W.dO=0;W.fN=0;W.fS=0;W.noAuto=0;W.atl=atlas(2048);W.patl=atlas(2048);crowdInit();
     const av=W.av=person(T,0x2563eb);W.legs=av.userData.legs;sc.add(av);glLoad(T).then(()=>{if(!W.on||W.el!==el)return;build();
     for(const f of W.figs)if(Math.random()<.75){pickStop(f);if(f.st==="go"){f.x=f.tx;f.z=f.tz;f.yaw=f.fy;f.st="look";f.t=Math.random()*4;f.stops=1+(Math.random()*3|0);f.cart=Math.random()<.45?1:Math.random()<.6?2:0}else f.st="gone"}W.raf=requestAnimationFrame(loop);el.focus()})}).catch(()=>{close();toast("Couldn't load the 3D store. Check your connection and try again.")})}
