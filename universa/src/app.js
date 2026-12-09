@@ -70,9 +70,16 @@ function handler(port) {
   };
 }
 
-function start(port = +process.env.UNIVERSA_PORT || 4747) {
-  const srv = http.createServer(handler(port));
-  return new Promise(ok => srv.listen(port, "127.0.0.1", () => ok(srv)));
+// Listens on the port (default 4747); with fallback, a busy port moves to a free one.
+function start(port = +process.env.UNIVERSA_PORT || 4747, opts = {}) {
+  const srv = http.createServer();
+  return new Promise((ok, bad) => {
+    srv.once("error", e => {
+      if (e.code === "EADDRINUSE" && opts.fallback && port !== 0) return ok(start(0, opts));
+      bad(e);
+    });
+    srv.listen(port, "127.0.0.1", () => { srv.on("request", handler(srv.address().port)); ok(srv); });
+  });
 }
 
 module.exports = { start, handler };
