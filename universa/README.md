@@ -38,3 +38,20 @@ Posts go to Firestore `universapost/{id}` (`game, kind, title, body, uid, at`); 
 ## Tests
 
 `node --test test/*.test.js`
+
+## Universa Editor (desktop app)
+
+`editor/` is the Universa Editor, a desktop app for Mac and PC built with Electron and three.js.
+- **Projects screen:** make or open projects. They are saved in `~/Universa/Projects/<name>/project.json`.
+- **Editor:** 3D viewport with orbit camera, Scene tree, Inspector (name, position, rotation, scale, colour, script), Add (cube, sphere, cylinder, cone, plane, light), Move/Rotate/Scale gizmo (W/E/R), Undo/Redo, duplicate (Ctrl/Cmd+D), delete, and Save (Ctrl/Cmd+S).
+- **Play** (Ctrl/Cmd+P, Esc stops): runs each object's script every frame as `(obj, dt, t, keys, scene)`. Stop puts the scene back exactly as it was. Script errors show in the Console and don't crash the editor.
+- **Server tab:** Google sign-in, post updates, run a server tick and read docs for the project's server game. It runs the Universa core in the app.
+
+Develop: `cd universa/editor && npm install && npm start`. The installers are built by the "Universa Editor build" workflow (DMG and EXE artifacts).
+
+### Stage 2
+- **Assets tab:** import `.glb`/`.gltf` models (for example from Blender) and `.png`/`.jpg`/`.webp` textures into `<project>/assets`. Click a model to add it, or a texture to put it on the selected shape.
+- **Physics** (cannon-es): each object has Physics set to None, Static or Dynamic (with mass). Dynamic objects fall, stack and get pushed.
+- **Player:** tick Player on one object. In Play, WASD or the arrow keys move it, Space jumps, dragging the mouse looks around, and the camera follows.
+- **Export / Preview:** Export writes a folder (`index.html`, runtime, libraries, used assets, `game.json`) that plays in any browser from a web host such as GitHub Pages. Preview opens the same build in your browser.
+- `renderer/runtime.js` is shared by Play mode and exported games, so a game plays the same in both.

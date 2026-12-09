@@ -1,0 +1,49 @@
+# Builds Universa Editor for Mac and Windows on PRs that touch universa/, or by hand
+# (Actions tab -> "Universa Editor build" -> Run workflow). Installers are downloadable artifacts on the run.
+# Unsigned unless the signing secrets exist (same ones as the Meridian desktop app).
+name: Universa Editor build
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["universa/**", ".github/workflows/universa-editor.yml"]
+  push:
+    branches: [main]
+    paths: ["universa/**"]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: node --test universa/test/*.test.js universa/editor/test/*.test.js
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            cmd: dist:mac
+          - os: windows-latest
+            cmd: dist:win
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { working-directory: universa/editor } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install --no-audit --no-fund
+      - shell: bash
+        run: |
+          if [ -z "$CSC_LINK" ]; then unset CSC_LINK CSC_KEY_PASSWORD; export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
+          npm run ${{ matrix.cmd }}
+        env:
+          CSC_LINK: ${{ matrix.os == 'macos-latest' && secrets.MAC_CERT_P12_BASE64 || secrets.WIN_CERT_PFX_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'macos-latest' && secrets.MAC_CERT_PASSWORD || secrets.WIN_CERT_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: universa-editor-${{ matrix.os }}
+          path: |
+            universa/editor/dist/*.dmg
+            universa/editor/dist/*.exe
