@@ -55,6 +55,20 @@ class Firebase {
     this.user = { uid: j.localId, email: j.email, idToken: j.idToken, refreshToken: j.refreshToken, exp: Date.now() + (+j.expiresIn || 3600) * 1000 };
     return this.user;
   }
+  // Google (or other provider) sign-in from a provider token, e.g. one handed back by the game's sign-in page.
+  async signInWithIdp(providerId, idToken, accessToken) {
+    const post = new URLSearchParams({ providerId });
+    if (idToken) post.set("id_token", idToken);
+    if (accessToken) post.set("access_token", accessToken);
+    const r = await this.fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${this.cfg.apiKey}`, {
+      method: "POST", headers: this.headers(true),
+      body: JSON.stringify({ postBody: post.toString(), requestUri: "http://localhost", returnSecureToken: true, returnIdpCredential: true })
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error("Google sign-in failed: " + ((j.error && j.error.message) || r.status));
+    this.user = { uid: j.localId, email: j.email, idToken: j.idToken, refreshToken: j.refreshToken, exp: Date.now() + (+j.expiresIn || 3600) * 1000 };
+    return this.user;
+  }
   // Resume a saved sign-in without the password (universa keeps only the refresh token).
   useRefreshToken(uid, refreshToken, email) { this.user = { uid, email, refreshToken, idToken: null, exp: 0 }; return this.user; }
   async refresh() {

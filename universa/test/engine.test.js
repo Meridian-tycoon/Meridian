@@ -25,6 +25,10 @@ function fakeFetch(log) {
       const b = JSON.parse(o.body);
       return b.password === "good" ? json({ localId: "u1", email: b.email, idToken: "tok1", refreshToken: "r1", expiresIn: "3600" }) : json({ error: { message: "INVALID_PASSWORD" } }, 400);
     }
+    if (url.includes("signInWithIdp")) {
+      const b = new URLSearchParams(JSON.parse(o.body).postBody);
+      return b.get("id_token") === "gid" ? json({ localId: "g1", email: "g@x.com", idToken: "tokg", refreshToken: "rg", expiresIn: "3600" }) : json({ error: { message: "INVALID_IDP_RESPONSE" } }, 400);
+    }
     if (url.includes("securetoken")) return json({ id_token: "tok2", refresh_token: "r2", expires_in: "3600" });
     if (url.endsWith("/world/gdp")) return json({ fields: { g: { mapValue: { fields: { Canada: { doubleValue: 2.1 }, France: { integerValue: "3" } } } } } });
     if (url.endsWith("/world/none")) return json({}, 404);
@@ -147,4 +151,28 @@ test("shipped Meridian game loads", () => {
   const e = new Engine(path.join(__dirname, "..", "games", "meridian"));
   assert.strictEqual(e.game.firebase.projectId, "meridian-world-players");
   assert.deepStrictEqual(e.systems.map(s => s.name), ["world-watch"]);
+});
+
+test("Google sign-in hand-off: only a state this app made is accepted", async () => {
+  const d = mkGame("googly");
+  const gj = JSON.parse(fs.readFileSync(path.join(d, "game.json"), "utf8"));
+  gj.googleSignIn = "https://example.test/signin.html"; fs.writeFileSync(path.join(d, "game.json"), JSON.stringify(gj));
+  const orig = globalThis.fetch;
+  const srv = await app.start(0); const port = srv.address().port;
+  srv.removeAllListeners("request"); srv.on("request", app.handler(port));
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const { url } = await (await orig(base + "/api/google?game=googly")).json();
+    const q = new URL(url).searchParams;
+    assert.strictEqual(q.get("to"), "universa"); assert.strictEqual(q.get("port"), String(port));
+    const forged = await orig(base + "/auth?state=nope&id=gid");
+    assert.strictEqual(forged.status, 400);
+    globalThis.fetch = fakeFetch([]);
+    const ok = await orig(`${base}/auth?state=${q.get("state")}&id=gid&at=x`);
+    assert.strictEqual(ok.status, 200);
+    assert.match(await ok.text(), /Signed in as g@x.com/);
+    assert.strictEqual(cfg.load().logins.googly.uid, "g1");
+    const again = await orig(`${base}/auth?state=${q.get("state")}&id=gid`);
+    assert.strictEqual(again.status, 400, "a state works once");
+  } finally { globalThis.fetch = orig; srv.close(); }
 });
