@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Universa</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--card:#141b30;--line:#26304d;--txt:#e7ecf7;--mut:#8f9bbb;--acc:#6aa8ff;--ok:#4fd18b;--bad:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--txt)}
+header{padding:18px 28px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:14px}
+h1{margin:0;font-size:22px;letter-spacing:.06em}h1 span{color:var(--acc)}
+main{max-width:980px;margin:0 auto;padding:24px;display:grid;gap:18px;grid-template-columns:1fr 1fr}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+section.wide{grid-column:1/-1}h2{margin:0 0 12px;font-size:15px;color:var(--mut);text-transform:uppercase;letter-spacing:.08em}
+label{display:block;margin:10px 0 4px;color:var(--mut);font-size:13px}
+input,textarea,select{width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--line);background:#0e1427;color:var(--txt);font:inherit}
+textarea{min-height:110px;resize:vertical}
+button{margin-top:12px;padding:9px 16px;border:0;border-radius:8px;background:var(--acc);color:#071022;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}
+pre{background:#0e1427;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:320px;font-size:13px;margin:12px 0 0}
+.msg{margin-top:10px;font-size:14px}.ok{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut)}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+</style></head><body>
+<header><h1><span>◎</span> UNIVERSA</h1><select id="game" style="width:auto"></select><span id="who" class="mut"></span></header>
+<main>
+<section><h2>Sign in</h2>
+<p class="mut" style="margin:0">Use a game account with an email and password. Only a sign-in token is kept on this computer.</p>
+<label>Email</label><input id="email" type="email" autocomplete="username">
+<label>Password</label><input id="pw" type="password" autocomplete="current-password">
+<button onclick="login()">Sign in</button> <button class="ghost" onclick="logout()">Sign out</button><div id="lm" class="msg"></div></section>
+<section><h2>Post an update</h2>
+<label>Title</label><input id="title" maxlength="120">
+<label>Message</label><textarea id="body" maxlength="2000"></textarea>
+<label>Kind</label><select id="kind"><option>update</option><option>news</option><option>event</option><option>patch</option></select>
+<button onclick="post()">Post to the server</button><div id="pm" class="msg"></div></section>
+<section class="wide"><h2>Server</h2>
+<button onclick="tick()">Run one tick</button>
+<input id="path" placeholder="world/gdp" style="width:220px;margin-left:10px"> <button class="ghost" onclick="read()">Read doc</button>
+<pre id="out" class="mut">Results show here.</pre></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let G=[];
+async function api(p,b){const r=await fetch(p,b?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+const g=()=>$("game").value;
+function show(x){$("out").textContent=typeof x==="string"?x:JSON.stringify(x,null,2)}
+function msg(el,t,ok){$(el).textContent=t;$(el).className="msg "+(ok?"ok":"bad")}
+async function load(){G=await api("/api/games");const cur=g();$("game").innerHTML=G.map(x=>`<option value="${x.name}">${x.title}</option>`).join("");if(cur)$("game").value=cur;who()}
+function who(){const x=G.find(y=>y.name===g());$("who").textContent=x&&x.signedIn?"Signed in as "+x.signedIn:"Not signed in"}
+$("game").onchange=who;
+async function login(){try{const r=await api("/api/login",{game:g(),email:$("email").value,password:$("pw").value});$("pw").value="";msg("lm","Signed in as "+r.email,1);load()}catch(e){msg("lm",e.message)}}
+async function logout(){await api("/api/logout",{game:g()});msg("lm","Signed out",1);load()}
+async function post(){try{const r=await api("/api/post",{game:g(),title:$("title").value,body:$("body").value,kind:$("kind").value});msg("pm","Posted ("+r.id+")",1);$("title").value=$("body").value=""}catch(e){msg("pm",e.message)}}
+async function tick(){show("Running…");try{show((await api("/api/tick",{game:g()})).out)}catch(e){show(e.message)}}
+async function read(){try{show((await api("/api/read?game="+encodeURIComponent(g())+"&path="+encodeURIComponent($("path").value||"world/gdp"))).doc)}catch(e){show(e.message)}}
+load();
+</script></body></html>
