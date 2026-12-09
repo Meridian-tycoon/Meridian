@@ -74,7 +74,7 @@ class Firebase {
   async refresh() {
     if (!this.user || Date.now() < this.user.exp - 60000) return;
     const r = await this.fetch(`https://securetoken.googleapis.com/v1/token?key=${this.cfg.apiKey}`, {
-      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      method: "POST", headers: Object.assign({ "Content-Type": "application/x-www-form-urlencoded" }, this.referer ? { Referer: this.referer } : {}),
       body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(this.user.refreshToken)
     });
     const j = await r.json();
