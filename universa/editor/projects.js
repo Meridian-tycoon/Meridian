@@ -73,6 +73,8 @@ function readAsset(name, a) { return fs.readFileSync(assetPath(name, a)); }
 // editorDir: this editor's folder (for the runtime and libraries). Returns the files written.
 function exportWeb(name, dest, editorDir) {
   const p = load(name), nm = path.join(editorDir, "node_modules");
+  // the packaged app has no node_modules/three/examples (electron-builder strips "examples"), so use the vendored copy
+  const jsm = fs.existsSync(path.join(editorDir, "renderer", "vendor", "jsm")) ? path.join(editorDir, "renderer", "vendor", "jsm") : path.join(nm, "three", "examples", "jsm");
   const copy = (from, to) => { fs.mkdirSync(path.dirname(path.join(dest, to)), { recursive: true }); fs.copyFileSync(from, path.join(dest, to)); return to; };
   fs.mkdirSync(dest, { recursive: true });
   const out = [
@@ -81,9 +83,9 @@ function exportWeb(name, dest, editorDir) {
     copy(path.join(editorDir, "renderer", "runtime.js"), "runtime.js"),
     copy(path.join(editorDir, "renderer", "features.js"), "features.js"),
     copy(path.join(nm, "three", "build", "three.module.js"), "lib/three.module.js"),
-    copy(path.join(nm, "three", "examples", "jsm", "loaders", "GLTFLoader.js"), "lib/addons/loaders/GLTFLoader.js"),
-    copy(path.join(nm, "three", "examples", "jsm", "utils", "BufferGeometryUtils.js"), "lib/addons/utils/BufferGeometryUtils.js"),
-    copy(path.join(nm, "three", "examples", "jsm", "utils", "SkeletonUtils.js"), "lib/addons/utils/SkeletonUtils.js"),
+    copy(path.join(jsm, "loaders", "GLTFLoader.js"), "lib/addons/loaders/GLTFLoader.js"),
+    copy(path.join(jsm, "utils", "BufferGeometryUtils.js"), "lib/addons/utils/BufferGeometryUtils.js"),
+    copy(path.join(jsm, "utils", "SkeletonUtils.js"), "lib/addons/utils/SkeletonUtils.js"),
     copy(path.join(nm, "cannon-es", "dist", "cannon-es.js"), "lib/cannon-es.js")
   ];
   const levels = Object.assign({}, p.levels || {}, { [p.level || "Main"]: p.scene });
