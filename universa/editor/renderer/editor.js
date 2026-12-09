@@ -503,6 +503,7 @@ async function showHome() {
   $("plist").innerHTML = list.map(p => `<button data-n="${esc(p.name)}"><span>${esc(p.name)}</span><span class="mut">${new Date(p.changed).toLocaleDateString()}</span></button>`).join("")
     || '<div class="empty">No projects yet. Make your first one.</div>';
 }
+if (U.version) U.version().then(v => { const u = v.update || {}; $("home-ver").textContent = `Version ${v.version}${v.live ? " · build " + v.live : ""}${u.status === "updated" ? " · just updated" : u.status === "installer" ? " · a new installer is available" : ""}`; }).catch(() => {});
 $("plist").onclick = e => { const b = e.target.closest("button"); if (b) openProject(b.dataset.n); };
 $("np-go").onclick = async () => {
   const n = $("np-name").value.trim();

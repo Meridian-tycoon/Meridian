@@ -6,14 +6,28 @@ const http = require("http");
 const path = require("path");
 const fs = require("fs");
 
-// The core lives in ./core when packaged (copied by "npm run core") and in .. while developing.
-const CORE = fs.existsSync(path.join(__dirname, "core", "src")) ? path.join(__dirname, "core") : path.join(__dirname, "..");
-process.env.UNIVERSA_GAMES = process.env.UNIVERSA_GAMES || path.join(CORE, "games");
-const cfg = require(path.join(CORE, "src", "config"));
-const session = require(path.join(CORE, "src", "session"));
-const coreApp = require(path.join(CORE, "src", "app"));
 const projects = require("./projects");
+const updater = require("./updater");
 
+// The core lives in ./core when packaged (copied by "npm run core") and in .. while developing.
+// A live update (see updater.js) replaces both the core and the editor screens with a newer download.
+const BUNDLED_CORE = fs.existsSync(path.join(__dirname, "core", "src")) ? path.join(__dirname, "core") : path.join(__dirname, "..");
+let CORE = BUNDLED_CORE, RENDERER = path.join(__dirname, "renderer"), LIVE = null;
+let cfg, session, coreApp;
+function loadCore() {
+  LIVE = app.isPackaged && !process.env.UNIVERSA_NO_UPDATE ? updater.current(app.getVersion()) : null;
+  try {
+    if (LIVE) { CORE = path.join(LIVE, "core"); RENDERER = path.join(LIVE, "renderer"); }
+    process.env.UNIVERSA_GAMES = path.join(CORE, "games");
+    cfg = require(path.join(CORE, "src", "config")); session = require(path.join(CORE, "src", "session")); coreApp = require(path.join(CORE, "src", "app"));
+  } catch (e) {   // a broken download never stops the editor: fall back to the installed copy
+    LIVE = null; CORE = BUNDLED_CORE; RENDERER = path.join(__dirname, "renderer");
+    process.env.UNIVERSA_GAMES = path.join(CORE, "games");
+    cfg = require(path.join(CORE, "src", "config")); session = require(path.join(CORE, "src", "session")); coreApp = require(path.join(CORE, "src", "app"));
+  }
+}
+
+let updateResult = null;
 let win, server, lastExport, previewSrv, previewDir;
 
 // Serves an exported game on localhost so the browser can play it (modules don't load from file://).
@@ -61,14 +75,14 @@ const api = {
     const r = await dialog.showOpenDialog(win, { title: "Choose where to put the game", properties: ["openDirectory", "createDirectory"] });
     if (r.canceled) return null;
     const dest = path.join(r.filePaths[0], name.replace(/\s+/g, "-") + "-web");
-    projects.exportWeb(name, dest, __dirname);
+    projects.exportWeb(name, dest, __dirname, RENDERER);
     lastExport = dest;
     return dest;
   },
   "export:preview": async name => {   // export to a temp folder and open it in the browser
     const dest = path.join(app.getPath("temp"), "universa-preview", name.replace(/\s+/g, "-"));
     fs.rmSync(dest, { recursive: true, force: true });
-    projects.exportWeb(name, dest, __dirname);
+    projects.exportWeb(name, dest, __dirname, RENDERER);
     const url = await preview(dest);
     await shell.openExternal(url);
     return url;
@@ -95,7 +109,8 @@ const api = {
   "server:logout": game => session.logout(game),
   "server:post": (game, title, body, kind) => session.open(game).post(title, body, kind),
   "server:tick": game => session.open(game).tick(),
-  "server:read": (game, p) => session.open(game).server.get(p)
+  "server:read": (game, p) => session.open(game).server.get(p),
+  "app:version": () => ({ version: app.getVersion(), live: LIVE ? path.basename(LIVE).slice(0, 7) : null, update: updateResult })
 };
 
 function createWindow() {
@@ -103,7 +118,8 @@ function createWindow() {
     width: 1440, height: 900, minWidth: 980, minHeight: 620, title: "Universa Editor", backgroundColor: "#15171c",
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
-  win.loadFile(path.join(__dirname, "renderer", "index.html"));
+  win.loadFile(path.join(RENDERER, "index.html"));
+  if (LIVE) win.webContents.once("did-fail-load", () => { RENDERER = path.join(__dirname, "renderer"); win.loadFile(path.join(RENDERER, "index.html")); });
   // Links open in the normal browser, never inside the editor.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", e => e.preventDefault());
@@ -112,6 +128,12 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  // Get the newest version before opening (at most 6 seconds; otherwise it is used next time).
+  if (app.isPackaged && !process.env.UNIVERSA_NO_UPDATE) {
+    const job = updater.check(app.getVersion(), __dirname).catch(e => ({ status: "error", error: e.message }));
+    updateResult = await Promise.race([job, new Promise(ok => setTimeout(() => ok({ status: "later" }), 6000))]);
+  }
+  loadCore();
   server = await coreApp.start(4747, { fallback: true });
   for (const [k, fn] of Object.entries(api)) ipcMain.handle(k, (_e, ...a) => fn(...a));
   if (process.platform === "darwin") Menu.setApplicationMenu(Menu.buildFromTemplate([
