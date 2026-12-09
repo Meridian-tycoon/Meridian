@@ -185,7 +185,7 @@ $("wm-go").onclick = () => {
 $("wm-stop").onclick = () => confirmDo("Stop the current market event?", "Prices go back to where they were.", "market", { stop: 1 });
 $("wn-post").onclick = () => {
   const t = $("wn-title").value.trim(); if (!t) return wlog("Give the news a headline", "e");
-  confirmDo("Post this to every player?", t, "news", { title: t, body: $("wn-body").value, kind: $("wn-kind").value });
+  confirmDo("Post this to every player?", t, "news", { title: t, body: $("wn-body").value, kind: $("wn-kind").value, secs: +$("wn-secs").value || 12, lock: $("wn-lock").checked });
 };
 
 // Confirm box: every power asks first. Ban also needs a reason.
