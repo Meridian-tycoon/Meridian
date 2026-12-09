@@ -8,5 +8,6 @@ contextBridge.exposeInMainWorld("universa", {
   games: call("games:list"),
   world: { admin: call("world:admin"), snapshot: call("world:snapshot"), act: call("world:act") },
   server: { google: call("server:google"), login: call("server:login"), logout: call("server:logout"), post: call("server:post"), tick: call("server:tick"), read: call("server:read") },
+  version: call("app:version"),
   onFocus: fn => ipcRenderer.on("app:focus", () => fn())
 });

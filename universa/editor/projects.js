@@ -71,17 +71,18 @@ function readAsset(name, a) { return fs.readFileSync(assetPath(name, a)); }
 
 // ---------- export: a folder that plays the game in any browser ----------
 // editorDir: this editor's folder (for the runtime and libraries). Returns the files written.
-function exportWeb(name, dest, editorDir) {
+function exportWeb(name, dest, editorDir, rendererDir) {
+  rendererDir = rendererDir || path.join(editorDir, "renderer");
   const p = load(name), nm = path.join(editorDir, "node_modules");
   // the packaged app has no node_modules/three/examples (electron-builder strips "examples"), so use the vendored copy
   const jsm = fs.existsSync(path.join(editorDir, "renderer", "vendor", "jsm")) ? path.join(editorDir, "renderer", "vendor", "jsm") : path.join(nm, "three", "examples", "jsm");
   const copy = (from, to) => { fs.mkdirSync(path.dirname(path.join(dest, to)), { recursive: true }); fs.copyFileSync(from, path.join(dest, to)); return to; };
   fs.mkdirSync(dest, { recursive: true });
   const out = [
-    copy(path.join(editorDir, "renderer", "player.html"), "index.html"),
-    copy(path.join(editorDir, "renderer", "player.js"), "player.js"),
-    copy(path.join(editorDir, "renderer", "runtime.js"), "runtime.js"),
-    copy(path.join(editorDir, "renderer", "features.js"), "features.js"),
+    copy(path.join(rendererDir, "player.html"), "index.html"),
+    copy(path.join(rendererDir, "player.js"), "player.js"),
+    copy(path.join(rendererDir, "runtime.js"), "runtime.js"),
+    copy(path.join(rendererDir, "features.js"), "features.js"),
     copy(path.join(nm, "three", "build", "three.module.js"), "lib/three.module.js"),
     copy(path.join(jsm, "loaders", "GLTFLoader.js"), "lib/addons/loaders/GLTFLoader.js"),
     copy(path.join(jsm, "utils", "BufferGeometryUtils.js"), "lib/addons/utils/BufferGeometryUtils.js"),
