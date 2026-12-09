@@ -1186,6 +1186,17 @@ service cloud.firestore {
     // Government announcements: a player announces their own rise to power to everyone; nobody edits them.
     // universapost/{id}: updates posted by the Universa engine (universa/). Everyone reads; only Mark and the
     // Meridian Observer bot post; posts can't be edited, only Mark deletes.
+    // godcmd/{id}: World Control commands from the Universa editor (admins only). Only the dev uid creates, reads and
+    // deletes them; the dev's master save applies each one (war, peace, elect, appr, mkt) and then deletes it.
+    match /godcmd/{id} {
+      allow read, delete: if isDev();
+      allow create: if isDev()
+        && request.resource.data.keys().hasOnly(['k', 'a', 'by', 'at']) && request.resource.data.keys().hasAll(['k', 'a', 'by', 'at'])
+        && request.resource.data.k in ['war', 'peace', 'elect', 'appr', 'mkt']
+        && request.resource.data.a is map && request.resource.data.a.size() <= 8
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at == request.time;
+    }
     match /universapost/{id} {
       allow read: if true;
       allow create: if request.auth != null

@@ -95,6 +95,38 @@ class Firebase {
     const j = await this.call("GET", `/${collection}?pageSize=${pageSize}`);
     return ((j && j.documents) || []).map(d => ({ id: d.name.split("/").pop(), ...decFields(d.fields) }));
   }
+  // Every doc of a collection (follows pages).
+  async listAll(collection, max = 5000) {
+    const out = []; let tok = "";
+    do {
+      const j = await this.call("GET", `/${collection}?pageSize=300${tok ? "&pageToken=" + encodeURIComponent(tok) : ""}`);
+      for (const d of (j && j.documents) || []) out.push({ id: d.name.split("/").pop(), _updated: d.updateTime, ...decFields(d.fields) });
+      tok = j && j.nextPageToken;
+    } while (tok && out.length < max);
+    return out;
+  }
+  get docRoot() { return `projects/${this.cfg.projectId}/databases/(default)/documents`; }
+  // Atomic writes with server-side transforms. w: {path, data, mask?, serverTime?: [fields], increment?: {field: n}, exists?: bool, del?: true}
+  async commit(writes) {
+    await this.refresh();
+    const body = { writes: writes.map(w => {
+      const name = `${this.docRoot}/${w.path}`;
+      if (w.del) return { delete: name };
+      const x = { update: { name, fields: encFields(w.data || {}) } };
+      if (w.mask) x.updateMask = { fieldPaths: w.mask };
+      const tr = [];
+      for (const f of w.serverTime || []) tr.push({ fieldPath: f, setToServerValue: "REQUEST_TIME" });
+      for (const [f, n] of Object.entries(w.increment || {})) tr.push({ fieldPath: f, increment: enc(n) });
+      if (tr.length) x.updateTransforms = tr;
+      if (w.exists !== undefined) x.currentDocument = { exists: w.exists };
+      return x;
+    }) };
+    const r = await this.fetch(`https://firestore.googleapis.com/v1/${this.docRoot}:commit`, { method: "POST", headers: this.headers(true), body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(`Server refused: ${(j.error && (j.error.status || j.error.message)) || r.status}`);
+    return j;
+  }
+  newId() { const a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"; let s = ""; for (let i = 0; i < 20; i++) s += a[Math.floor(Math.random() * a.length)]; return s; }
   // set("col/id", data) overwrites the whole doc
   async set(path, data) { return this.call("PATCH", "/" + path, { fields: encFields(data) }); }
   // add("col", data) -> new id; the server picks the id
