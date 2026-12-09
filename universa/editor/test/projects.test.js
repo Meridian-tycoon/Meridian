@@ -35,3 +35,18 @@ test("assets import safely and export makes a playable folder", () => {
   for (const f of ["index.html", "runtime.js", "player.js", "lib/three.module.js", "lib/cannon-es.js", "game.json", "assets/my jet_.glb"]) assert.ok(files.includes(f) && fs.existsSync(path.join(out, f)), f);
   assert.ok(!files.includes("assets/my jet_ 2.glb"), "only used assets are exported");
 });
+
+test("export includes every level, prefab assets, sounds and the features module", () => {
+  const P2 = require("../projects");
+  P2.create("Levels Demo", "");
+  const p = P2.load("Levels Demo");
+  p.levels = { "Level 2": { objects: [{ id: "s", name: "Bell", type: "box", pos: [0, 0, 0], rot: [0, 0, 0], scale: [1, 1, 1], sound: { src: "bell.mp3" } }] } };
+  p.level = "Main"; P2.save("Levels Demo", p);
+  const dest = require("path").join(require("os").tmpdir(), "u-exp-" + Date.now());
+  const out = P2.exportWeb("Levels Demo", dest, require("path").join(__dirname, ".."));
+  assert.ok(out.includes("features.js"));
+  const g = JSON.parse(require("fs").readFileSync(require("path").join(dest, "game.json"), "utf8"));
+  assert.equal(g.start, "Main");
+  assert.deepEqual(Object.keys(g.levels).sort(), ["Level 2", "Main"]);
+  assert.equal(P2.listAssets("Levels Demo").length, 0);
+});

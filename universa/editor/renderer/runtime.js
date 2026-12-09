@@ -4,20 +4,23 @@ import * as THREE from "three";
 import * as CANNON from "cannon-es";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as skClone } from "three/addons/utils/SkeletonUtils.js";
+import { buildTerrain, terrainBody, buildParticles, tickParticles, compileBlocks, runActions } from "./features.js";
+export * from "./features.js";
 
 export const D2R = Math.PI / 180;
-export const TYPES = { box: "Cube", sphere: "Sphere", cylinder: "Cylinder", cone: "Cone", plane: "Plane", light: "Light", model: "Model" };
+export const TYPES = { box: "Cube", sphere: "Sphere", cylinder: "Cylinder", cone: "Cone", plane: "Plane", light: "Light", model: "Model", terrain: "Terrain", particles: "Particles" };
 
 // ---------- assets ----------
 // getBytes(name) -> Promise<ArrayBuffer|Uint8Array>: the editor reads from the project folder, an exported game fetches.
 export class Assets {
-  constructor(getBytes) { this.getBytes = getBytes; this.models = new Map(); this.textures = new Map(); this.loader = new GLTFLoader(); }
+  constructor(getBytes) { this.getBytes = getBytes; this.models = new Map(); this.textures = new Map(); this.clips = new Map(); this.loader = new GLTFLoader(); }
   async model(name) {
     if (!this.models.has(name)) this.models.set(name, (async () => {
       const b = await this.getBytes(name);
       const buf = b instanceof ArrayBuffer ? b : b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
       const g = await this.loader.parseAsync(buf, "");
       g.scene.traverse(c => { if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; } });
+      this.clips.set(name, g.animations || []);
       return g.scene;
     })());
     return this.models.get(name);
@@ -66,6 +69,10 @@ export function buildObject(o, assets) {
     m.userData.light = l;
     const icon = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 8), new THREE.MeshBasicMaterial({ color: o.color }));
     icon.userData.icon = true; m.add(icon);
+  } else if (o.type === "terrain") {
+    m = buildTerrain(o);
+  } else if (o.type === "particles") {
+    m = buildParticles(o);
   } else if (o.type === "model") {
     const src = o.src && assets && assets.ready("model", o.src);
     m = new THREE.Group();
@@ -82,6 +89,8 @@ export function buildObject(o, assets) {
 
 export function applyObject(m, o, assets) {
   m.position.fromArray(o.pos);
+  if (o.type === "terrain") return;
+  if (o.type === "particles") { m.rotation.set(o.rot[0] * D2R, o.rot[1] * D2R, o.rot[2] * D2R); return; }
   m.rotation.set(o.rot[0] * D2R, o.rot[1] * D2R, o.rot[2] * D2R);
   m.scale.fromArray(o.scale);
   if (m.userData.light) { m.userData.light.color.set(o.color); m.children.find(c => c.userData.icon).material.color.set(o.color); return; }
@@ -118,9 +127,9 @@ function shapeFor(o, m) {
 // ---------- the game loop ----------
 export class Game {
   // objects: scene data; meshes: Map id -> Object3D (already built); camera: THREE camera; dom: element for mouse look
-  constructor({ objects, meshes, camera, dom, keys, log }) {
-    Object.assign(this, { objects, meshes, camera, dom, keys, log: log || (() => {}) });
-    this.t = 0; this.scripts = []; this.bodies = []; this.player = null; this.yaw = 0; this.pitch = 0.35;
+  constructor({ objects, meshes, camera, dom, keys, log, hud, ui, sounds, assets, onLevel, root }) {
+    Object.assign(this, { objects, meshes, camera, dom, keys, hud, uiList: ui || [], sounds, assets, onLevel, root, log: log || (() => {}) });
+    this.t = 0; this.runners = []; this.mixers = new Map(); this.prev = new Set(); this.scripts = []; this.bodies = []; this.player = null; this.yaw = 0; this.pitch = 0.35;
   }
   start() {
     const W = this.world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
@@ -129,12 +138,23 @@ export class Game {
     // The player slides without friction (it sets its own speed); everything else uses the default material.
     const playerMat = new CANNON.Material("player");
     W.addContactMaterial(new CANNON.ContactMaterial(playerMat, W.defaultMaterial, { friction: 0, restitution: 0 }));
-    const api = { find: name => { const o = this.objects.find(x => x.name === name); return o ? this.meshes.get(o.id) : null; }, log: m => this.log(m), THREE, CANNON, world: W };
+    const byName = name => { const o = this.objects.find(x => x.name === name); return o ? this.meshes.get(o.id) : null; };
+    const api = {
+      find: byName, log: m => this.log(m), THREE, CANNON, world: W,
+      destroy: m => { if (!m) return; m.visible = false; m.userData.dead = true; if (m.userData.body) { W.removeBody(m.userData.body); } },
+      ui: name => this.hud ? this.hud.get(name) : { text: "" },
+      sound: name => { const m = byName(name), a = m && m.userData.audio; if (a) { try { if (a.isPlaying) a.stop(); a.play(); } catch (e) {} } },
+      fx: (name, on) => { const m = byName(name); if (m && m.userData.fx) m.userData.fx.on = on !== false; },
+      anim: (name, clip) => this.playAnim(byName(name), clip),
+      loadLevel: name => { if (name && this.onLevel) setTimeout(() => this.onLevel(name), 0); }
+    };
     this.api = api;
+    if (this.hud) { this.hud.render(this.uiList); this.hud.onClick = u => runActions(u.do, { o: { name: u.name }, m: new THREE.Group(), api, game: this }); }
     for (const o of this.objects) {
       const m = this.meshes.get(o.id); if (!m) continue;
       const kind = o.player ? "dynamic" : o.physics;
-      if ((kind === "static" || kind === "dynamic") && o.type !== "light") {
+      if (o.type === "terrain") { if (o.physics !== "none") { const body = terrainBody(o, m); W.addBody(body); m.userData.body = body; } }
+      else if ((kind === "static" || kind === "dynamic") && o.type !== "light" && o.type !== "particles") {
         const shape = shapeFor(o, m);
         const body = new CANNON.Body({ mass: kind === "dynamic" ? Math.max(0.01, +o.mass || 1) : 0, material: o.player ? playerMat : W.defaultMaterial });
         body.addShape(shape, shape.__offset);
@@ -145,10 +165,28 @@ export class Game {
         if (kind === "dynamic") this.bodies.push({ m, body });
         if (o.player && !this.player) { this.player = { m, body, o }; this.yaw = m.rotation.y; }
       }
+      if (o.type === "model" && o.anim) this.playAnim(m, o.anim);
+      const r = compileBlocks(o, m, api, this); if (r) this.runners.push(r);
+      if (o.sound && this.sounds) this.sounds.attach(o, m);
       if (o.script && o.script.trim()) {
         try { this.scripts.push({ o, m, fn: new Function("obj", "dt", "t", "keys", "scene", '"use strict";\n' + o.script) }); }
         catch (e) { this.log(`${o.name}: script error: ${e.message}`, 1); }
       }
+    }
+    for (const m of this.meshes.values()) m.traverse(c => { if (c.userData.icon) c.visible = false; });
+    for (const r of this.runners) r.start();
+    if (this.dom) {   // click an object: run its "This is clicked" blocks
+      let at = null;
+      this.onCDown = e => { at = [e.clientX, e.clientY]; };
+      this.onCUp = e => {
+        if (!at || Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 5) return;
+        const rc = this.dom.getBoundingClientRect(), ray = new THREE.Raycaster();
+        ray.setFromCamera(new THREE.Vector2((e.clientX - rc.left) / rc.width * 2 - 1, -(e.clientY - rc.top) / rc.height * 2 + 1), this.camera);
+        const hit = ray.intersectObjects([...this.meshes.values()].filter(m => m.visible), true)[0];
+        let n = hit && hit.object; while (n && !n.userData.id) n = n.parent;
+        const r = n && this.runners.find(x => x.m === n); if (r) r.click();
+      };
+      this.dom.addEventListener("pointerdown", this.onCDown); this.dom.addEventListener("pointerup", this.onCUp);
     }
     if (this.player && this.dom) {   // drag the mouse to look around the player
       let last = null;
@@ -158,7 +196,21 @@ export class Game {
     }
     return this;
   }
-  stop() { if (this.onDown) { this.dom.removeEventListener("pointerdown", this.onDown); removeEventListener("pointermove", this.onMove); } }
+  playAnim(m, clip) {
+    if (!m || !this.assets) return;
+    const o = this.objects.find(x => x.id === m.userData.id), clips = (o && this.assets.clips.get(o.src)) || [];
+    const c = clips.find(x => x.name === clip) || (clip === "*" ? clips[0] : null); if (!c) return;
+    let mx = this.mixers.get(m); if (!mx) { mx = new THREE.AnimationMixer(m); this.mixers.set(m, mx); }
+    mx.stopAllAction(); mx.clipAction(c).play();
+  }
+  stop() {
+    if (this.onCDown) { this.dom.removeEventListener("pointerdown", this.onCDown); this.dom.removeEventListener("pointerup", this.onCUp); }
+    if (this.sounds) this.sounds.stopAll(this.meshes);
+    for (const mx of this.mixers.values()) mx.stopAllAction();
+    if (this.hud) this.hud.render([]);
+    for (const m of this.meshes.values()) m.traverse(c => { if (c.userData.icon) c.visible = true; });
+    for (const m of this.meshes.values()) if (m.userData.fx) m.userData.fx.on = true;
+    if (this.onDown) { this.dom.removeEventListener("pointerdown", this.onDown); removeEventListener("pointermove", this.onMove); } }
   update(dt) {
     this.t += dt;
     const k = this.keys;
@@ -178,12 +230,25 @@ export class Game {
       m.position.set(body.position.x, body.position.y, body.position.z);
       if (!(this.player && body === this.player.body)) m.quaternion.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
     }
+    const pressed = new Set([...k].filter(x => !this.prev.has(x))); this.prev = new Set(k);
+    for (const r of this.runners) if (!r.m.userData.dead) r.update(dt, k, pressed);
+    if (this.player) {   // "Player touches this": fires once each time the player comes into contact
+      const pp = this.player.m.position, box = new THREE.Box3();
+      for (const r of this.runners) {
+        if (!r.has("touch") || r.m === this.player.m || r.m.userData.dead) continue;
+        box.setFromObject(r.m).expandByScalar(0.6);
+        const inside = box.containsPoint(pp);
+        if (inside && !r.inside) r.touch(); r.inside = inside;
+      }
+    }
+    for (const mx of this.mixers.values()) mx.update(dt);
+    for (const m of this.meshes.values()) if (m.userData.fx) tickParticles(m, dt);
     for (const s of this.scripts) {
       if (s.dead) continue;
       try { s.fn(s.m, dt, this.t, k, this.api); }
       catch (e) { s.dead = true; this.log(`${s.o.name}: ${e.message} (script stopped)`, 1); }
       const b = s.m.userData.body;   // a script moved a physics object: move its body too
-      if (b && b.mass === 0) { b.position.set(s.m.position.x, s.m.position.y, s.m.position.z); b.quaternion.set(s.m.quaternion.x, s.m.quaternion.y, s.m.quaternion.z, s.m.quaternion.w); }
+      if (b && b.mass === 0 && s.o.type !== "terrain") { b.position.set(s.m.position.x, s.m.position.y, s.m.position.z); b.quaternion.set(s.m.quaternion.x, s.m.quaternion.y, s.m.quaternion.z, s.m.quaternion.w); }
     }
     if (this.player) {   // follow camera
       const p = this.player.m.position, d = 7;
