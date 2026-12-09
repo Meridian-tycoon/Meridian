@@ -8,6 +8,8 @@ const cfg = require("./config");
 const session = require("./session");
 
 const PAGE = path.join(__dirname, "app.html");
+const crypto = require("crypto");
+const pending = new Map(); // state -> game, for Google sign-ins started from this app
 
 function send(res, code, body, type = "application/json") {
   res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store", "X-Frame-Options": "DENY" });
@@ -34,6 +36,24 @@ function handler(port) {
           const g = JSON.parse(fs.readFileSync(path.join(cfg.gameDir(n), "game.json"), "utf8"));
           return { name: n, title: g.title || n, url: g.url || "", signedIn: logins[n] ? logins[n].email : null };
         }));
+      }
+      // Google: the game's own sign-in page (game.json "googleSignIn") does the Google popup, then sends the tokens back to /auth.
+      if (req.method === "GET" && u.pathname === "/api/google") {
+        const game = u.searchParams.get("game");
+        const g = JSON.parse(fs.readFileSync(path.join(cfg.gameDir(game), "game.json"), "utf8"));
+        if (!g.googleSignIn) throw new Error("This game has no Google sign-in page");
+        const state = crypto.randomBytes(16).toString("hex"); pending.set(state, game);
+        const q = new URLSearchParams({ to: "universa", port: String(port), state, game });
+        return send(res, 200, { url: g.googleSignIn + "?" + q.toString() });
+      }
+      if (req.method === "GET" && u.pathname === "/auth") {
+        const state = u.searchParams.get("state") || "", game = pending.get(state);
+        if (!game) return send(res, 400, "<p>This sign-in link has expired. Start again from Universa.</p>", "text/html; charset=utf-8");
+        pending.delete(state);
+        try {
+          const x = await session.loginGoogle(game, u.searchParams.get("id"), u.searchParams.get("at"));
+          return send(res, 200, `<meta http-equiv="refresh" content="1;url=/"><p style="font:16px system-ui">Signed in as ${String(x.email || "").replace(/[<>&"]/g, "")}. Back to Universa...</p>`, "text/html; charset=utf-8");
+        } catch (e) { return send(res, 400, `<p style="font:16px system-ui">${String(e.message).replace(/[<>&"]/g, "")}</p><p><a href="/">Back</a></p>`, "text/html; charset=utf-8"); }
       }
       if (req.method === "GET" && u.pathname === "/api/read") {
         const eng = session.open(u.searchParams.get("game"));

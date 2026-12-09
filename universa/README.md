@@ -24,7 +24,7 @@ universa post <game> "<title>" ["<message>"] [--kind update|news|event|patch]
 universa read <game> world/gdp | tick <game> | run <game>
 ```
 
-Sign-in needs an email + password account. Only the refresh token is kept, in `~/.universa/config.json`.
+Sign in with Google (through the game's own sign-in page, `googleSignIn` in game.json) or email + password. Only the refresh token is kept, in `~/.universa/config.json`.
 
 ## Games
 

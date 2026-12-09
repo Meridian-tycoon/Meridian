@@ -9,10 +9,12 @@ function open(name, opts = {}) {
   if (l && eng.server) eng.server.useRefreshToken(l.uid, l.refreshToken, l.email);
   return eng;
 }
-async function login(name, email, password) {
+async function login(name, email, password) { return finish(name, s => s.signIn(email, password)); }
+async function loginGoogle(name, idToken, accessToken) { return finish(name, s => s.signInWithIdp("google.com", idToken, accessToken)); }
+async function finish(name, how) {
   const eng = new Engine(cfg.gameDir(name));
   if (!eng.server) throw new Error("This game has no server configured");
-  const u = await eng.server.signIn(email, password);
+  const u = await how(eng.server);
   const c = cfg.load(); c.logins = c.logins || {};
   c.logins[name] = { uid: u.uid, email: u.email, refreshToken: u.refreshToken };
   cfg.save(c);
@@ -20,4 +22,4 @@ async function login(name, email, password) {
 }
 function logout(name) { const c = cfg.load(); if (c.logins) delete c.logins[name]; cfg.save(c); }
 
-module.exports = { open, login, logout };
+module.exports = { open, login, loginGoogle, logout };
