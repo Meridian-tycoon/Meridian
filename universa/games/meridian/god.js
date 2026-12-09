@@ -122,4 +122,6 @@ const powers = {
   }
 };
 
+Object.assign(powers, require("./code.js"));   // Meridian Code + Ask Claude
+
 module.exports = { isAdmin, snapshot, powers, DISASTERS, PARTIES, cities };
