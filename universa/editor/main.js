@@ -30,6 +30,12 @@ function preview(dir) {
   return new Promise(ok => previewSrv.listen(0, "127.0.0.1", () => ok(`http://localhost:${previewSrv.address().port}/index.html`)));
 }
 
+function godFor(game) {
+  const f = path.join(cfg.gameDir(game), "god.js");
+  return fs.existsSync(f) ? require(f) : null;
+}
+function need(g) { if (!g) throw new Error("This game has no World Control"); return g; }
+
 function gameInfo() {
   const logins = cfg.load().logins || {};
   return cfg.games().map(n => {
@@ -69,6 +75,14 @@ const api = {
   },
   "export:reveal": () => lastExport && shell.openPath(lastExport),
   "games:list": () => gameInfo(),
+  // World Control (admins only): the game folder's god.js, if it has one.
+  "world:admin": game => { const g = godFor(game); return !!(g && g.isAdmin(session.open(game))); },
+  "world:snapshot": game => need(godFor(game)).snapshot(session.open(game)),
+  "world:act": (game, power, args) => {
+    const g = need(godFor(game)), fn = g.powers[power];
+    if (!fn) throw new Error("Unknown power");
+    return fn(session.open(game), args || {});
+  },
   "server:google": async game => {
     const port = server.address().port;
     const r = await fetch(`http://localhost:${port}/api/google?game=${encodeURIComponent(game)}`);
