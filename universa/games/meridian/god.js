@@ -115,9 +115,11 @@ const powers = {
     await s.commit([{ path: "strikes/" + s.newId(), data: { uid: s.user.uid, nm: "Universa", k: "scy_" + kind, f: "God's Scythe", c: c.id, i: 0 }, serverTime: ["at"], exists: false }]);
     return `${DISASTERS[kind]} unleashed on ${c.name}`;
   },
-  async news(eng, { title, body, kind }) {
+  async news(eng, { title, body, kind, secs, lock }) {
     needAdmin(eng);
-    const id = await eng.post(title, body, kind || "news");
+    // Banner settings ride in a hidden prefix of the body (the game strips it): d = seconds shown, x = 1 if it can't be closed early.
+    const d = Math.max(3, Math.min(300, Math.round(+secs || 12)));
+    const id = await eng.post(title, `⟦d=${d};x=${lock ? 1 : 0}⟧` + String(body || "").slice(0, 1980), kind || "news");
     return "World news posted (" + id + ")";
   }
 };
