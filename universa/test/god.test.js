@@ -54,3 +54,22 @@ test("bad input is refused before reaching the server", async () => {
   await assert.rejects(god.powers.ban(e, { uid: ADMIN }), /can't be banned/);
   assert.strictEqual(log.length, 0);
 });
+
+test("big powers queue a godcmd the rules accept", async () => {
+  const { e, log } = eng(ADMIN);
+  await god.powers.war(e, { a: "Canada", b: "France", days: 5 });
+  let w = log.at(-1).body.writes[0];
+  assert.match(w.update.name, /godcmd\/[A-Za-z0-9]{20}$/);
+  assert.deepStrictEqual(Object.keys(w.update.fields).sort(), ["a", "by", "k"]);
+  assert.strictEqual(w.updateTransforms[0].fieldPath, "at");
+  assert.deepStrictEqual(w.currentDocument, { exists: false });
+  await god.powers.elect(e, { c: "France", p: "con" });
+  await god.powers.market(e, { dir: -1, pct: 40, mins: 10 });
+  assert.deepStrictEqual(log.slice(-3).map(l => l.body.writes[0].update.fields.k.stringValue), ["war", "elect", "mkt"]);
+  await assert.rejects(god.powers.war(e, { a: "Canada", b: "Canada" }), /two different/);
+  await assert.rejects(god.powers.war(e, { a: "Narnia", b: "Canada" }), /two different/);
+  await assert.rejects(god.powers.elect(e, { c: "France", p: "x" }), /party/);
+  await assert.rejects(god.powers.market(e, { dir: -1, pct: 99, mins: 5 }), /1 to 95/);
+  const n = log.length; const { e: e2 } = eng("someoneElse12345");
+  await assert.rejects(god.powers.war(e2, { a: "Canada", b: "France" }), /admins only/);
+});

@@ -96,7 +96,7 @@ function focusOn(lat, lon) {   // spin the globe so the point faces the camera
 // ---------- panels ----------
 function tab(t) {
   document.querySelectorAll("#w-tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
-  for (const x of ["sel", "players", "countries", "feed", "news"]) $("w-" + x).classList.toggle("hidden", x !== t);
+  for (const x of ["sel", "players", "countries", "feed", "market", "news"]) $("w-" + x).classList.toggle("hidden", x !== t);
 }
 $("w-tabs").onclick = e => { const b = e.target.closest("button"); if (b) tab(b.dataset.t); };
 
@@ -107,16 +107,18 @@ function render() {
   $("w-at").textContent = "updated " + new Date(s.at).toLocaleTimeString();
   $("w-players").innerHTML = '<div class="plist2">' + s.players.map(p => `<div class="pr" data-p="${esc(p.uid)}"><span class="dot${p.online ? " on-dot" : ""}" style="background:${esc(p.col)}"></span><span>${esc(p.name)}${p.banned ? '<span class="badge">banned</span>' : ""}</span><span class="mut">${money(p.nw)}</span></div>`).join("") + "</div>";
   const max = Math.max(1, ...s.gdp.map(g => g.gdp));
-  $("w-countries").innerHTML = s.gdp.map(g => `<div style="margin:6px 0"><div class="row" style="justify-content:space-between"><span>${esc(g.country)}${s.rulers[g.country] ? ` <span class="mut">· ruled by ${esc(typeof s.rulers[g.country] === "object" ? s.rulers[g.country].n || "" : s.rulers[g.country])}</span>` : ""}</span><span class="mut">${g.gdp.toLocaleString()}</span></div><div class="bar" style="width:${(g.gdp / max * 100).toFixed(1)}%"></div></div>`).join("")
+  $("w-countries").innerHTML = s.gdp.map(g => `<div class="crow" data-c="${esc(g.country)}" style="margin:6px 0;cursor:pointer"><div class="row" style="justify-content:space-between"><span>${esc(g.country)}${s.rulers[g.country] ? ` <span class="mut">· ruled by ${esc(typeof s.rulers[g.country] === "object" ? s.rulers[g.country].n || "" : s.rulers[g.country])}</span>` : ""}</span><span class="mut">${g.gdp.toLocaleString()}</span></div><div class="bar" style="width:${(g.gdp / max * 100).toFixed(1)}%"></div></div>`).join("")
     + (s.wars.length ? "<h4>Wars</h4>" + s.wars.map(w => `<div>${esc(typeof w === "object" ? [w.a, w.b].filter(Boolean).join(" vs ") || JSON.stringify(w).slice(0, 80) : w)}</div>`).join("") : '<h4>Wars</h4><div class="mut">No wars right now.</div>');
-  $("w-feed").innerHTML = '<div class="feed">' + (s.strikes.map(x => { const c = s.cities.find(y => y.id === x.c); return `<div class="fi"><b>${esc(x.k.startsWith("scy_") ? "☠ " + (s.disasters[x.k.slice(4)] || x.k) : x.k.toUpperCase())}</b> on ${esc(c ? c.name : "city " + x.c)} <span class="mut">by ${esc(x.nm)} · ${ago(Date.parse(x.at))}</span></div>`; }).join("") || '<div class="empty">No strikes.</div>') + "</div>";
+  const qn = s.queue.length;
+  $("w-feed").innerHTML = (qn ? `<div class="qnote">⏳ ${qn} World Control command${qn > 1 ? "s" : ""} waiting. They apply when your Meridian game is open on the dev account.</div>` : "") + '<div class="feed">' + (s.strikes.map(x => { const c = s.cities.find(y => y.id === x.c); return `<div class="fi"><b>${esc(x.k.startsWith("scy_") ? "☠ " + (s.disasters[x.k.slice(4)] || x.k) : x.k.toUpperCase())}</b> on ${esc(c ? c.name : "city " + x.c)} <span class="mut">by ${esc(x.nm)} · ${ago(Date.parse(x.at))}</span></div>`; }).join("") || '<div class="empty">No strikes.</div>') + "</div>";
   renderSel(); drawMarks();
 }
+$("w-countries").onclick = e => { const r = e.target.closest(".crow"); if (r) { select("country", r.dataset.c); tab("sel"); } };
 $("w-players").onclick = e => { const r = e.target.closest(".pr"); if (r) { select("player", r.dataset.p); tab("sel"); } };
 
 function select(t, id) {
   W.sel = { t, id }; tab("sel"); renderSel(); drawMarks();
-  const s = W.snap, c = t === "city" ? s.cities.find(x => x.id === id) : (p => p && s.cities.find(x => x.id === p.loc))(s.players.find(p => p.uid === id));
+  const s = W.snap, c = t === "country" ? s.cities.filter(x => x.country === id).sort((a, b) => b.size - a.size)[0] : t === "city" ? s.cities.find(x => x.id === id) : (p => p && s.cities.find(x => x.id === p.loc))(s.players.find(p => p.uid === id));
   if (c) focusOn(c.lat, c.lon);
 }
 function renderSel() {
@@ -132,6 +134,19 @@ function renderSel() {
       <div class="pw"><button data-a="grant">💰 Give cash</button><button data-a="setCash">🧮 Set cash</button><button data-a="revive">❤ Revive</button>
       ${p.banned ? '<button data-a="unban">✅ Unban</button>' : '<button data-a="ban" class="danger">⛔ Ban</button>'}</div>
       <p class="mut">Changes reach the player the next time their game is open.</p>`;
+  } else if (W.sel.t === "country") {
+    const n = W.sel.id, g = s.gdp.find(x => x.country === n), party = (s.gov || {})[n]; s.parties = s.parties || {}; s.countries = s.countries || s.gdp.map(x => x.country);
+    const atWar = s.wars.filter(w => w && (w.a === n || w.b === n));
+    const opts = s.countries.filter(x => x !== n).map(x => `<option>${esc(x)}</option>`).join("");
+    el.innerHTML = `<h3 style="margin:4px 0">${esc(n)}</h3>
+      <div class="kv"><div>GDP</div><div>${g ? g.gdp.toLocaleString() : "-"}</div><div>Governed by</div><div>${esc(s.parties[party] || "unknown")}</div>
+      <div>Cities</div><div>${s.cities.filter(c => c.country === n).map(c => esc(c.name)).join(", ")}</div>
+      <div>Wars</div><div>${atWar.map(w => esc(w.a === n ? w.b : w.a)).join(", ") || "none"}</div></div>
+      <h4>Election</h4><div class="row"><select id="wc-party">${Object.entries(s.parties).map(([k, v]) => `<option value="${k}"${k === party ? " selected" : ""}>${esc(v)}</option>`).join("")}</select><button data-a="elect">🗳 Make them win</button></div>
+      <h4>Government approval</h4><div class="row"><input id="wc-appr" type="number" min="0" max="100" value="50"><button data-a="approval">Set %</button></div>
+      <h4>War</h4><div class="row"><select id="wc-foe">${opts}</select><input id="wc-days" type="number" min="1" max="60" value="3" title="Days the war is locked in" style="width:64px"><button data-a="war" class="danger">⚔ Declare war</button></div>
+      ${atWar.map(w => `<div class="row" style="margin-top:6px"><span>at war with ${esc(w.a === n ? w.b : w.a)}</span><button data-a="peace" data-o="${esc(w.a === n ? w.b : w.a)}">🕊 Make peace</button></div>`).join("")}
+      <p class="mut">These apply the next time your Meridian game is open on the dev account, then reach every player.</p>`;
   } else {
     const c = s.cities.find(x => x.id === W.sel.id); if (!c) return;
     const here = s.players.filter(p => p.loc === c.id || p.home === c.id);
@@ -145,6 +160,14 @@ function renderSel() {
 $("w-sel").onclick = e => {
   const b = e.target.closest("button[data-a]"); if (!b) return;
   const a = b.dataset.a, s = W.snap;
+  if (W.sel.t === "country") {
+    const n = W.sel.id;
+    if (a === "elect") { const pk = $("wc-party").value; return confirmDo(`Make the ${s.parties[pk]} win in ${n}?`, "The government and its laws change for every player.", "elect", { c: n, p: pk }); }
+    if (a === "approval") { const v = +$("wc-appr").value; return confirmDo(`Set ${n}'s approval to ${v}%?`, "Low approval can bring an early election.", "approval", { c: n, v }); }
+    if (a === "war") { const f = $("wc-foe").value; return confirmDo(`Declare war: ${n} attacks ${f}?`, "Real players' businesses in both countries can be hit.", "war", { a: n, b: f, days: +$("wc-days").value }); }
+    if (a === "peace") return confirmDo(`Make peace between ${n} and ${b.dataset.o}?`, "", "peace", { a: n, b: b.dataset.o });
+    return;
+  }
   if (W.sel.t === "player") {
     const p = s.players.find(x => x.uid === W.sel.id), amt = +($("ws-amt") || {}).value;
     if ((a === "grant" || a === "setCash") && !(amt >= (a === "grant" ? 1 : 0))) return wlog("Type an amount first", "e");
@@ -155,6 +178,11 @@ $("w-sel").onclick = e => {
     confirmDo(`Unleash ${s.disasters[b.dataset.k]} on ${c.name}?`, "Every player with a business in this city takes the damage.", "disaster", { city: c.id, kind: b.dataset.k });
   }
 };
+$("wm-go").onclick = () => {
+  const dir = +$("wm-dir").value, sym = $("wm-sym").value.trim().toUpperCase(), pct = +$("wm-pct").value, mins = +$("wm-min").value;
+  confirmDo(`${dir > 0 ? "Boom" : "Crash"} ${sym || "the whole market"} by ${pct}% for ${mins} min?`, "Every player's stocks and crypto move.", "market", { dir, sym, pct, mins });
+};
+$("wm-stop").onclick = () => confirmDo("Stop the current market event?", "Prices go back to where they were.", "market", { stop: 1 });
 $("wn-post").onclick = () => {
   const t = $("wn-title").value.trim(); if (!t) return wlog("Give the news a headline", "e");
   confirmDo("Post this to every player?", t, "news", { title: t, body: $("wn-body").value, kind: $("wn-kind").value });

@@ -4963,7 +4963,7 @@ function wwGovMirror(quiet){if(!wwShared()||!WW.gp)return;for(const n in WW.gp){
 function wjPub(w,s){try{if(!ON.ready||!ON.user)return;const gid=w.gid||(WRM?w.id:0);if(!gid)return;const r=ON.db.collection("wjoin").doc(ON.user.uid);
   if(!s)return void r.delete().catch(()=>{});
   r.set({w:gid,s,n:wlPT(),name:wlName().slice(0,20),c:String(dipPlayerC()||"").slice(0,40),at:window.firebase.firestore.FieldValue.serverTimestamp()}).catch(e=>{ON.err="Couldn't share your troops: "+(e&&e.code||e)})}catch(e){}}
-function wwListen(){try{evListen()}catch(e){}try{gdListen()}catch(e){}try{g1Listen()}catch(e){}try{mkwListen()}catch(e){}try{mkhListen()}catch(e){}try{lnListen()}catch(e){}try{unhListen()}catch(e){}try{royoListen()}catch(e){}try{rbjListen()}catch(e){}if(ON.unsubWW)return;
+function wwListen(){try{gcmdListen()}catch(e){}try{evListen()}catch(e){}try{gdListen()}catch(e){}try{g1Listen()}catch(e){}try{mkwListen()}catch(e){}try{mkhListen()}catch(e){}try{lnListen()}catch(e){}try{unhListen()}catch(e){}try{royoListen()}catch(e){}try{rbjListen()}catch(e){}if(ON.unsubWW)return;
   ON.unsubWW=ON.db.collection("world").doc("wars").onSnapshot(d=>{const v=d.exists?d.data()||{}:null;if(!v||!Array.isArray(v.list))return;WW={list:v.list,ruler:v.ruler||{},tl:Array.isArray(v.tl)?v.tl:[],gp:v.gp&&typeof v.gp==="object"?v.gp:null};
     try{localStorage.setItem(WWKEY,JSON.stringify(WW))}catch(e){}if(ON.authKnown&&!WRM){wwMirror(false);draw();onRefresh()}},e=>{ON.err="Couldn't load world wars: "+(e&&e.code||e)});
   ON.unsubWJ=ON.db.collection("wjoin").onSnapshot(q=>{const a=[],old=Date.now()-3*864e5;q.forEach(x=>{const v=x.data()||{},at=v.at&&v.at.toMillis?v.at.toMillis():Date.now();if(ON.user&&x.id===ON.user.uid)return;if(at<old||!Number.isInteger(v.w)||(v.s!=="a"&&v.s!=="b"))return;a.push({uid:x.id,w:v.w,s:v.s,n:+v.n||0,name:v.name,c:v.c,at})});
@@ -6181,6 +6181,30 @@ function devAct(b){const k=b.dataset.dev;
   else if(k==="fleet"){const now=Date.now();let n=0;for(const v of S.fleet)if(v.arr&&v.arr>now){v.dep=Math.min(v.dep||now,now-1);v.arr=now;n++}for(const x of S.hired||[])if(x.arr>now)x.arr=now;runFleet(now);toast(`Dev: ${n} deliveries finished`)}
   save();hud();reSheet()}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-dev]");if(b&&devOn())devAct(b)});
+/* ---------- Universa World Control: admin commands (godcmd) ----------
+   The Universa editor (World Control, admins only) queues big world changes in Firestore godcmd/{id}. Only the
+   master world (the developer's save, WRM) applies them, then deletes each command; its normal publishing
+   (world/wars, world/mkt) then carries the change to every player. Rules: only the dev uid can create/read/delete. */
+const GCMD={busy:0};
+function gcmdListen(){if(ON.unsubGC||!ON.user||!devUid(ON.user.uid))return;
+  ON.unsubGC=ON.db.collection("godcmd").onSnapshot(q=>{q.docChanges().forEach(ch=>{if(ch.type!=="added")return;const d=ch.doc.data()||{};
+    let msg="";try{msg=gcmdApply(String(d.k||""),d.a&&typeof d.a==="object"?d.a:{})}catch(e){msg="Universa command failed: "+(e&&e.message||e)}
+    if(msg){toast("🌍 "+msg);logGov("World Control: "+msg)}ch.doc.ref.delete().catch(()=>{})});save();hud();try{draw()}catch(e){}},e=>{ON.err="Couldn't load World Control commands: "+(e&&e.code||e)})}
+function gcmdApply(k,a){const C=n=>COUNTRIES.includes(n)?n:null;
+  if(k==="war"){const x=C(a.a),y=C(a.b);if(!x||!y||x===y)return "";S.wars=S.wars||[];let w=S.wars.find(v=>(v.a===x&&v.b===y)||(v.a===y&&v.b===x));
+    if(!w){w={id:(S.wid=(S.wid||0)+1),a:x,b:y,l:4,d0:S.day,att:x};S.wars.push(w)}else{w.l=4;w.att=x;delete w.tr}
+    w.pin=Math.max(w.pin||0,(S.day||0)+(+a.days>0?Math.min(60,+a.days):3));try{wlInit(w)}catch(e){}for(const n of [x,y])try{gov(n).appr=Math.min(90,gov(n).appr+10)}catch(e){}
+    try{wwPublish(1)}catch(e){}return `War declared: ${x} attacks ${y}`}
+  if(k==="peace"){const x=C(a.a),y=C(a.b);const w=(S.wars||[]).find(v=>(v.a===x&&v.b===y)||(v.a===y&&v.b===x));if(!w)return "";w.l=0;S.wars=S.wars.filter(v=>v.l>0);try{wwPublish(1)}catch(e){}return `${x} and ${y} sign a peace deal`}
+  if(k==="elect"){const n=C(a.c),pk=String(a.p||"");if(!n||!PARTIES[pk])return "";const g=gov(n);g.party=pk;g.appr=Math.max(g.appr,55);const pl=PARTIES[pk].pl;for(const l in LAWS)g.laws[l]=pl[l];
+    try{pfxElect(n,pk)}catch(e){}try{wwPublish(1)}catch(e){}return `${PARTIES[pk].n} now governs ${n}`}
+  if(k==="appr"){const n=C(a.c),v=Math.round(+a.v);if(!n||!(v>=0&&v<=100))return "";gov(n).appr=v;return `${n}'s government approval set to ${v}%`}
+  if(k==="mkt"){const m=MK(),now=Date.now();if(a.stop){dvmStop(m,now);return "Market event stopped"}
+    const d=a.d>0?1:-1,sym=a.s&&AK[a.s]?a.s:"*",z=Math.max(1,+a.z||50),u=Math.min(60,Math.max(1,+a.u||5)),zz=d<0?Math.min(95,z)/100:Math.min(10000,z)/100;
+    dvmStop(m,now);m.dv={t0:now,dur:u*60000,d,s:sym,z:zz,lf:1};ON.mkPub=0;const who=sym==="*"?"every stock and crypto":AK[sym].n+" ("+sym+")";
+    S.log.unshift(`Markets: ${d>0?"boom! "+who+" soars":"crash! "+who+" collapses"} as ${d>0?"buyers pile in":"panic selling hits"}`);S.log=S.log.slice(0,3);
+    return `${d>0?"Boom +":"Crash -"}${Math.round(zz*100)}% on ${sym==="*"?"the whole market":sym} for ${u} min`}
+  return ""}
 sheet.addEventListener("click",e=>{const b=e.target.closest("[data-jail]");if(!b||!jailed())return;const J=S.jail;
   if(b.dataset.jail==="bail"){const bl=Math.round(J.bail*lawBribe());if(S.cash<bl)return;S.cash-=bl;S.jail=null;toast("Bail posted. You're free.");logCrime("Released on bail")}
   else{const lc=Math.round(J.bail*.4*lawBribe());if(S.cash<lc)return;S.cash-=lc;J.lawyer=1;if(Math.random()<.55){J.until=Date.now()+(J.until-Date.now())*.4;J.bail=Math.round(J.bail*.5);toast("Your lawyer got the sentence cut");logCrime("Appeal won: sentence reduced")}else toast("Appeal denied")}
