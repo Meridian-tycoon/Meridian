@@ -2,13 +2,13 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
+import { Assets, prepare, buildObject, applyObject, Game, TYPES, D2R } from "./runtime.js";
 
 const U = window.universa;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const ICON = { box: "■", sphere: "●", cylinder: "▮", cone: "▲", plane: "▬", light: "☀" };
-const TYPE_NAME = { box: "Cube", sphere: "Sphere", cylinder: "Cylinder", cone: "Cone", plane: "Plane", light: "Light" };
-const D2R = Math.PI / 180;
+const ICON = { box: "■", sphere: "●", cylinder: "▮", cone: "▲", plane: "▬", light: "☀", model: "◆" };
+const TYPE_NAME = TYPES;
 
 const E = { name: null, project: null, sel: null, playing: false, undo: [], redo: [], dirty: false, games: [] };
 
@@ -46,39 +46,10 @@ tc.addEventListener("objectChange", () => { readBack(); renderInspector(true); }
 
 const meshes = new Map();   // id -> Object3D
 
-function geom(t) {
-  if (t === "sphere") return new THREE.SphereGeometry(0.5, 32, 16);
-  if (t === "cylinder") return new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
-  if (t === "cone") return new THREE.ConeGeometry(0.5, 1, 32);
-  if (t === "plane") return new THREE.PlaneGeometry(1, 1);
-  return new THREE.BoxGeometry(1, 1, 1);
-}
-function build(o) {
-  let m;
-  if (o.type === "light") {
-    m = new THREE.Group();
-    const l = new THREE.DirectionalLight(o.color, 2.2);
-    l.castShadow = true; l.shadow.mapSize.set(2048, 2048);
-    Object.assign(l.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20 });
-    m.add(l); m.add(l.target); l.target.position.set(0, -1, 0);
-    m.userData.light = l;
-    const icon = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 8), new THREE.MeshBasicMaterial({ color: o.color }));
-    icon.userData.icon = true; m.add(icon);
-  } else {
-    m = new THREE.Mesh(geom(o.type), new THREE.MeshStandardMaterial({ color: o.color, roughness: 0.7, side: o.type === "plane" ? THREE.DoubleSide : THREE.FrontSide }));
-    m.castShadow = o.type !== "plane"; m.receiveShadow = true;
-  }
-  m.userData.id = o.id;
-  apply(m, o);
-  return m;
-}
-function apply(m, o) {
-  m.position.fromArray(o.pos);
-  m.rotation.set(o.rot[0] * D2R, o.rot[1] * D2R, o.rot[2] * D2R);
-  m.scale.fromArray(o.scale);
-  if (m.userData.light) { m.userData.light.color.set(o.color); m.children.find(c => c.userData.icon).material.color.set(o.color); }
-  else m.material.color.set(o.color);
-}
+let assets = null;
+const build = o => buildObject(o, assets);
+const apply = (m, o) => applyObject(m, o, assets);
+async function rebuildAsync() { await prepare(assets, objs(), log); rebuild(); }
 function rebuild() {
   tc.detach();
   for (const m of meshes.values()) { root.remove(m); m.traverse(c => { c.geometry && c.geometry.dispose(); c.material && c.material.dispose(); }); }
@@ -119,44 +90,34 @@ renderer.domElement.addEventListener("pointerup", e => {
 
 // ---------- play mode ----------
 const keys = new Set();
-addEventListener("keydown", e => keys.add(e.key.toLowerCase()));
+addEventListener("keydown", e => { keys.add(e.key.toLowerCase()); if (E.playing && e.key === " ") e.preventDefault(); });
 addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
 addEventListener("blur", () => keys.clear());
 let play = null;
 function startPlay() {
   if (E.playing) return;
-  E.playing = true; E.before = JSON.stringify(E.project.scene);
+  E.playing = true; E.before = JSON.stringify(E.project.scene); E.cam = [camera.position.clone(), orbit.target.clone()];
   tc.detach(); grid.visible = false;
-  play = { t: 0, scripts: [] };
-  for (const o of objs()) {
-    if (!o.script || !o.script.trim()) continue;
-    try { play.scripts.push({ o, m: meshes.get(o.id), fn: new Function("obj", "dt", "t", "keys", "scene", '"use strict";\n' + o.script) }); }
-    catch (err) { log(`${o.name}: script error: ${err.message}`, 1); }
-  }
+  play = new Game({ objects: objs(), meshes, camera, dom: renderer.domElement, keys, log }).start();
+  orbit.enabled = !play.player;
   $("tb-play").textContent = "■ Stop"; $("tb-play").classList.add("on"); $("playbadge").classList.remove("hidden");
-  log(`Play started (${play.scripts.length} script${play.scripts.length === 1 ? "" : "s"})`);
+  $("playbadge").textContent = play.player ? "Playing: WASD or arrows to move, Space to jump, drag to look. Esc stops." : "Playing. Press Stop or Esc to return.";
+  log(`Play started (${play.scripts.length} script${play.scripts.length === 1 ? "" : "s"}, ${play.bodies.length} physics object${play.bodies.length === 1 ? "" : "s"}${play.player ? ", player" : ""})`);
 }
 function stopPlay() {
   if (!E.playing) return;
-  E.playing = false; play = null; grid.visible = true;
+  play.stop(); E.playing = false; play = null; grid.visible = true; orbit.enabled = true;
+  camera.position.copy(E.cam[0]); orbit.target.copy(E.cam[1]);
   E.project.scene = JSON.parse(E.before);   // Play never changes the saved scene
   rebuild(); renderTree(); renderInspector();
   $("tb-play").textContent = "▶ Play"; $("tb-play").classList.remove("on"); $("playbadge").classList.add("hidden");
   log("Play stopped");
 }
-const api = { find: name => { const o = objs().find(x => x.name === name); return o ? meshes.get(o.id) : null; }, log: m => log(m) };
 const clock = new THREE.Clock();
 function frame() {
   const dt = Math.min(0.1, clock.getDelta());
-  if (play) {
-    play.t += dt;
-    for (const s of play.scripts) {
-      if (s.dead) continue;
-      try { s.fn(s.m, dt, play.t, keys, api); }
-      catch (err) { s.dead = true; log(`${s.o.name}: ${err.message} (script stopped)`, 1); }
-    }
-  }
-  orbit.update();
+  if (play) play.update(dt);
+  if (!play || !play.player) orbit.update();
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
@@ -172,13 +133,14 @@ function restore(from, to) {
 function markDirty() { E.dirty = true; $("tb-saved").textContent = "Not saved"; }
 let uid = 0;
 const newId = () => Date.now().toString(36) + (uid++).toString(36);
-function add(type) {
+function add(type, src) {
   if (E.playing) return;
   snapshot();
   const n = objs().filter(o => o.type === type).length + 1;
   const o = { id: newId(), name: `${TYPE_NAME[type]} ${n}`, type, pos: type === "light" ? [3, 8, 3] : [0, type === "plane" ? 0.01 : 0.5, 0],
-    rot: type === "plane" ? [-90, 0, 0] : [0, 0, 0], scale: [1, 1, 1], color: type === "light" ? "#ffffff" : "#9aa7bd", script: "" };
-  objs().push(o); rebuild(); select(o.id); markDirty();
+    rot: type === "plane" ? [-90, 0, 0] : [0, 0, 0], scale: [1, 1, 1], color: type === "light" ? "#ffffff" : "#9aa7bd", physics: "none", script: "" };
+  if (src) { o.src = src; o.name = src.replace(/\.[^.]+$/, ""); o.pos[1] = 0; }
+  objs().push(o); rebuildAsync().then(() => select(o.id)); markDirty();
 }
 function duplicate() {
   const o = cur(); if (!o || E.playing) return;
@@ -196,7 +158,7 @@ function remove() {
 function select(id) { E.sel = id; attach(); renderTree(); renderInspector(); }
 
 function renderTree() {
-  $("tree").innerHTML = objs().map(o => `<div class="it${o.id === E.sel ? " sel" : ""}" data-id="${esc(o.id)}"><span class="ic">${ICON[o.type] || "■"}</span>${esc(o.name)}</div>`).join("")
+  $("tree").innerHTML = objs().map(o => `<div class="it${o.id === E.sel ? " sel" : ""}" data-id="${esc(o.id)}"><span class="ic">${o.player ? "☺" : ICON[o.type] || "■"}</span>${esc(o.name)}</div>`).join("")
     || '<div class="empty">Empty scene. Use ＋ Add.</div>';
 }
 $("tree").addEventListener("click", e => { const it = e.target.closest(".it"); if (it) select(it.dataset.id); });
@@ -217,7 +179,12 @@ function renderInspector(numbersOnly) {
   el.innerHTML = `<label>Name</label><input id="i-name" value="${esc(o.name)}" maxlength="40">
     <label>Type</label><div>${TYPE_NAME[o.type]}</div>
     ${v3("pos", "Position")}${v3("rot", "Rotation (degrees)")}${v3("scale", "Scale")}
-    <label>Colour</label><input type="color" id="i-color" value="${esc(o.color)}">
+    ${o.type === "model" ? `<label>Model file</label><div>${esc(o.src || "none")}</div>` : `<label>Colour</label><input type="color" id="i-color" value="${esc(o.color)}">`}
+    ${["light", "model"].includes(o.type) ? "" : `<label>Texture</label><select id="i-tex"><option value="">None</option>${E.assets.filter(a => a.kind === "texture").map(a => `<option${a.name === o.texture ? " selected" : ""}>${esc(a.name)}</option>`).join("")}</select>`}
+    ${o.type === "light" ? "" : `<label>Physics</label><select id="i-phys"${o.player ? " disabled" : ""}>${[["none", "None (not solid)"], ["static", "Static (solid, never moves)"], ["dynamic", "Dynamic (falls, can be pushed)"]].map(([v, l]) => `<option value="${v}"${(o.physics || "none") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+    ${o.physics === "dynamic" || o.player ? `<label>Mass (kg)</label><input type="number" id="i-mass" min="0.01" step="0.5" value="${+o.mass || 1}">` : ""}
+    <label class="chk"><input type="checkbox" id="i-player"${o.player ? " checked" : ""}> Player (WASD to move, Space to jump, camera follows)</label>
+    ${o.player ? `<div class="v3" style="grid-template-columns:1fr 1fr"><div class="ax"><span>Speed</span><input type="number" id="i-speed" step="0.5" value="${+o.speed || 5}"></div><div class="ax"><span>Jump</span><input type="number" id="i-jump" step="0.5" value="${+o.jump || 5}"></div></div>` : ""}`}
     <label>Script (runs every frame in Play)</label><textarea id="i-script" spellcheck="false" placeholder="obj.rotation.y += dt;">${esc(o.script || "")}</textarea>
     <button class="del" id="i-del">Delete object</button>`;
   $("i-name").onchange = e => { snapshot(); o.name = e.target.value.trim().slice(0, 40) || o.name; renderTree(); markDirty(); };
@@ -225,8 +192,14 @@ function renderInspector(numbersOnly) {
     const n = parseFloat(f.value); if (!isFinite(n)) { f.value = o[f.dataset.k][+f.dataset.i]; return; }
     snapshot(); o[f.dataset.k][+f.dataset.i] = n; apply(meshes.get(o.id), o); markDirty();
   });
-  $("i-color").onfocus = () => snapshot();
-  $("i-color").oninput = e => { o.color = e.target.value; apply(meshes.get(o.id), o); markDirty(); };
+  const ch = (id, fn, full) => { const f = $(id); if (f) f.onchange = e => { snapshot(); fn(e.target); apply(meshes.get(o.id), o); markDirty(); if (full) renderInspector(); }; };
+  if ($("i-color")) { $("i-color").onfocus = () => snapshot(); $("i-color").oninput = e => { o.color = e.target.value; apply(meshes.get(o.id), o); markDirty(); }; }
+  ch("i-tex", f => { if (f.value) o.texture = f.value; else delete o.texture; prepare(assets, [o], log).then(() => apply(meshes.get(o.id), o)); });
+  ch("i-phys", f => { o.physics = f.value; }, 1);
+  ch("i-mass", f => { o.mass = Math.max(0.01, +f.value || 1); });
+  ch("i-player", f => { if (f.checked) { for (const x of objs()) delete x.player; o.player = true; o.speed = o.speed || 5; o.jump = o.jump || 5; } else delete o.player; renderTree(); }, 1);
+  ch("i-speed", f => { o.speed = +f.value || 5; });
+  ch("i-jump", f => { o.jump = +f.value || 5; });
   $("i-script").onfocus = () => snapshot();
   $("i-script").oninput = e => { o.script = e.target.value; markDirty(); };
   $("i-script").onkeydown = e => { if (e.key === "Tab") { e.preventDefault(); document.execCommand("insertText", false, "  "); } };
@@ -238,7 +211,13 @@ $("tb-move").onclick = () => setMode("translate");
 $("tb-rot").onclick = () => setMode("rotate");
 $("tb-scale").onclick = () => setMode("scale");
 $("tb-add").onclick = e => { e.stopPropagation(); $("addmenu").classList.toggle("hidden"); };
-$("addmenu").onclick = e => { const b = e.target.closest("button"); if (b) { add(b.dataset.t); $("addmenu").classList.add("hidden"); } };
+$("addmenu").onclick = async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  $("addmenu").classList.add("hidden");
+  if (b.dataset.t !== "import") return add(b.dataset.t);
+  try { const got = await U.assets.import(E.name); await refreshAssets(); for (const a of got) if (/\.(glb|gltf)$/i.test(a)) add("model", a); }
+  catch (err) { log("Import failed: " + err.message, 1); }
+};
 document.addEventListener("click", () => $("addmenu").classList.add("hidden"));
 $("tb-undo").onclick = () => restore(E.undo, E.redo);
 $("tb-redo").onclick = () => restore(E.redo, E.undo);
@@ -292,8 +271,36 @@ document.querySelector(".tabs").onclick = e => {
   document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
   $("tab-console").classList.toggle("hidden", b.dataset.tab !== "console");
   $("tab-server").classList.toggle("hidden", b.dataset.tab !== "server");
+  $("tab-assets").classList.toggle("hidden", b.dataset.tab !== "assets");
 };
 U.onFocus(() => { if (E.project) refreshServer(); });
+
+// ---------- assets + export ----------
+E.assets = [];
+async function refreshAssets() {
+  E.assets = await U.assets.list(E.name);
+  $("assets").innerHTML = E.assets.map(a => `<button class="asset" data-a="${esc(a.name)}" data-k="${a.kind}" title="${a.kind === "model" ? "Add to scene" : "Use on the selected object"}"><span class="ic">${a.kind === "model" ? "◆" : "▦"}</span>${esc(a.name)}<span class="mut">${(a.size / 1024).toFixed(0)} KB</span></button>`).join("")
+    || '<div class="empty">No assets yet. Import .glb/.gltf models (for example from Blender) or .png/.jpg textures.</div>';
+}
+$("as-import").onclick = async () => {
+  try { const got = await U.assets.import(E.name); if (got.length) { log("Imported " + got.join(", ")); await refreshAssets(); renderInspector(); } }
+  catch (err) { log("Import failed: " + err.message, 1); }
+};
+$("assets").onclick = async e => {
+  const b = e.target.closest(".asset"); if (!b || E.playing) return;
+  if (b.dataset.k === "model") return add("model", b.dataset.a);
+  const o = cur(); if (!o || ["light", "model"].includes(o.type)) return log("Select a shape first, then click a texture to put it on", 1);
+  snapshot(); o.texture = b.dataset.a; await prepare(assets, [o], log); apply(meshes.get(o.id), o); renderInspector(); markDirty();
+};
+$("tb-export").onclick = async () => {
+  if (E.dirty) await saveProject();
+  try { const d = await U.exporter.web(E.name); if (d) log("Exported to " + d + ". Upload that folder to GitHub Pages (or any web host) to share the game."); }
+  catch (err) { log("Export failed: " + err.message, 1); }
+};
+$("tb-preview").onclick = async () => {
+  if (E.dirty) await saveProject();
+  try { log("Opened in your browser: " + await U.exporter.preview(E.name)); } catch (err) { log("Preview failed: " + err.message, 1); }
+};
 
 // ---------- projects screen ----------
 async function showHome() {
@@ -318,10 +325,12 @@ async function openProject(n) {
   E.name = n; E.sel = null; E.undo = []; E.redo = []; E.dirty = false;
   $("home").classList.add("hidden"); $("editor").classList.remove("hidden");
   $("tb-name").textContent = n; $("tb-saved").textContent = "Saved"; document.title = n + " · Universa Editor";
-  resize(); rebuild(); renderTree(); renderInspector(); refreshServer();
+  assets = new Assets(a => U.assets.read(n, a));
+  await refreshAssets();
+  resize(); await rebuildAsync(); renderTree(); renderInspector(); refreshServer();
   log(`Opened ${n}`);
 }
 
-window.__universaEditor = { E, meshes, startPlay, stopPlay, add, select, saveProject };   // used by tests
+window.__universaEditor = { E, meshes, startPlay, stopPlay, add, select, saveProject, get play() { return play; } };   // used by tests
 showHome();
 requestAnimationFrame(frame);

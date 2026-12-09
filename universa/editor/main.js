@@ -1,7 +1,8 @@
 // Universa Editor: desktop shell. The window is the editor; the Universa core (server sign-in, posts, ticks)
 // runs here in the main process and the window talks to it through preload.js.
 "use strict";
-const { app, BrowserWindow, ipcMain, shell, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, Menu, dialog } = require("electron");
+const http = require("http");
 const path = require("path");
 const fs = require("fs");
 
@@ -13,7 +14,21 @@ const session = require(path.join(CORE, "src", "session"));
 const coreApp = require(path.join(CORE, "src", "app"));
 const projects = require("./projects");
 
-let win, server;
+let win, server, lastExport, previewSrv, previewDir;
+
+// Serves an exported game on localhost so the browser can play it (modules don't load from file://).
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json" };
+function preview(dir) {
+  previewDir = dir;
+  if (previewSrv) return Promise.resolve(`http://localhost:${previewSrv.address().port}/index.html`);
+  previewSrv = http.createServer((req, res) => {
+    const f = path.normalize(path.join(previewDir, decodeURIComponent(new URL(req.url, "http://x").pathname)));
+    if (!f.startsWith(previewDir) || !fs.existsSync(f) || !fs.statSync(f).isFile()) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { "Content-Type": MIME[path.extname(f).toLowerCase()] || "application/octet-stream", "Cache-Control": "no-store" });
+    fs.createReadStream(f).pipe(res);
+  });
+  return new Promise(ok => previewSrv.listen(0, "127.0.0.1", () => ok(`http://localhost:${previewSrv.address().port}/index.html`)));
+}
 
 function gameInfo() {
   const logins = cfg.load().logins || {};
@@ -29,6 +44,30 @@ const api = {
   "projects:load": name => projects.load(name),
   "projects:save": (name, p) => projects.save(name, p),
   "projects:folder": name => shell.openPath(path.join(projects.DIR, name || "")),
+  "assets:list": name => projects.listAssets(name),
+  "assets:read": (name, a) => projects.readAsset(name, a),
+  "assets:import": async name => {
+    const r = await dialog.showOpenDialog(win, { title: "Import models or textures", properties: ["openFile", "multiSelections"],
+      filters: [{ name: "3D models and images", extensions: ["glb", "gltf", "png", "jpg", "jpeg", "webp"] }] });
+    return r.canceled ? [] : r.filePaths.map(f => projects.importAsset(name, f));
+  },
+  "export:web": async name => {
+    const r = await dialog.showOpenDialog(win, { title: "Choose where to put the game", properties: ["openDirectory", "createDirectory"] });
+    if (r.canceled) return null;
+    const dest = path.join(r.filePaths[0], name.replace(/\s+/g, "-") + "-web");
+    projects.exportWeb(name, dest, __dirname);
+    lastExport = dest;
+    return dest;
+  },
+  "export:preview": async name => {   // export to a temp folder and open it in the browser
+    const dest = path.join(app.getPath("temp"), "universa-preview", name.replace(/\s+/g, "-"));
+    fs.rmSync(dest, { recursive: true, force: true });
+    projects.exportWeb(name, dest, __dirname);
+    const url = await preview(dest);
+    await shell.openExternal(url);
+    return url;
+  },
+  "export:reveal": () => lastExport && shell.openPath(lastExport),
   "games:list": () => gameInfo(),
   "server:google": async game => {
     const port = server.address().port;

@@ -8,13 +8,16 @@ const DIR = process.env.UNIVERSA_PROJECTS || path.join(os.homedir(), "Universa",
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/;
 
 function starterScene() {
+  const crate = (i, x, z) => ({ id: "crate" + i, name: "Crate " + i, type: "box", pos: [x, 0.5 + (i % 2) * 1.2, z], rot: [0, i * 20, 0], scale: [1, 1, 1], color: "#b07a3c", physics: "dynamic", mass: 1, script: "" });
   return {
     sky: "#87b5e8",
     objects: [
-      { id: "ground", name: "Ground", type: "plane", pos: [0, 0, 0], rot: [-90, 0, 0], scale: [20, 20, 1], color: "#5f8f4e", script: "" },
-      { id: "sun", name: "Sun", type: "light", pos: [5, 10, 4], rot: [0, 0, 0], scale: [1, 1, 1], color: "#ffffff", script: "" },
-      { id: "cube", name: "Spinning cube", type: "box", pos: [0, 1, 0], rot: [0, 0, 0], scale: [1, 1, 1], color: "#e8a33d",
-        script: "// Runs every frame in Play mode.\n// obj: this object, dt: seconds since last frame, t: seconds since Play, keys: keys held down\nobj.rotation.y += dt;" }
+      { id: "ground", name: "Ground", type: "plane", pos: [0, 0, 0], rot: [-90, 0, 0], scale: [30, 30, 1], color: "#5f8f4e", physics: "static", script: "" },
+      { id: "sun", name: "Sun", type: "light", pos: [6, 12, 5], rot: [0, 0, 0], scale: [1, 1, 1], color: "#ffffff", script: "" },
+      { id: "player", name: "Player", type: "cylinder", pos: [0, 1, 4], rot: [0, 0, 0], scale: [0.8, 1.8, 0.8], color: "#4f8cff", player: true, speed: 5, jump: 5, script: "" },
+      crate(1, -2, 0), crate(2, -2, 0.1), crate(3, 2, -1), crate(4, 2.2, -1),
+      { id: "cube", name: "Spinning cube", type: "box", pos: [0, 2, -4], rot: [0, 0, 0], scale: [1.4, 1.4, 1.4], color: "#e8a33d", physics: "none",
+        script: "// Runs every frame in Play.\n// obj: this object, dt: seconds since last frame, t: seconds since Play,\n// keys: keys held down, scene.find(name): another object\nobj.rotation.y += dt;\nobj.position.y = 2 + Math.sin(t * 2) * 0.3;" }
     ]
   };
 }
@@ -47,4 +50,46 @@ function save(name, project) {
   return true;
 }
 
-module.exports = { DIR, list, create, load, save, starterScene };
+// ---------- assets: files in <project>/assets ----------
+const ASSET = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.(glb|gltf|png|jpe?g|webp)$/i;
+function assetDir(name) { return path.join(path.dirname(file(name)), "assets"); }
+function assetPath(name, a) { if (!ASSET.test(String(a || "")) || a.includes("..")) throw new Error("Bad asset name"); return path.join(assetDir(name), a); }
+function listAssets(name) {
+  const d = assetDir(name); if (!fs.existsSync(d)) return [];
+  return fs.readdirSync(d).filter(a => ASSET.test(a)).map(a => ({ name: a, kind: /\.(glb|gltf)$/i.test(a) ? "model" : "texture", size: fs.statSync(path.join(d, a)).size }));
+}
+function importAsset(name, src) {
+  let base = path.basename(src).replace(/[^A-Za-z0-9 ._-]/g, "_").replace(/^[^A-Za-z0-9]+/, "");
+  if (!ASSET.test(base)) throw new Error("Universa can import .glb, .gltf, .png, .jpg and .webp files");
+  fs.mkdirSync(assetDir(name), { recursive: true });
+  const ext = path.extname(base), stem = base.slice(0, -ext.length);
+  for (let i = 2; fs.existsSync(path.join(assetDir(name), base)); i++) base = `${stem} ${i}${ext}`;
+  fs.copyFileSync(src, path.join(assetDir(name), base));
+  return base;
+}
+function readAsset(name, a) { return fs.readFileSync(assetPath(name, a)); }
+
+// ---------- export: a folder that plays the game in any browser ----------
+// editorDir: this editor's folder (for the runtime and libraries). Returns the files written.
+function exportWeb(name, dest, editorDir) {
+  const p = load(name), nm = path.join(editorDir, "node_modules");
+  const copy = (from, to) => { fs.mkdirSync(path.dirname(path.join(dest, to)), { recursive: true }); fs.copyFileSync(from, path.join(dest, to)); return to; };
+  fs.mkdirSync(dest, { recursive: true });
+  const out = [
+    copy(path.join(editorDir, "renderer", "player.html"), "index.html"),
+    copy(path.join(editorDir, "renderer", "player.js"), "player.js"),
+    copy(path.join(editorDir, "renderer", "runtime.js"), "runtime.js"),
+    copy(path.join(nm, "three", "build", "three.module.js"), "lib/three.module.js"),
+    copy(path.join(nm, "three", "examples", "jsm", "loaders", "GLTFLoader.js"), "lib/addons/loaders/GLTFLoader.js"),
+    copy(path.join(nm, "three", "examples", "jsm", "utils", "BufferGeometryUtils.js"), "lib/addons/utils/BufferGeometryUtils.js"),
+    copy(path.join(nm, "three", "examples", "jsm", "utils", "SkeletonUtils.js"), "lib/addons/utils/SkeletonUtils.js"),
+    copy(path.join(nm, "cannon-es", "dist", "cannon-es.js"), "lib/cannon-es.js")
+  ];
+  const used = new Set(p.scene.objects.flatMap(o => [o.type === "model" && o.src, o.texture]).filter(Boolean));
+  for (const a of used) { try { out.push(copy(assetPath(name, a), "assets/" + a)); } catch (e) {} }
+  fs.writeFileSync(path.join(dest, "game.json"), JSON.stringify({ name: p.name, scene: p.scene }, null, 2)); out.push("game.json");
+  fs.writeFileSync(path.join(dest, ".nojekyll"), "");
+  return out;
+}
+
+module.exports = { DIR, list, create, load, save, starterScene, listAssets, importAsset, readAsset, exportWeb };
