@@ -51,16 +51,16 @@ function save(name, project) {
 }
 
 // ---------- assets: files in <project>/assets ----------
-const ASSET = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.(glb|gltf|png|jpe?g|webp)$/i;
+const ASSET = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.(glb|gltf|png|jpe?g|webp|mp3|wav|ogg)$/i;
 function assetDir(name) { return path.join(path.dirname(file(name)), "assets"); }
 function assetPath(name, a) { if (!ASSET.test(String(a || "")) || a.includes("..")) throw new Error("Bad asset name"); return path.join(assetDir(name), a); }
 function listAssets(name) {
   const d = assetDir(name); if (!fs.existsSync(d)) return [];
-  return fs.readdirSync(d).filter(a => ASSET.test(a)).map(a => ({ name: a, kind: /\.(glb|gltf)$/i.test(a) ? "model" : "texture", size: fs.statSync(path.join(d, a)).size }));
+  return fs.readdirSync(d).filter(a => ASSET.test(a)).map(a => ({ name: a, kind: /\.(glb|gltf)$/i.test(a) ? "model" : /\.(mp3|wav|ogg)$/i.test(a) ? "sound" : "texture", size: fs.statSync(path.join(d, a)).size }));
 }
 function importAsset(name, src) {
   let base = path.basename(src).replace(/[^A-Za-z0-9 ._-]/g, "_").replace(/^[^A-Za-z0-9]+/, "");
-  if (!ASSET.test(base)) throw new Error("Universa can import .glb, .gltf, .png, .jpg and .webp files");
+  if (!ASSET.test(base)) throw new Error("Universa can import .glb, .gltf, .png, .jpg, .webp, .mp3, .wav and .ogg files");
   fs.mkdirSync(assetDir(name), { recursive: true });
   const ext = path.extname(base), stem = base.slice(0, -ext.length);
   for (let i = 2; fs.existsSync(path.join(assetDir(name), base)); i++) base = `${stem} ${i}${ext}`;
@@ -79,15 +79,18 @@ function exportWeb(name, dest, editorDir) {
     copy(path.join(editorDir, "renderer", "player.html"), "index.html"),
     copy(path.join(editorDir, "renderer", "player.js"), "player.js"),
     copy(path.join(editorDir, "renderer", "runtime.js"), "runtime.js"),
+    copy(path.join(editorDir, "renderer", "features.js"), "features.js"),
     copy(path.join(nm, "three", "build", "three.module.js"), "lib/three.module.js"),
     copy(path.join(nm, "three", "examples", "jsm", "loaders", "GLTFLoader.js"), "lib/addons/loaders/GLTFLoader.js"),
     copy(path.join(nm, "three", "examples", "jsm", "utils", "BufferGeometryUtils.js"), "lib/addons/utils/BufferGeometryUtils.js"),
     copy(path.join(nm, "three", "examples", "jsm", "utils", "SkeletonUtils.js"), "lib/addons/utils/SkeletonUtils.js"),
     copy(path.join(nm, "cannon-es", "dist", "cannon-es.js"), "lib/cannon-es.js")
   ];
-  const used = new Set(p.scene.objects.flatMap(o => [o.type === "model" && o.src, o.texture]).filter(Boolean));
+  const levels = Object.assign({}, p.levels || {}, { [p.level || "Main"]: p.scene });
+  const start = levels.Main ? "Main" : (p.level || "Main");
+  const used = new Set([...Object.values(levels), { objects: Object.values(p.prefabs || {}) }].flatMap(l => l.objects).flatMap(o => [o.type === "model" && o.src, o.texture, o.sound && o.sound.src]).filter(Boolean));
   for (const a of used) { try { out.push(copy(assetPath(name, a), "assets/" + a)); } catch (e) {} }
-  fs.writeFileSync(path.join(dest, "game.json"), JSON.stringify({ name: p.name, scene: p.scene }, null, 2)); out.push("game.json");
+  fs.writeFileSync(path.join(dest, "game.json"), JSON.stringify({ name: p.name, start, scene: levels[start], levels }, null, 2)); out.push("game.json");
   fs.writeFileSync(path.join(dest, ".nojekyll"), "");
   return out;
 }

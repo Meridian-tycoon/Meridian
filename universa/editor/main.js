@@ -54,7 +54,7 @@ const api = {
   "assets:read": (name, a) => projects.readAsset(name, a),
   "assets:import": async name => {
     const r = await dialog.showOpenDialog(win, { title: "Import models or textures", properties: ["openFile", "multiSelections"],
-      filters: [{ name: "3D models and images", extensions: ["glb", "gltf", "png", "jpg", "jpeg", "webp"] }] });
+      filters: [{ name: "Models, images and sounds", extensions: ["glb", "gltf", "png", "jpg", "jpeg", "webp", "mp3", "wav", "ogg"] }] });
     return r.canceled ? [] : r.filePaths.map(f => projects.importAsset(name, f));
   },
   "export:web": async name => {
