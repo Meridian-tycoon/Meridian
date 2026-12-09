@@ -3170,6 +3170,7 @@ function makeModelLayer(){let T=null,ren,scene,cam,group,hemi,sun,map,loading=fa
       for(let j=0;j<Math.min(cells.length,want.length);j++)DEC[want[j]](cells[j].x,cells[j].z);
       /* pull the moving parts out before merging (keep their world placement), then merge the rest */
       g.updateMatrixWorld(true);const P=new T.Vector3(),Q=new T.Quaternion(),Sv=new T.Vector3();for(const d of dyn){d.o.matrixWorld.decompose(P,Q,Sv);d.o.parent.remove(d.o);d.o.position.copy(P);d.o.quaternion.copy(Q);d.o.scale.copy(Sv)}
+      if(m.mil&&typeof milUnitsInto==="function")milUnitsInto(g,m.mil,H);
       const out=mergeCol(g);for(const d of dyn)out.add(d.o);
       /* ---- life: one geometry with vertex colours per kind, drawn as InstancedMesh ---- */
       const cat=parts=>{let n=0;const gs=parts.map(([w,h,d,x,y,z,c,rx])=>{const b=new T.BoxGeometry(w,h,d);if(rx)b.rotateX(rx);b.translate(x,y+h/2,z);const nb=b.toNonIndexed();b.dispose();n+=nb.attributes.position.count;return[nb,new T.Color(c)]});
@@ -15509,8 +15510,20 @@ PCW.mba={t:"Military Base",ic:"🏰",r(){const p=pol(),m=mbase(),now=Date.now(),
 const MBA_HALF={Small:70,Medium:95,Large:125,Vast:150};
 function mbaModel(){const m=mbase();if(!m||!isFinite(m.lat)||!isFinite(m.lon))return null;const bl={},now=Date.now();
   for(const k in m.b){const x=m.b[k];if(!x)continue;const lv=Math.max(0,Math.min(10,x.lv|0));if(lv||x.done)bl[k]={lv,up:!!(x.done&&x.done>now)}}
-  return{cls:"mbase",lat:m.lat,lon:m.lon,h:0,half:MBA_HALF[m.sz]||80,bl,low:!!(S.set&&S.set.gfx==="low")}}
-function mbaSig(){const x=mbaModel();return x?JSON.stringify([x.lat,x.lon,x.half,x.bl,x.low]):""}
+  return{cls:"mbase",lat:m.lat,lon:m.lon,h:0,half:MBA_HALF[m.sz]||80,bl,low:!!(S.set&&S.set.gfx==="low"),mil:milShowSet()}}
+function mbaSig(){const x=mbaModel();return x?JSON.stringify([x.lat,x.lon,x.half,x.bl,x.low,x.mil]):""}
+/* Military units at the base (Mark, 2026-12-09): shown only while the base's country is not at war (a war at level 4 = "War").
+   Models come from parts/military-units.js (data/mil/*.glb), loaded on first sight of a base; the base rebuilds when they arrive. */
+function milShowSet(){try{const m=mbase();if(!m||typeof MIL==="undefined"||!MIL.T)return null;if(!S.pol||S.pol.c!==m.cty||!S.pol.mil||!S.pol.mil.units)return null;
+  if((S.wars||[]).some(w=>w.l>=4&&(w.a===m.cty||w.b===m.cty)))return null;const u=S.pol.mil.units,s={inf:u.inf|0,arm:u.arm|0,air:u.air|0};return s.inf||s.arm||s.air?s:null}catch(e){return null}}
+function milUnitsInto(g,set,H){const plan=[],z=-H*.5;
+  if(set.inf>0)for(let i=0;i<3;i++)plan.push(["infantry",-H*.45+i*2.2,z]);            // a squad on the parade apron
+  if(set.arm>0)for(let i=0;i<(set.arm>=2?2:1);i++)plan.push(["armored",i*6.5,z]);       // armour line
+  if(set.air>0)plan.push(["jet",H*.3,-H*.7]);                                              // air wing: jet on the strip
+  if(set.air>=3)plan.push(["helicopter",H*.3,z]);
+  for(const [k,x,zz] of plan){const o=milGet(k);if(!o)continue;o.position.set(x,0,zz);g.add(o)}}
+let milReq=0;function milEnsure(){if(milReq)return;milReq=1;const go=()=>{loadThree().then(T=>milLoad(T)).then(()=>{mbaSg="";try{mbaSync()}catch(e){}}).catch(()=>{})};
+  if(typeof milLoad==="function")return go();const s=document.createElement("script");s.src="parts/military-units.js?v=1";s.onload=go;s.onerror=()=>{milReq=0};document.head.appendChild(s)}
 let mbaMk=null,mbaMkSig="",mbaSg="";
 function mbaView(){const m=mbase();if(!m)return toast("You have no military base yet");if(!HAS_STREET)return toast("Street view isn't available here");
   try{if(typeof closeSheet==="function")closeSheet()}catch(e){}const c=mbaNear(m.lat,m.lon)[0];enterStreet({lat:m.lat,lon:m.lon},17.6);if(c){stCity=c;stLabel()}try{MM.easeTo({pitch:55,duration:800})}catch(e){}setTimeout(()=>{try{renderPins()}catch(e){}},400);toast("🏰 Flying to your military base")}
@@ -15518,7 +15531,7 @@ function mbaView(){const m=mbase();if(!m)return toast("You have no military base
 function mbaSync(){try{const m=mbase(),k=m?m.lat+","+m.lon:"";if(k!==mbaMkSig){mbaMkSig=k;if(mbaMk){mbaMk.remove();mbaMk=null}
     if(m){const el=document.createElement("div");el.className="mpin mba-pin";el.title="Your military base · click to view in street view";el.innerHTML='<span style="background:#4d5d3a;color:#fff;border:2px solid #facc15;border-radius:8px;padding:2px 6px;font:700 12px system-ui;cursor:pointer;white-space:nowrap">🏰 Base</span>';
       el.addEventListener("click",e=>{e.stopPropagation();mbaView()});mbaMk=new maplibregl.Marker({element:el,anchor:"bottom"}).setLngLat([m.lon,m.lat]).addTo(MM)}}
-  const sg=mbaSig();if(sg!==mbaSg){mbaSg=sg;if(inStreet)renderPins()}}catch(e){}}
+  if(m)milEnsure();const sg=mbaSig();if(sg!==mbaSg){mbaSg=sg;if(inStreet)renderPins()}}catch(e){}}
 /* ===================== SUPERMARKET (Mark, 2026-11-16) =====================
    State per city: S.smkt[cityId] (lazy; every field defaulted in smS so old saves load).
    Sales multiplier smMult(c) feeds _profitM; extra staff wages smWage(c) feed bizWage. smHour() runs once per game day (real hour):
