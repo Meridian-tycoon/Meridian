@@ -17,7 +17,7 @@ async function snapshot(eng) {
   needAdmin(eng);
   const s = eng.server, now = Date.now();
   const [players, gdp, wars, strikes, bans, queue] = await Promise.all([
-    s.listAll("players"), s.get("world/gdp"), s.get("world/wars"), s.listAll("strikes", 300).catch(() => []), s.listAll("bans").catch(() => []),
+    s.listAll("players"), s.get("world/gdp"), s.get("world/wars"), s.listOrdered("strikes", "at desc", 40).catch(() => []), s.listAll("bans").catch(() => []),
     s.listAll("godcmd").catch(() => [])
   ]);
   const banned = new Set(bans.map(b => b.id));

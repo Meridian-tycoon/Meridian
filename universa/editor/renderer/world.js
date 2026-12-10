@@ -205,16 +205,17 @@ function confirmDo(title, text, power, args, askWhy) {
 // ---------- open / refresh ----------
 async function refresh() {
   try { W.snap = await U.world.snapshot(GAME); render(); }
-  catch (e) { wlog("Couldn't load the world: " + clean(e), "e"); }
+  catch (e) { const m = clean(e); wlog(/RESOURCE_EXHAUSTED/.test(m) ? "Firebase's daily read quota is used up, so the live world can't load. It resets at midnight Pacific (3 AM Toronto). Auto-refresh is paused." : "Couldn't load the world: " + m, "e");
+    if (/RESOURCE_EXHAUSTED/.test(m)) { $("w-auto").checked = false; clearInterval(W.timer); } }
 }
-function schedule() { clearInterval(W.timer); if ($("w-auto").checked) W.timer = setInterval(() => { if (W.open) refresh(); }, 30000); }
+function schedule() { clearInterval(W.timer); if ($("w-auto").checked) W.timer = setInterval(() => { if (W.open && !document.hidden) refresh(); }, 300000); }
 $("w-auto").onchange = schedule;
 $("w-refresh").onclick = refresh;
 
 async function openWorld() {
   if (!(await U.world.admin(GAME).catch(() => false))) return;   // admins only
   for (const id of ["home", "editor"]) $(id).classList.add("hidden");
-  $("world").classList.remove("hidden"); W.open = true; resize();
+  $("world").classList.remove("hidden"); W.open = true; resize(); $("w-auto").checked = true;
   wlog("Loading the live world…"); await refresh(); schedule();
 }
 $("w-back").onclick = () => { W.open = false; clearInterval(W.timer); $("world").classList.add("hidden"); $("home").classList.remove("hidden"); checkAdmin(); };

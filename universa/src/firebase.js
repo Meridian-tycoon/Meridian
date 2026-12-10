@@ -95,6 +95,11 @@ class Firebase {
     const j = await this.call("GET", `/${collection}?pageSize=${pageSize}`);
     return ((j && j.documents) || []).map(d => ({ id: d.name.split("/").pop(), ...decFields(d.fields) }));
   }
+  // Newest n docs by a field, e.g. listOrdered("strikes", "at desc", 40): reads only n docs.
+  async listOrdered(collection, orderBy, n = 40) {
+    const j = await this.call("GET", `/${collection}?pageSize=${n}&orderBy=${encodeURIComponent(orderBy)}`);
+    return ((j && j.documents) || []).map(d => ({ id: d.name.split("/").pop(), ...decFields(d.fields) }));
+  }
   // Every doc of a collection (follows pages).
   async listAll(collection, max = 5000) {
     const out = []; let tok = "";
