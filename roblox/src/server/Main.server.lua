@@ -429,12 +429,6 @@ local function buildGlobe()
 		p.CastShadow = false
 		p.Material = Enum.Material.Neon
 		p.Color = Color3.fromRGB(255, 236, 190)
-		local glow = Instance.new("PointLight")
-		glow.Color = Color3.fromRGB(255, 214, 150)
-		glow.Range = (4 + c.size * 2.5) * scale
-		glow.Brightness = 2
-		glow.Shadows = false
-		glow.Parent = p
 		p:SetAttribute("CityIndex", i)
 		p:SetAttribute("CityName", c.name)
 		p.Parent = cities
@@ -448,9 +442,10 @@ local function buildGlobe()
 	halo.CanCollide = false
 	halo.CanQuery = false
 	halo.CastShadow = false
-	halo.Material = Enum.Material.ForceField
-	halo.Color = Color3.fromRGB(110, 190, 200)
-	halo.Transparency = 0
+	-- Soft blue atmosphere glow around the planet, like the web globe's rim.
+	halo.Material = Enum.Material.Neon
+	halo.Color = Color3.fromRGB(70, 130, 160)
+	halo.Transparency = 0.94
 	local hm = Instance.new("SpecialMesh")
 	hm.MeshType = Enum.MeshType.Sphere
 	hm.Parent = halo
