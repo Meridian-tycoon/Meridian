@@ -382,17 +382,35 @@ local function buildGlobe()
 	local terrain = workspace.Terrain
 	-- Smooth terrain is far rounder than a Ball part: an ocean ball with
 	-- continents painted on from the web game's Earth map (WorldMap).
-	terrain:SetMaterialColor(Enum.Material.Asphalt, Color3.fromRGB(14, 36, 66))
-	terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(86, 128, 70))
-	terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(150, 128, 92))
-	terrain:SetMaterialColor(Enum.Material.Snow, Color3.fromRGB(236, 242, 246))
-	terrain.WaterColor = Color3.fromRGB(24, 78, 140)
-	terrain.WaterTransparency = 0.25
-	terrain.WaterReflectance = 0.15
-	terrain.WaterWaveSize = 0
-	terrain.WaterWaveSpeed = 0
-	terrain:FillBall(C, R - 3, Enum.Material.Asphalt)
-	terrain:FillBall(C, R, Enum.Material.Water)
+	-- Dark night-side planet like the web game's globe: navy ocean, dark land,
+	-- glowing cities, a soft atmosphere and a starry sky.
+	terrain:SetMaterialColor(Enum.Material.Asphalt, Color3.fromRGB(14, 22, 30))
+	terrain:SetMaterialColor(Enum.Material.Slate, Color3.fromRGB(34, 44, 44))
+	terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(40, 48, 46))
+	terrain:SetMaterialColor(Enum.Material.Snow, Color3.fromRGB(70, 82, 86))
+	terrain:FillBall(C, R, Enum.Material.Asphalt)
+
+	local Lighting = game:GetService("Lighting")
+	Lighting.ClockTime = 0
+	Lighting.Brightness = 1
+	Lighting.Ambient = Color3.fromRGB(120, 130, 140)
+	Lighting.OutdoorAmbient = Color3.fromRGB(130, 140, 150)
+	Lighting.EnvironmentDiffuseScale = 0
+	Lighting.EnvironmentSpecularScale = 0
+	Lighting.GlobalShadows = false
+	Lighting.FogEnd = 1e6
+	for _, o in ipairs(Lighting:GetChildren()) do
+		if o:IsA("Atmosphere") or o:IsA("Clouds") then
+			o:Destroy()
+		end
+	end
+	local sky = Lighting:FindFirstChildOfClass("Sky") or Instance.new("Sky", Lighting)
+	sky.StarCount = 5000
+	sky.CelestialBodiesShown = false
+	local bloom = Lighting:FindFirstChildOfClass("BloomEffect") or Instance.new("BloomEffect", Lighting)
+	bloom.Intensity = 1.2
+	bloom.Size = 36
+	bloom.Threshold = 0.9
 
 	local folder = Instance.new("Folder")
 	folder.Name = "Planet"
@@ -410,11 +428,33 @@ local function buildGlobe()
 		p.CanCollide = false
 		p.CastShadow = false
 		p.Material = Enum.Material.Neon
-		p.Color = Color3.fromRGB(255, 196, 60)
+		p.Color = Color3.fromRGB(255, 236, 190)
+		local glow = Instance.new("PointLight")
+		glow.Color = Color3.fromRGB(255, 214, 150)
+		glow.Range = (4 + c.size * 2.5) * scale
+		glow.Brightness = 2
+		glow.Shadows = false
+		glow.Parent = p
 		p:SetAttribute("CityIndex", i)
 		p:SetAttribute("CityName", c.name)
 		p.Parent = cities
 	end
+	local halo = Instance.new("Part")
+	halo.Name = "Atmosphere"
+	halo.Shape = Enum.PartType.Ball
+	halo.Size = Vector3.one * (R * 2 + R * 0.08)
+	halo.Position = C
+	halo.Anchored = true
+	halo.CanCollide = false
+	halo.CanQuery = false
+	halo.CastShadow = false
+	halo.Material = Enum.Material.ForceField
+	halo.Color = Color3.fromRGB(110, 190, 200)
+	halo.Transparency = 0
+	local hm = Instance.new("SpecialMesh")
+	hm.MeshType = Enum.MeshType.Sphere
+	hm.Parent = halo
+	halo.Parent = folder
 	folder.Parent = workspace
 	task.spawn(function()
 		local WorldMap = require(Shared:WaitForChild("WorldMap"))
@@ -427,11 +467,15 @@ local function buildGlobe()
 			for kind, len in line:gmatch("([#%.i])(%d+)") do
 				len = tonumber(len)
 				if kind ~= "." then
-					local mat = kind == "i" and Enum.Material.Snow or (math.abs(lat) > 58 and Enum.Material.Ground or Enum.Material.Grass)
+					local mat = kind == "i" and Enum.Material.Snow or (math.abs(lat) > 58 and Enum.Material.Ground or Enum.Material.Slate)
 					for k = 0, len - 1, stepLon do
 						local lon = -179.5 + col + k
-						local pos = C + latLonToVector(lat, lon, R - 1.5)
-						terrain:FillBall(pos, math.max(4.5, cell * 0.9 * math.max(1, stepLon * math.cos(math.rad(lat)))), mat)
+						-- Paint the surface voxels only (no raised land), so the planet
+						-- stays a smooth ball with flat continents like the web globe.
+						local pos = C + latLonToVector(lat, lon, R - 2)
+						local h = math.max(4, cell * 0.6 * math.max(1, stepLon * math.cos(math.rad(lat))))
+						local region = Region3.new(pos - Vector3.one * h, pos + Vector3.one * h):ExpandToGrid(4)
+						terrain:ReplaceMaterial(region, 4, Enum.Material.Asphalt, mat)
 						n += 1
 						if n % 400 == 0 then
 							task.wait()
