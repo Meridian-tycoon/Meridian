@@ -1069,9 +1069,12 @@ function Fleet.Run(s)
 		if v.arr and now >= v.arr then
 			local d = v.dest
 			if v.cargo then
-				Fleet.EnsureWh(s, d)
-				local inv = Fleet.Inv(s, d)
-				inv[v.cargo.g] = (inv[v.cargo.g] or 0) + v.cargo.q
+				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, d, v.cargo.g, v.cargo.q) or v.cargo.q
+				if left > 0 then
+					Fleet.EnsureWh(s, d)
+					local inv = Fleet.Inv(s, d)
+					inv[v.cargo.g] = (inv[v.cargo.g] or 0) + left
+				end
 				table.insert(log, ("%s #%d delivered %d %s to %s"):format(Fleet.ByKey[v.type].name, v.id, math.floor(v.cargo.q), string.lower(Data.Goods[v.cargo.g] and Data.Goods[v.cargo.g].name or v.cargo.g), Data.Cities[d].name))
 			end
 			v.city, v.dest, v.cargo, v.dep, v.arr, v.from = d, nil, nil, nil, nil, nil
@@ -1582,6 +1585,135 @@ return Life
       </Item>
       <Item class="ModuleScript" referent="12">
         <Properties>
+          <string name="Name">LogiCenter</string>
+          <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
+-- s.lc[ci] = {lv, inv, rx (deliveries come here first), ax (auto-expand when a delivery doesn't fit), upg{rack,cold,sec}}.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+local Economy = require(Shared:WaitForChild("Economy"))
+
+local LC = {}
+LC.ROW = 2000 -- tonnes per level
+LC.UPG = {
+	{ k = "rack", n = "High-bay racking", d = "Every bay holds 25% more per tier.", max = 3, p = 150000 },
+	{ k = "cold", n = "Cold storage", d = "Food and other perishables stop spoiling.", max = 1, p = 120000 },
+	{ k = "sec", n = "Security", d = "Tier 1: CCTV halves night thefts and what they take. Tier 2: night guards stop thefts.", max = 2, p = 80000 },
+}
+LC.UPGK = {}
+for _, u in ipairs(LC.UPG) do
+	LC.UPGK[u.k] = u
+end
+LC.SPOIL = { beef = 0.04, burgers = 0.04, cattle = 0.03, bread = 0.03, flour = 0.01, wheat = 0.01, corn = 0.01, medicine = 0.01 }
+
+local function price(ci)
+	return Economy.PRICE[Data.Cities[tonumber(ci)].size or 3]
+end
+function LC.Get(s, ci)
+	return (s.lc or {})[tostring(ci)]
+end
+function LC.Cost(ci)
+	return math.floor(250000 * price(ci) + 0.5)
+end
+function LC.UpCost(ci, lv)
+	return math.floor(60000 * price(ci) * lv ^ 1.2 + 0.5)
+end
+function LC.UpgCost(ci, k, tier)
+	return math.floor(LC.UPGK[k].p * price(ci) * (tier + 1) + 0.5)
+end
+function LC.Cap(s, ci)
+	local L = LC.Get(s, ci)
+	return L and L.lv * LC.ROW * (1 + 0.25 * (L.upg.rack or 0)) or 0
+end
+function LC.Used(s, ci)
+	local L, t = LC.Get(s, ci), 0
+	for g, q in pairs(L and L.inv or {}) do
+		t += q * Fleet.Tpu(g)
+	end
+	return t
+end
+function LC.Room(s, ci)
+	return math.max(0, LC.Cap(s, ci) - LC.Used(s, ci))
+end
+local function sub(L, g, q)
+	L.inv[g] = (L.inv[g] or 0) - q
+	if not (L.inv[g] >= 0.01) then
+		L.inv[g] = nil
+	end
+end
+LC.Sub = sub
+
+-- deliveries: take up to q units into the center (receiving on); returns the units that didn't fit
+function LC.Take(s, ci, g, q)
+	local L = LC.Get(s, ci)
+	if not L or L.rx == false or not (q > 0) then
+		return q
+	end
+	local w = Fleet.Tpu(g)
+	if L.ax then
+		local n = 0
+		while LC.Room(s, ci) + 1e-9 < q * w and n < 100 and s.cash >= LC.UpCost(ci, L.lv) do
+			s.cash -= LC.UpCost(ci, L.lv)
+			L.lv += 1
+			n += 1
+		end
+	end
+	local fit = math.min(q, math.floor(LC.Room(s, ci) / w * 100) / 100)
+	if fit > 0 then
+		L.inv[g] = (L.inv[g] or 0) + fit
+	end
+	return q - math.max(0, fit)
+end
+
+-- once per production day: spoilage without cold storage, rare night theft (halved by CCTV, stopped by guards)
+function LC.Day(s, log)
+	for ci, L in pairs(s.lc or {}) do
+		local c = Data.Cities[tonumber(ci)]
+		if (L.upg.cold or 0) == 0 then
+			local lost = 0
+			for g, r in pairs(LC.SPOIL) do
+				if (L.inv[g] or 0) > 0 then
+					local q = L.inv[g] * r
+					lost += q * Economy.SellPrice(g, c)
+					sub(L, g, q)
+				end
+			end
+			if lost >= 1 then
+				table.insert(log, ("Food spoiled in your %s logistics center: $%d lost. Cold storage stops this"):format(c.name, math.floor(lost)))
+			end
+		end
+		local sec = L.upg.sec or 0
+		if math.random() < (sec >= 2 and 0 or sec == 1 and 0.01 or 0.02) then
+			local gs = {}
+			for g in pairs(L.inv) do
+				table.insert(gs, g)
+			end
+			if #gs > 0 then
+				local g = gs[math.random(#gs)]
+				local q = L.inv[g] * (0.02 + math.random() * 0.04) * (sec > 0 and 0.5 or 1)
+				sub(L, g, q)
+				table.insert(log, ("🚨 Thieves broke into your %s logistics center and took %d %s"):format(c.name, math.floor(q), Data.Goods[g] and Data.Goods[g].name or g))
+			end
+		end
+	end
+end
+
+function LC.Value(s)
+	local a = 0
+	for _, L in pairs(s.lc or {}) do
+		for g, q in pairs(L.inv) do
+			a += q * (Data.Goods[g] and Data.Goods[g].price or 0) * 0.9
+		end
+	end
+	return a
+end
+
+return LC
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="13">
+        <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
 -- Hired carriers: rival companies move goods between your depots (even overseas) for a fee; lost loads are refunded.
@@ -1607,6 +1739,12 @@ L.LU = {
 	{ k = "reefer", n = "Refrigerated trailers", d = "+30% pay on food and medicine contracts per level.", base = 100000, g = 2, max = 3 },
 	{ k = "insure", n = "Cargo insurance", d = "When a contract runs late, insurance pays out an extra 25% of its value per level.", base = 80000, g = 1.9, max = 2 },
 }
+L.HU = {
+	{ k = "dep", n = "Hub depot", d = "+1 contract offer on this hub's board.", base = 60000, g = 1.8, max = 15 },
+	{ k = "drv", n = "Driver training", d = "+6% pay and 5% quicker trips on contracts from this hub, fewer delays.", base = 80000, g = 2, max = 4 },
+	{ k = "dock", n = "Loading docks", d = "+15% cargo (and pay) on new contracts from this hub.", base = 90000, g = 1.9, max = 4 },
+	{ k = "fuel", n = "Fuel station", d = "+5% pay on contracts from this hub (cheaper fuel).", base = 70000, g = 1.8, max = 4 },
+}
 L.LUK = {}
 for _, u in ipairs(L.LU) do
 	L.LUK[u.k] = u
@@ -1627,6 +1765,37 @@ function L.LG(s)
 		s.logi = l
 	end
 	return l
+end
+function L.HB(s, ci)
+	local l = L.LG(s)
+	l.hub = l.hub or {}
+	local k = tostring(ci)
+	l.hub[k] = l.hub[k] or {}
+	return l.hub[k]
+end
+function L.HubCost(s, ci, k)
+	for _, u in ipairs(L.HU) do
+		if u.k == k then
+			return math.floor(u.base * u.g ^ (L.HB(s, ci)[k] or 0) + 0.5), u
+		end
+	end
+	return nil
+end
+function L.HubUp(s, ci, k)
+	local p, u = L.HubCost(s, ci, k)
+	if not p then
+		return false, "Unknown upgrade"
+	end
+	local h = L.HB(s, ci)
+	if (h[k] or 0) >= u.max then
+		return false, "Maxed out"
+	end
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	h[k] = (h[k] or 0) + 1
+	return true, u.n .. " bought"
 end
 local function lvl(s, k)
 	return L.LG(s).up[k] or 0
@@ -1694,8 +1863,8 @@ local function hubLv(s, ci)
 	end
 	return lv
 end
-function L.Slots(s)
-	return 4 + 2 * lvl(s, "depot")
+function L.Slots(s, ci)
+	return 4 + 2 * lvl(s, "depot") + (ci and L.HB(s, ci).dep or 0)
 end
 function L.UpCost(s, k)
 	local u = L.LUK[k]
@@ -1748,9 +1917,10 @@ local function makeOffer(s, from)
 	local to = near[math.random(#near)]
 	local ri = math.random(#Retail.RIVALS)
 	local km = Fleet.Km(c, Data.Cities[to])
-	local tons = math.floor(20 + math.random() * 40 + 0.5)
+	local h = L.HB(s, from)
+	local tons = math.floor((20 + math.random() * 40) * (1 + 0.15 * (h.dock or 0)) + 0.5)
 	local g = L.TGOODS[math.random(#L.TGOODS)]
-	local pay = km * tons * 0.05 * (1 + 0.25 * lvl(s, "trailer")) * (1 + (l.rep[tostring(ri)] or 0) * 0.02) * (1 + 0.1 * (hubLv(s, from) - 1)) * (0.8 + math.random() * 0.5) * L.PRICE[c.size or 3]
+	local pay = km * tons * 0.05 * (1 + 0.25 * lvl(s, "trailer")) * (1 + (l.rep[tostring(ri)] or 0) * 0.02) * (1 + 0.1 * (hubLv(s, from) - 1)) * (1 + 0.06 * (h.drv or 0)) * (1 + 0.05 * (h.fuel or 0)) * (0.8 + math.random() * 0.5) * L.PRICE[c.size or 3]
 	if g == "bread" or g == "beef" or g == "medicine" then
 		pay *= 1 + 0.3 * lvl(s, "reefer")
 	end
@@ -1759,7 +1929,7 @@ local function makeOffer(s, from)
 	return { id = id, ri = ri, from = from, to = to, km = km, tons = tons, g = g, pay = math.floor(pay + 0.5), exp = os.time() + (20 + math.random() * 40) * 60 * (1 + 0.25 * lvl(s, "broker")) }
 end
 function L.JobSec(s, o)
-	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine"))
+	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine") * 0.95 ^ (L.HB(s, o.from).drv or 0))
 end
 function L.Accept(s, id)
 	local l = L.LG(s)
@@ -1769,7 +1939,7 @@ function L.Accept(s, id)
 	for i, o in ipairs(l.offers) do
 		if o.id == id then
 			table.remove(l.offers, i)
-			local late = math.random() < math.max(0.01, 0.08 - 0.015 * lvl(s, "gps"))
+			local late = math.random() < math.max(0.01, 0.08 - 0.015 * (L.HB(s, o.from).drv or 0) - 0.015 * lvl(s, "gps"))
 			o.dep = os.time()
 			o.arr = o.dep + L.JobSec(s, o) * (late and 1.4 or 1)
 			o.late = late or nil
@@ -1791,9 +1961,12 @@ function L.Run(s)
 				s.cash += h.price
 				table.insert(log, ("%s lost your %s shipment. Refunded $%d"):format(rv, Data.Goods[h.g] and Data.Goods[h.g].name or h.g, h.price))
 			else
-				Fleet.EnsureWh(s, h.to)
-				local inv = Fleet.Inv(s, h.to)
-				inv[h.g] = (inv[h.g] or 0) + h.q
+				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, h.to, h.g, h.q) or h.q
+				if left > 0 then
+					Fleet.EnsureWh(s, h.to)
+					local inv = Fleet.Inv(s, h.to)
+					inv[h.g] = (inv[h.g] or 0) + left
+				end
 				table.insert(log, ("%s delivered %d %s to %s"):format(rv, math.floor(h.q), Data.Goods[h.g] and Data.Goods[h.g].name or h.g, Data.Cities[h.to].name))
 			end
 		else
@@ -1842,7 +2015,7 @@ function L.Run(s)
 				n += 1
 			end
 		end
-		if now - (l.last[k] or 0) > 90 / (1 + 0.2 * lvl(s, "broker")) and n < L.Slots(s) then
+		if now - (l.last[k] or 0) > 90 / (1 + 0.2 * lvl(s, "broker")) and n < L.Slots(s, ci) then
 			l.last[k] = now
 			local o = makeOffer(s, ci)
 			if o then
@@ -1865,7 +2038,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 2048x1024 equirectangular map, 3 colours
@@ -2899,7 +3072,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -3009,7 +3182,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -3173,7 +3346,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -3521,7 +3694,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -3631,7 +3804,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -3823,11 +3996,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="19">
+  <Item class="ServerScriptService" referent="20">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="20">
+    <Item class="Script" referent="21">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -3851,6 +4024,8 @@ local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
 local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
+local LC = require(Shared:WaitForChild("LogiCenter"))
+Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
 local MKT = { px = {}, hist = {} }
@@ -3969,7 +4144,7 @@ local function netWorth(s)
 			w += Economy.SellPrice(good, Data.Cities[tonumber(ci)]) * n
 		end
 	end
-	w += Fleet.Value(s)
+	w += Fleet.Value(s) + LC.Value(s)
 	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
@@ -4564,11 +4739,105 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
+function handlers.lcbuy(player, s, ci)
+	if not Data.Cities[ci] or LC.Get(s, ci) then
+		return false, "Already open"
+	end
+	local p = LC.Cost(ci)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	s.lc = s.lc or {}
+	s.lc[tostring(ci)] = { lv = 1, inv = {}, rx = true, upg = {} }
+	Fleet.EnsureWh(s, ci, true)
+	return true, "Logistics center open in " .. Data.Cities[ci].name
+end
+function handlers.lcup(player, s, ci)
+	local L = LC.Get(s, ci)
+	if not L then
+		return false, "No logistics center here"
+	end
+	local p = LC.UpCost(ci, L.lv)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	L.lv += 1
+	return true, ("Expanded to level %d"):format(L.lv)
+end
+function handlers.lcupg(player, s, ci, k)
+	local L, u = LC.Get(s, ci), LC.UPGK[k]
+	if not (L and u) then
+		return false, "Unknown upgrade"
+	end
+	local t = L.upg[k] or 0
+	if t >= u.max then
+		return false, "Fully upgraded"
+	end
+	local p = LC.UpgCost(ci, k, t)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	L.upg[k] = t + 1
+	return true, "Installed " .. string.lower(u.n)
+end
+function handlers.lcflag(player, s, ci, f)
+	local L = LC.Get(s, ci)
+	if not L or (f ~= "rx" and f ~= "ax") then
+		return false, "No logistics center here"
+	end
+	if f == "rx" then
+		L.rx = L.rx == false
+	else
+		L.ax = not L.ax or nil
+	end
+	return true, "Updated"
+end
+-- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell from the center
+function handlers.lcmove(player, s, ci, g, dir)
+	local L = LC.Get(s, ci)
+	if not L or not Data.Goods[g] then
+		return false, "No logistics center here"
+	end
+	local inv = Fleet.Inv(s, ci)
+	if dir == "in" then
+		local q = math.min(inv[g] or 0, math.floor(LC.Room(s, ci) / Fleet.Tpu(g)))
+		if not (q >= 1) then
+			return false, "The logistics center is full"
+		end
+		inv[g] -= q
+		if inv[g] < 1e-6 then
+			inv[g] = nil
+		end
+		L.inv[g] = (L.inv[g] or 0) + q
+		return true, ("Moved %d into the logistics center"):format(q)
+	elseif dir == "out" then
+		local q = math.min(L.inv[g] or 0, math.floor(Fleet.Room(s, ci) / Fleet.Tpu(g)))
+		if not (q >= 1) then
+			return false, "The depot is full"
+		end
+		LC.Sub(L, g, q)
+		inv[g] = (inv[g] or 0) + q
+		return true, ("Moved %d to the depot"):format(q)
+	elseif dir == "sell" then
+		local q = L.inv[g] or 0
+		local v = Economy.SellPrice(g, Data.Cities[ci]) * q
+		L.inv[g] = nil
+		s.cash += v
+		return true, ("Sold for $%d"):format(math.floor(v))
+	end
+	return false, "Bad move"
+end
 function handlers.hire(player, s, i, from, to, g, q)
 	if type(q) ~= "number" or q ~= q or not Data.Cities[from] or not Data.Cities[to] or not Data.Goods[g] then
 		return false, "Bad order"
 	end
 	return Logistics.Hire(s, i, from, to, g, q)
+end
+function handlers.hubup(player, s, ci, k)
+	return Logistics.HubUp(s, ci, k)
 end
 function handlers.logiup(player, s, k)
 	return Logistics.Upgrade(s, k)
@@ -5201,6 +5470,14 @@ task.spawn(function()
 				end
 			end
 			s.cash -= upkeep
+			do
+				local lcLog = {}
+				LC.Day(s, lcLog)
+				for _, line in ipairs(lcLog) do
+					logLine(s, line)
+					notice(player, line)
+				end
+			end
 			s.rp = (s.rp or 0) + Research.Rate(s, Economy.EffHa, function(b)
 				return Economy.CrewF(b, s)
 			end)
@@ -5339,7 +5616,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="21">
+    <Item class="ModuleScript" referent="22">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -5690,15 +5967,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="22">
+  <Item class="StarterPlayer" referent="23">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="23">
+    <Item class="StarterPlayerScripts" referent="24">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="24">
+      <Item class="LocalScript" referent="25">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -5725,6 +6002,7 @@ local Fleet = require(Shared:WaitForChild("Fleet"))
 local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
+local LC = require(Shared:WaitForChild("LogiCenter"))
 local hireG, hireTo
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
@@ -6745,7 +7023,7 @@ local function depotList(parent, cityIndex)
 		return
 	end
 	local chips = buttonRow(parent, 1)
-	for _, m in ipairs({ { "Stock", "My stock" }, { "Buy", "Buy inputs" }, { "Fleet", "Vehicles" }, { "Hire", "Hire a carrier" } }) do
+	for _, m in ipairs({ { "Stock", "My stock" }, { "Buy", "Buy inputs" }, { "Fleet", "Vehicles" }, { "Hire", "Hire a carrier" }, { "Center", "Logistics center" } }) do
 		pill(chips, m[2], depotMode == m[1] and "chipOn" or "chip", function()
 			depotMode = m[1]
 			render()
@@ -6778,6 +7056,63 @@ local function depotList(parent, cityIndex)
 	end
 	if depotMode == "Fleet" then
 		fleetSection(parent, cityIndex, 2)
+	elseif depotMode == "Center" then
+		local L = LC.Get(state, cityIndex)
+		if not L then
+			section(parent, "Logistics center", 3)
+			text(parent, "A second, much bigger store: 2,000 t per level, no level cap. Trucks, ships, planes and carriers unload into it first, and you can sell straight from it. Perishables spoil without cold storage, and thieves strike now and then.", 12, T.muted, SANS, 4)
+			pill(buttonRow(parent, 5), "Open logistics center · " .. money(LC.Cost(cityIndex)), "solid", function()
+				act("lcbuy", cityIndex)
+			end)
+		else
+			local cap, used = LC.Cap(state, cityIndex), LC.Used(state, cityIndex)
+			local r = row(parent, 3)
+			text(r, ("Logistics center Lv %d · %d t / %d t"):format(L.lv, math.floor(used), math.floor(cap)), 14, T.ink, BOLD, 1)
+			local br = buttonRow(r, 2)
+			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()
+				act("lcup", cityIndex)
+			end)
+			pill(br, L.rx == false and "Receiving off" or "Receiving on", L.rx == false and "chip" or "chipOn", function()
+				act("lcflag", cityIndex, "rx")
+			end)
+			pill(br, L.ax and "Auto-expand on" or "Auto-expand off", L.ax and "chipOn" or "chip", function()
+				act("lcflag", cityIndex, "ax")
+			end)
+			local ur = buttonRow(parent, 4)
+			for _, u in ipairs(LC.UPG) do
+				local t = L.upg[u.k] or 0
+				if t < u.max then
+					pill(ur, ("%s · %s"):format(u.n, money(LC.UpgCost(cityIndex, u.k, t))), "chip", function()
+						act("lcupg", cityIndex, u.k)
+					end)
+				else
+					pill(ur, "✓ " .. u.n, "chipOn", function() end)
+				end
+			end
+			local n = 5
+			for g, q in pairs(L.inv) do
+				n += 1
+				local rr = row(parent, n)
+				text(rr, ("%s · %s in center"):format(Data.Goods[g] and Data.Goods[g].name or g, qty(q)), 14, T.ink, BOLD, 1)
+				local b2 = buttonRow(rr, 2)
+				pill(b2, "To depot", "chip", function()
+					act("lcmove", cityIndex, g, "out")
+				end)
+				pill(b2, "Sell all · " .. money(Economy.SellPrice(g, city) * q), "solid", function()
+					act("lcmove", cityIndex, g, "sell")
+				end)
+			end
+			for g, q in pairs(inv) do
+				if q >= 1 and Data.Goods[g] then
+					n += 1
+					local rr = row(parent, n)
+					text(rr, ("%s · %s in depot"):format(Data.Goods[g].name, qty(q)), 13, T.muted, SANS, 1)
+					pill(buttonRow(rr, 2), "Move into center", "chip", function()
+						act("lcmove", cityIndex, g, "in")
+					end)
+				end
+			end
+		end
 	elseif depotMode == "Hire" then
 		section(parent, "Hire a logistics company", 3)
 		text(parent, "Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded.", 12, T.muted, SANS, 4)
@@ -7609,6 +7944,24 @@ local function renderPhone()
 			if #(l.offers or {}) == 0 then
 				n += 1
 				text(body, "No offers right now. Rivals post new ones every minute or two.", 12, T.muted, SANS, n)
+			end
+		end
+		for _, ci in ipairs(hubs) do
+			n += 1
+			section(body, "Hub: " .. Data.Cities[ci].name, n)
+			local h = ((l.hub or {})[tostring(ci)]) or {}
+			n += 1
+			local hr = buttonRow(body, n)
+			for _, u in ipairs(Logistics.HU) do
+				local lv = h[u.k] or 0
+				if lv < u.max then
+					local p = math.floor(u.base * u.g ^ lv + 0.5)
+					pill(hr, ("%s %d/%d · %s"):format(u.n, lv, u.max, money(p)), state.cash >= p and "chip" or "ghost", function()
+						act("hubup", ci, u.k)
+					end)
+				else
+					pill(hr, "✓ " .. u.n, "chipOn", function() end)
+				end
 			end
 		end
 		n += 1
@@ -8614,12 +8967,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="25">
+  <Item class="Workspace" referent="26">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="26">
+    <Item class="Part" referent="27">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -8646,7 +8999,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="27">
+    <Item class="SpawnLocation" referent="28">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
