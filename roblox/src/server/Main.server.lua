@@ -17,6 +17,7 @@ local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
 local Research = require(Shared:WaitForChild("Research"))
+local Logistics = require(Shared:WaitForChild("Logistics"))
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
 local MKT = { px = {}, hist = {} }
@@ -730,6 +731,23 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
+function handlers.hire(player, s, i, from, to, g, q)
+	if type(q) ~= "number" or q ~= q or not Data.Cities[from] or not Data.Cities[to] or not Data.Goods[g] then
+		return false, "Bad order"
+	end
+	return Logistics.Hire(s, i, from, to, g, q)
+end
+function handlers.logiup(player, s, k)
+	return Logistics.Upgrade(s, k)
+end
+function handlers.contract(player, s, id)
+	return Logistics.Accept(s, id)
+end
+function handlers.logiauto(player, s)
+	local l = Logistics.LG(s)
+	l.auto = not l.auto
+	return true, l.auto and "Auto-dispatch on" or "Auto-dispatch off"
+end
 function handlers.research(player, s, k)
 	return Research.Buy(s, k)
 end
@@ -1110,6 +1128,11 @@ task.spawn(function()
 		last = now
 		for player, s in pairs(states) do
 			local changed = false
+			for _, line in ipairs(Logistics.Run(s)) do
+				logLine(s, line)
+				notice(player, line)
+				changed = true
+			end
 			for _, line in ipairs(Fleet.Run(s)) do
 				logLine(s, line)
 				notice(player, line)

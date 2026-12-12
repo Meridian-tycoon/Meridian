@@ -21,6 +21,8 @@ local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
 local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
+local Logistics = require(Shared:WaitForChild("Logistics"))
+local hireG, hireTo
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -1040,7 +1042,7 @@ local function depotList(parent, cityIndex)
 		return
 	end
 	local chips = buttonRow(parent, 1)
-	for _, m in ipairs({ { "Stock", "My stock" }, { "Buy", "Buy inputs" }, { "Fleet", "Vehicles" } }) do
+	for _, m in ipairs({ { "Stock", "My stock" }, { "Buy", "Buy inputs" }, { "Fleet", "Vehicles" }, { "Hire", "Hire a carrier" } }) do
 		pill(chips, m[2], depotMode == m[1] and "chipOn" or "chip", function()
 			depotMode = m[1]
 			render()
@@ -1073,6 +1075,56 @@ local function depotList(parent, cityIndex)
 	end
 	if depotMode == "Fleet" then
 		fleetSection(parent, cityIndex, 2)
+	elseif depotMode == "Hire" then
+		section(parent, "Hire a logistics company", 3)
+		text(parent, "Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded.", 12, T.muted, SANS, 4)
+		local goods, dests = {}, {}
+		for g, n in pairs(inv) do
+			if n >= 1 and Data.Goods[g] then
+				table.insert(goods, g)
+			end
+		end
+		table.sort(goods)
+		for ci in pairs(state.wh or {}) do
+			if tonumber(ci) ~= cityIndex then
+				table.insert(dests, tonumber(ci))
+			end
+		end
+		table.sort(dests)
+		if #goods == 0 or #dests == 0 then
+			text(parent, #dests == 0 and "Open a depot in another city to ship there." or "Nothing in this depot to ship.", 13, T.muted, SANS, 5)
+		else
+			if not table.find(goods, hireG) then
+				hireG = goods[1]
+			end
+			if not table.find(dests, hireTo) then
+				hireTo = dests[1]
+			end
+			local gr = buttonRow(parent, 5)
+			for _, g in ipairs(goods) do
+				pill(gr, ("%s (%s)"):format(Data.Goods[g].name, qty(inv[g])), hireG == g and "chipOn" or "chip", function()
+					hireG = g
+					render()
+				end)
+			end
+			local dr = buttonRow(parent, 6)
+			for _, ci in ipairs(dests) do
+				pill(dr, Data.Cities[ci].name, hireTo == ci and "chipOn" or "chip", function()
+					hireTo = ci
+					render()
+				end)
+			end
+			local q = math.floor(inv[hireG])
+			for i, rv in ipairs(Retail.RIVALS) do
+				local Q = Logistics.Quote(state, i, cityIndex, hireTo, q, hireG)
+				local r = row(parent, 6 + i)
+				text(r, ("%s · %s"):format(rv.n, money(Q.price)), 14, T.ink, BOLD, 1)
+				text(r, ("%s · %d min · %d%% reliable · all %d units"):format(Q.sea and "🚢 by sea" or "🚚 by road", math.ceil(Q.sec / 60), math.floor(Q.rel * 100), q), 12, T.muted, SANS, 2)
+				pill(buttonRow(r, 3), "Hire", state.cash >= Q.price and "solid" or "ghost", function()
+					act("hire", i, cityIndex, hireTo, hireG, q)
+				end)
+			end
+		end
 	elseif depotMode == "Stock" then
 		section(parent, ("Depot in %s · %s t stored"):format(city.name, math.floor(Fleet.Stored(state, cityIndex))), 2)
 		local keys = {}
@@ -1815,6 +1867,68 @@ local function renderPhone()
 				out.Text = ok and v and tostring(v) or "…"
 			end
 		end)
+	elseif phoneApp == "freight" then
+		local l = state.logi or { trucks = 2, up = {}, offers = {}, jobs = {}, done = 0, earned = 0 }
+		local hubs = Logistics.Hubs(state)
+		text(body, ("%d contract trucks · %d busy · %d delivered · %s earned"):format(l.trucks, #(l.jobs or {}), l.done or 0, money(l.earned or 0)), 13, T.ink, MONO, 1)
+		local n = 2
+		if #hubs == 0 then
+			text(body, "Own a Trucking company in a city to get haulage contracts from rivals there.", 12, T.muted, SANS, 2)
+		end
+		if #(state.hired or {}) > 0 then
+			n += 1
+			section(body, "Hired shipments", n)
+			for _, h in ipairs(state.hired) do
+				n += 1
+				text(body, ("%s: %d %s · %s → %s · %d min"):format(Retail.RIVALS[h.ri].n, math.floor(h.q), Data.Goods[h.g] and Data.Goods[h.g].name or h.g, Data.Cities[h.from].name, Data.Cities[h.to].name, math.max(0, math.ceil((h.arr - os.time()) / 60))), 12, T.muted, SANS, n)
+			end
+		end
+		if #(l.jobs or {}) > 0 then
+			n += 1
+			section(body, "On the road", n)
+			for _, j in ipairs(l.jobs) do
+				n += 1
+				text(body, ("%s → %s · %d t %s · %s · %d min"):format(Data.Cities[j.from].name, Data.Cities[j.to].name, j.tons, j.g, money(j.pay), math.max(0, math.ceil((j.arr - os.time()) / 60))), 12, T.muted, SANS, n)
+			end
+		end
+		if #hubs > 0 then
+			n += 1
+			section(body, "Contract offers", n)
+			for _, o in ipairs(l.offers or {}) do
+				n += 1
+				local r = row(body, n)
+				text(r, ("%s → %s · %s"):format(Data.Cities[o.from].name, Data.Cities[o.to].name, money(o.pay)), 14, T.ink, BOLD, 1)
+				text(r, ("%s · %d t %s · %d km · %d min"):format(Retail.RIVALS[o.ri].n, o.tons, o.g, math.floor(o.km), math.ceil(Logistics.JobSec(state, o) / 60)), 12, T.muted, SANS, 2)
+				pill(buttonRow(r, 3), "Accept", "solid", function()
+					act("contract", o.id)
+				end)
+			end
+			if #(l.offers or {}) == 0 then
+				n += 1
+				text(body, "No offers right now. Rivals post new ones every minute or two.", 12, T.muted, SANS, n)
+			end
+		end
+		n += 1
+		section(body, "Fleet upgrades", n)
+		for _, u in ipairs(Logistics.LU) do
+			n += 1
+			local lv = u.k == "trucks" and (l.trucks - 2) or ((l.up or {})[u.k] or 0)
+			local r = row(body, n)
+			text(r, ("%s%s"):format(u.n, u.k ~= "trucks" and (" · " .. lv .. "/" .. u.max) or ""), 14, T.ink, BOLD, 1)
+			text(r, u.d, 12, T.muted, SANS, 2)
+			local br = buttonRow(r, 3)
+			if u.k == "trucks" or lv < u.max then
+				local p = Logistics.UpCost(state, u.k)
+				pill(br, "Buy · " .. money(p), state.cash >= p and "solid" or "ghost", function()
+					act("logiup", u.k)
+				end)
+			end
+			if u.k == "dispatch" and lv > 0 then
+				pill(br, l.auto ~= false and "Auto-dispatch on" or "Auto-dispatch off", l.auto ~= false and "chipOn" or "chip", function()
+					act("logiauto")
+				end)
+			end
+		end
 	elseif phoneApp == "research" then
 		local done = 0
 		for _ in pairs(state.tech or {}) do
