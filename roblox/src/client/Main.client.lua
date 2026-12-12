@@ -287,6 +287,7 @@ Remotes:WaitForChild("Notice").OnClientEvent:Connect(function(str)
 end)
 
 local render -- forward
+local cityIncome = {}
 local function act(kind, ...)
 	local ok, msg = Action:InvokeServer(kind, ...)
 	if msg then
@@ -446,6 +447,17 @@ statsPill.Activated:Connect(function()
 	statsBox.Visible = statsOpen
 	statsPill.Text = statsOpen and "📊  Stats  −" or "📊  Stats  +"
 end)
+
+make("TextLabel", {
+	BackgroundTransparency = 1,
+	Text = "Drag to spin · scroll or pinch to zoom · tap a city",
+	Font = SANS,
+	TextSize = 14,
+	TextColor3 = Color3.fromRGB(190, 198, 205),
+	Size = UDim2.new(1, 0, 0, 20),
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 0, 1, -72),
+}, gui)
 
 -- Bottom nav ---------------------------------------------------------------------------------------------
 local nav = make("Frame", {
@@ -1017,6 +1029,10 @@ end
 
 -- Render everything -------------------------------------------------------------------------------------------------------------------
 render = function()
+	cityIncome = {}
+	for _, b in ipairs(state.biz) do
+		cityIncome[b.city] = (cityIncome[b.city] or 0) + bizProfit(b)
+	end
 	cashLabel.Text = money(state.cash)
 	local total = 0
 	for _, b in ipairs(state.biz) do
@@ -1123,6 +1139,8 @@ local dragging, dragMoved = false, 0
 
 -- Floating city names like the web map.
 local cityLabels = {}
+-- profit per day of the cities you own, shown on their labels like the web map
+
 for _, p in ipairs(cityParts:GetChildren()) do
 	local bb = make("BillboardGui", {
 		Size = UDim2.new(0, 140, 0, 20),
@@ -1133,13 +1151,16 @@ for _, p in ipairs(cityParts:GetChildren()) do
 		LightInfluence = 0,
 		Adornee = p,
 	}, gui)
+	bb.Size = UDim2.new(0, 220, 0, 20)
+	bb.SizeOffset = Vector2.new(0.55, 0)
 	make("TextLabel", {
+		Name = "L",
 		BackgroundTransparency = 1,
 		Text = p:GetAttribute("CityName") or "",
 		Font = SANS,
-		TextSize = 13,
+		TextSize = 14,
 		TextColor3 = T.ink,
-		TextStrokeTransparency = 0.5,
+		TextStrokeTransparency = 0.6,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Size = UDim2.new(1, 0, 1, 0),
 	}, bb)
@@ -1189,7 +1210,21 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 			local facing = (p.Position - center).Unit:Dot(dir)
 			local size = Data.Cities[i] and Data.Cities[i].size or 3
 			local minSize = zoom > 2.2 and 4 or (zoom > 1.7 and 3 or 1)
-			bb.Enabled = sel or (facing > 0.35 and size >= minSize)
+			local inc = cityIncome[i]
+			bb.Enabled = sel or inc ~= nil or (facing > 0.35 and size >= minSize)
+			if facing < 0.1 then
+				bb.Enabled = false
+			end
+			local l = bb:FindFirstChild("L")
+			if l then
+				if inc then
+					l.Text = ("%s  %s/day"):format(Data.Cities[i].name, money(inc))
+					l.TextColor3 = T.own
+				else
+					l.Text = Data.Cities[i].name
+					l.TextColor3 = Color3.fromRGB(200, 205, 210)
+				end
+			end
 		end
 	end
 end)

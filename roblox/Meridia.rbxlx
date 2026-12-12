@@ -728,17 +728,35 @@ local function buildGlobe()
 	local terrain = workspace.Terrain
 	-- Smooth terrain is far rounder than a Ball part: an ocean ball with
 	-- continents painted on from the web game's Earth map (WorldMap).
-	terrain:SetMaterialColor(Enum.Material.Asphalt, Color3.fromRGB(14, 36, 66))
-	terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(86, 128, 70))
-	terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(150, 128, 92))
-	terrain:SetMaterialColor(Enum.Material.Snow, Color3.fromRGB(236, 242, 246))
-	terrain.WaterColor = Color3.fromRGB(24, 78, 140)
-	terrain.WaterTransparency = 0.25
-	terrain.WaterReflectance = 0.15
-	terrain.WaterWaveSize = 0
-	terrain.WaterWaveSpeed = 0
-	terrain:FillBall(C, R - 3, Enum.Material.Asphalt)
-	terrain:FillBall(C, R, Enum.Material.Water)
+	-- Dark night-side planet like the web game's globe: navy ocean, dark land,
+	-- glowing cities, a soft atmosphere and a starry sky.
+	terrain:SetMaterialColor(Enum.Material.Asphalt, Color3.fromRGB(14, 22, 30))
+	terrain:SetMaterialColor(Enum.Material.Slate, Color3.fromRGB(34, 44, 44))
+	terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(40, 48, 46))
+	terrain:SetMaterialColor(Enum.Material.Snow, Color3.fromRGB(70, 82, 86))
+	terrain:FillBall(C, R, Enum.Material.Asphalt)
+
+	local Lighting = game:GetService("Lighting")
+	Lighting.ClockTime = 0
+	Lighting.Brightness = 1
+	Lighting.Ambient = Color3.fromRGB(120, 130, 140)
+	Lighting.OutdoorAmbient = Color3.fromRGB(130, 140, 150)
+	Lighting.EnvironmentDiffuseScale = 0
+	Lighting.EnvironmentSpecularScale = 0
+	Lighting.GlobalShadows = false
+	Lighting.FogEnd = 1e6
+	for _, o in ipairs(Lighting:GetChildren()) do
+		if o:IsA("Atmosphere") or o:IsA("Clouds") then
+			o:Destroy()
+		end
+	end
+	local sky = Lighting:FindFirstChildOfClass("Sky") or Instance.new("Sky", Lighting)
+	sky.StarCount = 5000
+	sky.CelestialBodiesShown = false
+	local bloom = Lighting:FindFirstChildOfClass("BloomEffect") or Instance.new("BloomEffect", Lighting)
+	bloom.Intensity = 1.2
+	bloom.Size = 36
+	bloom.Threshold = 0.9
 
 	local folder = Instance.new("Folder")
 	folder.Name = "Planet"
@@ -756,11 +774,33 @@ local function buildGlobe()
 		p.CanCollide = false
 		p.CastShadow = false
 		p.Material = Enum.Material.Neon
-		p.Color = Color3.fromRGB(255, 196, 60)
+		p.Color = Color3.fromRGB(255, 236, 190)
+		local glow = Instance.new("PointLight")
+		glow.Color = Color3.fromRGB(255, 214, 150)
+		glow.Range = (4 + c.size * 2.5) * scale
+		glow.Brightness = 2
+		glow.Shadows = false
+		glow.Parent = p
 		p:SetAttribute("CityIndex", i)
 		p:SetAttribute("CityName", c.name)
 		p.Parent = cities
 	end
+	local halo = Instance.new("Part")
+	halo.Name = "Atmosphere"
+	halo.Shape = Enum.PartType.Ball
+	halo.Size = Vector3.one * (R * 2 + R * 0.08)
+	halo.Position = C
+	halo.Anchored = true
+	halo.CanCollide = false
+	halo.CanQuery = false
+	halo.CastShadow = false
+	halo.Material = Enum.Material.ForceField
+	halo.Color = Color3.fromRGB(110, 190, 200)
+	halo.Transparency = 0
+	local hm = Instance.new("SpecialMesh")
+	hm.MeshType = Enum.MeshType.Sphere
+	hm.Parent = halo
+	halo.Parent = folder
 	folder.Parent = workspace
 	task.spawn(function()
 		local WorldMap = require(Shared:WaitForChild("WorldMap"))
@@ -773,11 +813,15 @@ local function buildGlobe()
 			for kind, len in line:gmatch("([#%.i])(%d+)") do
 				len = tonumber(len)
 				if kind ~= "." then
-					local mat = kind == "i" and Enum.Material.Snow or (math.abs(lat) > 58 and Enum.Material.Ground or Enum.Material.Grass)
+					local mat = kind == "i" and Enum.Material.Snow or (math.abs(lat) > 58 and Enum.Material.Ground or Enum.Material.Slate)
 					for k = 0, len - 1, stepLon do
 						local lon = -179.5 + col + k
-						local pos = C + latLonToVector(lat, lon, R - 1.5)
-						terrain:FillBall(pos, math.max(4.5, cell * 0.9 * math.max(1, stepLon * math.cos(math.rad(lat)))), mat)
+						-- Paint the surface voxels only (no raised land), so the planet
+						-- stays a smooth ball with flat continents like the web globe.
+						local pos = C + latLonToVector(lat, lon, R - 2)
+						local h = math.max(4, cell * 0.6 * math.max(1, stepLon * math.cos(math.rad(lat))))
+						local region = Region3.new(pos - Vector3.one * h, pos + Vector3.one * h):ExpandToGrid(4)
+						terrain:ReplaceMaterial(region, 4, Enum.Material.Asphalt, mat)
 						n += 1
 						if n % 400 == 0 then
 							task.wait()
@@ -1106,6 +1150,7 @@ Remotes:WaitForChild("Notice").OnClientEvent:Connect(function(str)
 end)
 
 local render -- forward
+local cityIncome = {}
 local function act(kind, ...)
 	local ok, msg = Action:InvokeServer(kind, ...)
 	if msg then
@@ -1265,6 +1310,17 @@ statsPill.Activated:Connect(function()
 	statsBox.Visible = statsOpen
 	statsPill.Text = statsOpen and "📊  Stats  −" or "📊  Stats  +"
 end)
+
+make("TextLabel", {
+	BackgroundTransparency = 1,
+	Text = "Drag to spin · scroll or pinch to zoom · tap a city",
+	Font = SANS,
+	TextSize = 14,
+	TextColor3 = Color3.fromRGB(190, 198, 205),
+	Size = UDim2.new(1, 0, 0, 20),
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 0, 1, -72),
+}, gui)
 
 -- Bottom nav ---------------------------------------------------------------------------------------------
 local nav = make("Frame", {
@@ -1836,6 +1892,10 @@ end
 
 -- Render everything -------------------------------------------------------------------------------------------------------------------
 render = function()
+	cityIncome = {}
+	for _, b in ipairs(state.biz) do
+		cityIncome[b.city] = (cityIncome[b.city] or 0) + bizProfit(b)
+	end
 	cashLabel.Text = money(state.cash)
 	local total = 0
 	for _, b in ipairs(state.biz) do
@@ -1942,6 +2002,8 @@ local dragging, dragMoved = false, 0
 
 -- Floating city names like the web map.
 local cityLabels = {}
+-- profit per day of the cities you own, shown on their labels like the web map
+
 for _, p in ipairs(cityParts:GetChildren()) do
 	local bb = make("BillboardGui", {
 		Size = UDim2.new(0, 140, 0, 20),
@@ -1952,13 +2014,16 @@ for _, p in ipairs(cityParts:GetChildren()) do
 		LightInfluence = 0,
 		Adornee = p,
 	}, gui)
+	bb.Size = UDim2.new(0, 220, 0, 20)
+	bb.SizeOffset = Vector2.new(0.55, 0)
 	make("TextLabel", {
+		Name = "L",
 		BackgroundTransparency = 1,
 		Text = p:GetAttribute("CityName") or "",
 		Font = SANS,
-		TextSize = 13,
+		TextSize = 14,
 		TextColor3 = T.ink,
-		TextStrokeTransparency = 0.5,
+		TextStrokeTransparency = 0.6,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Size = UDim2.new(1, 0, 1, 0),
 	}, bb)
@@ -2008,7 +2073,21 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 			local facing = (p.Position - center).Unit:Dot(dir)
 			local size = Data.Cities[i] and Data.Cities[i].size or 3
 			local minSize = zoom > 2.2 and 4 or (zoom > 1.7 and 3 or 1)
-			bb.Enabled = sel or (facing > 0.35 and size >= minSize)
+			local inc = cityIncome[i]
+			bb.Enabled = sel or inc ~= nil or (facing > 0.35 and size >= minSize)
+			if facing < 0.1 then
+				bb.Enabled = false
+			end
+			local l = bb:FindFirstChild("L")
+			if l then
+				if inc then
+					l.Text = ("%s  %s/day"):format(Data.Cities[i].name, money(inc))
+					l.TextColor3 = T.own
+				else
+					l.Text = Data.Cities[i].name
+					l.TextColor3 = Color3.fromRGB(200, 205, 210)
+				end
+			end
 		end
 	end
 end)
