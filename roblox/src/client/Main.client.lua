@@ -82,6 +82,11 @@ local function button(parent, text, color, onClick)
 	return b
 end
 
+-- Our phone shows cash and net worth, so hide Roblox's player list that would cover it.
+pcall(function()
+	game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
+end)
+
 local gui = make("ScreenGui", { Name = "MeridiaPhone", ResetOnSpawn = false, IgnoreGuiInset = false }, player:WaitForChild("PlayerGui"))
 
 -- Top bar: cash and planet toggle
@@ -89,7 +94,7 @@ local top = corner(make("Frame", {
 	BackgroundColor3 = BG,
 	BackgroundTransparency = 0.1,
 	Size = UDim2.new(0, 360, 0, 44),
-	Position = UDim2.new(0, 12, 0, 12),
+	Position = UDim2.new(0, 12, 0, 64),
 }, gui), 10)
 make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 10) }, top)
 make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, top)
@@ -137,7 +142,7 @@ end
 local phone = corner(make("Frame", {
 	Name = "Phone",
 	BackgroundColor3 = BG,
-	Size = UDim2.new(0, 380, 1, -100),
+	Size = UDim2.new(0, 380, 1, -80),
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, -12, 0, 12),
 }, gui), 16)
