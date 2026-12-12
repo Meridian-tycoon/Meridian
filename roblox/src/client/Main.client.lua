@@ -2605,6 +2605,64 @@ local function renderPhone()
 				end)
 			end
 			n += 1
+			section(body, ("Card applications (%d) · card margin %+.2f%%"):format(#(o.capps or {}), (o.cm or 0) * 100), n)
+			n += 1
+			local cb = buttonRow(body, n)
+			pill(cb, "Approve all eligible", "solid", function()
+				act("ob", "capproveall")
+			end)
+			pill(cb, "Card margin −", "chip", function()
+				act("ob", "cm", -0.0025)
+			end)
+			pill(cb, "+", "chip", function()
+				act("ob", "cm", 0.0025)
+			end)
+			for i, a in ipairs(o.capps or {}) do
+				if i > 8 then
+					break
+				end
+				n += 1
+				local r = row(body, n)
+				text(r, ("%s · %s limit · %.2f%% APR"):format(a.n, money(a.lim), a.rate * 100), 13, T.ink, BOLD, 1)
+				text(r, ("Credit %d · %s risk"):format(a.cr, OB.Risk(a.risk)), 12, OB.Elig(o, a) and T.muted or T.bad, SANS, 2)
+				pill(buttonRow(r, 3), "Approve", "solid", function()
+					act("ob", "capprove", a.id)
+				end)
+			end
+			local cbal = 0
+			for _, c in ipairs(o.cards or {}) do
+				cbal += c.bal
+			end
+			n += 1
+			section(body, ("Cards (%d / %d) · balances %s"):format(#(o.cards or {}), t.ccap, money(cbal)), n)
+			local open = {}
+			for _, k in ipairs(o.coll or {}) do
+				if k.st == "open" then
+					table.insert(open, k)
+				end
+			end
+			n += 1
+			section(body, ("Collections (%d open)"):format(#open), n)
+			for i, k in ipairs(open) do
+				if i > 8 then
+					break
+				end
+				n += 1
+				local r = row(body, n)
+				text(r, ("%s · owes %s (%s)"):format(k.n, money(k.owed), k.src), 13, T.ink, BOLD, 1)
+				text(r, ("%d%% chance · fee %s · %d tries"):format(math.floor(k.p * 100 + 0.5), money(OB.CFee(k)), k.att), 12, T.muted, SANS, 2)
+				local rb = buttonRow(r, 3)
+				pill(rb, "Collect", "solid", function()
+					act("ob", "collect", k.id)
+				end)
+				pill(rb, "Offer settlement (30%)", "ghost", function()
+					act("ob", "collect", k.id, "set")
+				end)
+				pill(rb, "Write off", "ghost", function()
+					act("ob", "cclose", k.id)
+				end)
+			end
+			n += 1
 			section(body, ("Loan book (%d / %d)"):format(#o.loans, t.lcap), n)
 			for i, x in ipairs(o.loans) do
 				if i > 12 then
