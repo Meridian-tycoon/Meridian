@@ -388,7 +388,7 @@ local function buildGlobe()
 	terrain:SetMaterialColor(Enum.Material.Slate, Color3.fromRGB(34, 44, 44))
 	terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(40, 48, 46))
 	terrain:SetMaterialColor(Enum.Material.Snow, Color3.fromRGB(70, 82, 86))
-	terrain:FillBall(C, R, Enum.Material.Asphalt)
+	terrain:FillBall(C, R - 6, Enum.Material.Asphalt)
 
 	local Lighting = game:GetService("Lighting")
 	Lighting.ClockTime = 0
@@ -429,6 +429,21 @@ local function buildGlobe()
 		p.CastShadow = false
 		p.Material = Enum.Material.Neon
 		p.Color = Color3.fromRGB(255, 236, 190)
+		-- Soft warm glow around each city, like the web globe's city lights.
+		local halo = Instance.new("Part")
+		halo.Name = "Glow"
+		halo.Shape = Enum.PartType.Ball
+		halo.Size = p.Size * 3.2
+		halo.Position = p.Position
+		halo.Anchored = true
+		halo.CanCollide = false
+		halo.CanQuery = false
+		halo.CanTouch = false
+		halo.CastShadow = false
+		halo.Material = Enum.Material.Neon
+		halo.Color = Color3.fromRGB(255, 200, 120)
+		halo.Transparency = 0.82
+		halo.Parent = p
 		p:SetAttribute("CityIndex", i)
 		p:SetAttribute("CityName", c.name)
 		p.Parent = cities
