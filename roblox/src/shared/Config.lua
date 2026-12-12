@@ -12,6 +12,7 @@ return {
 	DevUserIds = {},
 	-- Usernames work too; the server looks up their user id when it starts.
 	DevUsernames = { "Vanzmtl" },
+	ImportURL = "https://us-central1-meridian-world-players.cloudfunctions.net/rbxImport",
 	-- Globe
 	GlobeRadius = 160,
 	GlobeCenter = Vector3.new(0, 260, 0),
