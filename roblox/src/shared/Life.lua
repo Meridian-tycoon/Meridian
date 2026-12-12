@@ -57,6 +57,12 @@ end
 Life.EduByKey.clean = { key = "clean", name = "Clean record (2 weeks)" }
 function Life.HasEdu(s, k)
 	if k == "clean" then
+		-- no arrest in the last 2 weeks (14 web game days = 14 real hours)
+		for _, r in ipairs(s.rec or {}) do
+			if os.time() - r.t < 14 * 3600 then
+				return false
+			end
+		end
 		return true
 	end
 	return s.edu ~= nil and s.edu[k] ~= nil
@@ -107,7 +113,7 @@ end
 -- Money per real hour from your job minus rent (like lifeIncome()).
 function Life.Income(s)
 	local v = 0
-	if s.job then
+	if s.job and not (s.jail and s.jail["until"] > os.time()) then
 		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then

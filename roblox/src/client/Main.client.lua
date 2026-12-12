@@ -26,6 +26,7 @@ local Gov = require(Shared:WaitForChild("Gov"))
 local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
+local UG = require(Shared:WaitForChild("Underground"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -2612,6 +2613,76 @@ local function renderPhone()
 				text(body, ("%s · %s left · %.2f%%%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
 			end
 		end
+	elseif phoneApp == "ug" then
+		local u = state.ug or { heat = 0, rep = 0, cd = {}, turf = {}, earned = 0 }
+		local c, ci = UG.City(state)
+		local heat = math.max(0, u.heat - (os.time() - (u.t or os.time())) / 3600 * 50)
+		text(body, ("%s · street rep %d · heat %d%% (cools 50%% an hour)"):format(c.name, u.rep, math.floor(heat + 0.5)), 13, heat > 66 and T.bad or T.ink, MONO, 1)
+		local n = 1
+		if state.jail and state.jail["until"] > os.time() then
+			n += 1
+			local r = row(body, n)
+			text(r, ("⛓ In prison for %s · %d h %d m left"):format(state.jail.reason, (state.jail["until"] - os.time()) // 3600, ((state.jail["until"] - os.time()) % 3600) // 60), 14, T.bad, BOLD, 1)
+			pill(buttonRow(r, 2), "Pay bail · " .. money(state.jail.bail), "solid", function()
+				act("ug", "bail")
+			end)
+		end
+		if u.gang then
+			local ok, ht = UG.Cover(u)
+			n += 1
+			text(body, ("Gang cover: −%d%% heat, +%d%% success"):format(math.floor((1 - ht) * 100 + 0.5), math.floor(ok * 100 + 0.5)), 12, T.good, SANS, n)
+		end
+		for _, j in ipairs(UG.J) do
+			n += 1
+			local r = row(body, n)
+			local cd = math.max(0, ((u.cd or {})[j.k] or 0) - os.time())
+			local lock = (j.rep and u.rep < j.rep) or (j.gang and (not u.gang or u.gang.m < j.gang))
+			text(r, ("%s · ~%s"):format(j.n, money(UG.Pay(state, j))), 14, T.ink, BOLD, 1)
+			text(r, ("%s %d%% odds · +%.1f%% heat%s"):format(j.d, math.floor(UG.Ok(u, j) * 100 + 0.5), UG.Heat(u, j), j.rep and (" · " .. j.rep .. " rep") or ""), 12, T.muted, SANS, 2)
+			pill(buttonRow(r, 3), cd > 0 and ("Lie low %ds"):format(cd) or lock and "Locked" or "Do it", (cd > 0 or lock) and "ghost" or "solid", function()
+				act("ug", "do", j.k)
+			end)
+		end
+		n += 1
+		pill(buttonRow(body, n), ("Bribe a detective %s (−35%% heat)"):format(money(UG.Bribe(state))), "ghost", function()
+			act("ug", "bribe")
+		end)
+		n += 1
+		section(body, "Gang", n)
+		if not u.gang then
+			n += 1
+			local br = buttonRow(body, n)
+			for i, g in ipairs(UG.GANGS) do
+				pill(br, "Join " .. g[1], "chip", function()
+					act("ug", "join", i)
+				end)
+			end
+			pill(br, "Start your own gang · $50,000", "solid", function()
+				act("ug", "found")
+			end)
+		else
+			local tf = {}
+			for id in pairs(u.turf or {}) do
+				table.insert(tf, Data.Cities[tonumber(id)].name)
+			end
+			n += 1
+			text(body, ('<font color="#%s">%s</font> · %d members%s'):format(u.gang.col, u.gang.n, u.gang.m, u.gang.own and (" · turf: %s · earned %s"):format(#tf > 0 and table.concat(tf, ", ") or "none", money(u.earned or 0)) or ""), 13, T.ink, BOLD, n)
+			n += 1
+			local br = buttonRow(body, n)
+			if u.gang.own then
+				pill(br, "Recruit · " .. money(UG.RecruitCost(u)), "solid", function()
+					act("ug", "recruit")
+				end)
+				pill(br, ("Take over %s (needs %d)"):format(c.name, 3 + c.size * 2), "solid", function()
+					act("ug", "turf", ci)
+				end)
+			end
+			pill(br, "Leave the gang", "ghost", function()
+				act("ug", "leave")
+			end)
+		end
+		n += 1
+		text(body, "Turf pays protection money every hour but slowly adds heat. Every arrest goes on your record and can mean prison time (real hours).", 12, T.muted, SANS, n)
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}
