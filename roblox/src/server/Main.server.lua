@@ -21,6 +21,7 @@ local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
 local RealEstate = require(Shared:WaitForChild("RealEstate"))
+local WX = require(Shared:WaitForChild("WorldExtras"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -871,6 +872,9 @@ function handlers.logiauto(player, s)
 	l.auto = not l.auto
 	return true, l.auto and "Auto-dispatch on" or "Auto-dispatch off"
 end
+function handlers.gx(player, s, a, x, y)
+	return WX.Act(s, a, x, y)
+end
 function handlers.research(player, s, k)
 	return Research.Buy(s, k)
 end
@@ -1491,7 +1495,7 @@ task.spawn(function()
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city))
 				up *= opd and Research.Up(s, opd) or 1
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
@@ -1512,10 +1516,12 @@ task.spawn(function()
 					end
 				end
 			end
+			upkeep += WX.Upk(s)
 			s.cash -= upkeep
 			do
 				local lcLog = {}
 				LC.Day(s, lcLog)
+				WX.Day(s, lcLog)
 				for _, line in ipairs(lcLog) do
 					logLine(s, line)
 					notice(player, line)

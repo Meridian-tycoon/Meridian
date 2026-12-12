@@ -21,6 +21,7 @@ local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
 local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
+local WX = require(Shared:WaitForChild("WorldExtras"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -2141,6 +2142,159 @@ local function renderPhone()
 					end
 				end
 			end
+		end
+	elseif phoneApp == "weather" then
+		local sI = WX.SsnIdx(nil)
+		local sn = WX.SSN[sI]
+		text(body, ("%s %s in the north · %d days left"):format(sn[3], sn[2], WX.SsnLeft()), 13, T.ink, MONO, 1)
+		text(body, "Seasons follow the real calendar and flip south of the equator. Disasters cut income in a city for a few days and cost repairs. Insurance cuts repair bills 80% and income loss 65%.", 12, T.muted, SANS, 2)
+		local n = 2
+		local act0 = (state.dsx or {}).act or {}
+		if next(act0) then
+			n += 1
+			section(body, "Active disasters", n)
+			for id, a in pairs(act0) do
+				local c, K = Data.Cities[tonumber(id)], WX.DZ.k[a.k]
+				if c and K then
+					n += 1
+					text(body, ("%s %s in %s · %d%% income · %d days left"):format(K.i, K.n, c.name, math.floor(WX.DzMult(state, tonumber(id)) * 100 + 0.5), a.left), 13, T.bad, SANS, n)
+				end
+			end
+		end
+		n += 1
+		section(body, "Your cities", n)
+		local seen = {}
+		local function cityRow(ci)
+			if seen[ci] then
+				return
+			end
+			seen[ci] = true
+			local c = Data.Cities[ci]
+			n += 1
+			local r = row(body, n)
+			local s2 = WX.SSN[WX.SsnIdx(c)]
+			text(r, ("%s %s · %s"):format(s2[3], c.name, s2[2]), 14, T.ink, BOLD, 1)
+			local ins = ((state.dsx or {}).ins or {})[tostring(ci)]
+			text(r, ("Disaster risk %d%% · premium %s/day"):format(math.floor(WX.Haz(c) * 100 + 0.5), money(WX.Prem(state, ci))), 12, T.muted, SANS, 2)
+			pill(buttonRow(r, 3), ins and "Insured · cancel" or "Insure", ins and "chipOn" or "solid", function()
+				act("gx", "ins", ci)
+			end)
+		end
+		for _, b in ipairs(state.biz) do
+			cityRow(b.city)
+		end
+		for _, x in ipairs(state.shops or {}) do
+			cityRow(x.city)
+		end
+		if not next(seen) then
+			n += 1
+			text(body, "Own a business to insure its city.", 12, T.muted, SANS, n)
+		end
+		local hist = (state.dsx or {}).hist or {}
+		if #hist > 0 then
+			n += 1
+			section(body, "Recent disasters", n)
+			for _, e in ipairs(hist) do
+				local c, K = Data.Cities[e.c], WX.DZ.k[e.k]
+				if c and K then
+					n += 1
+					text(body, ("%s %s · %s%s"):format(K.i, c.name, K.n, e.rep > 0 and (" · repairs " .. money(e.rep)) or ""), 12, T.muted, SANS, n)
+				end
+			end
+		end
+	elseif phoneApp == "lotto" then
+		local inc = WX.Inc(state)
+		local t = state.lto or {}
+		local tk = t.tk or {}
+		text(body, ("Scratch card %s · lottery ticket %s · next draw day %d"):format(money(WX.ScrP(inc)), money(WX.TkP(inc)), WX.LtNext(state)), 13, T.ink, MONO, 1)
+		text(body, ("Spent %s · won %s. Pick 3 of 20: 2 matches pays 6x, 3 pays 500x."):format(money(t.spent or 0), money(t.won or 0)), 12, T.muted, SANS, 2)
+		if t.card then
+			text(body, table.concat(t.card.s, "  ") .. (t.card.v > 0 and ("   Won " .. money(t.card.v)) or "   No win"), 22, T.ink, BOLD, 3)
+		end
+		local br = buttonRow(body, 4)
+		pill(br, "Free daily card", "solid", function()
+			act("gx", "ltfree")
+		end)
+		pill(br, "Scratch · " .. money(WX.ScrP(inc)), "ghost", function()
+			act("gx", "ltscr")
+		end)
+		section(body, ("Your tickets (%d / %d)"):format(#tk, WX.LT.maxTk), 5)
+		local br2 = buttonRow(body, 6)
+		pill(br2, "Buy 1", "solid", function()
+			act("gx", "ltbuy", 1)
+		end)
+		pill(br2, "Buy 5", "ghost", function()
+			act("gx", "ltbuy", 5)
+		end)
+		local n = 6
+		for _, k in ipairs(tk) do
+			n += 1
+			text(body, table.concat(k.n, " - "), 13, T.ink, MONO, n)
+		end
+		if #(t.hist or {}) > 0 then
+			n += 1
+			section(body, "Past draws", n)
+			for _, h in ipairs(t.hist) do
+				n += 1
+				text(body, ("Day %d · %s · %s"):format(h.day, table.concat(h.nums, "-"), h.n > 0 and (h.won > 0 and ("won " .. money(h.won)) or "no win") or "no tickets"), 12, T.muted, SANS, n)
+			end
+		end
+	elseif phoneApp == "club" then
+		local cl = (state.spt or {}).cl or {}
+		text(body, ("Season ends in %d days · %d trophies"):format(WX.SpLeft(state), (state.spt or {}).tr or 0), 13, T.ink, MONO, 1)
+		text(body, "Own a club in a city where you have a business. Win the league and your businesses there earn more next season; reach the playoffs for half that.", 12, T.muted, SANS, 2)
+		local n = 2
+		for id, c0 in pairs(cl) do
+			local c, Tt = Data.Cities[tonumber(id)], WX.SP.tiers[c0.t]
+			if c and Tt then
+				n += 1
+				local r = row(body, n)
+				text(r, c0.n .. " · " .. Tt.n, 14, T.ink, BOLD, 1)
+				local h = (c0.hist or {})[1]
+				text(r, ("Win chance %d%% · upkeep %s/day%s%s"):format(math.floor(WX.SpP(c0) * 100 + 0.5), money(WX.SpUpk(c0)), h and (" · last %d-%d"):format(h.w, h.l) or "", WX.SpMult(state, tonumber(id)) > 1 and (" · +%d%% now"):format(math.floor(c0.bv * 100 + 0.5)) or ""), 12, T.muted, SANS, 2)
+				local br = buttonRow(r, 3)
+				if c0.b < WX.SP.maxB then
+					pill(br, "Raise budget · " .. money(Tt.c * 0.2 * (c0.b + 1)), "solid", function()
+						act("gx", "spbud", id)
+					end)
+				end
+				pill(br, "Sell · " .. money(c0.paid * WX.SP.sell), "ghost", function()
+					act("gx", "spsell", id)
+				end)
+			end
+		end
+		n += 1
+		section(body, "Buy a club", n)
+		local seen = {}
+		local cities = {}
+		for _, b in ipairs(state.biz) do
+			if not seen[b.city] then
+				seen[b.city] = true
+				table.insert(cities, b.city)
+			end
+		end
+		for _, x in ipairs(state.shops or {}) do
+			if not seen[x.city] then
+				seen[x.city] = true
+				table.insert(cities, x.city)
+			end
+		end
+		for _, ci in ipairs(cities) do
+			if not cl[tostring(ci)] then
+				n += 1
+				local r = row(body, n)
+				text(r, Data.Cities[ci].name, 14, T.ink, BOLD, 1)
+				local br = buttonRow(r, 2)
+				for ti, Tt in ipairs(WX.SP.tiers) do
+					pill(br, ("%s · %s"):format(Tt.n, money(Tt.c)), state.cash >= Tt.c and "solid" or "ghost", function()
+						act("gx", "spbuy", ci, ti)
+					end)
+				end
+			end
+		end
+		if #cities == 0 then
+			n += 1
+			text(body, "Own a business first.", 12, T.muted, SANS, n)
 		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")

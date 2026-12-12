@@ -4,6 +4,7 @@
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local World = require(Shared:WaitForChild("World"))
+local WX = require(Shared:WaitForChild("WorldExtras"))
 local Research = require(Shared:WaitForChild("Research"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
 
@@ -319,7 +320,7 @@ function Retail.Profit(x, s, hqMult)
 	end
 	local lv = x.level or 1
 	local mgr = ((s and s.mgr or {})[tostring(x.city)] and 1.2 or 1) * (x.opf or 1) * Retail.CompMult(s, x.city)
-	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (x.k == "smkt" and s and Supermarket.Mult(s, x.city) or 1) * (hqMult or 1)
+	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (x.k == "smkt" and s and Supermarket.Mult(s, x.city) or 1) * (s and WX.Mult(s, x.city, x.k) or 1) * (hqMult or 1)
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) - (x.k == "smkt" and s and Supermarket.Wage(s, x.city) or 0) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).
