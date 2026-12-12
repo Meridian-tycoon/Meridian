@@ -658,6 +658,11 @@ local function bizList(parent, filterCity)
 			if ie and World.IEV[ie.t] and World.IEV[ie.t].cats[op.cat] then
 				text(r, ("%s here: output ×%s for %d more h"):format(World.IEV[ie.t].n, tostring(World.IEV[ie.t].m), ie.d), 12, World.IEV[ie.t].m >= 1 and T.good or T.bad, BOLD, 5)
 			end
+			if b.lease then
+				pill(br, "Buy land " .. money(Economy.PlotPrice(c, b.zone or "farm", b.size)), "chip", function()
+					act("ownland", b.id)
+				end)
+			end
 			if b.nocrew then
 				text(r, "No crew: 40% output only while you live here, 20% upkeep.", 12, T.bad, SANS, 6)
 			end
@@ -698,6 +703,25 @@ local function shopRows(parent, filterCity, order)
 			pill(br, "Sell " .. money(Retail.Value(b, c, x.level)), "ghost", function()
 				act("sellshop", x.id)
 			end)
+			pill(br, x.nostaff and "Hire staff" or "Let staff go", x.nostaff and "solid" or "chip", function()
+				act("staff", x.id)
+			end)
+			if x.nostaff and not Retail.TENANT[x.k] then
+				text(r, "No staff: opens (up to 60%) only while you live here. Wages 25%.", 12, T.bad, SANS, 6)
+			end
+			if Retail.SUP[x.k] then
+				local S, rate = Retail.SUP[x.k], Retail.UseRate(x, c)
+				local hrs = rate > 0 and (x.stock or 0) / rate or 0
+				text(r, ("%s: %d %s (%.1f h left)%s"):format(S.n, math.floor(x.stock or 0), S.u, hrs, (x.opf or 1) < 1 and " · running below full speed" or ""), 12, hrs < 2 and T.bad or T.muted, SANS, 7)
+				local sr = buttonRow(r, 8)
+				local q = math.ceil(rate * 12)
+				pill(sr, ("Restock 12 h %s"):format(money(q * Retail.UnitCost(x, c))), "chip", function()
+					act("restock", x.id, 12)
+				end)
+				pill(sr, x.auto and "Auto-restock on" or "Auto-restock off", x.auto and "chipOn" or "chip", function()
+					act("autostock", x.id)
+				end)
+			end
 			if Retail.MENUS[x.k] then
 				local cur = Retail.MenuOf(x)
 				text(r, ("Menu: <b>%s</b> · %s · switching costs %s"):format(cur.n, cur.d, money(Retail.Cost(b, c) * Retail.MENU_SW)), 12, T.muted, SANS, 4)
@@ -717,6 +741,22 @@ local function shopPage(parent, ci)
 	local ev = (state.events or {})[tostring(ci)]
 	if ev then
 		text(parent, ev.m > 1 and ("📈 Tourist boom: sales ×1.6 for %d more h"):format(ev.d) or ("📉 Economic slump: sales ×0.55 for %d more h"):format(ev.d), 13, ev.m > 1 and T.good or T.bad, BOLD, 0)
+	end
+	do
+		local rv = Retail.RivalsIn(state, ci)
+		if #rv > 0 then
+			section(parent, "Rivals here", 0)
+			text(parent, ("%d rival%s here: your sales ×%.2f."):format(#rv, #rv > 1 and "s" or "", Retail.CompMult(state, ci)), 12, T.muted, SANS, 0)
+			for _, i in ipairs(rv) do
+				local R = Retail.RIVALS[i]
+				local k = Retail.BuyoutCost(c, state)
+				local rr = row(parent, 0)
+				text(rr, ('<font color="#%s">●</font> %s'):format(R.col, R.n), 14, T.ink, BOLD, 1)
+				pill(buttonRow(rr, 2), "Buy out " .. money(k), state.cash >= k and "solid" or "ghost", function()
+					act("buyout", ci, i)
+				end)
+			end
+		end
 	end
 	do
 		local on = (state.mgr or {})[tostring(ci)]
@@ -772,8 +812,12 @@ local function landPage(parent, ci)
 		local r = row(parent, 2 + i)
 		text(r, ("%s · %d ha"):format(L[1], L[2]), 14, T.ink, BOLD, 1)
 		text(r, L[2] > 2 and "Unregistered land only works 2 ha. Register it at your HQ to use it all." or "Works fully without registering.", 12, T.muted, SANS, 2)
-		pill(buttonRow(r, 3), "Buy " .. money(p), state.cash >= p and "solid" or "ghost", function()
+		local lr = buttonRow(r, 3)
+		pill(lr, "Buy " .. money(p), state.cash >= p and "solid" or "ghost", function()
 			act("buyplot", ci, landZone, k)
+		end)
+		pill(lr, ("Rent %s/hr"):format(money(p * Economy.RENT)), "chip", function()
+			act("leaseland", ci, landZone, k)
 		end)
 	end
 	local n = 0
@@ -785,7 +829,7 @@ local function landPage(parent, ci)
 			end
 			local PZ, L = Economy.ZONE[pl.zone], Economy.LAND[pl.size]
 			local r = row(parent, 20 + n)
-			text(r, ("%s · %s %d ha"):format(PZ.n, L[1], L[2]), 14, T.ink, BOLD, 1)
+			text(r, ("%s · %s %d ha%s"):format(PZ.n, L[1], L[2], pl.lease and (" · rented " .. money(Economy.PlotPrice(c, pl.zone, pl.size) * Economy.RENT) .. "/hr") or ""), 14, T.ink, BOLD, 1)
 			local br = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 }, r)
 			hlist(br, 6):FindFirstChildOfClass("UIListLayout").Wraps = true
 			for _, op in ipairs(Data.Ops) do
@@ -796,7 +840,13 @@ local function landPage(parent, ci)
 					end)
 				end
 			end
-			pill(buttonRow(r, 4), "Sell land", "ghost", function()
+			local er = buttonRow(r, 4)
+			if pl.lease then
+				pill(er, "Buy land " .. money(Economy.PlotPrice(c, pl.zone, pl.size)), "chip", function()
+					act("ownland", pl.id)
+				end)
+			end
+			pill(er, pl.lease and "End lease" or "Sell land", "ghost", function()
 				act("sellplot", pl.id)
 			end)
 		end

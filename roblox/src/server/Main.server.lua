@@ -97,7 +97,7 @@ local function netWorth(s)
 		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1)
 	end
 	for _, pl in ipairs(s.plots or {}) do
-		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
+		w += pl.lease and 0 or Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
 	for id in pairs(s.hq or {}) do
 		local c = Data.Cities[tonumber(id)]
@@ -211,6 +211,99 @@ function handlers.sellshop(player, s, id)
 	return false, "Business not found"
 end
 
+-- Staff, supplies, rivals, renting land.
+local function shopById(s, id)
+	for _, x in ipairs(s.shops or {}) do
+		if x.id == id then
+			return x
+		end
+	end
+	return nil
+end
+function handlers.staff(player, s, id)
+	local x = shopById(s, id)
+	if not x then
+		return false, "Business not found"
+	end
+	x.nostaff = not x.nostaff or nil
+	return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you live in this city." or "Staff hired. Wages start now."
+end
+function handlers.restock(player, s, id, hours)
+	local x = shopById(s, id)
+	if not (x and Retail.SUP[x.k]) then
+		return false, "Nothing to stock"
+	end
+	local c = Data.Cities[x.city]
+	local q = math.ceil(Retail.UseRate(x, c) * math.clamp(tonumber(hours) or 12, 1, 72))
+	local cost = q * Retail.UnitCost(x, c)
+	if s.cash < cost then
+		return false, "Not enough cash"
+	end
+	s.cash -= cost
+	x.stock = (x.stock or 0) + q
+	return true, ("Bought %d %s for $%d"):format(q, Retail.SUP[x.k].u, math.floor(cost))
+end
+function handlers.autostock(player, s, id)
+	local x = shopById(s, id)
+	if not x then
+		return false, "Business not found"
+	end
+	x.auto = not x.auto or nil
+	return true, x.auto and "Auto-restock on (+10% fee)" or "Auto-restock off"
+end
+function handlers.buyout(player, s, ci, idx)
+	local c = Data.Cities[ci]
+	local r = Retail.Rivals(s)[tonumber(idx)]
+	if not (c and r) then
+		return false, "Unknown rival"
+	end
+	local at
+	for i, x in ipairs(r.cities) do
+		if x == ci then
+			at = i
+		end
+	end
+	if not at then
+		return false, "They're not in this city"
+	end
+	local k = Retail.BuyoutCost(c, s)
+	if s.cash < k then
+		return false, "Not enough cash"
+	end
+	s.cash -= k
+	table.remove(r.cities, at)
+	return true, ("Bought out %s in %s"):format(Retail.RIVALS[tonumber(idx)].n, c.name)
+end
+function handlers.leaseland(player, s, cityIndex, zone, size)
+	local c = Data.Cities[cityIndex]
+	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
+		return false, "Unknown plot"
+	end
+	s.plots = s.plots or {}
+	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
+		return false, "You own the maximum number of sites"
+	end
+	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size, lease = true })
+	s.nextId += 1
+	return true, ("Renting %d ha of %s in %s"):format(Economy.LAND[size][2], string.lower(Economy.ZONE[zone].n), c.name)
+end
+function handlers.ownland(player, s, id)
+	for _, list in ipairs({ s.plots or {}, s.biz }) do
+		for _, p in ipairs(list) do
+			if p.id == id and p.lease then
+				local price = Economy.PlotPrice(Data.Cities[p.city], p.zone or "farm", p.size)
+				if s.cash < price then
+					return false, "Not enough cash"
+				end
+				s.cash -= price
+				p.lease = nil
+				return true, "Land bought. No more rent."
+			end
+		end
+	end
+	return false, "Not rented land"
+end
+
 -- Menus, city managers, crews, tax evasion.
 function handlers.menu(player, s, id, menuId)
 	for _, x in ipairs(s.shops or {}) do
@@ -322,7 +415,7 @@ function handlers.buildsite(player, s, plotId, opKey)
 			end
 			s.cash -= cost
 			table.remove(s.plots, i)
-			table.insert(s.biz, { id = pl.id, op = opKey, city = pl.city, level = 1, size = pl.size, zone = pl.zone, reg = pl.reg })
+			table.insert(s.biz, { id = pl.id, op = opKey, city = pl.city, level = 1, size = pl.size, zone = pl.zone, reg = pl.reg, lease = pl.lease })
 			return true, ("Built %s on your %s in %s"):format(op.name, string.lower(Economy.LAND[pl.size][1]), c.name)
 		end
 	end
@@ -331,7 +424,7 @@ end
 function handlers.sellplot(player, s, plotId)
 	for i, pl in ipairs(s.plots or {}) do
 		if pl.id == plotId then
-			local v = math.floor(Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75)
+			local v = pl.lease and 0 or math.floor(Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75)
 			s.cash += v
 			table.remove(s.plots, i)
 			return true, "Land sold for $" .. v
@@ -687,7 +780,9 @@ task.spawn(function()
 		last = now
 		for player, s in pairs(states) do
 			local changed = false
-			s.cash += (Life.Income(s) + HQ.ShopsHr(s)) * hours
+			Retail.Rivals(s)
+			Retail.Step(s, hours)
+			s.cash += (Life.Income(s) + HQ.ShopsHr(s) - Economy.LandRent(s)) * hours
 			if s.job then
 				s.exp = (s.exp or 0) + hours
 			end
@@ -719,6 +814,10 @@ task.spawn(function()
 			s.bankAcc = (s.bankAcc or 0) + hours
 			while s.bankAcc >= 1 do
 				s.bankAcc -= 1
+				for _, line in ipairs(Retail.RivalHour(s)) do
+					logLine(s, line)
+					notice(player, line)
+				end
 				for _, line in ipairs(World.Hour(s, function(x)
 					return Retail.Cost(Retail.ByKey[x.k], Data.Cities[x.city])
 				end)) do

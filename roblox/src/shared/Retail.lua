@@ -55,6 +55,161 @@ function Retail.MgrCost(c, perk)
 	return math.floor(20000 * Retail.PRICE[c.size or 3] * (perk or 1) + 0.5)
 end
 
+-- Supplies (SUP): units used per hour at level 1, cost per unit (× city price).
+Retail.SUP = {
+	cart = { u = "servings", r = 29, c = 0.91, n = "Sausages, buns and toppings" },
+	coffeecart = { u = "cups", r = 35, c = 0.77, n = "Beans, milk and cups" },
+	icecream = { u = "scoops", r = 32, c = 0.7, n = "Ice cream tubs and cones" },
+	taco = { u = "tacos", r = 46, c = 0.98, n = "Tortillas, meat and salsa" },
+	pretzel = { u = "pretzels", r = 26, c = 0.63, n = "Dough, salt and mustard" },
+	noodle = { u = "bowls", r = 35, c = 0.91, n = "Noodles, broth and toppings" },
+	smoothie = { u = "cups", r = 29, c = 0.84, n = "Fruit, yoghurt and cups" },
+	kiosk = { u = "cups", r = 160, c = 1.0, n = "Coffee beans, milk and cups" },
+	shop = { u = "stock units", r = 200, c = 2.0, n = "Wholesale groceries" },
+	gasstation = { u = "kL of fuel", r = 20, c = 45, n = "Fuel" },
+	rest = { u = "meals", r = 120, c = 8, n = "Fresh ingredients" },
+}
+Retail.TENANT = { apt = true, office = true } -- tenant-run: no staff needed
+Retail.SELF_RATE = 0.6
+Retail.AUTO_FEE = 1.1
+function Retail.UseRate(x, c)
+	local S = Retail.SUP[x.k]
+	if not S then
+		return 0
+	end
+	local m = Retail.MenuOf(x)
+	return S.r * (1 + 0.55 * ((x.level or 1) - 1)) * (m and m.u or 1)
+end
+function Retail.UnitCost(x, c)
+	return Retail.SUP[x.k].c * Retail.PRICE[c.size or 3]
+end
+
+-- Rivals (RIVALS / RIVAL_START). Invented names in the same industries as the web's real companies (Mark, 2026-12-12: no real brand names on Roblox).: each rival in a city cuts sales 13% (floor 60%).
+Retail.RIVALS = {
+	{ n = "Bramble Mart", col = "0071ce", cap = 996 },
+	{ n = "Parcelia", col = "ff9900", cap = 2760 },
+	{ n = "Kaizo Motors", col = "eb0a1e", cap = 254 },
+	{ n = "Harbor Petroleum", col = "e0a800", cap = 278 },
+	{ n = "Lumen Devices", col = "3a3a3c", cap = 5080 },
+	{ n = "Nordwave Lines", col = "42b0d5", cap = 51 },
+	{ n = "Granite Hall Bank", col = "7a5c3a", cap = 836 },
+	{ n = "Alpenrose Foods", col = "0b8f8c", cap = 267 },
+}
+Retail.RIVAL_START = { { 7, 5, 8, 1 }, { 2, 3, 13, 36 }, { 39, 3, 16, 38 }, { 13, 7, 18, 27 }, { 4, 3, 36, 39 }, { 19, 32, 36, 18 }, { 3, 13, 35, 39 }, { 14, 11, 3, 29 } }
+Retail.RIVAL_MAXC = 10
+-- Web city ids are 0-based; Roblox city indexes are 1-based.
+function Retail.Rivals(s)
+	if type(s.rivals) ~= "table" or #s.rivals ~= #Retail.RIVALS then
+		s.rivals = {}
+		for i, r in ipairs(Retail.RIVALS) do
+			local cs = {}
+			for _, id in ipairs(Retail.RIVAL_START[i]) do
+				if Data.Cities[id + 1] then
+					table.insert(cs, id + 1)
+				end
+			end
+			s.rivals[i] = { nw = r.cap * 1e9, cities = cs }
+		end
+	end
+	return s.rivals
+end
+function Retail.RivalsIn(s, ci)
+	local n = {}
+	for i, r in ipairs(s.rivals or {}) do
+		for _, x in ipairs(r.cities) do
+			if x == ci then
+				table.insert(n, i)
+			end
+		end
+	end
+	return n
+end
+function Retail.CompMult(s, ci)
+	return math.max(0.6, 1 - 0.13 * #Retail.RivalsIn(s or {}, ci))
+end
+function Retail.BuyoutCost(c, s)
+	return math.floor(30000 * Retail.PRICE[c.size or 3] * (1 + (s.days or 0) / 40) + 0.5)
+end
+function Retail.RivalHour(s)
+	local log = {}
+	local owned = {}
+	for _, x in ipairs(s.shops or {}) do
+		owned[x.city] = true
+	end
+	for i, r in ipairs(Retail.Rivals(s)) do
+		r.nw = math.min(1e14, r.nw * (1.001 + math.random() * 0.003))
+		if math.random() < 0.06 and #r.cities < Retail.RIVAL_MAXC then
+			local has = {}
+			for _, x in ipairs(r.cities) do
+				has[x] = true
+			end
+			local opts = {}
+			for ci in pairs(owned) do
+				if not has[ci] then
+					table.insert(opts, ci)
+				end
+			end
+			if not (#opts > 0 and math.random() < 0.1) then
+				opts = {}
+				for ci in ipairs(Data.Cities) do
+					if not has[ci] then
+						table.insert(opts, ci)
+					end
+				end
+			end
+			if #opts > 0 then
+				local ci = opts[math.random(#opts)]
+				table.insert(r.cities, ci)
+				if owned[ci] then
+					table.insert(log, ("%s opened in your city %s"):format(Retail.RIVALS[i].n, Data.Cities[ci].name))
+				end
+			end
+		end
+	end
+	return log
+end
+
+-- Run shops for h real hours: staff or self-run, supplies used, auto-restock (shopStep).
+function Retail.Step(s, h)
+	local spent = 0
+	for _, x in ipairs(s.shops or {}) do
+		local c = Data.Cities[x.city]
+		local op = 1
+		if x.nostaff and not Retail.TENANT[x.k] then
+			op = 0
+			if s.home and s.home.city == x.city then
+				local b = Retail.ByKey[x.k]
+				local W = Retail.Wage(b, c, x.level or 1, s, x.city)
+				local save = x.opf
+				x.opf, x.nostaff = 1, nil
+				local G = Retail.Profit(x, s, 1) + W
+				x.opf, x.nostaff = save, true
+				op = G > 0 and math.max(0, math.min(Retail.SELF_RATE, 0.9 * (1 - 0.75 * W / G))) or 0
+			end
+		end
+		if Retail.SUP[x.k] then
+			local rate = Retail.UseRate(x, c)
+			x.stock = x.stock or rate * 12
+			if x.auto and x.stock < rate * 2 then
+				local q = math.ceil(rate * 12 - x.stock)
+				local cost = q * Retail.UnitCost(x, c) * Retail.AUTO_FEE
+				if s.cash >= cost then
+					s.cash -= cost
+					spent += cost
+					x.stock += q
+				end
+			end
+			local need = rate * op * h
+			local f = need > 0 and math.min(1, x.stock / need) or 0
+			x.stock = math.max(0, x.stock - need * f)
+			x.opf = op * (need > 0 and f or (x.stock > 0 and 1 or 0))
+		else
+			x.opf = op
+		end
+	end
+	return spent
+end
+
 Retail.ByKey = {}
 for _, b in ipairs(Data.Biz) do
 	Retail.ByKey[b.key] = b
@@ -93,8 +248,8 @@ function Retail.Bonus(b, c, s)
 	end
 	return 1
 end
-function Retail.Wage(b, c, lv, s, ci)
-	return Retail.WAGECUT * b.up * 1.15 * Retail.PRICE[c.size or 3] * ((s and s.bonus or {})[tostring(ci)] and 1.25 or 1) * (1 + 0.15 * (lv - 1))
+function Retail.Wage(b, c, lv, s, ci, x)
+	return (x and x.nostaff and not Retail.TENANT[b.key] and 0.25 or 1) * Retail.WAGECUT * b.up * 1.15 * Retail.PRICE[c.size or 3] * ((s and s.bonus or {})[tostring(ci)] and 1.25 or 1) * (1 + 0.15 * (lv - 1))
 end
 -- Profit per real hour (one game day on the web). hqMult: HQ network and staff bonus.
 function Retail.Profit(x, s, hqMult)
@@ -103,9 +258,9 @@ function Retail.Profit(x, s, hqMult)
 		return 0
 	end
 	local lv = x.level or 1
-	local mgr = (s and s.mgr or {})[tostring(x.city)] and 1.2 or 1
+	local mgr = ((s and s.mgr or {})[tostring(x.city)] and 1.2 or 1) * (x.opf or 1) * Retail.CompMult(s, x.city)
 	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * (hqMult or 1)
-	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city) + 0.5)
+	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).
 function Retail.Block(b, c, ci, s)
