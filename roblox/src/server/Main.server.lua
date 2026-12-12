@@ -16,6 +16,20 @@ local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
+local Market = require(Shared:WaitForChild("Market"))
+-- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
+local MKT = { px = {}, hist = {} }
+local MarketFolder = Instance.new("Folder")
+MarketFolder.Name = "Market"
+for _, a in ipairs(Market.ASSETS) do
+	MKT.px[a.s] = a.p0
+	local v = Instance.new("NumberValue")
+	v.Name = a.s
+	v.Value = a.p0
+	v:SetAttribute("Open", a.p0)
+	v.Parent = MarketFolder
+end
+MarketFolder.Parent = game:GetService("ReplicatedStorage")
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -102,6 +116,7 @@ local function netWorth(s)
 		end
 	end
 	w += Fleet.Value(s)
+	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
 		local city = Data.Cities[b.city]
@@ -320,6 +335,60 @@ function handlers.ownland(player, s, id)
 		end
 	end
 	return false, "Not rented land"
+end
+
+-- Stocks and coins (trade()).
+function handlers.trade(player, s, sym, amt)
+	local a = Market.ByS[sym]
+	amt = tonumber(amt)
+	if not a or not amt or amt ~= amt then
+		return false, "Unknown asset"
+	end
+	s.mkt = s.mkt or { hold = {}, realized = 0 }
+	local m = s.mkt
+	local p = MKT.px[sym]
+	local h = m.hold[sym] or { q = 0, avg = 0 }
+	local dev = Economy.IsDev(player)
+	if amt > 0 then -- amt = dollars to spend
+		local room, why = Market.Room(s, sym, MKT.px, dev)
+		local v = math.min(amt, room)
+		if not dev and v > Market.CAP then
+			v = Market.CAP
+		end
+		if v <= 0 then
+			return false, why or "Can't buy more"
+		end
+		local q = v / p
+		if a.t ~= "c" then
+			q = math.floor(q)
+		end
+		if q <= 0 then
+			return false, "Not enough for one share"
+		end
+		local cost = p * q * (1 + Market.FEE)
+		if s.cash < cost then
+			return false, "Not enough cash"
+		end
+		s.cash -= cost
+		h.avg = (h.avg * h.q + p * q) / (h.q + q)
+		h.q += q
+		m.hold[sym] = h
+		local d = os.date("!%j")
+		if not m.bd or m.bd.d ~= d then
+			m.bd = { d = d, s = {} }
+		end
+		m.bd.s[sym] = (m.bd.s[sym] or 0) + p * q
+		return true, ("Bought %s %s"):format(a.t == "c" and ("%.4f"):format(q) or tostring(q), sym)
+	end
+	local q = h.q -- sell all
+	if q <= 0 then
+		return false, "You don't hold " .. sym
+	end
+	local v = p * q * (1 - Market.FEE)
+	s.cash += v
+	m.realized = (m.realized or 0) + (p - h.avg) * q
+	m.hold[sym] = nil
+	return true, ("Sold %s for $%d"):format(sym, math.floor(v))
 end
 
 -- Vehicles (buy, send, routes, sell).
@@ -1279,3 +1348,22 @@ if not workspace:FindFirstChild("Baseplate") then
 	base.Color = Color3.fromRGB(70, 74, 82)
 	base.Parent = workspace
 end
+
+-- Market ticks every 10 s for the whole server.
+task.spawn(function()
+	while true do
+		task.wait(10)
+		local news = Market.Step(MKT.px, MKT.hist)
+		for _, a in ipairs(Market.ASSETS) do
+			local v = MarketFolder:FindFirstChild(a.s)
+			if v then
+				v.Value = MKT.px[a.s]
+			end
+		end
+		for _, line in ipairs(news) do
+			for _, s in pairs(states) do
+				logLine(s, line)
+			end
+		end
+	end
+end)

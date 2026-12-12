@@ -19,6 +19,7 @@ local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
+local Market = require(Shared:WaitForChild("Market"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -1789,6 +1790,40 @@ local function renderPhone()
 				out.Text = ok and v and tostring(v) or "…"
 			end
 		end)
+	elseif phoneApp == "stocks" then
+		local mf = RS:FindFirstChild("Market")
+		local px = {}
+		for _, a in ipairs(Market.ASSETS) do
+			local v = mf and mf:FindFirstChild(a.s)
+			px[a.s] = v and v.Value or a.p0
+		end
+		local hv = Market.HoldVal(state, px)
+		text(body, ("Portfolio %s · realized %s · fee 1%% per trade"):format(money(hv), money((state.mkt and state.mkt.realized) or 0)), 13, T.ink, MONO, 1)
+		text(body, "Prices move all the time and every trade pays a small fee, so quick back-and-forth trading usually loses money.", 12, T.muted, SANS, 2)
+		for i, a in ipairs(Market.ASSETS) do
+			local v = mf and mf:FindFirstChild(a.s)
+			local open = v and v:GetAttribute("Open") or a.p0
+			local p = px[a.s]
+			local ch = (p / open - 1) * 100
+			local h = ((state.mkt and state.mkt.hold) or {})[a.s]
+			local r = row(body, 2 + i)
+			text(r, ('%s <font color="#94a3a0">%s</font>  %s  <font color="#%s">%+.1f%%</font>'):format(a.s, a.n, money(p < 10 and math.floor(p * 1000) / 1000 or p), ch >= 0 and "4ade80" or "f87171", ch), 14, T.ink, BOLD, 1)
+			if h then
+				local pl = (p - h.avg) * h.q
+				text(r, ("You hold %s · worth %s · %s%s"):format(a.t == "c" and ("%.4f"):format(h.q) or tostring(h.q), money(p * h.q), pl >= 0 and "+" or "-", money(math.abs(pl))), 12, pl >= 0 and T.good or T.bad, MONO, 2)
+			end
+			local br = buttonRow(r, 3)
+			for _, amt in ipairs({ 1000, 10000, 100000 }) do
+				pill(br, "Buy " .. money(amt), "chip", function()
+					act("trade", a.s, amt)
+				end)
+			end
+			if h then
+				pill(br, "Sell all", "solid", function()
+					act("trade", a.s, -1)
+				end)
+			end
+		end
 	elseif phoneApp == "bank" then
 		bankPage(body)
 	elseif phoneApp == "settings" then
