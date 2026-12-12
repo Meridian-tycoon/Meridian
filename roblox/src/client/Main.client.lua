@@ -25,6 +25,7 @@ local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
 local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
+local OB = require(Shared:WaitForChild("OBank"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -2519,6 +2520,97 @@ local function renderPhone()
 		n = warList(body, nil, n + 1)
 		if not (state.wars and #state.wars > 0) then
 			text(body, "The world is calm: no conflicts right now.", 12, T.muted, SANS, n + 1)
+		end
+	elseif phoneApp == "obank" then
+		local o = state.ob
+		local E = state.econ or { base = OB.C.baseRate, ph = 2 }
+		local P = OB.C.econ[E.ph] or OB.C.econ[2]
+		if not o then
+			text(body, ("Economy: %s · central bank rate %.2f%%"):format(P.n, E.base * 100), 13, T.ink, MONO, 1)
+			text(body, ("Found your own bank: take deposits, approve loans, grow from Small to Regional to Major. Needs %s net worth and %s (licence + starting capital)."):format(money(OB.C.unlockNW), money(OB.C.license + OB.C.minCapital)), 12, T.muted, SANS, 2)
+			pill(buttonRow(body, 3), "Found a bank · " .. money(OB.C.license + OB.C.minCapital), "solid", function()
+				act("ob", "found", "")
+			end)
+		else
+			local t = OB.C.tiers[o.tier]
+			local l = o.last
+			text(body, ("%s · %s bank · %s · rate %.2f%%"):format(o.name, t.n, P.n, E.base * 100), 14, T.ink, BOLD, 1)
+			text(body, ("Customers %d · deposits %s · reserves %s (%d%%) · loans %s · equity %s · reputation %d%s"):format(o.nc, money(o.deposits), money(o.reserves), math.floor(math.min(9, o.deposits > 0 and o.reserves / o.deposits or 9) * 100 + 0.5), money(OB.LoanBal(o)), money(o.capital or 0), math.floor(o.rep + 0.5), o.run > 0 and " · ⚠ BANK RUN" or ""), 12, T.muted, MONO, 2)
+			if l then
+				text(body, ("Last month: profit %s (income %s, costs %s, written off %s) · +%d / −%d customers"):format(money(l.p), money(l.inc), money(l.exp), money(l.wo or 0), l.add, l.lose), 12, l.p >= 0 and T.good or T.bad, SANS, 3)
+			end
+			text(body, ("A bank month is 15 minutes. Profit account %s (half of each profitable month)."):format(money(o.pacct or 0)), 12, T.muted, SANS, 4)
+			local br = buttonRow(body, 5)
+			pill(br, "Withdraw profit", "solid", function()
+				act("ob", "pwd")
+			end)
+			pill(br, "Dividend · " .. money(OB.Free(o)), "ghost", function()
+				act("ob", "div")
+			end)
+			pill(br, "Inject $1M", "ghost", function()
+				act("ob", "inject", 1e6)
+			end)
+			pill(br, o.mgr and "Manager: on" or "Hire manager", o.mgr and "chipOn" or "chip", function()
+				act("ob", "mgr")
+			end)
+			local br2 = buttonRow(body, 6)
+			pill(br2, ("Deposit rate %.2f%% −"):format(o.depRate * 100), "chip", function()
+				act("ob", "deprate", -0.0025)
+			end)
+			pill(br2, "+", "chip", function()
+				act("ob", "deprate", 0.0025)
+			end)
+			pill(br2, ("Loan margin %+.2f%% −"):format(o.lm * 100), "chip", function()
+				act("ob", "lm", -0.0025)
+			end)
+			pill(br2, "+", "chip", function()
+				act("ob", "lm", 0.0025)
+			end)
+			local br3 = buttonRow(body, 7)
+			pill(br3, "Min credit " .. o.crit.cr .. " −", "chip", function()
+				act("ob", "crit", -20)
+			end)
+			pill(br3, "+", "chip", function()
+				act("ob", "crit", 20)
+			end)
+			pill(br3, "Borrow $1M (central bank)", "ghost", function()
+				act("ob", "emerg", 1e6)
+			end)
+			if o.emerg > 0 then
+				pill(br3, "Repay " .. money(o.emerg), "ghost", function()
+					act("ob", "emerg", -1)
+				end)
+			end
+			section(body, ("Loan applications (%d)"):format(#o.apps), 8)
+			pill(buttonRow(body, 9), "Approve all eligible", "solid", function()
+				act("ob", "approveall")
+			end)
+			local n = 9
+			for i, a in ipairs(o.apps) do
+				if i > 15 then
+					break
+				end
+				n += 1
+				local r = row(body, n)
+				text(r, ("%s · %s over %d mo"):format(a.n, money(a.amt), a.term), 14, T.ink, BOLD, 1)
+				text(r, ("Credit %d · %s risk · %.2f%%"):format(a.cr, OB.Risk(a.risk), a.rate * 100), 12, OB.Elig(o, a) and T.muted or T.bad, SANS, 2)
+				local rb = buttonRow(r, 3)
+				pill(rb, "Approve", "solid", function()
+					act("ob", "approve", a.id)
+				end)
+				pill(rb, "Reject", "ghost", function()
+					act("ob", "reject", a.id)
+				end)
+			end
+			n += 1
+			section(body, ("Loan book (%d / %d)"):format(#o.loans, t.lcap), n)
+			for i, x in ipairs(o.loans) do
+				if i > 12 then
+					break
+				end
+				n += 1
+				text(body, ("%s · %s left · %.2f%%%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
+			end
 		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")

@@ -25,6 +25,7 @@ local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
 local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
+local OB = require(Shared:WaitForChild("OBank"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -875,6 +876,10 @@ function handlers.logiauto(player, s)
 	l.auto = not l.auto
 	return true, l.auto and "Auto-dispatch on" or "Auto-dispatch off"
 end
+function handlers.ob(player, s, a, x, y)
+	local home = s.home and Data.Cities[s.home.city]
+	return OB.Act(s, a, x, y, netWorth(s), home and home.name)
+end
 function handlers.office(player, s, a, x)
 	return Office.Act(s, a, x, netWorth(s), Economy.IsDev(player))
 end
@@ -1271,6 +1276,15 @@ task.spawn(function()
 				logLine(s, line)
 				notice(player, line)
 				changed = true
+			end
+			do
+				local obLog = {}
+				OB.Tick(s, obLog)
+				for _, line in ipairs(obLog) do
+					logLine(s, line)
+					notice(player, line)
+					changed = true
+				end
 			end
 			for _, line in ipairs(Fleet.Run(s)) do
 				logLine(s, line)
