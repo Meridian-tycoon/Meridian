@@ -28,6 +28,7 @@ local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
+local Colony = require(Shared:WaitForChild("Colony"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -2790,6 +2791,86 @@ local function renderPhone()
 			for _, e in ipairs(Space.Feed(os.time(), 8)) do
 				n += 1
 				text(body, ("%s (%s) · %s · %s · %d min ago"):format(e.a, e.c, Space.T[e.ty][1], e.ok and "success" or "failed", math.floor((os.time() - e.t) / 60)), 12, T.muted, SANS, n)
+			end
+			n += 1
+			section(body, "🌙 Moon colonies", n)
+			n += 1
+			if not Colony.Gov(state) then
+				text(body, "Only a player who holds office can run a national space colony (Gov tab).", 12, T.muted, SANS, n)
+			elseif not Research.Has(state, "lunar") then
+				text(body, "Research Lunar outpost to found colonies on the Moon.", 12, T.muted, SANS, n)
+			else
+				text(body, ("Missions take %d h each way and fly from a spaceport depot. Colonies dig ore and research while supplies last."):format(Colony.C.days), 12, T.muted, SANS, n)
+				local port
+				for ci, inv in pairs(state.inv or {}) do
+					if (inv.launches or 0) >= 1 then
+						port = tonumber(ci)
+						break
+					end
+				end
+				for i, site in ipairs(Colony.SITES) do
+					local x = Colony.Get(state, i)
+					local ai = not x and Colony.Ai(state, i) or nil
+					n += 1
+					local r = row(body, n)
+					local d
+					if x then
+						d = ("%s · level %d · supplies %d days · ore %d %s · defence %d"):format(site[1], x.lv, math.floor(Colony.Sup(x)), math.floor(x.ore), Data.Goods[site[2]] and Data.Goods[site[2]].name or site[2], Colony.DefFull(x))
+					elseif ai then
+						d = ("%s · held by %s (level %d, defence %d)"):format(site[1], ai.a, ai.lv, ai.def)
+					else
+						d = site[1] .. " · free"
+					end
+					text(r, d, 13, x and T.good or T.ink, SANS, 1)
+					local br = buttonRow(r, 2)
+					for _, k in ipairs(Colony.TORDER) do
+						local ok = (k == "found" and not x and not ai) or (k == "assault" and ai) or (x and k ~= "found" and k ~= "assault" and k ~= "build")
+						if ok then
+							pill(br, Colony.T[k][2] .. " " .. Colony.T[k][1], "chip", function()
+								act("colony", "send", i, k, port, "armored")
+							end)
+						end
+					end
+					if x then
+						for _, b in ipairs(Colony.UORDER) do
+							pill(br, Colony.UP[b][2] .. " " .. Colony.UP[b][1] .. " " .. Colony.Up(x, b), "ghost", function()
+								act("colony", "send", i, "build", port, "armored", b)
+							end)
+						end
+					end
+				end
+				for _, m in ipairs((state.col or {}).ms or {}) do
+					n += 1
+					text(body, ("%s %s · %s · %s · %d min left"):format(Colony.T[m.t][2], Colony.T[m.t][1], Colony.SITES[m.site][1], m.ret and "returning" or "outbound", math.max(0, math.floor((m.eta - os.time()) / 60))), 12, T.muted, SANS, n)
+				end
+			end
+			n += 1
+			section(body, "☄ Asteroid mining", n)
+			for _, a in ipairs(Colony.AST) do
+				n += 1
+				local r = row(body, n)
+				text(r, ("%s %s · %s · %d h · %d%% risk · %d launches, %d fuel, %s"):format(a.i, a.n, a.d, a.days, Colony.AstFail(state, a.k), a.ln, a.fuel, money(a.cash)), 12, T.ink, SANS, 1)
+				pill(buttonRow(r, 2), "Launch", "solid", function()
+					for ci, inv in pairs(state.inv or {}) do
+						if (inv.launches or 0) >= a.ln then
+							act("colony", "ast", a.k, nil, tonumber(ci))
+							return
+						end
+					end
+					act("colony", "ast", a.k, nil, nil)
+				end)
+			end
+			for ci, inv in pairs(state.inv or {}) do
+				for _, g in ipairs({ "lice", "ilm", "he3", "kreep", "anor", "rglass", "dice" }) do
+					if (inv[g] or 0) >= 1 then
+						n += 1
+						local r = row(body, n)
+						text(r, ("%s · %d %s"):format(Data.Cities[tonumber(ci)].name, math.floor(inv[g]), Data.Goods[g].name), 12, T.ink, SANS, 1)
+						pill(buttonRow(r, 2), "Sell to government 85%", "ghost", function()
+							act("colony", "sell", g, nil, tonumber(ci))
+						end)
+					end
+				end
 			end
 		end
 	elseif phoneApp == "stocks" then

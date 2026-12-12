@@ -14,7 +14,7 @@ const {G,OPS,CITIES}=ctx;
 const lua=v=>{if(Array.isArray(v))return'{'+v.map(lua).join(',')+'}';if(v&&typeof v==='object')return'{'+Object.entries(v).map(([k,x])=>`[${JSON.stringify(k)}]=${lua(x)}`).join(',')+'}';if(typeof v==='string')return JSON.stringify(v);return String(v)};
 // Mark 2026-12-12: no cannabis on Roblox (Roblox rules ban drug content).
 const NO_RBX=new Set(['cannabis','prerolls','edibles','thcoil']);
-const goods={};for(const[k,[n,p,t]]of Object.entries(G)){if(k==='tools'||(t==='gov'&&k!=='launches')||NO_RBX.has(k))continue;goods[k]={name:n,price:p,tier:t==='gov'?99:t};if(t==='gov')goods[k].gov=true}
+const goods={};for(const[k,[n,p,t]]of Object.entries(G)){if(k==='tools'||(t==='gov'&&!['launches','lice','ilm','kreep','anor','rglass','he3','dice'].includes(k))||NO_RBX.has(k))continue;goods[k]={name:n,price:p,tier:t==='gov'?99:t};if(t==='gov')goods[k].gov=true}
 const ops=OPS.filter(o=>!o.gone&&!o.weed&&Object.keys(o.out||{}).every(g=>goods[g])&&Object.keys(o.in||{}).every(g=>goods[g]))
   .map(o=>({key:o.k,name:o.n,cat:o.cat,inputs:o.in||{},outputs:o.out,upkeep:o.up,cost:o.build,deposit:o.dep||null,tech:o.req||null,rp:o.rp||0}));
 // Research tree (TECH, TIERS).
