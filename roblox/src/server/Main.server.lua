@@ -324,6 +324,25 @@ function handlers.quit(player, s)
 	return true, "You quit your job"
 end
 
+function handlers.enroll(player, s, eduKey, cityIndex)
+	local e, c = Life.EduByKey[eduKey], Data.Cities[cityIndex]
+	if not (e and e.cost and c) then
+		return false, "Unknown course"
+	end
+	local why = Life.EduBlock(e, s, c)
+	if why then
+		return false, why
+	end
+	local p = Life.EduCost(e, c)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	s.edu = s.edu or {}
+	s.edu[e.key] = os.time()
+	return true, ("You earned your %s!"):format(e.name)
+end
+
 function handlers.item(player, s, itemKey, cityIndex)
 	local it, c = Life.ItemByKey[itemKey], Data.Cities[cityIndex]
 	if not (it and c) then

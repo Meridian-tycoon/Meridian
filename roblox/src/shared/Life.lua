@@ -48,10 +48,40 @@ function Life.WageMult(s)
 	end
 	return Life.WAGECUT * (m < 25 and 0.6 or m < 50 and 0.85 or m >= 95 and 1.1 or 1)
 end
+-- Education (EDU, eduCost, uniCity, hasEdu from index.html). "clean" = no criminal record;
+-- Roblox has no crime yet, so it is always met.
+Life.EduByKey = {}
+for _, e in ipairs(Data.Edu or {}) do
+	Life.EduByKey[e.key] = e
+end
+Life.EduByKey.clean = { key = "clean", name = "Clean record (2 weeks)" }
+function Life.HasEdu(s, k)
+	if k == "clean" then
+		return true
+	end
+	return s.edu ~= nil and s.edu[k] ~= nil
+end
+function Life.EduCost(e, c)
+	return math.floor(e.cost * Life.COL(c) + 0.5)
+end
+function Life.UniCity(c)
+	return c.size >= 3
+end
+-- Why a course can't be bought here (nil = can buy).
+function Life.EduBlock(e, s, c)
+	if Life.HasEdu(s, e.key) then
+		return "Already earned"
+	elseif e.req ~= "" and not Life.HasEdu(s, e.req) then
+		return "Needs " .. Life.EduByKey[e.req].name .. "."
+	elseif e.uni and not Life.UniCity(c) then
+		return "No university here (size 3+ cities)."
+	end
+	return nil
+end
 function Life.Missing(j, s)
 	local out = {}
 	for _, k in ipairs(j.req or {}) do
-		if not (s.edu and s.edu[k]) then
+		if not Life.HasEdu(s, k) then
 			table.insert(out, k)
 		end
 	end
@@ -59,7 +89,13 @@ function Life.Missing(j, s)
 end
 function Life.HireChance(j, s)
 	local home = s.home and s.home.k ~= "room" and 0.1 or 0
-	return math.min(0.95, 0.65 + home + math.min(0.25, ((s.exp or 0) - j.exp) * 0.01))
+	local lvl = 0
+	for _, e in ipairs(Data.Edu or {}) do
+		if Life.HasEdu(s, e.key) and (e.type:find("Bachelor") or e.type:find("Master") or e.type:find("Doctor")) then
+			lvl += 1
+		end
+	end
+	return math.min(0.95, 0.65 + math.min(0.1, lvl * 0.04) + home + math.min(0.25, ((s.exp or 0) - j.exp) * 0.01))
 end
 function Life.JobsIn(cityIndex)
 	local out = {}

@@ -871,6 +871,32 @@ local function lifePage(parent, ci)
 			end
 		end
 	end
+	section(parent, "Education", 500)
+	local got = {}
+	for _, e in ipairs(Data.Edu) do
+		if Life.HasEdu(s, e.key) then
+			table.insert(got, e.name)
+		end
+	end
+	if #got > 0 then
+		local r = row(parent, 501)
+		text(r, "Your credentials", 14, T.own, BOLD, 1)
+		text(r, table.concat(got, " · "), 12, T.muted, SANS, 2)
+	end
+	for i, e in ipairs(Data.Edu) do
+		if not Life.HasEdu(s, e.key) then
+			local why = Life.EduBlock(e, s, c)
+			local p = Life.EduCost(e, c)
+			local r = row(parent, 501 + i)
+			text(r, ('%s  <font color="#94a3a0">%s</font>'):format(e.name, e.type), 14, why and T.muted or T.ink, BOLD, 1)
+			text(r, ("%s Instant · <b>%s</b>%s"):format(e.desc, money(p), why and (" · " .. why) or ""), 12, T.muted, SANS, 2)
+			if not why and s.cash >= p then
+				pill(buttonRow(r, 3), "Buy", "solid", function()
+					act("enroll", e.key, ci)
+				end)
+			end
+		end
+	end
 	section(parent, "Home", 100)
 	local hm = s.home
 	if hm then
@@ -924,7 +950,12 @@ local function lifePage(parent, ci)
 		text(r, ("%s  %s/hr"):format(j.name, money(Life.Wage(j, c))), 14, locked and T.muted or T.ink, BOLD, 1)
 		local d = j.desc .. (j.exp > 0 and (" Needs %d h experience."):format(j.exp) or " No experience needed.")
 		if #j.req > 0 then
-			d ..= " Requires education: " .. table.concat(j.req, ", ") .. "."
+			local parts = {}
+			for _, k in ipairs(j.req) do
+				local e = Life.EduByKey[k]
+				table.insert(parts, (Life.HasEdu(s, k) and "✓ " or "✗ ") .. (e and e.name or k))
+			end
+			d ..= " Requires: " .. table.concat(parts, ", ") .. "."
 		end
 		if not locked and here and not cur then
 			d ..= (" %d%% chance."):format(math.floor(Life.HireChance(j, s) * 100 + 0.5))
