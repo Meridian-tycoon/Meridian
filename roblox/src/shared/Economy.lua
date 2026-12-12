@@ -120,6 +120,20 @@ function Economy.SiteMult(b, s)
 	return Economy.CrewF(b, s) * require(Shared:WaitForChild("World")).IevMult(s, b.city, op.cat)
 end
 
+-- Renting land: 1/60 of the plot price per hour (RENT); rented land has no resale value.
+Economy.RENT = 1 / 60
+function Economy.LandRent(s)
+	local r = 0
+	for _, list in ipairs({ s.plots or {}, s.biz or {} }) do
+		for _, p in ipairs(list) do
+			if p.lease and p.size then
+				r += Economy.PlotPrice(Data.Cities[p.city], p.zone or "farm", p.size) * Economy.RENT
+			end
+		end
+	end
+	return r
+end
+
 -- What the business (and its plot) is worth at cost.
 function Economy.Value(b)
 	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -127,7 +141,7 @@ function Economy.Value(b)
 		return 0
 	end
 	if b.size then
-		return Economy.PlotPrice(c, b.zone or Economy.ZoneOf(op) or "farm", b.size) + op.cost * Economy.Ha(b) * (b.level or 1)
+		return (b.lease and 0 or Economy.PlotPrice(c, b.zone or Economy.ZoneOf(op) or "farm", b.size)) + op.cost * Economy.Ha(b) * (b.level or 1)
 	end
 	return Economy.BuildCost(op, c) * (b.level or 1)
 end
