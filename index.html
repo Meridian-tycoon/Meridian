@@ -10751,9 +10751,23 @@ async function csUpload(force){if(!ON.ready||!ON.user||ON.deleting||CS.busy||CS.
   catch(e){CS.err="Cloud save failed: "+(e&&e.code||e&&e.message||e)}CS.busy=false;onRefresh()}
 async function csCheck(){if(!ON.user)return;const uid=ON.user.uid;CS.checked=false;CS.pending=null;CS.err="";
   try{const d=await csFetch();if(!ON.user||ON.user.uid!==uid)return;CS.doc=d;const m=csMeta();
-    if(!d){CS.checked=true;csUpload(true);return}
-    if(m.uid===uid&&m.sid===d.sid){CS.checked=true;CS.last=m.at||csTime(d);return}
+    if(!d){CS.checked=true;csUpload(true);rbxSyncCheck();return}
+    if(m.uid===uid&&m.sid===d.sid){CS.checked=true;CS.last=m.at||csTime(d);rbxSyncCheck();return}
     CS.pending=d;csAsk()}catch(e){CS.err="Couldn't read cloud save: "+(e&&e.code||e&&e.message||e)}onRefresh()}
+/* Roblox → web (2026-12-12): Meridia on Roblox "Send to web" writes rbxsync/{uid} through the rbxImport Cloud Function.
+   We ask before using it: cash, business levels (new businesses get a small plot) and depot stock are replaced. */
+async function rbxSyncCheck(){if(!ON.ready||!ON.user||document.getElementById("rbxask"))return;let d;try{const s=await ON.db.collection("rbxsync").doc(ON.user.uid).get();if(!s.exists)return;d=s.data()||{}}catch(e){return}
+  if(!(d.at>(S.rbxAt||0))||!Array.isArray(d.sites))return;const ov=document.createElement("div");ov.id="rbxask";ov.className="cs-ask";
+  ov.style.cssText="position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px";
+  ov.innerHTML=`<div style="background:var(--panel,#1b2226);color:inherit;border-radius:14px;padding:16px;max-width:380px;width:100%"><b>🎮 Progress from Roblox</b><div class="d" style="margin:8px 0">Sent ${csAgo(d.at)}: ${fmt(+d.cash||0)} cash · ${d.sites.length} businesses. Use it here? Your cash, business levels and depot stock will be replaced (a backup is kept).</div>
+  <button class="buy" data-rx="use" style="width:100%;margin-bottom:8px">Use Roblox progress</button><button class="buy up" data-rx="keep" style="width:100%">Keep this web save</button></div>`;
+  document.body.appendChild(ov);ov.onclick=async e=>{const b=e.target.closest("[data-rx]");if(!b)return;ov.remove();
+    if(b.dataset.rx==="use")rbxApply(d);S.rbxAt=d.at;save();try{await ON.db.collection("rbxsync").doc(ON.user.uid).delete()}catch(e){}hud();if(b.dataset.rx==="use"){toast("🎮 Roblox progress loaded");csUpload(true)}}}
+function rbxApply(d){try{const cur=localStorage.getItem(KEY);if(cur)localStorage.setItem(CSBAK,cur)}catch(e){}S.cash=Math.max(0,Math.floor(+d.cash||0));const used=new Set();
+  for(const x of d.sites){const c=CITIES[x.c],o=OP[x.o];if(!c||!o)continue;let st=S.sites.find(s=>!used.has(s)&&s.city===x.c&&s.op===x.o);
+    if(!st){st={id:S.nid++,city:x.c,size:LAND[x.s]?x.s:"s",type:zoneOf({op:x.o})||"farm",op:x.o,k:null,crew:true};S.sites.push(st);ensureWh(c)}used.add(st);st.lv=Math.max(1,Math.min(10,+x.l||1))}
+  if(d.inv&&typeof d.inv==="object"){S.inv=S.inv||{};for(const id in d.inv){if(!CITIES[+id])continue;const v={};for(const g in d.inv[id])if(G[g]&&+d.inv[id][g]>0)v[g]=+d.inv[id][g];S.inv[id]=v}}}
+setInterval(()=>{try{rbxSyncCheck()}catch(e){}},60000);
 async function csLoad(d){if(CS.busy)return;CS.busy=true;try{d=d||await csFetch();if(!d){CS.err="No cloud save yet";CS.busy=false;onRefresh();return}
     const str=await csData(d);JSON.parse(str);save();try{const cur=localStorage.getItem(KEY);if(cur)localStorage.setItem(CSBAK,cur)}catch(e){}
     save.lock=true;lsSet(KEY,str);csSetMeta({uid:ON.user.uid,sid:d.sid,at:Date.now()});location.reload()}
@@ -10775,7 +10789,7 @@ function csHtml(){if(!ON.user)return"";const st=CS.pending?"waiting for your cho
   return `<div class="d" style="margin-top:8px">Cloud save: ${st}. Sign in on another device to continue there.</div>
     <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap"><button class="buy" data-cs2="up" style="flex:1">Save now</button><button class="buy" data-cs2="load" style="flex:1">Load from cloud</button>${bak?`<button class="buy" data-cs2="bak" style="flex:1 0 100%">Restore pre-cloud backup</button>`:""}</div>
     ${CS.err?`<div class="d" style="color:var(--bad);margin-top:6px">${onEsc(CS.err)}</div>`:""}
-    <div class="d" style="margin-top:10px">🎮 Play on Roblox: open Saves in Meridia on Roblox, press Link web save, and type the 8-letter code here. Your cloud save is copied over once; nobody can edit it on the way.</div>
+    <div class="d" style="margin-top:10px">🎮 Play on Roblox: open Saves in Meridia on Roblox, press Link web save, and type the 8-letter code here (once). After that, use Get web save or Send to web in Roblox any time; progress sent from Roblox shows up here for you to accept.</div>
     <div style="display:flex;gap:8px;margin-top:6px"><input id="rbxCode" maxlength="8" placeholder="ABCD2345" autocomplete="off" style="flex:1;min-width:0;text-transform:uppercase;padding:6px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;font-family:monospace"><button class="buy" data-cs2="rbx">Link</button></div>`}
 /* Link this cloud save to Meridia on Roblox (2026-12-12): writes rbxlink/{code} {uid}; the rbxImport Cloud Function reads saves/{uid} for the Roblox server */
 async function rbxLink(){const el=document.getElementById("rbxCode"),code=((el&&el.value)||"").trim().toUpperCase();

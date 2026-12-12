@@ -1811,9 +1811,16 @@ local function importBox(parent)
 		text(parent, ("Your code: %s"):format(lk.code), 22, T.good, MONO, 21)
 		text(parent, ("In the web game open Saves, sign in, type this code under Play on Roblox and press Link. Waiting… (%d min left)"):format(math.ceil((lk.till - os.time()) / 60)), 12, T.muted, SANS, 22)
 	else
-		text(parent, "Copy your web game progress (cash, businesses, stock) here. Press Link web save to get a code, then type it in the web game's Saves tab. This replaces your Roblox save.", 12, T.muted, SANS, 21)
-		pill(buttonRow(parent, 22), "Link web save", "solid", function()
+		text(parent, "Move your save between the web game and Roblox any time. First press Link web save and type the code in the web game's Saves tab (once). Then Get web save copies the web save here (replaces this one), and Send to web sends this save to the web game, which asks before using it.", 12, T.muted, SANS, 21)
+		local br = buttonRow(parent, 22)
+		pill(br, state.rbxLinked and "Link again" or "Link web save", state.rbxLinked and "ghost" or "solid", function()
 			act("rbxlink")
+		end)
+		pill(br, "⬇ Get web save", "solid", function()
+			act("rbxpull")
+		end)
+		pill(br, "⬆ Send to web", "solid", function()
+			act("rbxpush")
 		end)
 	end
 	local dev = false
