@@ -456,36 +456,8 @@ local function buildGlobe()
 	hm.Parent = halo
 	halo.Parent = folder
 	folder.Parent = workspace
-	task.spawn(function()
-		local WorldMap = require(Shared:WaitForChild("WorldMap"))
-		local cell = math.rad(1) * R -- studs per degree at the surface
-		local n = 0
-		for row, line in ipairs(WorldMap) do
-			local lat = 90.5 - row
-			local col = 0
-			local stepLon = math.clamp(math.floor(1 / math.max(math.cos(math.rad(lat)), 0.05)), 1, 12)
-			for kind, len in line:gmatch("([#%.i])(%d+)") do
-				len = tonumber(len)
-				if kind ~= "." then
-					local mat = kind == "i" and Enum.Material.Snow or (math.abs(lat) > 58 and Enum.Material.Ground or Enum.Material.Slate)
-					for k = 0, len - 1, stepLon do
-						local lon = -179.5 + col + k
-						-- Paint the surface voxels only (no raised land), so the planet
-						-- stays a smooth ball with flat continents like the web globe.
-						local pos = C + latLonToVector(lat, lon, R - 2)
-						local h = math.max(4, cell * 0.6 * math.max(1, stepLon * math.cos(math.rad(lat))))
-						local region = Region3.new(pos - Vector3.one * h, pos + Vector3.one * h):ExpandToGrid(4)
-						terrain:ReplaceMaterial(region, 4, Enum.Material.Asphalt, mat)
-						n += 1
-						if n % 400 == 0 then
-							task.wait()
-						end
-					end
-				end
-				col += len
-			end
-		end
-	end)
+	-- The smooth textured globe with country borders is built on each client
+	-- (EditableMesh); this terrain ball is only the fallback if that fails.
 end
 buildGlobe()
 
