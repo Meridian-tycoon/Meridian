@@ -1990,6 +1990,7 @@ local lastTap = nil
 local pickCity
 -- The city on screen nearest the pointer (within 22 px), on the planet's near side.
 pickCity = function(pos)
+	pos = Vector2.new(pos.X, pos.Y)
 	if street then
 		return nil
 	end
