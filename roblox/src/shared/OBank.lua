@@ -1,6 +1,6 @@
 -- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
 -- profit account, obMgr). One bank month = 15 real minutes. s.ob = owned bank, s.econ = economy cycle.
--- Not ported yet: credit cards, collections, margin lending, per-customer payment history, manager auto-pricing.
+-- Credit cards (phase 3) and collections (phase 4) included. Not ported yet: margin lending, payment history dots, auto-pricing.
 local OB = {}
 OB.C = {
 	unlockNW = 15e6, license = 8e6, minCapital = 2e6, monthS = 15 * 60, maxCatchup = 24, histKeep = 36, sampleCap = 200, baseRate = 0.04,
@@ -17,11 +17,15 @@ OB.C = {
 	reqRes = 0.10, confLow = 1.5, confUp = 0.3, bigLoss = 0.05, runRR = 0.10, runRep = 40, runP = 0.35, runDur = { 3, 6 }, runOut = { 0.08, 0.16 },
 	emergPen = 0.04, emergMax = 0.5, shockP = 0.04, shockDep = { 0.04, 0.12 }, shockRisk = 1.2, capRatio = 0.08,
 	tiers = {
-		{ n = "Small", lcap = 450, acap = 40, amul = 1, opex = 12000, cap = 3000, avgDep = 30000, maxLoan = 250000, corp = false, minCap = 2e6 },
-		{ n = "Regional", lcap = 700, acap = 50, amul = 1.5, opex = 80000, cap = 15000, avgDep = 25000, maxLoan = 5e6, corp = true, minCap = 5e6, req = { cap = 4e6, cust = 2500, loans = 0 } },
-		{ n = "Major", lcap = 900, acap = 60, amul = 2.5, opex = 400000, cap = 250000, avgDep = 40000, maxLoan = 1e8, corp = true, minCap = 5e7, req = { cap = 5e7, cust = 12000, loans = 2e7 } },
+		{ n = "Small", ccap = 300, lcap = 450, acap = 40, amul = 1, opex = 12000, cap = 3000, avgDep = 30000, maxLoan = 250000, corp = false, minCap = 2e6 },
+		{ n = "Regional", ccap = 500, lcap = 700, acap = 50, amul = 1.5, opex = 80000, cap = 15000, avgDep = 25000, maxLoan = 5e6, corp = true, minCap = 5e6, req = { cap = 4e6, cust = 2500, loans = 0 } },
+		{ n = "Major", ccap = 900, lcap = 900, acap = 60, amul = 2.5, opex = 400000, cap = 250000, avgDep = 40000, maxLoan = 1e8, corp = true, minCap = 5e7, req = { cap = 5e7, cust = 12000, loans = 2e7 } },
 	},
-	mgrPay = 60000, mgrBuf = 1.25,
+	mgrPay = 60000, mgrBuf = 1.25, mgrCollX = 2, mgrSetP = 0.15,
+	cappBase = 4, cappRate = 0.006, cappCap = 20, cardBase = 0.10, cardPrem = 0.12, cmMin = -0.05, cmMax = 0.10, cmFair = 0.03,
+	cardLim = { 0.04, 0.20 }, cardMaxLim = { 25000, 100000, 500000 }, cardSpend = { 0.05, 0.35 }, cardMin = 0.03, cardMinAbs = 25, cardFull = 0.35,
+	cardMissMul = 1.3, cardMissDef = 3, cardIx = 0.012,
+	collCap = 100, collBase = 0.45, collRisk = 0.6, collShare = 0.6, collDecay = 0.65, collFee = 0.04, collFeeMin = 250, setPct = 0.3, setBonus = 0.3,
 }
 local C = OB.C
 local N1 = { "Alex", "Sam", "Maria", "Chen", "Priya", "Omar", "Lena", "Jules", "Kofi", "Yuki", "Ivan", "Sofia", "Noah", "Aisha", "Mateo", "Hana" }
@@ -69,8 +73,16 @@ function OB.LoanBal(o)
 	for _, l in ipairs(o.loans) do
 		t += l.bal or 0
 	end
+	for _, c in ipairs(o.cards or {}) do
+		t += c.bal or 0
+	end
 	return t
 end
+local function fix(o)
+	o.cards, o.capps, o.coll = o.cards or {}, o.capps or {}, o.coll or {}
+	o.cm, o.rcv, o.cfee = o.cm or 0, o.rcv or 0, o.cfee or 0
+end
+OB.Fix = fix
 function OB.Equity(o)
 	return o.reserves + OB.LoanBal(o) - o.deposits - o.emerg
 end
@@ -172,11 +184,136 @@ function OB.Approve(o, id)
 	end
 	return false, "Application gone"
 end
-local function default(o, x)
+local function default(s, o, x, src)
 	x.st = "defaulted"
 	o.wo = (o.wo or 0) + x.bal
 	o.nd = (o.nd or 0) + 1
 	o.dtot = (o.dtot or 0) + x.bal
+	if x.bal < 1 then
+		return
+	end
+	fix(o)
+	if #o.coll >= C.collCap then
+		local j = 1
+		for i, k in ipairs(o.coll) do
+			if k.st ~= "open" then
+				j = i
+				break
+			end
+		end
+		table.remove(o.coll, j)
+	end
+	o.cid += 1
+	table.insert(o.coll, { id = o.cid, src = src or "loan", n = x.n, cr = x.cr, risk = x.risk, owed = math.floor(x.bal * 100 + 0.5) / 100, p = math.clamp(C.collBase * (1 - x.risk * C.collRisk) / (OB.Econ(s).mult or 1), 0.02, 0.9), att = 0, st = "open", rec = 0 })
+end
+function OB.CFee(k)
+	return math.max(C.collFeeMin, k.owed * C.collFee)
+end
+function OB.CER(k)
+	return k.owed * k.p * C.collShare
+end
+function OB.Collect(o, id, set)
+	for _, k in ipairs(o.coll) do
+		if k.id == id and k.st == "open" then
+			local fee = OB.CFee(k)
+			if o.reserves < fee then
+				return false, "Reserves can't cover the collection fee"
+			end
+			o.reserves -= fee
+			o.cfee += fee
+			k.att += 1
+			if math.random() < (set and math.min(0.95, k.p + C.setBonus) or k.p) then
+				local v = k.owed * (set and C.setPct or C.collShare)
+				k.rec += v
+				o.reserves += v
+				o.rcv += v
+				k.st = set and "settled" or "recovered"
+				return true, ("Recovered %s from %s"):format(money(v), k.n)
+			end
+			k.p = math.max(0.01, k.p * C.collDecay)
+			return false, "Collection attempt failed"
+		end
+	end
+	return false, "Case closed"
+end
+-- credit cards
+local function genCApps(s, o)
+	local t, x = T(o), math.max(0, o.cm - C.cmFair)
+	local keep = {}
+	for _, a in ipairs(o.capps) do
+		if a.exp >= o.m then
+			table.insert(keep, a)
+		end
+	end
+	o.capps = keep
+	local n = math.floor((C.cappBase + o.nc * C.cappRate) * (0.6 + math.random() * 0.8) * dem(s, x) + 0.5)
+	while n > 0 and #o.capps < C.cappCap * t.acap / 30 do
+		n -= 1
+		local c = pickCust(o, x)
+		if c and c.ty ~= "c" then
+			local lim = math.floor(math.min(C.cardMaxLim[o.tier], c.inc * (C.cardLim[1] + math.random() * (C.cardLim[2] - C.cardLim[1]))) / 100) * 100
+			if lim >= 500 then
+				o.cid += 1
+				table.insert(o.capps, { id = o.cid, n = c.n, cr = c.cr, risk = c.risk, lim = lim, rate = math.floor((OB.Econ(s).base + C.cardBase + o.cm + c.risk * C.cardPrem) * 1e4 + 0.5) / 1e4, exp = o.m + C.appLife })
+			end
+		end
+	end
+end
+function OB.CExp(s, a)
+	return a.rate - math.min(1, OB.Miss(s, a.risk, a.rate) * C.cardMissMul * 12 / C.cardMissDef)
+end
+function OB.CApprove(o, id)
+	for i, a in ipairs(o.capps) do
+		if a.id == id then
+			if #o.cards >= T(o).ccap then
+				return false, "Card book full"
+			end
+			if o.reserves < a.lim * 0.3 then
+				return false, "Reserves too low to back this card"
+			end
+			table.remove(o.capps, i)
+			table.insert(o.cards, { id = a.id, n = a.n, cr = a.cr, risk = a.risk, lim = a.lim, rate = a.rate, bal = 0, sp = 0, min = 0, st = "active", miss = 0, full = math.random() < C.cardFull * (1 - a.risk) * 1.5 })
+			return true, ("Card approved: %s limit for %s"):format(money(a.lim), a.n)
+		end
+	end
+	return false, "Application gone"
+end
+local function cardMonth(s, o)
+	local ci, ix = 0, 0
+	local keep = {}
+	for _, c in ipairs(o.cards) do
+		local i = c.bal * c.rate / 12
+		c.bal += i
+		ci += i
+		local sp = c.st == "late" and 0 or math.min(math.max(0, c.lim - c.bal), math.max(0, o.reserves), c.lim * (C.cardSpend[1] + math.random() * (C.cardSpend[2] - C.cardSpend[1])))
+		c.bal += sp
+		c.sp = sp
+		o.reserves -= sp
+		ix += sp * C.cardIx
+		local due = c.bal
+		c.min = due < 1 and 0 or math.min(due, math.max(C.cardMinAbs, due * C.cardMin + i))
+		local gone = false
+		if due < 1 then
+			c.bal = 0
+		elseif math.random() < OB.Miss(s, c.risk, c.rate) * C.cardMissMul then
+			c.miss += 1
+			c.st = "late"
+			if c.miss >= C.cardMissDef then
+				default(s, o, c, "card")
+				gone = true
+			end
+		else
+			local pay = c.full and due or math.min(due, c.min + (due - c.min) * math.random() * (1 - c.risk) * 0.6)
+			c.bal -= pay
+			o.reserves += pay
+			c.st = "active"
+		end
+		if not gone then
+			table.insert(keep, c)
+		end
+	end
+	o.cards = keep
+	return ci, ix
 end
 local function loanMonth(s, o)
 	local li = 0
@@ -187,7 +324,7 @@ local function loanMonth(s, o)
 			x.miss += 1
 			x.st = "late"
 			if x.miss >= C.missDef then
-				default(o, x)
+				default(s, o, x, "loan")
 			end
 		else
 			local pr = math.min(x.bal, x.pay - i)
@@ -242,6 +379,28 @@ local function mgr(s, o, log)
 			nl += 1
 		end
 	end
+	local cl = {}
+	for _, a in ipairs(o.capps) do
+		if OB.Elig(o, a) then
+			table.insert(cl, a)
+		end
+	end
+	table.sort(cl, function(x, y)
+		return OB.CExp(s, x) > OB.CExp(s, y)
+	end)
+	for _, a in ipairs(cl) do
+		if #o.cards >= t.ccap then
+			break
+		end
+		if o.reserves - a.lim * 0.3 >= floor() then
+			OB.CApprove(o, a.id)
+		end
+	end
+	for _, k in ipairs(o.coll) do
+		if k.st == "open" and OB.CER(k) >= OB.CFee(k) * C.mgrCollX and o.reserves - OB.CFee(k) >= floor() then
+			OB.Collect(o, k.id, k.p < C.mgrSetP)
+		end
+	end
 	if o.emerg > 0 then
 		local v = math.max(0, math.min(o.emerg, o.reserves - floor()))
 		o.emerg -= v
@@ -290,7 +449,7 @@ function OB.Month(s, log)
 		local x = (#cl > 0 and math.random() < 0.5) and cl[math.random(#cl)] or nil
 		if x and math.random() < math.min(1, x.risk * C.shockRisk) then
 			table.insert(log, ("Bank: %s defaulted on a %s corporate loan"):format(x.n, money(x.bal)))
-			default(o, x)
+			default(s, o, x, "loan")
 			local keep = {}
 			for _, y in ipairs(o.loans) do
 				if y ~= x then
@@ -306,14 +465,19 @@ function OB.Month(s, log)
 		end
 	end
 	local ry = math.max(0, o.reserves) * b * C.yieldShare / 12
+	fix(o)
 	local li = loanMonth(s, o)
-	local inc = ry + li
+	local ci, ix = cardMonth(s, o)
+	local rc, cf = o.rcv, o.cfee
+	o.rcv, o.cfee = 0, 0
+	local inc = ry + li + ci + ix
 	local exp = o.deposits * o.depRate / 12 + t.opex + o.nc * C.custCost + o.emerg * (b + C.emergPen) / 12
-	local p = inc - exp - (o.wo or 0)
-	o.reserves += inc - exp
+	local p = inc - exp - (o.wo or 0) + rc - cf
+	o.reserves += inc - ci - exp
 	o.capital = OB.Equity(o)
 	o.m += 1
 	genApps(s, o)
+	genCApps(s, o)
 	local sw = 0
 	if p > 0 and o.run == 0 and o.emerg == 0 and o.reserves > 0 then
 		sw = math.max(0, math.min(p * (o.psweep or 0.5), OB.Free(o), o.reserves - o.deposits * C.reqRes * 1.1))
@@ -394,7 +558,36 @@ function OB.Act(s, a, x, y, nw, cityName)
 	if not o then
 		return false, "Found a bank first"
 	end
-	if a == "approve" then
+	fix(o)
+	if a == "capprove" then
+		return OB.CApprove(o, tonumber(x))
+	elseif a == "capproveall" then
+		local ids, k = {}, 0
+		for _, ap in ipairs(o.capps) do
+			if OB.Elig(o, ap) then
+				table.insert(ids, ap.id)
+			end
+		end
+		for _, id in ipairs(ids) do
+			if OB.CApprove(o, id) then
+				k += 1
+			end
+		end
+		return k > 0, k > 0 and ("Approved %d card%s"):format(k, k > 1 and "s" or "") or "No eligible card applications"
+	elseif a == "cm" then
+		o.cm = math.clamp(o.cm + (tonumber(x) or 0), C.cmMin, C.cmMax)
+		return true, ("Card margin %+.2f%%"):format(o.cm * 100)
+	elseif a == "collect" then
+		return OB.Collect(o, tonumber(x), y == "set")
+	elseif a == "cclose" then
+		for _, k in ipairs(o.coll) do
+			if k.id == tonumber(x) and k.st == "open" then
+				k.st = "closed"
+				return true, "Case closed"
+			end
+		end
+		return false, "Case closed"
+	elseif a == "approve" then
 		return OB.Approve(o, tonumber(x))
 	elseif a == "approveall" then
 		local k = 0
