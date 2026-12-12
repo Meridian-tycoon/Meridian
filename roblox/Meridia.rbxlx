@@ -871,6 +871,163 @@ return Economy
       </Item>
       <Item class="ModuleScript" referent="8">
         <Properties>
+          <string name="Name">Fleet</string>
+          <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs).
+-- Goods live in the city depot where they were made or bought; vehicles move them between cities.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+
+local Fleet = {}
+Fleet.FUELFIX = 0.4
+Fleet.ByKey = {}
+for _, v in ipairs(Data.Veh) do
+	Fleet.ByKey[v.key] = v
+end
+Fleet.ISLAND = { ["Reykjavík"] = true, Auckland = true, Tokyo = true, Manila = true, Jakarta = true }
+
+function Fleet.Inv(s, ci)
+	s.inv = s.inv or {}
+	local k = tostring(ci)
+	s.inv[k] = s.inv[k] or {}
+	return s.inv[k]
+end
+function Fleet.Tpu(g)
+	local t = Data.Tpu[g]
+	return (t and t > 0) and t or 1
+end
+-- Tonnes stored in a city depot.
+function Fleet.Stored(s, ci)
+	local t = 0
+	for g, n in pairs((s.inv or {})[tostring(ci)] or {}) do
+		if n > 0 then
+			t += n * Fleet.Tpu(g)
+		end
+	end
+	return t
+end
+function Fleet.Km(a, b)
+	local r = math.rad
+	local dlat, dlon = r(b.lat - a.lat), r(b.lon - a.lon)
+	local h = math.sin(dlat / 2) ^ 2 + math.cos(r(a.lat)) * math.cos(r(b.lat)) * math.sin(dlon / 2) ^ 2
+	return 2 * 6371 * math.asin(math.min(1, math.sqrt(h)))
+end
+function Fleet.Landmass(ci)
+	local c = Data.Cities[ci]
+	if Fleet.ISLAND[c.name] then
+		return "i" .. ci
+	end
+	if c.lon < -30 then
+		return "am"
+	end
+	if c.lat < -10 and c.lon > 110 then
+		return "oc"
+	end
+	return "afeu"
+end
+function Fleet.CanGo(v, from, to)
+	return from ~= to and (Fleet.ByKey[v.type].cls ~= "truck" or Fleet.Landmass(from) == Fleet.Landmass(to))
+end
+-- Units of g one vehicle loads (cap is tonnes).
+function Fleet.CapU(v, g)
+	return Fleet.ByKey[v.type].cap / Fleet.Tpu(g)
+end
+-- Fuel for a leg: full-load cost per km × (40% fixed + 60% by load).
+function Fleet.Fuel(v, km, tons)
+	local V = Fleet.ByKey[v.type]
+	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1))
+end
+-- Travel time in seconds: speed is km per game day (one real hour).
+function Fleet.LegSec(v, from, to, s)
+	local V = Fleet.ByKey[v.type]
+	local k = 1
+	for _, x in ipairs(s and s.shops or {}) do
+		if x.city == from and ((V.cls == "truck" and x.k == "trucking") or (V.cls == "ship" and x.k == "port")) then
+			k = V.cls == "truck" and 0.75 or 0.8
+		end
+	end
+	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / V.spd * 3600 * k
+end
+-- Send a vehicle; g loads up to capacity from the depot. Returns ok, message.
+function Fleet.Depart(s, v, to, g)
+	local from = v.city
+	if not from or v.arr then
+		return false, "That vehicle is busy"
+	end
+	if not Fleet.CanGo(v, from, to) then
+		return false, "Trucks can't cross oceans"
+	end
+	local inv = Fleet.Inv(s, from)
+	local q = g and math.min(Fleet.CapU(v, g), inv[g] or 0) or 0
+	local km = Fleet.Km(Data.Cities[from], Data.Cities[to])
+	local fuel = Fleet.Fuel(v, km, q * (g and Fleet.Tpu(g) or 0))
+	if s.cash < fuel then
+		return false, ("Fuel costs $%d"):format(math.ceil(fuel))
+	end
+	s.cash -= fuel
+	if q > 0 then
+		inv[g] -= q
+		if inv[g] < 1e-6 then
+			inv[g] = nil
+		end
+		v.cargo = { g = g, q = q }
+	end
+	v.from, v.dest, v.city = from, to, nil
+	v.dep = os.time()
+	v.arr = v.dep + Fleet.LegSec(v, from, to, s)
+	return true, ("%s left %s for %s (%.1f h, fuel $%d)"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel))
+end
+-- Routes: shuttle good g from -> to and back (optional return good).
+local function routeStep(s, v, log)
+	local r = v.route
+	if not r or v.arr then
+		return
+	end
+	if v.city == r.from then
+		local have = Fleet.Inv(s, r.from)[r.g] or 0
+		local min = math.min(Fleet.CapU(v, r.g) * 0.5, ({ truck = 20, ship = 200, plane = 12.5 })[Fleet.ByKey[v.type].cls])
+		if have >= min and not Fleet.Depart(s, v, r.to, r.g) then
+			v.route = nil
+			table.insert(log, ("Route stopped: not enough cash for fuel (#%d)"):format(v.id))
+		end
+	elseif v.city == r.to then
+		if not Fleet.Depart(s, v, r.from, r.back) then
+			v.route = nil
+			table.insert(log, ("Route stopped: not enough cash for fuel (#%d)"):format(v.id))
+		end
+	end
+end
+function Fleet.Run(s)
+	local log, now = {}, os.time()
+	for _, v in ipairs(s.fleet or {}) do
+		if v.arr and now >= v.arr then
+			local d = v.dest
+			if v.cargo then
+				local inv = Fleet.Inv(s, d)
+				inv[v.cargo.g] = (inv[v.cargo.g] or 0) + v.cargo.q
+				table.insert(log, ("%s #%d delivered %d %s to %s"):format(Fleet.ByKey[v.type].name, v.id, math.floor(v.cargo.q), string.lower(Data.Goods[v.cargo.g] and Data.Goods[v.cargo.g].name or v.cargo.g), Data.Cities[d].name))
+			end
+			v.city, v.dest, v.cargo, v.dep, v.arr, v.from = d, nil, nil, nil, nil, nil
+		end
+		if not v.arr then
+			routeStep(s, v, log)
+		end
+	end
+	return log
+end
+function Fleet.Value(s)
+	local a = 0
+	for _, v in ipairs(s.fleet or {}) do
+		a += (v.paid or Fleet.ByKey[v.type].cost) * 0.6
+	end
+	return a
+end
+
+return Fleet
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="9">
+        <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
 return {
@@ -882,11 +1039,13 @@ return {
 	Items={{key="hotdog",name="Street hot dog",price=4,cat="Food",h=0,f=20,m=0},{key="groceries",name="Groceries",price=15,cat="Food",h=0,f=45,m=0},{key="meal",name="Restaurant meal",price=40,cat="Food",h=0,f=70,m=10},{key="movie",name="Movie ticket",price=15,cat="Mind",h=0,f=0,m=25},{key="nightout",name="Night out",price=60,cat="Mind",h=-5,f=0,m=50},{key="vacation",name="Weekend getaway",price=1500,cat="Mind",h=20,f=0,m=100},{key="meds",name="Pharmacy medicine",price=25,cat="Health",h=20,f=0,m=0},{key="gym",name="Gym day pass",price=20,cat="Health",h=10,f=0,m=10},{key="clinic",name="Clinic visit",price=120,cat="Health",h=50,f=0,m=0}},
 	Edu={{key="hs",name="High school diploma",type="Diploma",hours=8,cost=400,req="",uni=false,desc="Night classes. The minimum most office jobs ask for."},{key="food",name="Food handler certificate",type="Certificate",hours=2,cost=150,req="",uni=false,desc="Safe food prep and hygiene."},{key="seclic",name="Security guard licence",type="Licence",hours=3,cost=300,req="",uni=false,desc="Required to work security."},{key="cdl",name="Commercial driver's licence",type="Licence",hours=6,cost=2500,req="",uni=false,desc="Drive trucks and buses."},{key="trade",name="Trade certificate",type="Certificate",hours=18,cost=6000,req="hs",uni=false,desc="Electrical and mechanical apprenticeship."},{key="bed",name="Bachelor of Education",type="Bachelor's",hours=40,cost=12000,req="hs",uni=true,desc="Become a licensed teacher."},{key="bba",name="Bachelor of Business",type="Bachelor's",hours=48,cost=18000,req="hs",uni=true,desc="Accounting, management and finance."},{key="bsn",name="Bachelor of Nursing",type="Bachelor's",hours=48,cost=18000,req="hs",uni=true,desc="Clinical training for registered nurses."},{key="bcs",name="Bachelor of Computer Science",type="Bachelor's",hours=48,cost=20000,req="hs",uni=true,desc="Programming, algorithms and systems."},{key="mba",name="MBA",type="Master's",hours=60,cost=45000,req="bba",uni=true,desc="The executive track."},{key="msc",name="Master of Data Science",type="Master's",hours=60,cost=36000,req="bcs",uni=true,desc="Statistics and machine learning."},{key="md",name="Doctor of Medicine",type="Doctorate",hours=120,cost=90000,req="bsn",uni=true,desc="Medical school. Long and expensive."},{key="police",name="Police academy",type="Certificate",hours=16,cost=3000,req="hs",uni=false,desc="Firearms, law and patrol training."},{key="fire",name="Fire academy",type="Certificate",hours=14,cost=2500,req="hs",uni=false,desc="Fire suppression and rescue."},{key="para",name="Paramedic certificate",type="Certificate",hours=12,cost=4000,req="hs",uni=false,desc="Emergency medical care."},{key="jd",name="Juris Doctor (law)",type="Doctorate",hours=90,cost=70000,req="bba",uni=true,desc="Law school, then the bar exam."},{key="atpl",name="Airline pilot licence",type="Licence",hours=50,cost=55000,req="hs",uni=false,desc="Flight school and 1,500 logged hours."}},
 	Biz={{key="cart",name="Food cart",desc="Street food. Cheap and quick to pay back.",cost=1500,gross=205,up=42},{key="coffeecart",name="Coffee cart",desc="Espresso on wheels for the morning rush.",cost=1700,gross=230,up=49},{key="icecream",name="Ice cream cart",desc="Scoops and cones. Sweet margins.",cost=1400,gross=190,up=39},{key="taco",name="Taco truck",desc="Bigger kitchen, bigger queues.",cost=2400,gross=315,up=74},{key="pretzel",name="Pretzel stand",desc="Cheap dough, salty profits.",cost=1100,gross=150,up=28},{key="noodle",name="Noodle cart",desc="Hot bowls for the late-night crowd.",cost=2000,gross=269,up=59},{key="smoothie",name="Smoothie stand",desc="Fresh fruit blends for the gym crowd.",cost=1600,gross=212,up=46},{key="kiosk",name="Coffee kiosk",desc="Commuter traffic, steady margins.",cost=6000,gross=1000,up=240},{key="shop",name="Corner shop",desc="Groceries and everyday goods.",cost=18000,gross=2700,up=700},{key="gasstation",name="Gas station",desc="Pumps and a forecourt shop. Sells fuel from your own depot in this city first (your refinery, or fuel you ship in), and buys the rest at the market price. Fully stocked (6+ hours of fuel in its tanks) it earns +80%.",cost=36000,gross=3800,up=1200},{key="rest",name="Restaurant",desc="Staffed kitchen, big tickets.",cost=55000,gross=7600,up=2100},{key="apt",name="Apartment block",desc="Rent from 24 units. Low upkeep.",cost=140000,gross=9800,up=2300},{key="office",name="Office tower",desc="Corporate leases. Slow, huge payback.",cost=600000,gross=36000,up=8000},{key="hotel",name="Hotel",desc="Tourist money. Best in size-5 cities.",cost=1800000,gross=115000,up=34000},{key="secfirm",name="Security firm",desc="Guards and patrols. Cuts break-ins at your other businesses in this city.",cost=90000,gross=7400,up=2600},{key="ambulance",name="Ambulance service",desc="Private paramedics on contract to the city. Steady, recession-proof.",cost=260000,gross=17500,up=6400},{key="lawfirm",name="Law firm",desc="Blocks lawsuits against your businesses here. With any law firm you are 80% less likely to get caught or audited, prison sentences are halved, and bail and lawyer fees cost half.",cost=420000,gross=27000,up=9500},{key="prison",name="Private prison",desc="Earns more where policing is strict.",cost=2600000,gross=160000,up=56000},{key="taxico",name="Taxi company",desc="A fleet of 30 cabs. Your own taxi rides here are half price.",cost=45000,gross=4200,up=1500},{key="busline",name="Bus line",desc="City and coach routes. Half-price buses for you, here and from here.",cost=160000,gross=11500,up=4200},{key="trucking",name="Trucking company",desc="Regional freight. Your own trucks from here run 25% faster, and rivals hire you to haul their cargo (see the HQ dashboard → Trucking tab).",cost=300000,gross=21000,up=7600},{key="rail",name="Railway",desc="Passenger and freight lines. Half-price trains from here.",cost=4200000,gross=245000,up=88000},{key="port",name="Seaport",desc="Needs a size 3+ city. Container terminals and cruise berths. Your ships from here sail 20% faster.",cost=6000000,gross=340000,up=120000},{key="airline",name="Airline",desc="A fleet of jets based here. Every flight you take is half price, and you can buy planes and fly routes from here (HQ dashboard → Airline tab).",cost=8000000,gross=430000,up=160000},{key="airport",name="International airport",desc="Needs an airport city. Landing fees from every flight. +20% with your airline based here.",cost=13500000,gross=760000,up=270000},{key="casino",name="Casino",desc="Huge takings, huge payroll.",cost=6000000,gross=380000,up=120000},{key="dispensary",name="Weed dispensary",desc="Licensed cannabis store. Stock it from your depot here with cannabis flower, pre-rolls, edibles or THC extract for +35%, or +120% with all four in stock. Needs a cannabis licence from the government (one-time fee) and only opens where cannabis is legal; shuts with no income if it gets banned.",cost=120000,gross=9200,up=3100},{key="smkt",name="Supermarket",desc="A grocery store you run yourself: choose which goods go on the shelves, set prices, hire cashiers and stockers, run promotions and grow from Mini-mart to Hypermarket. Every different good in stock raises sales. Stock it from your depot here or buy at the market. Walk in to see it in 3D.",cost=150000,gross=9000,up=3000},{key="pharmacy",name="Pharmacy",desc="Prescriptions and over-the-counter medicine. Steady, recession-proof sales. Stock it with medicine from your depot here (2 per hour per level) for +35%.",cost=70000,gross=9200,up=3000},{key="nightclub",name="Bar and nightclub",desc="Drinks and DJs. Big takings after dark.",cost=120000,gross=15500,up=5600},{key="storage",name="Self-storage",desc="Rented lockers. Few staff, slow and safe returns.",cost=180000,gross=12500,up=2600},{key="elecstore",name="Electronics store",desc="Phones, laptops and TVs.",cost=220000,gross=26000,up=9000},{key="parking",name="Parking garage",desc="Multi-storey parking. Best in big, busy cities.",cost=250000,gross=18000,up=4200},{key="brewery",name="Craft brewery",desc="Small-batch beer for bars and shops.",cost=300000,gross=30000,up=10500},{key="cinema",name="Cinema",desc="Ticket sales and overpriced popcorn.",cost=350000,gross=33000,up=11500},{key="cardealer",name="Car dealership",desc="New and used cars on the forecourt. Stock it with cars from your depot here (1 per hour per level) for +35%.",cost=400000,gross=38000,up=13500},{key="fishfarm",name="Fish farm",desc="Salmon pens that supply restaurants and shops.",cost=450000,gross=36000,up=11000},{key="school",name="Private school",desc="Tuition fees from families. Slow, steady payback.",cost=900000,gross=62000,up=21000},{key="windfarm",name="Wind farm",desc="Clean power with no fuel bill. Low upkeep.",cost=2500000,gross=150000,up=38000},{key="hospital",name="Hospital",desc="Private wards and surgery. Huge payroll, huge billing.",cost=3500000,gross=235000,up=84000},{key="mall",name="Shopping mall",desc="Rents out dozens of retail units under one roof.",cost=5000000,gross=310000,up=100000},{key="datacenter",name="Data center",desc="Server halls rented to tech firms.",cost=7000000,gross=420000,up=140000}},
+	Tpu={softdrinks=0.5,juice=0.5,coffee=0.2,water=0.6,butter=0.3,yoghurt=0.3,chicken=0.4,veg=0.6,pasta=0.4,snacks=0.3,soap=0.3,detergent=0.4,tpaper=0.5,milk=0.5,pigs=0.5,eggs=0.3,wool=0.3,cotton=0.5,fruit=0.6,grapes=0.6,gold=0.05,silver=0.05,jewelry=0.05,paper=0.6,fabric=0.4,clothes=0.3,batteries=0.3,canned=0.5,cbeans=0.5,ccorn=0.5,cmeat=0.5,cbeef=0.5,soup=0.5,cheese=0.3,wine=0.5,pork=0.4,ships=200,wheat=1,corn=1,cattle=0.5,ore=1,coal=1,sand=1,flour=1,beef=0.4,steel=1,glass=0.8,concrete=1,lime=1,bread=0.3,burgers=0.15,tools=0.5,electronics=0.1,power=1,oil=1,fuel=1,plastics=0.6,cars=3,chips=0.05,medicine=0.1,aero=2,robots=1.5,uranium=1,armored=20,drones=1.5,engines=8,satellites=5,launches=30},
+	Veh={{key="truck",name="Truck",cls="truck",cap=30,spd=400,cost=60000,km=0.8},{key="hvtruck",name="Heavy truck",cls="truck",cap=60,spd=380,cost=150000,km=1.3},{key="roadtrain",name="Road train",cls="truck",cap=120,spd=350,cost=400000,km=2.2},{key="ship",name="Cargo ship",cls="ship",cap=3000,spd=250,cost=12000000,km=8},{key="bulkship",name="Container ship",cls="ship",cap=8000,spd=230,cost=30000000,km=16},{key="plane",name="Cargo plane",cls="plane",cap=60,spd=2500,cost=18000000,km=16},{key="cargo747",name="Heavy cargo plane",cls="plane",cap=1500,spd=2300,cost=45000000,km=30}},
 }
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -1196,7 +1355,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -1351,7 +1510,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 2048x1024 equirectangular map, 3 colours
@@ -2385,7 +2544,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -2674,7 +2833,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -2784,7 +2943,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -2976,11 +3135,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="15">
+  <Item class="ServerScriptService" referent="16">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="16">
+    <Item class="Script" referent="17">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -3001,6 +3160,7 @@ local HQ = require(Shared:WaitForChild("HQ"))
 local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -3051,6 +3211,17 @@ local function load(player)
 	s.need = s.need or { h = 100, f = 100, m = 100 }
 	s.exp = s.exp or 0
 	s.log = s.log or {}
+	-- Stock is kept per city depot now (S.inv); move old global stock into one city.
+	if next(s.stock) and not s.inv then
+		local ci = (s.home and s.home.city) or (s.biz[1] and s.biz[1].city) or 1
+		local inv = Fleet.Inv(s, ci)
+		for g, n in pairs(s.stock) do
+			inv[g] = (inv[g] or 0) + n
+		end
+	end
+	s.stock = {}
+	s.inv = s.inv or {}
+	s.fleet = s.fleet or {}
 	return s
 end
 
@@ -3070,9 +3241,12 @@ end
 -- Helpers ---------------------------------------------------------------------
 local function netWorth(s)
 	local w = s.cash
-	for good, n in pairs(s.stock) do
-		w += Economy.SellPrice(good) * n
+	for ci, inv in pairs(s.inv or {}) do
+		for good, n in pairs(inv) do
+			w += Economy.SellPrice(good, Data.Cities[tonumber(ci)]) * n
+		end
 	end
+	w += Fleet.Value(s)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
 		local city = Data.Cities[b.city]
@@ -3113,15 +3287,16 @@ local function notice(player, text)
 	NoticeEvent:FireClient(player, text)
 end
 
-local function sellGood(s, good, qty, city)
-	qty = math.min(qty, s.stock[good] or 0)
+local function sellGood(s, good, qty, ci)
+	local inv = Fleet.Inv(s, ci)
+	qty = math.min(qty, inv[good] or 0)
 	if qty <= 0 then
 		return 0
 	end
-	local money = Economy.SellPrice(good, city) * qty
-	s.stock[good] -= qty
-	if s.stock[good] < 1e-6 then
-		s.stock[good] = nil
+	local money = Economy.SellPrice(good, Data.Cities[ci]) * qty
+	inv[good] -= qty
+	if inv[good] < 1e-6 then
+		inv[good] = nil
 	end
 	s.cash += money
 	return money
@@ -3290,6 +3465,71 @@ function handlers.ownland(player, s, id)
 		end
 	end
 	return false, "Not rented land"
+end
+
+-- Vehicles (buy, send, routes, sell).
+local function vehById(s, id)
+	for i, v in ipairs(s.fleet) do
+		if v.id == id then
+			return v, i
+		end
+	end
+	return nil
+end
+function handlers.buyveh(player, s, key, ci, n)
+	local V, c = Fleet.ByKey[key], Data.Cities[ci]
+	n = math.clamp(math.floor(tonumber(n) or 1), 1, 100)
+	if not (V and c) then
+		return false, "Unknown vehicle"
+	end
+	if V.cls == "ship" and (c.size or 3) < 3 then
+		return false, "Ships need a size 3+ port city"
+	end
+	if s.cash < V.cost * n then
+		return false, "Not enough cash"
+	end
+	s.cash -= V.cost * n
+	for _ = 1, n do
+		table.insert(s.fleet, { id = s.nextId, type = key, city = ci, paid = V.cost })
+		s.nextId += 1
+	end
+	return true, ("%d× %s ready in %s"):format(n, V.name, c.name)
+end
+function handlers.sendveh(player, s, id, to, g)
+	local v = vehById(s, tonumber(id))
+	if not v or not Data.Cities[to] then
+		return false, "Vehicle not found"
+	end
+	if g ~= nil and not Data.Goods[g] then
+		g = nil
+	end
+	return Fleet.Depart(s, v, to, g)
+end
+function handlers.route(player, s, id, to, g, back)
+	local v = vehById(s, tonumber(id))
+	if not v or not v.city or not Data.Cities[to] or not Data.Goods[g] or not Fleet.CanGo(v, v.city, to) then
+		return false, "Can't set that route"
+	end
+	v.route = { from = v.city, to = to, g = g, back = Data.Goods[back] and back or nil }
+	return true, ("Route: %s %s → %s"):format(Data.Goods[g].name, Data.Cities[v.city].name, Data.Cities[to].name)
+end
+function handlers.stoproute(player, s, id)
+	local v = vehById(s, tonumber(id))
+	if not v then
+		return false, "Vehicle not found"
+	end
+	v.route = nil
+	return true, "Route stopped"
+end
+function handlers.sellveh(player, s, id)
+	local v, i = vehById(s, tonumber(id))
+	if not v or v.arr then
+		return false, "Vehicle is on the road"
+	end
+	local val = math.floor((v.paid or Fleet.ByKey[v.type].cost) * 0.6)
+	s.cash += val
+	table.remove(s.fleet, i)
+	return true, ("Sold for $%d"):format(val)
 end
 
 -- Companies (coNew / coWithdraw / coMove / coClose / rename).
@@ -3529,18 +3769,18 @@ function handlers.demolish(player, s, id)
 	return false, "Business not found"
 end
 
-function handlers.sell(player, s, good, qty)
-	if type(qty) ~= "number" or qty ~= qty then
+function handlers.sell(player, s, good, qty, ci)
+	if type(qty) ~= "number" or qty ~= qty or not Data.Cities[ci] then
 		return false, "Bad amount"
 	end
-	local money = sellGood(s, good, qty)
+	local money = sellGood(s, good, qty, ci)
 	if money <= 0 then
 		return false, "Nothing to sell"
 	end
 	return true, ("Sold for $%d"):format(money)
 end
 
-function handlers.buy(player, s, good, qty)
+function handlers.buy(player, s, good, qty, ci)
 	if type(qty) ~= "number" or qty ~= qty or qty <= 0 or qty > 1e6 then
 		return false, "Bad amount"
 	end
@@ -3552,8 +3792,12 @@ function handlers.buy(player, s, good, qty)
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end
+	if not Data.Cities[ci] then
+		return false, "Pick a city"
+	end
 	s.cash -= cost
-	s.stock[good] = (s.stock[good] or 0) + qty
+	local inv = Fleet.Inv(s, ci)
+	inv[good] = (inv[good] or 0) + qty
 	return true, ("Bought %d %s"):format(qty, g.name)
 end
 
@@ -3846,6 +4090,11 @@ task.spawn(function()
 		last = now
 		for player, s in pairs(states) do
 			local changed = false
+			for _, line in ipairs(Fleet.Run(s)) do
+				logLine(s, line)
+				notice(player, line)
+				changed = true
+			end
 			Retail.Rivals(s)
 			Retail.Step(s, hours)
 			s.cash += (Life.Income(s) - Economy.LandRent(s)) * hours
@@ -3984,9 +4233,11 @@ function handlers.import(player, s, code)
 			skipped += 1
 		end
 	end
+	local home = fresh.biz[1] and fresh.biz[1].city or 1
+	fresh.inv = { [tostring(home)] = {} }
 	for good, n in pairs(w.stock or {}) do
 		if Data.Goods[good] and tonumber(n) then
-			fresh.stock[good] = tonumber(n)
+			fresh.inv[tostring(home)][good] = tonumber(n)
 		end
 	end
 	for k in pairs(s) do
@@ -4051,11 +4302,13 @@ task.spawn(function()
 		for player, s in pairs(states) do
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
-				local _, up = Economy.RunDay(b, s.stock, HQ.Mult(s, b.city) * Economy.SiteMult(b, s))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s))
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
 			for good in pairs(s.autoSell) do
-				earned += sellGood(s, good, s.stock[good] or 0)
+				for ci, inv in pairs(s.inv) do
+					earned += sellGood(s, good, inv[good] or 0, tonumber(ci))
+				end
 			end
 			s.cash -= upkeep
 			s.days = (s.days or 0) + 1
@@ -4174,7 +4427,7 @@ end
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="17">
+    <Item class="ModuleScript" referent="18">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -4525,15 +4778,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="18">
+  <Item class="StarterPlayer" referent="19">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="19">
+    <Item class="StarterPlayerScripts" referent="20">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="20">
+      <Item class="LocalScript" referent="21">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -4556,6 +4809,7 @@ local HQ = require(Shared:WaitForChild("HQ"))
 local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -4757,9 +5011,12 @@ local function bizProfit(b)
 end
 local function netWorth()
 	local w = state.cash
-	for g, n in pairs(state.stock) do
-		w += Economy.SellPrice(g) * n
+	for ci, inv in pairs(state.inv or {}) do
+		for g, n in pairs(inv) do
+			w += Economy.SellPrice(g, Data.Cities[tonumber(ci)]) * n
+		end
 	end
+	w += Fleet.Value(state)
 	for _, pl in ipairs(state.plots or {}) do
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
@@ -5441,21 +5698,150 @@ local function itemPreview(parent, good)
 end
 
 local depotMode = "Stock"
+local sendVeh, sendTo, sendGood = nil, nil, nil
+local function fleetSection(parent, ci, order)
+	local c = Data.Cities[ci]
+	section(parent, "Vehicles here", order)
+	local n = 0
+	for _, v in ipairs(state.fleet or {}) do
+		local V = Fleet.ByKey[v.type]
+		if v.city == ci or (v.arr and v.dest == ci) then
+			n += 1
+			local r = row(parent, order + n)
+			if v.arr then
+				text(r, ("%s #%d · arriving in %.1f h%s"):format(V.name, v.id, math.max(0, v.arr - os.time()) / 3600, v.cargo and (" with " .. math.floor(v.cargo.q) .. " " .. Data.Goods[v.cargo.g].name) or ""), 14, T.muted, BOLD, 1)
+			else
+				text(r, ("%s #%d · %s t%s"):format(V.name, v.id, V.cap, v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, T.ink, BOLD, 1)
+				local br = buttonRow(r, 2)
+				pill(br, sendVeh == v.id and "Cancel" or "Ship", "solid", function()
+					sendVeh = sendVeh ~= v.id and v.id or nil
+					sendTo, sendGood = nil, nil
+					render()
+				end)
+				if v.route then
+					pill(br, "Stop route", "chip", function()
+						act("stoproute", v.id)
+					end)
+				end
+				pill(br, "Sell " .. money((v.paid or V.cost) * 0.6), "ghost", function()
+					act("sellveh", v.id)
+				end)
+				if sendVeh == v.id then
+					text(r, "Destination", 12, T.muted, BOLD, 3)
+					local list = {}
+					for di, d in ipairs(Data.Cities) do
+						if Fleet.CanGo(v, ci, di) then
+							table.insert(list, { di, Fleet.Km(c, d) })
+						end
+					end
+					table.sort(list, function(a, b)
+						return a[2] < b[2]
+					end)
+					local dr = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4 }, r)
+					hlist(dr, 6):FindFirstChildOfClass("UIListLayout").Wraps = true
+					for i = 1, math.min(16, #list) do
+						local di = list[i][1]
+						pill(dr, ("%s %dkm"):format(Data.Cities[di].name, list[i][2]), sendTo == di and "chipOn" or "chip", function()
+							sendTo = di
+							render()
+						end)
+					end
+					text(r, "Cargo", 12, T.muted, BOLD, 5)
+					local gr = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 6 }, r)
+					hlist(gr, 6):FindFirstChildOfClass("UIListLayout").Wraps = true
+					pill(gr, "Empty", sendGood == nil and "chipOn" or "chip", function()
+						sendGood = nil
+						render()
+					end)
+					for g, q in pairs(Fleet.Inv(state, ci)) do
+						if q >= 1 and Data.Goods[g] then
+							pill(gr, ("%s (%d)"):format(Data.Goods[g].name, math.min(q, Fleet.CapU(v, g))), sendGood == g and "chipOn" or "chip", function()
+								sendGood = g
+								render()
+							end)
+						end
+					end
+					if sendTo then
+						local q = sendGood and math.min(Fleet.CapU(v, sendGood), Fleet.Inv(state, ci)[sendGood] or 0) or 0
+						local km = Fleet.Km(c, Data.Cities[sendTo])
+						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0))
+						text(r, ("%.1f h trip · fuel %s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel)), 12, T.ink, MONO, 7)
+						local gb = buttonRow(r, 8)
+						pill(gb, "Go", "solid", function()
+							act("sendveh", v.id, sendTo, sendGood)
+							sendVeh = nil
+						end)
+						if sendGood then
+							pill(gb, "Repeat as route", "chip", function()
+								act("route", v.id, sendTo, sendGood)
+								sendVeh = nil
+							end)
+						end
+					end
+				end
+			end
+		end
+	end
+	if n == 0 then
+		text(parent, "No vehicles here.", 13, T.muted, SANS, order + 1)
+	end
+	section(parent, "Buy vehicles", order + 50)
+	for i, V in ipairs(Data.Veh) do
+		local r = row(parent, order + 50 + i)
+		text(r, ("%s · %s t · %d km/h"):format(V.name, V.cap, V.spd), 14, T.ink, BOLD, 1)
+		local br = buttonRow(r, 2)
+		pill(br, "Buy " .. money(V.cost), state.cash >= V.cost and "solid" or "ghost", function()
+			act("buyveh", V.key, ci, 1)
+		end)
+		pill(br, "×5", "chip", function()
+			act("buyveh", V.key, ci, 5)
+		end)
+	end
+end
+
 local function depotList(parent, cityIndex)
+	if not cityIndex then
+		section(parent, "Stock by city", 1)
+		local any = false
+		for ci, inv in pairs(state.inv or {}) do
+			local t, n = 0, 0
+			for g, q in pairs(inv) do
+				t += Economy.SellPrice(g, Data.Cities[tonumber(ci)]) * q
+				n += 1
+			end
+			if n > 0 then
+				any = true
+				local r = row(parent, 2)
+				text(r, ("%s · %d goods · %s"):format(Data.Cities[tonumber(ci)].name, n, money(t)), 14, T.ink, BOLD, 1)
+				pill(buttonRow(r, 2), "Open depot", "chip", function()
+					selectedCity = tonumber(ci)
+					sheetMode = "city"
+					cityTab = "Depot"
+					sheet.Visible = true
+					render()
+				end)
+			end
+		end
+		if not any then
+			text(parent, "Your depots are empty.", 13, T.muted, SANS, 3)
+		end
+		return
+	end
 	local chips = buttonRow(parent, 1)
-	pill(chips, "My stock", depotMode == "Stock" and "chipOn" or "chip", function()
-		depotMode = "Stock"
-		render()
-	end)
-	pill(chips, "Buy inputs", depotMode == "Buy" and "chipOn" or "chip", function()
-		depotMode = "Buy"
-		render()
-	end)
-	local city = cityIndex and Data.Cities[cityIndex]
-	if depotMode == "Stock" then
-		section(parent, "Warehouse", 2)
+	for _, m in ipairs({ { "Stock", "My stock" }, { "Buy", "Buy inputs" }, { "Fleet", "Vehicles" } }) do
+		pill(chips, m[2], depotMode == m[1] and "chipOn" or "chip", function()
+			depotMode = m[1]
+			render()
+		end)
+	end
+	local city = Data.Cities[cityIndex]
+	local inv = Fleet.Inv(state, cityIndex)
+	if depotMode == "Fleet" then
+		fleetSection(parent, cityIndex, 2)
+	elseif depotMode == "Stock" then
+		section(parent, ("Depot in %s · %s t stored"):format(city.name, math.floor(Fleet.Stored(state, cityIndex))), 2)
 		local keys = {}
-		for g, n in pairs(state.stock) do
+		for g, n in pairs(inv) do
 			if n >= 0.01 and Data.Goods[g] then
 				table.insert(keys, g)
 			end
@@ -5464,17 +5850,17 @@ local function depotList(parent, cityIndex)
 			return Data.Goods[a].name < Data.Goods[b].name
 		end)
 		if #keys == 0 then
-			text(parent, "Empty. Your businesses fill it every game day.", 13, T.muted, SANS, 3)
+			text(parent, "Empty. Businesses in this city fill it every game day; vehicles bring goods from other cities.", 13, T.muted, SANS, 3)
 		end
 		for i, g in ipairs(keys) do
-			local n = state.stock[g]
+			local n = inv[g]
 			local r = row(parent, 3 + i)
 			itemPreview(r, g)
 			text(r, ("%s · %s"):format(Data.Goods[g].name, qty(n)), 15, T.ink, BOLD, 1)
-			text(r, ("%s each%s · %s total"):format(money(Economy.SellPrice(g, city)), city and (" in " .. city.name) or "", money(Economy.SellPrice(g, city) * n)), 12, T.muted, SANS, 2)
+			text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city)), city.name, money(Economy.SellPrice(g, city) * n)), 12, T.muted, SANS, 2)
 			local br = buttonRow(r, 3)
 			pill(br, "Sell all", "solid", function()
-				act("sell", g, n)
+				act("sell", g, n, cityIndex)
 			end)
 			local on = state.autoSell[g]
 			pill(br, on and "Auto-sell on" or "Auto-sell off", on and "chipOn" or "chip", function()
@@ -5482,7 +5868,7 @@ local function depotList(parent, cityIndex)
 			end)
 		end
 	else
-		section(parent, "Buy inputs · market price + 15%", 2)
+		section(parent, "Buy inputs into this depot · market price + 15%", 2)
 		local keys = {}
 		for g in pairs(Data.Goods) do
 			table.insert(keys, g)
@@ -5496,7 +5882,7 @@ local function depotList(parent, cityIndex)
 			local br = buttonRow(r, 2)
 			for _, n in ipairs({ 1, 10, 100 }) do
 				pill(br, "Buy " .. n, "chip", function()
-					act("buy", g, n)
+					act("buy", g, n, cityIndex)
 				end)
 			end
 		end
@@ -7110,12 +7496,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="21">
+  <Item class="Workspace" referent="22">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="22">
+    <Item class="Part" referent="23">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -7142,7 +7528,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="23">
+    <Item class="SpawnLocation" referent="24">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

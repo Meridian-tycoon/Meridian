@@ -18,6 +18,7 @@ local HQ = require(Shared:WaitForChild("HQ"))
 local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -219,9 +220,12 @@ local function bizProfit(b)
 end
 local function netWorth()
 	local w = state.cash
-	for g, n in pairs(state.stock) do
-		w += Economy.SellPrice(g) * n
+	for ci, inv in pairs(state.inv or {}) do
+		for g, n in pairs(inv) do
+			w += Economy.SellPrice(g, Data.Cities[tonumber(ci)]) * n
+		end
 	end
+	w += Fleet.Value(state)
 	for _, pl in ipairs(state.plots or {}) do
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
@@ -903,21 +907,150 @@ local function itemPreview(parent, good)
 end
 
 local depotMode = "Stock"
+local sendVeh, sendTo, sendGood = nil, nil, nil
+local function fleetSection(parent, ci, order)
+	local c = Data.Cities[ci]
+	section(parent, "Vehicles here", order)
+	local n = 0
+	for _, v in ipairs(state.fleet or {}) do
+		local V = Fleet.ByKey[v.type]
+		if v.city == ci or (v.arr and v.dest == ci) then
+			n += 1
+			local r = row(parent, order + n)
+			if v.arr then
+				text(r, ("%s #%d · arriving in %.1f h%s"):format(V.name, v.id, math.max(0, v.arr - os.time()) / 3600, v.cargo and (" with " .. math.floor(v.cargo.q) .. " " .. Data.Goods[v.cargo.g].name) or ""), 14, T.muted, BOLD, 1)
+			else
+				text(r, ("%s #%d · %s t%s"):format(V.name, v.id, V.cap, v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, T.ink, BOLD, 1)
+				local br = buttonRow(r, 2)
+				pill(br, sendVeh == v.id and "Cancel" or "Ship", "solid", function()
+					sendVeh = sendVeh ~= v.id and v.id or nil
+					sendTo, sendGood = nil, nil
+					render()
+				end)
+				if v.route then
+					pill(br, "Stop route", "chip", function()
+						act("stoproute", v.id)
+					end)
+				end
+				pill(br, "Sell " .. money((v.paid or V.cost) * 0.6), "ghost", function()
+					act("sellveh", v.id)
+				end)
+				if sendVeh == v.id then
+					text(r, "Destination", 12, T.muted, BOLD, 3)
+					local list = {}
+					for di, d in ipairs(Data.Cities) do
+						if Fleet.CanGo(v, ci, di) then
+							table.insert(list, { di, Fleet.Km(c, d) })
+						end
+					end
+					table.sort(list, function(a, b)
+						return a[2] < b[2]
+					end)
+					local dr = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 4 }, r)
+					hlist(dr, 6):FindFirstChildOfClass("UIListLayout").Wraps = true
+					for i = 1, math.min(16, #list) do
+						local di = list[i][1]
+						pill(dr, ("%s %dkm"):format(Data.Cities[di].name, list[i][2]), sendTo == di and "chipOn" or "chip", function()
+							sendTo = di
+							render()
+						end)
+					end
+					text(r, "Cargo", 12, T.muted, BOLD, 5)
+					local gr = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 6 }, r)
+					hlist(gr, 6):FindFirstChildOfClass("UIListLayout").Wraps = true
+					pill(gr, "Empty", sendGood == nil and "chipOn" or "chip", function()
+						sendGood = nil
+						render()
+					end)
+					for g, q in pairs(Fleet.Inv(state, ci)) do
+						if q >= 1 and Data.Goods[g] then
+							pill(gr, ("%s (%d)"):format(Data.Goods[g].name, math.min(q, Fleet.CapU(v, g))), sendGood == g and "chipOn" or "chip", function()
+								sendGood = g
+								render()
+							end)
+						end
+					end
+					if sendTo then
+						local q = sendGood and math.min(Fleet.CapU(v, sendGood), Fleet.Inv(state, ci)[sendGood] or 0) or 0
+						local km = Fleet.Km(c, Data.Cities[sendTo])
+						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0))
+						text(r, ("%.1f h trip · fuel %s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel)), 12, T.ink, MONO, 7)
+						local gb = buttonRow(r, 8)
+						pill(gb, "Go", "solid", function()
+							act("sendveh", v.id, sendTo, sendGood)
+							sendVeh = nil
+						end)
+						if sendGood then
+							pill(gb, "Repeat as route", "chip", function()
+								act("route", v.id, sendTo, sendGood)
+								sendVeh = nil
+							end)
+						end
+					end
+				end
+			end
+		end
+	end
+	if n == 0 then
+		text(parent, "No vehicles here.", 13, T.muted, SANS, order + 1)
+	end
+	section(parent, "Buy vehicles", order + 50)
+	for i, V in ipairs(Data.Veh) do
+		local r = row(parent, order + 50 + i)
+		text(r, ("%s · %s t · %d km/h"):format(V.name, V.cap, V.spd), 14, T.ink, BOLD, 1)
+		local br = buttonRow(r, 2)
+		pill(br, "Buy " .. money(V.cost), state.cash >= V.cost and "solid" or "ghost", function()
+			act("buyveh", V.key, ci, 1)
+		end)
+		pill(br, "×5", "chip", function()
+			act("buyveh", V.key, ci, 5)
+		end)
+	end
+end
+
 local function depotList(parent, cityIndex)
+	if not cityIndex then
+		section(parent, "Stock by city", 1)
+		local any = false
+		for ci, inv in pairs(state.inv or {}) do
+			local t, n = 0, 0
+			for g, q in pairs(inv) do
+				t += Economy.SellPrice(g, Data.Cities[tonumber(ci)]) * q
+				n += 1
+			end
+			if n > 0 then
+				any = true
+				local r = row(parent, 2)
+				text(r, ("%s · %d goods · %s"):format(Data.Cities[tonumber(ci)].name, n, money(t)), 14, T.ink, BOLD, 1)
+				pill(buttonRow(r, 2), "Open depot", "chip", function()
+					selectedCity = tonumber(ci)
+					sheetMode = "city"
+					cityTab = "Depot"
+					sheet.Visible = true
+					render()
+				end)
+			end
+		end
+		if not any then
+			text(parent, "Your depots are empty.", 13, T.muted, SANS, 3)
+		end
+		return
+	end
 	local chips = buttonRow(parent, 1)
-	pill(chips, "My stock", depotMode == "Stock" and "chipOn" or "chip", function()
-		depotMode = "Stock"
-		render()
-	end)
-	pill(chips, "Buy inputs", depotMode == "Buy" and "chipOn" or "chip", function()
-		depotMode = "Buy"
-		render()
-	end)
-	local city = cityIndex and Data.Cities[cityIndex]
-	if depotMode == "Stock" then
-		section(parent, "Warehouse", 2)
+	for _, m in ipairs({ { "Stock", "My stock" }, { "Buy", "Buy inputs" }, { "Fleet", "Vehicles" } }) do
+		pill(chips, m[2], depotMode == m[1] and "chipOn" or "chip", function()
+			depotMode = m[1]
+			render()
+		end)
+	end
+	local city = Data.Cities[cityIndex]
+	local inv = Fleet.Inv(state, cityIndex)
+	if depotMode == "Fleet" then
+		fleetSection(parent, cityIndex, 2)
+	elseif depotMode == "Stock" then
+		section(parent, ("Depot in %s · %s t stored"):format(city.name, math.floor(Fleet.Stored(state, cityIndex))), 2)
 		local keys = {}
-		for g, n in pairs(state.stock) do
+		for g, n in pairs(inv) do
 			if n >= 0.01 and Data.Goods[g] then
 				table.insert(keys, g)
 			end
@@ -926,17 +1059,17 @@ local function depotList(parent, cityIndex)
 			return Data.Goods[a].name < Data.Goods[b].name
 		end)
 		if #keys == 0 then
-			text(parent, "Empty. Your businesses fill it every game day.", 13, T.muted, SANS, 3)
+			text(parent, "Empty. Businesses in this city fill it every game day; vehicles bring goods from other cities.", 13, T.muted, SANS, 3)
 		end
 		for i, g in ipairs(keys) do
-			local n = state.stock[g]
+			local n = inv[g]
 			local r = row(parent, 3 + i)
 			itemPreview(r, g)
 			text(r, ("%s · %s"):format(Data.Goods[g].name, qty(n)), 15, T.ink, BOLD, 1)
-			text(r, ("%s each%s · %s total"):format(money(Economy.SellPrice(g, city)), city and (" in " .. city.name) or "", money(Economy.SellPrice(g, city) * n)), 12, T.muted, SANS, 2)
+			text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city)), city.name, money(Economy.SellPrice(g, city) * n)), 12, T.muted, SANS, 2)
 			local br = buttonRow(r, 3)
 			pill(br, "Sell all", "solid", function()
-				act("sell", g, n)
+				act("sell", g, n, cityIndex)
 			end)
 			local on = state.autoSell[g]
 			pill(br, on and "Auto-sell on" or "Auto-sell off", on and "chipOn" or "chip", function()
@@ -944,7 +1077,7 @@ local function depotList(parent, cityIndex)
 			end)
 		end
 	else
-		section(parent, "Buy inputs · market price + 15%", 2)
+		section(parent, "Buy inputs into this depot · market price + 15%", 2)
 		local keys = {}
 		for g in pairs(Data.Goods) do
 			table.insert(keys, g)
@@ -958,7 +1091,7 @@ local function depotList(parent, cityIndex)
 			local br = buttonRow(r, 2)
 			for _, n in ipairs({ 1, 10, 100 }) do
 				pill(br, "Buy " .. n, "chip", function()
-					act("buy", g, n)
+					act("buy", g, n, cityIndex)
 				end)
 			end
 		end
