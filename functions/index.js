@@ -66,35 +66,64 @@ exports.acSave = onDocumentWritten({ document: "saves/{uid}", region: "us-centra
 const { onRequest } = require("firebase-functions/v2/https");
 const { defineSecret } = require("firebase-functions/params");
 const RBX_KEY = defineSecret("RBX_KEY");
-exports.rbxImport = onRequest({ region: "us-central1", secrets: [RBX_KEY] }, async (req, res) => {
-  if (req.method !== "POST" || req.get("x-key") !== RBX_KEY.value()) return res.status(403).json({ err: "forbidden" });
-  const code = String((req.body && req.body.code) || "").toUpperCase(), rbx = String((req.body && req.body.rbx) || "");
-  if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code) || !/^\d{1,20}$/.test(rbx)) return res.status(400).json({ err: "bad request" });
-  const lref = db.doc("rbxlink/" + code), l = await lref.get();
-  if (!l.exists) return res.status(202).json({ wait: 1 });
-  const ld = l.data() || {}, uid = ld.uid, at = ld.at && ld.at.toMillis ? ld.at.toMillis() : 0;
-  await lref.delete();
-  if (!uid || Date.now() - at > 15 * 60000) return res.status(410).json({ err: "That code expired. Press Link web save again." });
-  if ((await db.doc("bans/" + uid).get()).exists) return res.status(403).json({ err: "This account is banned" });
-  const iref = db.doc("rbximp/" + uid), imp = await iref.get();
-  if (imp.exists && imp.data().rbx !== rbx) return res.status(409).json({ err: "This web save is already linked to another Roblox account" });
+async function rbxUid(rbx) {
+  const q = await db.collection("rbximp").where("rbx", "==", rbx).limit(1).get();
+  return q.empty ? null : q.docs[0].id;
+}
+async function rbxSave(uid) {
   const sref = db.doc("saves/" + uid), s = await sref.get();
-  if (!s.exists) return res.status(404).json({ err: "No cloud save found. Press Save now in the web game first." });
+  if (!s.exists) return { code: 404, err: "No cloud save found. Press Save now in the web game first." };
   const d = s.data() || {};
   let str = d.d || "";
   if (d.n > 0) {
     str = "";
     for (let i = 0; i < d.n; i++) {
       const p = await sref.collection("parts").doc(String(i)).get();
-      if (!p.exists || p.data().sid !== d.sid) return res.status(409).json({ err: "Cloud save is mid-upload, try again" });
+      if (!p.exists || p.data().sid !== d.sid) return { code: 409, err: "Cloud save is mid-upload, try again" };
       str += p.data().d;
     }
   }
   let S;
-  try { S = JSON.parse(str); } catch (e) { return res.status(500).json({ err: "Cloud save unreadable" }); }
+  try { S = JSON.parse(str); } catch (e) { return { code: 500, err: "Cloud save unreadable" }; }
   const stock = {};
   for (const id in S.inv || {}) { const v = S.inv[id] || {}; for (const g in v) if (v[g] > 0) stock[g] = (stock[g] || 0) + v[g]; }
   const sites = (S.sites || []).filter(x => x && x.op && Number.isInteger(x.city)).map(x => ({ c: x.city, o: x.op, l: x.lv || 1 }));
-  await iref.set({ rbx, at: Date.now() });
-  res.json({ cash: Math.floor(S.cash || 0), sites, stock });
+  return { code: 200, body: { cash: Math.floor(S.cash || 0), sites, stock } };
+}
+// modes: "code" (first link, body.code), "pull" (linked: web save → Roblox), "push" (linked: body.data from Roblox → rbxsync/{uid})
+exports.rbxImport = onRequest({ region: "us-central1", secrets: [RBX_KEY] }, async (req, res) => {
+  if (req.method !== "POST" || req.get("x-key") !== RBX_KEY.value()) return res.status(403).json({ err: "forbidden" });
+  const b = req.body || {}, mode = b.mode || "code", rbx = String(b.rbx || "");
+  if (!/^\d{1,20}$/.test(rbx)) return res.status(400).json({ err: "bad request" });
+  let uid;
+  if (mode === "code") {
+    const code = String(b.code || "").toUpperCase();
+    if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) return res.status(400).json({ err: "bad request" });
+    const lref = db.doc("rbxlink/" + code), l = await lref.get();
+    if (!l.exists) return res.status(202).json({ wait: 1 });
+    const ld = l.data() || {}, at = ld.at && ld.at.toMillis ? ld.at.toMillis() : 0;
+    uid = ld.uid;
+    await lref.delete();
+    if (!uid || Date.now() - at > 15 * 60000) return res.status(410).json({ err: "That code expired. Press Link web save again." });
+    const imp = await db.doc("rbximp/" + uid).get();
+    if (imp.exists && imp.data().rbx !== rbx) return res.status(409).json({ err: "This web save is already linked to another Roblox account" });
+    const old = await rbxUid(rbx);
+    if (old && old !== uid) await db.doc("rbximp/" + old).delete(); // a Roblox account links to one web save at a time
+    await db.doc("rbximp/" + uid).set({ rbx, at: Date.now() });
+  } else {
+    uid = await rbxUid(rbx);
+    if (!uid) return res.status(404).json({ err: "Link your web save first (Link web save)" });
+  }
+  if ((await db.doc("bans/" + uid).get()).exists) return res.status(403).json({ err: "This account is banned" });
+  if (mode === "push") {
+    const d = b.data || {}, sites = Array.isArray(d.sites) ? d.sites.slice(0, 2000) : [], inv = {};
+    for (const id in d.inv || {}) { if (!/^\d{1,4}$/.test(id)) continue; const v = {}; for (const g in d.inv[id]) { const n = Number(d.inv[id][g]); if (/^[a-z0-9_]{1,24}$/i.test(g) && n > 0 && n < 1e12) v[g] = Math.floor(n); } inv[id] = v; }
+    const clean = sites.filter(x => x && Number.isInteger(x.c) && typeof x.o === "string" && x.o.length < 32).map(x => ({ c: x.c, o: x.o, l: Math.max(1, Math.min(10, Math.floor(Number(x.l) || 1))), s: ["s", "m", "l"].includes(x.s) ? x.s : "s" }));
+    const cash = Math.max(0, Math.min(1e15, Math.floor(Number(d.cash) || 0)));
+    await db.doc("rbxsync/" + uid).set({ cash, sites: clean, inv, at: Date.now() });
+    return res.json({ ok: 1 });
+  }
+  const r = await rbxSave(uid);
+  if (r.code !== 200) return res.status(r.code).json({ err: r.err });
+  res.json(r.body);
 });

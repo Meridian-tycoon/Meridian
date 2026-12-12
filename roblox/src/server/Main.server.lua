@@ -1525,14 +1525,49 @@ local applyImport
 -- hands us their save. The secret key is in Roblox Secrets ("meridia_import"); it never reaches the client.
 local LINK_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 local linking = {}
+local function importKey()
+	local ok, key = pcall(function()
+		return HttpService:GetSecret("meridia_import")
+	end)
+	return ok and key or nil
+end
+-- POST to the rbxImport Cloud Function; returns status code and decoded body (or nil)
+local function callImport(key, body)
+	local ok, r = pcall(function()
+		return HttpService:RequestAsync({
+			Url = Config.ImportURL,
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json", ["x-key"] = key },
+			Body = HttpService:JSONEncode(body),
+		})
+	end)
+	if not ok then
+		return 0, nil
+	end
+	local okj, b = pcall(HttpService.JSONDecode, HttpService, r.Body)
+	return r.StatusCode, okj and type(b) == "table" and b or nil
+end
+local function linkDone(player, code, body)
+	local st = states[player]
+	if not st then
+		return
+	end
+	st.rbxLink = nil
+	if code == 200 and body then
+		local _, msg = applyImport(player, st, body)
+		st.rbxLinked = true
+		notice(player, "🎮 " .. msg)
+	else
+		notice(player, "Link failed: " .. tostring(body and body.err or code))
+	end
+	push(player)
+end
 function handlers.rbxlink(player, s)
 	if linking[player] then
 		return false, "Already waiting for your code"
 	end
-	local okKey, key = pcall(function()
-		return HttpService:GetSecret("meridia_import")
-	end)
-	if not okKey then
+	local key = importKey()
+	if not key then
 		return false, "Save linking isn't set up on this server yet"
 	end
 	local code = ""
@@ -1543,29 +1578,11 @@ function handlers.rbxlink(player, s)
 	linking[player] = true
 	s.rbxLink = { code = code, till = os.time() + 600 }
 	task.spawn(function()
-		while player.Parent and states[player] and os.time() < s.rbxLink.till do
+		while player.Parent and states[player] and states[player].rbxLink and os.time() < states[player].rbxLink.till do
 			task.wait(5)
-			local ok, r = pcall(function()
-				return HttpService:RequestAsync({
-					Url = Config.ImportURL,
-					Method = "POST",
-					Headers = { ["Content-Type"] = "application/json", ["x-key"] = key },
-					Body = HttpService:JSONEncode({ code = code, rbx = tostring(player.UserId) }),
-				})
-			end)
-			if ok and r.StatusCode ~= 202 then
-				local okj, body = pcall(HttpService.JSONDecode, HttpService, r.Body)
-				local st = states[player]
-				if st then
-					st.rbxLink = nil
-					if r.StatusCode == 200 and okj and type(body) == "table" then
-						local _, msg = applyImport(player, st, body)
-						notice(player, "🎮 " .. msg)
-					else
-						notice(player, "Link failed: " .. tostring(okj and type(body) == "table" and body.err or r.StatusCode))
-					end
-					push(player)
-				end
+			local st, body = callImport(key, { mode = "code", code = code, rbx = tostring(player.UserId) })
+			if st ~= 202 and st ~= 0 then
+				linkDone(player, st, body)
 				break
 			end
 		end
@@ -1576,6 +1593,44 @@ function handlers.rbxlink(player, s)
 		linking[player] = nil
 	end)
 	return true, "Your code is " .. code .. ". Type it in the web game's Saves tab."
+end
+-- linked accounts: copy the web save here any time
+function handlers.rbxpull(player, s)
+	local key = importKey()
+	if not key then
+		return false, "Save linking isn't set up on this server yet"
+	end
+	local st, body = callImport(key, { mode = "pull", rbx = tostring(player.UserId) })
+	if st ~= 200 or not body then
+		return false, tostring(body and body.err or ("Couldn't reach the web game (" .. st .. ")"))
+	end
+	local ok, msg = applyImport(player, s, body)
+	s.rbxLinked = true
+	return ok, "🎮 Web save loaded: " .. msg
+end
+-- linked accounts: send this Roblox progress to the web game (the player accepts it there)
+function handlers.rbxpush(player, s)
+	local key = importKey()
+	if not key then
+		return false, "Save linking isn't set up on this server yet"
+	end
+	local sites = {}
+	for _, b in ipairs(s.biz or {}) do
+		table.insert(sites, { c = b.city - 1, o = b.op, l = b.level or 1 })
+	end
+	local inv = {}
+	for ci, v in pairs(s.inv or {}) do
+		local id = tonumber(ci)
+		if id then
+			inv[tostring(id - 1)] = v
+		end
+	end
+	local st, body = callImport(key, { mode = "push", rbx = tostring(player.UserId), data = { cash = math.floor(s.cash), sites = sites, inv = inv } })
+	if st ~= 200 then
+		return false, tostring(body and body.err or ("Couldn't reach the web game (" .. st .. ")"))
+	end
+	s.rbxLinked = true
+	return true, "🎮 Sent to the web game: open it and choose Use Roblox progress"
 end
 function handlers.import(player, s, code)
 	if not Economy.IsDev(player) then
