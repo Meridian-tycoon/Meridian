@@ -29,6 +29,7 @@ local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
+local Army = require(Shared:WaitForChild("Army"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -633,6 +634,7 @@ local APPS = {
 	{ "research", "Research", "0369a1", "🔬" },
 	{ "shop", "Shop", "db2777", "🛍" },
 	{ "govt", "Government", "7c2d12", "🏛" },
+	{ "army", "Army", "7f1d1d", "🪖" },
 	{ "rig", "Oil Rigs", "0f172a", "🛢" },
 	{ "props", "Properties", "166534", "🏠" },
 	{ "pop", "Population", "0369a1", "👥" },
@@ -2872,6 +2874,112 @@ local function renderPhone()
 					end
 				end
 			end
+		end
+	elseif phoneApp == "army" then
+		local p = state.pol or {}
+		local m = p.mil or {}
+		local u = m.units or {}
+		local ld = p.r == 3
+		local hc = state.home and state.home.city
+		text(body, ld and ("🪖 Army of %s · strength %d · morale %d%% · supply %d%% · upkeep %s/hr"):format(p.c or "?", math.floor(Army.Str(state)), math.floor(m.morale or 70), math.floor(m.supply or 55), money(Army.Upkeep(state))) or "Only a Leader (Gov tab) can raise an army, declare war and order strikes. A reserve army costs 25% upkeep.", 13, T.ink, MONO, 1)
+		local n = 1
+		n += 1
+		section(body, "Units", n)
+		for _, k in ipairs(Army.ORDER) do
+			local U = Army.C.units[k]
+			n += 1
+			local r = row(body, n)
+			text(r, ("%s × %d · str %s · %s/hr each"):format(U.n, u[k] or 0, tostring(U.str), money(U.up)), 13, T.ink, SANS, 1)
+			local br = buttonRow(r, 2)
+			for _, q in ipairs({ 5, 50 }) do
+				pill(br, ("Recruit %d · %s"):format(q, money(U.cost * q)), "solid", function()
+					act("army", "rec", k, q, hc)
+				end)
+			end
+			pill(br, "Disband 5", "ghost", function()
+				act("army", "dis", k, 5)
+			end)
+		end
+		for n2, w in pairs(m.wars or {}) do
+			n += 1
+			section(body, ("⚔ War with %s · front %d · enemy %d/%d · weariness %d · %s"):format(n2, math.floor(w.front), math.floor(w.enemyStr), w.enemyMax, math.floor(w.weariness), w.terrain), n)
+			n += 1
+			local r = row(body, n)
+			local b = w.battles and w.battles[1]
+			text(r, b and ("Last battle: you %d vs them %d, front %+.1f"):format(b.ps, b.es, b.mv) or "No battles yet", 12, T.muted, SANS, 1)
+			local br = buttonRow(r, 2)
+			pill(br, "Offer peace", "ghost", function()
+				act("army", "peace", n2)
+			end)
+			pill(br, w.home and "Send troops back" or "Bring troops home", "ghost", function()
+				act("army", "home", n2)
+			end)
+			pill(br, ("Reinforce %d inf"):format(Army.PACE.rfN), "chip", function()
+				act("army", "rf", n2)
+			end)
+			for _, k in ipairs(Army.WORDER) do
+				if ((m.wpn or {})[k] or 0) >= 1 then
+					for i, c in ipairs(Data.Cities) do
+						if c.country == n2 then
+							pill(br, ("%s Fire %s at %s (%d)"):format(Army.W[k].i, Army.W[k].n, c.name, m.wpn[k]), "solid", function()
+								act("army", "fire", k, i)
+							end)
+						end
+					end
+				end
+			end
+		end
+		for n2, o in pairs(m.occ or {}) do
+			n += 1
+			local r = row(body, n)
+			text(r, ("🏳 Occupied %s · resistance %d%% · garrison %d · calm %d/%dh"):format(n2, math.floor(o.resist), o.gar or 0, o.calm or 0, Army.C.occDays * 24), 12, T.ink, SANS, 1)
+			local br = buttonRow(r, 2)
+			pill(br, "+5 garrison", "chip", function()
+				act("army", "gar", n2, 1)
+			end)
+			pill(br, "−5", "ghost", function()
+				act("army", "gar", n2, -1)
+			end)
+			pill(br, "Withdraw", "ghost", function()
+				act("army", "abandon", n2)
+			end)
+		end
+		for n2 in pairs(p.ctrl or {}) do
+			n += 1
+			text(body, ("👑 You control %s · loyalty %d"):format(n2, math.floor(p.ctrl[n2].loy)), 12, T.good, SANS, n)
+		end
+		n += 1
+		section(body, "Arsenal", n)
+		for _, k in ipairs(Army.WORDER) do
+			local W = Army.W[k]
+			n += 1
+			local r = row(body, n)
+			text(r, ("%s %s × %d · %s · %d h build · needs %s"):format(W.i, W.n, (m.wpn or {})[k] or 0, money(W.cost), W.build, W.need), 12, T.ink, SANS, 1)
+			pill(buttonRow(r, 2), "Build", "solid", function()
+				act("army", "build", k)
+			end)
+		end
+		for _, q in ipairs(m.wq or {}) do
+			n += 1
+			text(body, ("⏳ %s ready in %d min"):format(Army.W[q.k].n, math.max(0, math.ceil((q.done - os.time()) / 60))), 12, T.muted, SANS, n)
+		end
+		if ld then
+			n += 1
+			section(body, "Declare war (mobilisation costs 4% of the annex cost)", n)
+			for _, c in ipairs(Army.COUNTRIES) do
+				if c ~= p.c and not (m.wars or {})[c] and not (m.occ or {})[c] and not (p.ctrl or {})[c] then
+					n += 1
+					local r = row(body, n)
+					text(r, ("%s · enemy strength %d · %s · %s"):format(c, Army.Enemy(c), Army.Terrain(c), money(Army.AnnexCost(state, c) * Army.C.warMob)), 12, T.ink, SANS, 1)
+					pill(buttonRow(r, 2), "Declare war", "ghost", function()
+						act("army", "declare", c)
+					end)
+				end
+			end
+		end
+		for _, l in ipairs(m.log or {}) do
+			n += 1
+			text(body, l, 11, T.muted, SANS, n)
 		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")

@@ -46,7 +46,7 @@ function War.Lvl(s, n)
 	return m
 end
 function War.Mult(s, c)
-	return War.MULT[War.Lvl(s, c.country)]
+	return War.MULT[War.Lvl(s, c.country)] * require(Shared:WaitForChild("Army")).CityMult(s, c)
 end
 function War.Site(s, c)
 	return War.SITE[War.Lvl(s, c.country)]

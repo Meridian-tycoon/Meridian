@@ -29,6 +29,7 @@ local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
+local Army = require(Shared:WaitForChild("Army"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -891,6 +892,9 @@ function handlers.space(player, s, a, x, y)
 	end
 	return false, "Unknown action"
 end
+function handlers.army(player, s, a, x, y, city)
+	return Army.Act(s, a, x, y, tonumber(city), Research.Has(s, "rocketry"), Economy.IsDev(player))
+end
 function handlers.colony(player, s, a, i, t, from, u, b)
 	if a == "send" then
 		local ci = tonumber(from)
@@ -1405,6 +1409,7 @@ task.spawn(function()
 					RealEstate.Day(s, smLog)
 					Gov.Hour(s, smLog)
 					War.Hour(s, smLog)
+					Army.Hour(s, smLog)
 					Office.Hour(s, smLog)
 					for _, line in ipairs(smLog) do
 						logLine(s, line)

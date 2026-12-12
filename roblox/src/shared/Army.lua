@@ -1,0 +1,684 @@
+-- National army, wars of conquest, occupation and weapons (web MILCFG, mil, milStr, milUpkeep, milSupply, milKill, WARPACE, milRecruit,
+-- milDisband, milDeclare, milEndWar, milPeace, milGarrison, milHome, milReinforce, milHour, milOccIncome; WPNCFG, wpnBuild, wpnTick, wpnFire,
+-- wpnRetal, wpnLand). Only a Leader (Office.lua) runs it. s.pol.mil = {units, morale, supply, wars, occ, cd, rep, log, wpn, wq, strikes};
+-- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
+-- Not ported: death counts and city scorch marks, missile flight animations, air defence/bunker/interceptions, peacetime WMD strikes,
+-- the shared online strike feed, the ICBM fallout zone, garrisons abroad for allies, president perks.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+
+local A = {}
+A.C = {
+	units = {
+		inf = { n = "Infantry", cost = 120e3, up = 80, str = 1, t = { plains = 1, mountains = 1.15, jungle = 1.2, desert = 0.9, urban = 1.25 } },
+		arm = { n = "Armor", cost = 500e3, up = 320, str = 4, t = { plains = 1.3, mountains = 0.6, jungle = 0.55, desert = 1.2, urban = 0.75 } },
+		air = { n = "Air wing", cost = 1e6, up = 600, str = 7, t = { plains = 1.1, mountains = 0.9, jungle = 0.7, desert = 1.25, urban = 0.9 } },
+		log = { n = "Logistics", cost = 200e3, up = 150, str = 0.3, t = { plains = 1, mountains = 1, jungle = 1, desert = 1, urban = 1 } },
+	},
+	batch = 5, reserveUp = 0.25, terrains = { "plains", "mountains", "jungle", "desert", "urban" },
+	enemyStr = 12, enemyMin = 24, enemyVar = 0.4, enemyRegen = 0.004, defBonus = 1.15,
+	frontStart = 50, frontSwing = 6, battleNoise = 0.25, loss = 0.025,
+	maxWars = 2, warCd = 3, warAppr = -8, warMob = 0.04, wearRate = 0.4, wearAppr = 0.06,
+	moraleBase = 70, moraleWin = 2, moraleLose = -3, moraleUnpaid = -8, desert = 0.03,
+	supplyBase = 55, supplyLogi = 10, supplyDist = 25, peaceCd = 0.5, repShare = 0.25, repHours = 48, lossAppr = -20, winAppr = 6,
+	occResist = 70, occDrift = 0.5, occGar = 3, occIncome = 2, occCalm = 20, occDays = 0.5, occRevolt = 85, occLoy = 45,
+	annexCost = 4e6, annexStep = 0.3, share = 0.6,
+}
+A.ORDER = { "inf", "arm", "air", "log" }
+A.PACE = { low = 0.2, lowMult = 1.5, rfN = 25, rfMult = 0.15, rfMax = 5 }
+A.PEACE = { lo = 0.4, hi = 0.6 }
+A.W = {
+	msl = { n = "Cruise missile", i = "🚀", cost = 2e6, build = 0.25, enemy = 0.06, front = 3, city = 0.15, days = 2, appr = -1, loy = 0, wear = 2, resist = 0, need = "5 air wings", air = 5 },
+	clu = { n = "Cluster barrage", i = "🎆", cost = 8e6, build = 0.5, enemy = 0.1, front = 5, city = 0.3, days = 2, appr = -5, loy = -6, wear = 5, resist = 5, need = "8 air wings", air = 8 },
+	gas = { n = "Gas bomb", i = "☣", cost = 6e6, build = 0.75, enemy = 0.14, front = 7, city = 0.45, days = 3, appr = -12, loy = -15, wear = 10, resist = 10, need = "10 air wings", air = 10 },
+	nuke = { n = "Nuclear warhead", i = "☢", cost = 400e6, build = 4, enemy = 0.35, front = 15, city = 0.85, days = 5, appr = -30, loy = -35, wear = 25, resist = 25, need = "Rocketry tech and 20 air wings", air = 20, tech = true },
+	hbomb = { n = "Hydrogen bomb", i = "💥", cost = 100e9, build = 8, enemy = 0.45, front = 22, city = 1, days = 10, appr = -38, loy = -42, wear = 32, resist = 32, need = "Rocketry tech and 30 air wings", air = 30, tech = true },
+	emp = { n = "EMP bomb", i = "⚡", cost = 900e6, build = 6, enemy = 0.25, front = 10, city = 0.95, days = 8, appr = -15, loy = -20, wear = 15, resist = 15, need = "Rocketry tech and 30 air wings", air = 30, tech = true },
+	icbm = { n = "ICBM", i = "☠", cost = 2.5e9, build = 12, enemy = 0.6, front = 30, city = 1, days = 6, appr = -45, loy = -50, wear = 40, resist = 40, need = "Rocketry tech and 40 air wings", air = 40, tech = true },
+}
+A.WORDER = { "msl", "clu", "gas", "nuke", "hbomb", "emp", "icbm" }
+A.WC = {
+	queue = 3, free = { msl = true, clu = true, gas = true }, frontCap = 85, strFloor = 0.15, nukeCap = 98, ownHit = 0.5,
+	ret = { odds = { msl = 0.12, gas = 0.05, nuke = 0.05 }, cd = { msl = 4, gas = 12, nuke = 48 }, minPow = 0.15, nukeMin = 40,
+		hit = { msl = { city = 0.8, front = 1, appr = -1, loy = -2 }, gas = { city = 0.9, front = 3, appr = -4, loy = -6 }, nuke = { city = 1, front = 6, appr = -8, loy = -12 } } },
+	sanc = { msl = { f = 0.05, days = 0.25 }, clu = { f = 0.08, days = 1 }, gas = { f = 0.12, days = 3 }, emp = { f = 0.18, days = 4 }, nuke = { f = 0.25, days = 5 }, hbomb = { f = 0.32, days = 7 }, icbm = { f = 0.4, days = 10 } },
+}
+local H = 3600
+local CC, COUNTRIES, IDX = {}, {}, {}
+for i, c in ipairs(Data.Cities) do
+	IDX[c] = i
+	if not CC[c.country] then
+		CC[c.country] = {}
+		table.insert(COUNTRIES, c.country)
+	end
+	table.insert(CC[c.country], i)
+end
+table.sort(COUNTRIES)
+A.COUNTRIES = COUNTRIES
+local function money(n)
+	n = math.floor(n + 0.5)
+	local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return (n < 0 and "-$" or "$") .. s
+end
+local function hashS(str)
+	local a = 7
+	for _, cp in utf8.codes(str) do
+		a = (a * 31 + cp) % 4294967296
+	end
+	return a
+end
+function A.Scale(n)
+	local t = 0
+	for _, i in ipairs(CC[n] or {}) do
+		t += Data.Cities[i].size or 1
+	end
+	return t
+end
+function A.Terrain(n)
+	local cs = CC[n] or {}
+	local lat = 0
+	for _, i in ipairs(cs) do
+		lat += math.abs(Data.Cities[i].lat)
+	end
+	lat /= math.max(1, #cs)
+	if A.Scale(n) > 60 then
+		return "urban"
+	end
+	if lat < 15 then
+		return hashS(n) % 2 == 1 and "jungle" or "plains"
+	end
+	if lat < 32 and hashS(n) % 3 == 0 then
+		return "desert"
+	end
+	return A.C.terrains[hashS(n) % 5 + 1]
+end
+function A.Enemy(n)
+	local C = A.C
+	return math.floor(math.max(C.enemyMin, A.Scale(n) * C.enemyStr * (1 - C.enemyVar + (hashS(n .. "#") % 100) / 100 * 2 * C.enemyVar)) + 0.5)
+end
+function A.M(s)
+	s.pol = s.pol or { r = -1 }
+	local p = s.pol
+	p.ctrl = p.ctrl or {}
+	p.mil = p.mil or {}
+	local m = p.mil
+	m.units = m.units or {}
+	for k in pairs(A.C.units) do
+		m.units[k] = m.units[k] or 0
+	end
+	m.morale = m.morale or A.C.moraleBase
+	m.supply = m.supply or A.C.supplyBase
+	m.wars, m.occ, m.rep, m.log = m.wars or {}, m.occ or {}, m.rep or {}, m.log or {}
+	m.cd = m.cd or 0
+	m.wpn, m.wq, m.strikes, m.sanc = m.wpn or {}, m.wq or {}, m.strikes or {}, m.sanc or {}
+	for k in pairs(A.W) do
+		m.wpn[k] = m.wpn[k] or 0
+	end
+	return m, p
+end
+local function lead(s)
+	return s.pol and s.pol.r == 3
+end
+local function blv(s, k)
+	local mb, p = s.mbase, s.pol
+	if not (mb and mb.b and mb.b[k] and p and (p.r or -1) >= 1 and p.c == mb.cty) then
+		return 0
+	end
+	return math.clamp(mb.b[k].lv or 0, 0, 10)
+end
+function A.AnnexCost(s, n)
+	local k = 0
+	for _ in pairs(A.M(s) and s.pol.ctrl) do
+		k += 1
+	end
+	return math.floor(A.C.annexCost * A.Scale(n) * (1 + A.C.annexStep * k) + 0.5)
+end
+function A.Gar(s)
+	local m = A.M(s)
+	local g = 0
+	for _, o in pairs(m.occ) do
+		g += o.gar or 0
+	end
+	return g
+end
+function A.Str(s, ter)
+	local m = A.M(s)
+	local v = 0
+	for k, U in pairs(A.C.units) do
+		local c = k == "inf" and math.max(0, m.units.inf - A.Gar(s)) or m.units[k]
+		v += c * U.str * (ter and U.t[ter] or 1)
+	end
+	return v * (1 + 0.03 * blv(s, "bar"))
+end
+function A.Upkeep(s)
+	local m = s.pol and s.pol.mil
+	if not m or not m.units then
+		return 0
+	end
+	local v = 0
+	for k, U in pairs(A.C.units) do
+		v += (m.units[k] or 0) * U.up
+	end
+	return lead(s) and v * (1 - 0.02 * blv(s, "bar")) or v * A.C.reserveUp
+end
+function A.OccIncome(s)
+	local m = s.pol and s.pol.mil
+	if not m or not m.occ then
+		return 0
+	end
+	local v = 0
+	for n, o in pairs(m.occ) do
+		v += A.C.share * A.C.occIncome * A.Scale(n) * (1 - o.resist / 100)
+	end
+	return v
+end
+local function center(n)
+	local x, y, cs = 0, 0, CC[n] or {}
+	for _, i in ipairs(cs) do
+		x += Data.Cities[i].lon
+		y += Data.Cities[i].lat
+	end
+	return x / math.max(1, #cs), y / math.max(1, #cs)
+end
+function A.Dist(a, b)
+	local x1, y1 = center(a)
+	local x2, y2 = center(b)
+	local r = math.pi / 180
+	local h = math.sin((y2 - y1) * r / 2) ^ 2 + math.cos(y1 * r) * math.cos(y2 * r) * math.sin((x2 - x1) * r / 2) ^ 2
+	return 12742 * math.asin(math.min(1, math.sqrt(h)))
+end
+function A.Supply(s, n)
+	local m, p = A.M(s)
+	local C = A.C
+	local combat = m.units.inf + m.units.arm + m.units.air
+	local lg = combat > 0 and m.units.log / combat * 10 * C.supplyLogi or C.supplyLogi * 2
+	local dist = p.c and math.min(1, A.Dist(p.c, n) / 15000) * C.supplyDist or 0
+	local nw = 0
+	for _ in pairs(m.wars) do
+		nw += 1
+	end
+	return math.max(10, math.min(100, C.supplyBase + lg - dist - (nw - 1) * 8))
+end
+local function logm(m, t)
+	table.insert(m.log, 1, t)
+	while #m.log > 8 do
+		table.remove(m.log)
+	end
+end
+local function kill(s, m, share)
+	for _, k in ipairs(A.ORDER) do
+		local x = m.units[k] * share
+		local lost = math.min(m.units[k], math.floor(x + (math.random() < x % 1 and 1 or 0)))
+		m.units[k] -= lost
+	end
+	local g = A.Gar(s)
+	if g > m.units.inf then
+		local over = g - m.units.inf
+		for _, o in pairs(m.occ) do
+			local d = math.min(over, o.gar or 0)
+			o.gar -= d
+			over -= d
+		end
+	end
+end
+function A.Pace(s, w)
+	local mine = A.Str(s, w.terrain)
+	local low = (w.enemyMax > 0 and w.enemyStr <= w.enemyMax * A.PACE.low) or ((w.myMax or 0) > 0 and mine <= w.myMax * A.PACE.low)
+	return (low and A.PACE.lowMult or 1) * (1 + A.PACE.rfMult * math.min(A.PACE.rfMax, w.rf or 0))
+end
+local function atHome(s, city)
+	local p = s.pol
+	local c = city and Data.Cities[city]
+	return c and (c.country == p.c or (p.ctrl and p.ctrl[c.country]))
+end
+function A.EndWar(s, n, kind, log)
+	local m, p = A.M(s)
+	local C = A.C
+	if not m.wars[n] then
+		return
+	end
+	m.wars[n] = nil
+	local big = C.annexCost * A.Scale(n) * C.repShare
+	local t
+	if kind == "win" then
+		m.occ[n] = { since = os.time(), resist = C.occResist, gar = 0, calm = 0 }
+		p.appr = math.min(95, (p.appr or 50) + C.winAppr)
+		m.morale = math.min(100, m.morale + 10)
+		t = n .. " capitulated: it is now under your occupation"
+	elseif kind == "lose" then
+		p.appr = math.max(0, (p.appr or 50) + C.lossAppr)
+		m.morale = math.max(0, m.morale - 30)
+		table.insert(m.rep, { to = n, left = big, per = big / C.repHours })
+		t = ("You lost the war with %s: you owe %s in reparations"):format(n, money(big))
+	elseif kind == "theyPay" then
+		s.cash += big * 0.5
+		t = ("Peace with %s: they pay you %s"):format(n, money(big * 0.5))
+	elseif kind == "wePay" then
+		local v = big * 0.5
+		table.insert(m.rep, { to = n, left = v, per = v / C.repHours })
+		t = ("Peace with %s: you pay %s in reparations"):format(n, money(v))
+	else
+		t = "White peace with " .. n
+	end
+	logm(m, t)
+	table.insert(log, "Government: " .. t)
+end
+local function sanction(m, k)
+	local x = A.WC.sanc[k]
+	if not x then
+		return
+	end
+	local now = os.time()
+	if (m.sanc.till or 0) < now then
+		m.sanc.f, m.sanc.till = x.f, now + x.days * H
+	else
+		m.sanc.f = math.max(m.sanc.f or 0, x.f)
+		m.sanc.till = math.max(m.sanc.till, now) + x.days * H
+	end
+end
+-- demand/profit multiplier for a city: strikes there (fade to 0 over their days) and world sanctions on all your cities
+function A.CityMult(s, ci)
+	if type(ci) == "table" then
+		ci = IDX[ci]
+	end
+	local m = s.pol and s.pol.mil
+	if not m or not m.strikes then
+		return 1
+	end
+	local now, f = os.time(), 1
+	for _, x in ipairs(m.strikes) do
+		if x.city == ci and x.till > now then
+			f *= 1 - x.dmg * (x.till - now) / (x.till - x.t)
+		end
+	end
+	if m.sanc and (m.sanc.till or 0) > now then
+		f *= 1 - (m.sanc.f or 0)
+	end
+	return math.max(0, f)
+end
+local function wpnLand(s, n, k, ci, log)
+	local m, p = A.M(s)
+	local W, E = A.W[k], A.WC.ret.hit[k]
+	local now = os.time()
+	local w = m.wars[n]
+	for i = #m.strikes, 1, -1 do
+		if m.strikes[i].city == ci and m.strikes[i].k == k then
+			table.remove(m.strikes, i)
+		end
+	end
+	table.insert(m.strikes, { city = ci, k = k, t = now, till = now + W.days * H, dmg = W.city * E.city, from = n, foe = true })
+	if w then
+		w.front = math.max(0, w.front - E.front)
+	end
+	p.appr = math.max(0, (p.appr or 50) + E.appr)
+	local c = Data.Cities[ci]
+	if p.ctrl[c.country] then
+		p.ctrl[c.country].loy = math.max(0, p.ctrl[c.country].loy + E.loy)
+	end
+	local t = ("%s %s struck %s with a %s%s, approval %d · businesses there are hit"):format(W.i, n, c.name, string.lower(W.n), w and (", front −" .. E.front) or "", E.appr)
+	logm(m, t)
+	table.insert(log, "Government: " .. t)
+end
+local function retal(s, n, w, log)
+	local m, p = A.M(s)
+	local C = A.WC.ret
+	local now = os.time()
+	if now < (w.rcd or 0) then
+		return
+	end
+	local pw = w.enemyMax > 0 and w.enemyStr / w.enemyMax or 0
+	if pw < C.minPow then
+		return
+	end
+	local cs = {}
+	for i, c in ipairs(Data.Cities) do
+		if c.country == p.c or p.ctrl[c.country] then
+			table.insert(cs, i)
+		end
+	end
+	if #cs == 0 then
+		return
+	end
+	local k
+	if w.nk and w.enemyMax >= C.nukeMin and math.random() < C.odds.nuke * pw then
+		k = "nuke"
+	elseif (w.wmd or w.weariness > 50) and math.random() < C.odds.gas * pw then
+		k = "gas"
+	elseif math.random() < C.odds.msl * pw then
+		k = "msl"
+	end
+	if not k then
+		return
+	end
+	w.rcd = now + C.cd[k] * H
+	wpnLand(s, n, k, cs[math.random(1, #cs)], log)
+end
+-- every real hour
+function A.Hour(s, log)
+	local p = s.pol
+	if not p or not p.mil then
+		return
+	end
+	local m = A.M(s)
+	local C = A.C
+	local ld = lead(s)
+	local now = os.time()
+	for i = #m.wq, 1, -1 do
+		if m.wq[i].done <= now then
+			m.wpn[m.wq[i].k] += 1
+			table.insert(log, ("%s %s ready in your arsenal"):format(A.W[m.wq[i].k].i, A.W[m.wq[i].k].n))
+			table.remove(m.wq, i)
+		end
+	end
+	for i = #m.strikes, 1, -1 do
+		if m.strikes[i].till <= now then
+			table.remove(m.strikes, i)
+		end
+	end
+	if not ld and next(m.wars) then
+		for n in pairs(m.wars) do
+			A.EndWar(s, n, "white", log)
+		end
+		for _, o in pairs(m.occ) do
+			o.resist = math.min(100, o.resist + 20)
+		end
+	end
+	local upk = A.Upkeep(s)
+	s.cash -= upk
+	if s.cash < 0 and upk > 0 then
+		m.morale = math.max(0, m.morale + C.moraleUnpaid)
+		kill(s, m, C.desert)
+		table.insert(log, "Army unpaid: morale falling, troops deserting")
+	else
+		m.morale += (C.moraleBase - m.morale) * 0.05
+	end
+	for i = #m.rep, 1, -1 do
+		local r = m.rep[i]
+		local v = math.min(r.left, r.per)
+		s.cash -= v
+		r.left -= v
+		if r.left <= 1 then
+			table.remove(m.rep, i)
+		end
+	end
+	s.cash += A.OccIncome(s)
+	local sup, nw = 0, 0
+	local names = {}
+	for n in pairs(m.wars) do
+		table.insert(names, n)
+	end
+	for _, n in ipairs(names) do
+		local w = m.wars[n]
+		local sp = A.Supply(s, n)
+		sup += sp
+		nw += 1
+		w.myMax = math.max(w.myMax or 0, A.Str(s, w.terrain))
+		if not w.home then
+			local ps = A.Str(s, w.terrain) * (0.4 + 0.6 * m.morale / 100) * (sp / 100) * (1 + (math.random() * 2 - 1) * C.battleNoise)
+			local es = w.enemyStr * C.defBonus * (1 + (math.random() * 2 - 1) * C.battleNoise)
+			local tot = ps + es
+			if tot == 0 then
+				tot = 1
+			end
+			local r = ps / tot
+			local pace = A.Pace(s, w)
+			local mv = (r - 0.5) * 2 * C.frontSwing * pace
+			w.front = math.max(0, math.min(100, w.front + mv))
+			local my = A.Str(s)
+			if my == 0 then
+				my = 1
+			end
+			kill(s, m, C.loss * (es / tot) * math.min(2, es / my))
+			w.enemyStr = math.max(0, w.enemyStr - w.enemyStr * C.loss * 2 * r * pace) + w.enemyMax * C.enemyRegen
+			m.morale = math.max(0, math.min(100, m.morale + (mv > 0 and C.moraleWin or C.moraleLose)))
+			w.weariness = math.min(100, w.weariness + C.wearRate + (mv < 0 and 0.5 or 0))
+			p.appr = math.max(0, (p.appr or 50) - C.wearAppr * w.weariness / 10)
+			table.insert(w.battles, 1, { t = now, mv = math.floor(mv * 10 + 0.5) / 10, ps = math.floor(ps + 0.5), es = math.floor(es + 0.5) })
+			while #w.battles > 5 do
+				table.remove(w.battles)
+			end
+			if ld then
+				retal(s, n, w, log)
+			end
+			if w.front >= 100 or w.enemyStr < w.enemyMax * 0.05 then
+				A.EndWar(s, n, "win", log)
+			elseif w.front <= 0 or A.Str(s) <= 0 then
+				A.EndWar(s, n, "lose", log)
+			end
+		end
+	end
+	m.supply = nw > 0 and sup / nw or C.supplyBase
+	for n, o in pairs(m.occ) do
+		local need = math.max(1, A.Scale(n) * 0.5)
+		o.resist = math.max(0, math.min(100, o.resist + C.occDrift - C.occGar * 2 * math.min(1.5, (o.gar or 0) / need) + (ld and 0 or 0.5) + (math.random() - 0.5)))
+		o.calm = o.resist < C.occCalm and (o.calm or 0) + 1 or 0
+		if o.calm >= C.occDays * 24 then
+			m.occ[n] = nil
+			p.ctrl[n] = { since = now, loy = C.occLoy }
+			logm(m, n .. " has been integrated into your controlled countries")
+			table.insert(log, "Government: " .. n .. " has been integrated into your controlled countries")
+		elseif o.resist > C.occRevolt and math.random() < 0.12 then
+			local g = o.gar or 0
+			m.occ[n] = nil
+			m.units.inf = math.max(0, m.units.inf - g)
+			p.appr = math.max(0, (p.appr or 50) - 10)
+			table.insert(log, "Government: Revolt! " .. n .. " threw off your occupation")
+		end
+	end
+end
+function A.Act(s, a, x, y, city, hasRocketry, isDev)
+	local m, p = A.M(s)
+	local C = A.C
+	local now = os.time()
+	local ld = lead(s)
+	if a == "rec" or a == "dis" then
+		local U = C.units[x]
+		if not U then
+			return false, "Pick a unit"
+		end
+		local q = math.floor(tonumber(y) or 0)
+		q = q > 0 and math.min(q, 9999) or C.batch
+		if a == "dis" then
+			local n = math.min(q, m.units[x] - (x == "inf" and A.Gar(s) or 0))
+			if n <= 0 then
+				return false, "No free troops to disband"
+			end
+			m.units[x] -= n
+			return true, ("Disbanded %d %s"):format(n, U.n)
+		end
+		if not ld then
+			return false, "Only a Leader can raise an army"
+		end
+		if not atHome(s, city) then
+			return false, ("Recruit from %s or a country you own"):format(p.c or "your country")
+		end
+		local c = math.floor(U.cost * q + 0.5)
+		if s.cash < c then
+			return false, ("%d %s cost %s"):format(q, U.n, money(c))
+		end
+		s.cash -= c
+		m.units[x] += q
+		return true, ("+%d %s"):format(q, U.n)
+	elseif a == "declare" then
+		local n = x
+		if not ld then
+			return false, "Only a Leader can declare war"
+		end
+		if not CC[n] or n == p.c or p.ctrl[n] or m.occ[n] or m.wars[n] then
+			return false, "You can't declare war on " .. tostring(n)
+		end
+		local k = 0
+		for _ in pairs(m.wars) do
+			k += 1
+		end
+		if k >= C.maxWars then
+			return false, ("At most %d wars at once"):format(C.maxWars)
+		end
+		if not isDev and now < m.cd then
+			return false, ("War cooldown: %d min"):format(math.ceil((m.cd - now) / 60))
+		end
+		if A.Str(s) <= 0 then
+			return false, "Recruit an army first"
+		end
+		local c = math.floor(A.AnnexCost(s, n) * C.warMob + 0.5)
+		if s.cash < c then
+			return false, "Mobilisation costs " .. money(c)
+		end
+		s.cash -= c
+		m.cd = isDev and 0 or now + C.warCd * H
+		p.appr = math.max(0, (p.appr or 50) + C.warAppr)
+		local e = A.Enemy(n)
+		m.wars[n] = { since = now, front = C.frontStart, enemyStr = e, enemyMax = e, terrain = A.Terrain(n), weariness = 0, battles = {}, pcd = 0 }
+		logm(m, "You declared war on " .. n)
+		return true, ("You declared war on %s. ⚠ %s will strike back with cruise missiles"):format(n, n)
+	elseif a == "peace" then
+		local w = m.wars[x]
+		if not w then
+			return false, "No war"
+		end
+		if now < w.pcd then
+			return false, ("They won't talk yet: %d min"):format(math.ceil((w.pcd - now) / 60))
+		end
+		w.pcd = now + C.peaceCd * H
+		local ch = A.PEACE.lo + math.random() * (A.PEACE.hi - A.PEACE.lo)
+		if math.random() < ch then
+			local log = {}
+			A.EndWar(s, x, w.front >= 65 and "theyPay" or w.front <= 35 and "wePay" or "white", log)
+			return true, log[1]:gsub("^Government: ", "")
+		end
+		return false, ("%s rejected peace (%d%%)"):format(x, math.floor(ch * 100 + 0.5))
+	elseif a == "home" then
+		local w = m.wars[x]
+		if not w then
+			return false, "No war"
+		end
+		w.home = not w.home
+		return true, w.home and ("🏠 Troops are coming home from %s. The front holds until you send them back"):format(x) or ("🪖 Troops sent back to " .. x)
+	elseif a == "rf" then
+		local w = m.wars[x]
+		if not w then
+			return false, "No war"
+		end
+		if not ld then
+			return false, "Only a Leader can send troops"
+		end
+		if (w.rf or 0) >= A.PACE.rfMax then
+			return false, "Already sent the most reinforcements to " .. x
+		end
+		local cost = C.units.inf.cost * A.PACE.rfN
+		if s.cash < cost then
+			return false, ("Sending %d troops costs %s"):format(A.PACE.rfN, money(cost))
+		end
+		s.cash -= cost
+		m.units.inf += A.PACE.rfN
+		w.rf = (w.rf or 0) + 1
+		w.myMax = math.max(w.myMax or 0, A.Str(s, w.terrain))
+		return true, ("🪖 %d troops sent to %s · war pace +%d%%"):format(A.PACE.rfN, x, math.floor(A.PACE.rfMult * w.rf * 100 + 0.5))
+	elseif a == "gar" then
+		local o = m.occ[x]
+		if not o then
+			return false, "Not occupied"
+		end
+		local d = tonumber(y) or 1
+		if d > 0 and m.units.inf - A.Gar(s) < C.batch then
+			return false, "Not enough free infantry"
+		end
+		o.gar = math.max(0, (o.gar or 0) + d * C.batch)
+		return true, ("Garrison in %s: %d infantry"):format(x, o.gar)
+	elseif a == "abandon" then
+		if m.occ[x] then
+			m.occ[x] = nil
+			return true, "You withdrew from " .. x
+		end
+		return false, "Not occupied"
+	elseif a == "build" then
+		local W = A.W[x]
+		if not W then
+			return false, "Pick a weapon"
+		end
+		if not ld then
+			return false, "Only a Leader can build weapons"
+		end
+		if m.units.air < W.air or (W.tech and not hasRocketry) then
+			return false, ("%s needs %s"):format(W.n, W.need)
+		end
+		if not isDev and not A.WC.free[x] then
+			local q = 0
+			for _, e in ipairs(m.wq) do
+				if not A.WC.free[e.k] then
+					q += 1
+				end
+			end
+			if q >= A.WC.queue then
+				return false, ("At most %d nukes/ICBMs in production"):format(A.WC.queue)
+			end
+		end
+		if s.cash < W.cost then
+			return false, ("%s costs %s"):format(W.n, money(W.cost))
+		end
+		s.cash -= W.cost
+		if isDev then
+			m.wpn[x] += 1
+			return true, W.n .. " ready in your arsenal (developer: instant build)"
+		end
+		local bt = W.build * H * (1 - 0.04 * blv(s, "air"))
+		table.insert(m.wq, { k = x, done = now + bt })
+		return true, ("%s in production · ready in %d min"):format(W.n, math.ceil(bt / 60))
+	elseif a == "fire" then
+		local W = A.W[x]
+		local ci = tonumber(y)
+		local c = ci and Data.Cities[ci]
+		if not W or not c then
+			return false, "Pick a weapon and a target"
+		end
+		if not ld then
+			return false, "Only a Leader can order strikes"
+		end
+		local w = m.wars[c.country]
+		if not w then
+			return false, "You're not at war with " .. c.country
+		end
+		if m.wpn[x] < 1 then
+			return false, ("No %s in stock"):format(string.lower(W.n))
+		end
+		m.wpn[x] -= 1
+		if x ~= "msl" then
+			w.wmd = true
+			if x == "nuke" or x == "hbomb" or x == "icbm" then
+				w.nk = true
+			end
+			sanction(m, x)
+		end
+		local kl = math.max(0, math.min(w.enemyMax * W.enemy, w.enemyStr - w.enemyMax * A.WC.strFloor))
+		local f0 = w.front
+		w.enemyStr = math.max(0, w.enemyStr - kl)
+		w.front = math.max(f0, math.min((x == "nuke" or x == "hbomb" or x == "icbm") and A.WC.nukeCap or A.WC.frontCap, f0 + W.front))
+		local push = math.floor((w.front - f0) * 10 + 0.5) / 10
+		w.weariness = math.min(100, w.weariness + W.wear)
+		if not isDev then
+			p.appr = math.max(0, math.min(95, (p.appr or 50) + W.appr))
+			for _, cx in pairs(p.ctrl) do
+				cx.loy = math.max(0, cx.loy + W.loy)
+			end
+			for _, o in pairs(m.occ) do
+				o.resist = math.min(100, o.resist + W.resist)
+			end
+		end
+		for i = #m.strikes, 1, -1 do
+			if m.strikes[i].city == ci and m.strikes[i].k == x then
+				table.remove(m.strikes, i)
+			end
+		end
+		table.insert(m.strikes, { city = ci, k = x, t = now, till = now + W.days * H, dmg = W.city * A.WC.ownHit, from = p.c })
+		local t = ("%s %s hit %s, %s: enemy −%d, front +%s%s"):format(W.i, W.n, c.name, c.country, math.floor(kl + 0.5), tostring(push), (W.appr ~= 0 and not isDev) and (", approval " .. W.appr) or "")
+		logm(m, t)
+		if w.front >= 100 then
+			local log = {}
+			A.EndWar(s, c.country, "win", log)
+			t ..= " · " .. log[1]:gsub("^Government: ", "")
+		end
+		return true, t
+	end
+	return false, "Unknown action"
+end
+return A
