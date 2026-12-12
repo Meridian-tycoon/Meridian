@@ -23,6 +23,7 @@ local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
+local War = require(Shared:WaitForChild("War"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -1343,6 +1344,41 @@ end
 
 -- City sheet HQ tab (renderHQ): open, register, staff bonus, network, tax year.
 local hqTab = "reg"
+local function warList(parent, filter, n0)
+	local any = false
+	for _, w in ipairs(state.wars or {}) do
+		if not filter or w.a == filter or w.b == filter then
+			if not any then
+				n0 += 1
+				section(parent, ("Conflicts · world tension %d/100"):format(War.Tension(state)), n0)
+				any = true
+			end
+			n0 += 1
+			local r = row(parent, n0)
+			text(r, ('%s – %s  <font color="#%s">%s</font>'):format(w.a, w.b, War.COL[w.l], string.upper(War.L[w.l])), 14, T.ink, BOLD, 1)
+			local sup = War.SupOf(state, w.id)
+			text(r, War.EFF[w.l] .. (sup and ("  📦 Supplying %s: earned %s of %s staked"):format(sup.n, money(sup.got), money(sup.amt)) or ""), 12, T.muted, SANS, 2)
+			local br = buttonRow(r, 3)
+			local cst = War.Cost(w)
+			pill(br, "Fund talks · " .. money(cst), "solid", function()
+				act("war", "peace", w.id)
+			end)
+			pill(br, "Sell arms · " .. money(cst), "ghost", function()
+				act("war", "arms", w.id)
+			end)
+			if w.l >= 3 and not sup then
+				local amt = cst * War.SUP.stake
+				for _, sd in ipairs({ "a", "b" }) do
+					pill(br, ("Supply %s · %s"):format(w[sd], money(amt)), "ghost", function()
+						act("war", "sup", w.id, sd)
+					end)
+				end
+			end
+		end
+	end
+	return n0
+end
+
 local function govPage(parent, ci)
 	local c = Data.Cities[ci]
 	local n = c.country
@@ -1373,6 +1409,7 @@ local function govPage(parent, ci)
 			act("gov", "contract", n)
 		end)
 	end
+	n0 = warList(parent, n, n0)
 	n0 += 1
 	section(parent, "Research licence", n0)
 	n0 += 1
@@ -2398,6 +2435,10 @@ local function renderPhone()
 		end
 		if n == 1 then
 			text(body, "Open a business somewhere first.", 12, T.muted, SANS, 2)
+		end
+		n = warList(body, nil, n + 1)
+		if not (state.wars and #state.wars > 0) then
+			text(body, "The world is calm: no conflicts right now.", 12, T.muted, SANS, n + 1)
 		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")

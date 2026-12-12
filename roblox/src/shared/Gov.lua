@@ -118,7 +118,7 @@ function Gov.Mult(s, c, key)
 	if (g.strike or 0) > os.time() then
 		m *= 0.7
 	end
-	return m
+	return m * require(Shared:WaitForChild("War")).Mult(s, c)
 end
 function Gov.TaxRate(s, c)
 	return ({ 0.1, 0.15, 0.2, 0.25, 0.3 })[Gov.Law(s, c, "tax") + 1]
@@ -130,7 +130,7 @@ function Gov.JobLaw(s, c)
 	return ({ 0.9, 1, 1.15 })[Gov.Law(s, c, "wage") + 1]
 end
 function Gov.SiteLaw(s, c)
-	return ({ 1, 1.04, 1.09 })[Gov.Law(s, c, "tariff") + 1]
+	return ({ 1, 1.04, 1.09 })[Gov.Law(s, c, "tariff") + 1] * require(Shared:WaitForChild("War")).Site(s, c)
 end
 function Gov.OwnsIn(s, n)
 	for _, b in ipairs(s.biz or {}) do
