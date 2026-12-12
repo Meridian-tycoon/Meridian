@@ -27,6 +27,7 @@ const SYSTEMS = [
   ["Your own bank (loans, cards, collections)", ["BANKCFG", "econMonth", "obMonth", "obGenApps", "obApprove", "obFound", "obCardMonth", "obCollect"], "Shared/OBank.lua, phone My Bank", "partial"],
   ["Underground hustles, gangs, turf, prison and bail", ["UGJ", "GANGS", "ugDo", "ugAct", "ugTick", "arrest"], "Shared/Underground.lua, phone Underground", "partial"],
   ["Space program (satellites, launches, registry)", ["SPC", "SPT", "spLaunch", "spAcc", "spAiAt"], "Shared/Space.lua, phone Space", "partial"],
+  ["Moon colonies + asteroid mining", ["COLCFG", "COLT", "colSend", "colArrive", "colProd", "colAi", "ASTCFG", "astLaunch"], "Shared/Colony.lua, phone Space", "partial"],
   ["Research / tech tree", ["TIERS", "TECH"], "Shared/Research.lua, phone Research app", "partial"],
   ["Vehicles, depots, logistics", ["VEH", "TPU", "FUELFIX", "depart", "runFleet"], "Shared/Fleet.lua, city Depot tab", "partial"],
   ["Land and zoning", ["LAND", "ZONE", "plotPrice", "siteEst"], "Shared/Economy.lua (land), city Land tab", "partial"],

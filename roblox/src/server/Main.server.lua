@@ -28,6 +28,7 @@ local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
+local Colony = require(Shared:WaitForChild("Colony"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -890,6 +891,19 @@ function handlers.space(player, s, a, x, y)
 	end
 	return false, "Unknown action"
 end
+function handlers.colony(player, s, a, i, t, from, u, b)
+	if a == "send" then
+		local ci = tonumber(from)
+		return Colony.Send(s, tonumber(i), t, ci, ci and Fleet.Inv(s, ci), Research.Has(s, "lunar"), u, b)
+	elseif a == "ast" then
+		local ci = tonumber(from)
+		return Colony.AstLaunch(s, i, ci, ci and Fleet.Inv(s, ci), Research.Has(s, "spaceport"), Economy.IsDev(player))
+	elseif a == "sell" then
+		local ci = tonumber(from)
+		return Colony.SellOre(s, ci and Fleet.Inv(s, ci), i)
+	end
+	return false, "Unknown action"
+end
 function handlers.ug(player, s, a, x)
 	return UG.Act(s, a, x, Economy.IsDev(player))
 end
@@ -1316,6 +1330,16 @@ task.spawn(function()
 			Retail.Step(s, hours)
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
 			Space.Acc(s, hours)
+			do
+				local cl = {}
+				Colony.Tick(s, cl, function(ci)
+					return Fleet.Inv(s, ci)
+				end)
+				for _, line in ipairs(cl) do
+					logLine(s, line)
+					notice(player, line)
+				end
+			end
 			do
 				local reLog = {}
 				RealEstate.Tick(s, hours * 24, reLog)

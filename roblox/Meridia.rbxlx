@@ -538,6 +538,437 @@ return CityWorld
       </Item>
       <Item class="ModuleScript" referent="5">
         <Properties>
+          <string name="Name">Colony</string>
+          <string name="Source"><![CDATA[-- Moon colonies and asteroid mining (web COLCFG, COLT, UPK, COLP.moon, colAi, colRate, colSup, colDefFull, colCost, colWhy, colSend,
+-- colProd, colArrive, colHome; ASTCFG, AST, astFail, astLaunch, astLand). Needs a player office and the Lunar outpost research.
+-- s.col = {ms = missions, list = colonies, seq, tourists}; s.ast = {ms, log, seq, ok, fail, ore}. One web DAYMS = one real hour.
+-- Roblox has no other players' colonies, so sites are free or held by AI space agencies (same seeded clock as the web).
+-- Not ported: Mars base/terraforming, the ore exchange, player-vs-player assaults, the space manager.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+
+local CO = {}
+CO.C = {
+	ln = { found = 2, supply = 1, expand = 2, garrison = 1, assault = 2, build = 1, crew = 1, tour = 1 },
+	cargo = { found = { robots = 5, electronics = 10, fuel = 200 }, supply = { bread = 20, medicine = 10, fuel = 100 }, expand = { steel = 20, electronics = 10, fuel = 200 }, garrison = {}, assault = {}, build = {}, crew = { medicine = 20, bread = 40, fuel = 150 }, tour = { medicine = 20, bread = 40, fuel = 150 } },
+	bcargo = { dome = { steel = 40, electronics = 20, fuel = 200 }, driver = { steel = 40, electronics = 30, fuel = 200 }, lab = { electronics = 40, robots = 10, fuel = 200 }, turret = { steel = 40, armored = 2, fuel = 200 } },
+	upMax = 3, dome = 0.3, driver = 0.5, lab = 1, turret = 20, crewX = 1.5, crewDays = 180, tourPay = 5e6, tourN = 10, tourLv = 2, asMax = 4,
+	ai = { r = { 20, 160 }, share = 50, lvDays = 60, lvMax = 4, defLv = 10, def0 = 20 }, broker = 0.85,
+	unit = { garrison = { armored = 2, drones = 5 }, assault = { armored = 4, drones = 10 } }, grant = 5e7, sup0 = 30, supAdd = 30, supCap = 120, lvMax = 5, ore = 2, rp = 2,
+	str = { armored = 15, drones = 5 }, defLv = 10, oreCap = 100000, days = 3,
+}
+CO.T = { found = { "Found colony", "🏗" }, supply = { "Supply run", "📦" }, expand = { "Expand", "🏙" }, garrison = { "Garrison", "🛡" }, assault = { "Assault", "⚔" }, build = { "Build upgrade", "🔧" }, crew = { "Crew rotation", "👩‍🚀" }, tour = { "Tourist flight", "🎢" } }
+CO.TORDER = { "found", "supply", "expand", "garrison", "build", "crew", "tour", "assault" }
+CO.UP = { dome = { "Habitat dome", "🫧", "−30% supply use per level" }, driver = { "Mass driver", "🧲", "+50% ore per return ship per level" }, lab = { "Research lab", "🔬", "+100% research per level" }, turret = { "Defence turret", "🗼", "+20 defence per level" } }
+CO.UORDER = { "dome", "driver", "lab", "turret" }
+CO.SITES = { { "Shackleton Crater", "lice" }, { "Mare Tranquillitatis", "ilm" }, { "Oceanus Procellarum", "kreep" }, { "Tycho", "anor" }, { "Copernicus", "rglass" }, { "Mare Imbrium", "kreep" }, { "Aristarchus", "he3" }, { "South Pole–Aitken", "lice" }, { "Mare Serenitatis", "he3" }, { "Mare Crisium", "ilm" }, { "Grimaldi", "rglass" }, { "Clavius", "anor" } }
+CO.AGENCIES = { "NASA", "CNSA", "Roscosmos", "ESA", "ISRO", "JAXA", "CSA", "Orbitron AI" }
+CO.AI0 = 1761609600 -- 2026-10-28 UTC
+CO.AST = {
+	{ k = "bennu", n = "Bennu", i = "🪨", d = "Near-Earth rubble pile", days = 5, fail = 10, ln = 3, fuel = 300, cash = 2e7, g = "ilm", q = 1500 },
+	{ k = "ryugu", n = "Ryugu", i = "🌑", d = "Carbon-rich, helium-3 in the dust", days = 12, fail = 20, ln = 5, fuel = 600, cash = 6e7, g = "he3", q = 1800 },
+	{ k = "psyche", n = "16 Psyche", i = "⚙", d = "Metal core, rare earths", days = 20, fail = 30, ln = 6, fuel = 800, cash = 1e8, g = "kreep", q = 6000 },
+	{ k = "ceres", n = "Ceres", i = "🧊", d = "Dwarf planet, deuterium ice", days = 30, fail = 40, ln = 8, fuel = 1200, cash = 2e8, g = "dice", q = 3300 },
+}
+CO.ASTK = {}
+for _, a in ipairs(CO.AST) do
+	CO.ASTK[a.k] = a
+end
+local H = 3600
+local function money(n)
+	n = math.floor(n + 0.5)
+	local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return (n < 0 and "-$" or "$") .. s
+end
+local function h32(str)
+	local h = 2166136261
+	for i = 1, #str do
+		h = bit32.bxor(h, string.byte(str, i))
+		h = (h * 16777619) % 4294967296
+	end
+	return h
+end
+local function gname(g)
+	return Data.Goods[g] and Data.Goods[g].name or g
+end
+
+function CO.S(s)
+	s.col = s.col or { ms = {}, list = {}, seq = 0, tourists = 0 }
+	return s.col
+end
+function CO.Gov(s)
+	return s.pol and (s.pol.r or -1) >= 1 and s.pol.c or nil
+end
+function CO.Get(s, i)
+	for _, x in ipairs(CO.S(s).list) do
+		if x.s == i then
+			return x
+		end
+	end
+	return nil
+end
+function CO.Up(x, k)
+	return x and x.up and (x.up[k] or 0) or 0
+end
+function CO.Rate(x)
+	return math.max(0.1, 1 - CO.C.dome * CO.Up(x, "dome"))
+end
+function CO.Sup(x, now)
+	return math.max(0, x.sup - ((now or os.time()) - x.supAt) / H * CO.Rate(x))
+end
+function CO.DefFull(x)
+	return CO.C.defLv * x.lv + CO.C.turret * CO.Up(x, "turret") + CO.C.str.armored * x.gar.armored + CO.C.str.drones * x.gar.drones
+end
+function CO.AiAt(i)
+	local h = h32("colai:moon:" .. (i - 1))
+	if h % 100 >= CO.C.ai.share then
+		return nil
+	end
+	local r = CO.C.ai.r
+	return { a = CO.AGENCIES[h32("colaia:" .. (i - 1) .. ":moon") % #CO.AGENCIES + 1], at = CO.AI0 + (r[1] + (bit32.rshift(h, 7) % (r[2] - r[1] + 1))) * H }
+end
+function CO.Ai(s, i, now)
+	now = now or os.time()
+	if CO.Get(s, i) then
+		return nil
+	end
+	local c = CO.AiAt(i)
+	if not c or now < c.at then
+		return nil
+	end
+	local lv = math.min(CO.C.ai.lvMax, 1 + (now - c.at) // (CO.C.ai.lvDays * H))
+	return { a = c.a, lv = lv, def = CO.C.ai.defLv * lv + CO.C.ai.def0 }
+end
+function CO.Cost(t, u, b)
+	local cargo = {}
+	for k, v in pairs(t == "build" and (CO.C.bcargo[b] or {}) or (CO.C.cargo[t] or {})) do
+		cargo[k] = v
+	end
+	if CO.C.unit[t] then
+		local k = u == "drones" and "drones" or "armored"
+		local m = t == "assault" and math.clamp(math.floor(tonumber(b) or 1), 1, CO.C.asMax) or 1
+		cargo[k] = CO.C.unit[t][k] * m
+	end
+	return CO.C.ln[t], cargo
+end
+local function inFlight(s, i)
+	local out = {}
+	for _, m in ipairs(CO.S(s).ms) do
+		if not m.ret and m.site == i then
+			table.insert(out, m)
+		end
+	end
+	return out
+end
+function CO.Why(s, i, t, inv, hasLunar, u, b)
+	local g = CO.Gov(s)
+	if not g then
+		return "Only a player who holds office can run a national space colony (Gov tab)"
+	end
+	if not hasLunar then
+		return "Research Lunar outpost first"
+	end
+	local site = CO.SITES[i]
+	if not site or not CO.T[t] then
+		return "Pick a site and a mission"
+	end
+	local x, st = CO.Get(s, i), inFlight(s, i)
+	local ai = if x then nil else CO.Ai(s, i)
+	if t == "found" then
+		if x then
+			return site[1] .. " is already held by " .. x.c
+		end
+		if ai then
+			return ("%s is held by %s (level %d): take it with an assault"):format(site[1], ai.a, ai.lv)
+		end
+		for _, m in ipairs(st) do
+			if m.t == "found" then
+				return "A founding mission is already on its way there"
+			end
+		end
+	elseif t == "assault" then
+		if x then
+			return "That's your own colony"
+		end
+		if not ai then
+			return "Nobody holds this site: found a colony instead"
+		end
+	else
+		if not x then
+			return "Not your colony"
+		end
+		local pend = function(tt, bb)
+			local n = 0
+			for _, m in ipairs(st) do
+				if m.t == tt and (not bb or m.b == bb) then
+					n += 1
+				end
+			end
+			return n
+		end
+		if t == "expand" and x.lv + pend("expand") >= CO.C.lvMax then
+			return "Already at the top level"
+		end
+		if t == "build" then
+			if not CO.UP[b] then
+				return "Pick an upgrade"
+			end
+			local lv = CO.Up(x, b) + pend("build", b)
+			if lv >= CO.C.upMax then
+				return ("%s is already at level %d"):format(CO.UP[b][1], CO.C.upMax)
+			end
+			if x.lv < lv + 1 then
+				return ("%s level %d needs a level %d colony"):format(CO.UP[b][1], lv + 1, lv + 1)
+			end
+		end
+		if t == "tour" then
+			if x.lv < CO.C.tourLv then
+				return ("Tourist flights need a level %d colony"):format(CO.C.tourLv)
+			end
+			if CO.Up(x, "dome") < 1 then
+				return "Tourist flights need a habitat dome (Build upgrade)"
+			end
+		end
+	end
+	if not inv then
+		return "Pick one of your spaceports"
+	end
+	local ln, cargo = CO.Cost(t, u, b)
+	if (inv.launches or 0) < ln then
+		return ("Not enough orbital launches (%d/%d)"):format(math.floor(inv.launches or 0), ln)
+	end
+	for k, v in pairs(cargo) do
+		if (inv[k] or 0) < v then
+			return ("Not enough %s (%d/%d)"):format(string.lower(gname(k)), math.floor(inv[k] or 0), v)
+		end
+	end
+	return ""
+end
+function CO.Send(s, i, t, from, inv, hasLunar, u, b)
+	local why = CO.Why(s, i, t, inv, hasLunar, u, b)
+	if why ~= "" then
+		return false, why
+	end
+	local c0 = CO.S(s)
+	local ln, cargo = CO.Cost(t, u, b)
+	inv.launches -= ln
+	for k, v in pairs(cargo) do
+		inv[k] -= v
+	end
+	local now = os.time()
+	local uk = u == "drones" and "drones" or "armored"
+	local n = CO.C.unit[t] and cargo[uk] or 0
+	c0.seq += 1
+	table.insert(c0.ms, { id = c0.seq, site = i, t = t, at = now, eta = now + CO.C.days * H, from = from, c = CO.Gov(s), u = uk, n = n, atk = t == "assault" and CO.C.str[uk] * n or 0, b = t == "build" and b or nil })
+	return true, ("%s %s to %s (Moon) launched: arrives in %d h"):format(CO.T[t][2], CO.T[t][1], CO.SITES[i][1], CO.C.days)
+end
+function CO.Prod(x, now)
+	local el = math.max(0, (now - x.supAt) / H)
+	local r = CO.Rate(x)
+	local eff = math.min(el, x.sup / r)
+	if eff > 0 then
+		local cx = math.max(0, math.min(x.supAt + eff * H, x.crewTo or 0) - x.supAt) / H
+		x.ore = math.min(CO.C.oreCap, x.ore + CO.C.ore * x.lv * (eff + (CO.C.crewX - 1) * cx))
+		x.rpAcc = (x.rpAcc or 0) + CO.C.rp * x.lv * (1 + CO.C.lab * CO.Up(x, "lab")) * (eff + (CO.C.crewX - 1) * cx)
+	end
+	x.sup = math.max(0, x.sup - el * r)
+	x.supAt = now
+end
+local function newCol(i, c, lv, at, gar)
+	return { s = i, c = c, lv = lv, sup = CO.C.sup0, supAt = at, ore = 0, gar = gar or { armored = 0, drones = 0 }, up = { dome = 0, driver = 0, lab = 0, turret = 0 }, tour = 0, crewTo = 0 }
+end
+local function arrive(s, m, now, log)
+	local c0 = CO.S(s)
+	local site = CO.SITES[m.site]
+	local x = CO.Get(s, m.site)
+	local msg, x2 = "", nil
+	if m.t == "found" then
+		local ai = if x then nil else CO.Ai(s, m.site, m.eta)
+		if x or ai then
+			msg = ("🏚 %s was claimed by %s before your ship landed. The crew heads home"):format(site[1], x and x.c or ai.a)
+		else
+			x2 = newCol(m.site, m.c, 1, m.eta)
+			table.insert(c0.list, x2)
+			s.cash += CO.C.grant
+			msg = ("🌙 %s founded a colony at %s! Government grant %s"):format(m.c, site[1], money(CO.C.grant))
+		end
+	elseif m.t == "assault" then
+		local ai = if x then nil else CO.Ai(s, m.site, now)
+		if x then
+			msg, x2 = "⚔ " .. site[1] .. " is already yours", x
+		elseif not ai then
+			msg = "⚔ " .. site[1] .. " was empty when your assault force landed"
+		elseif m.atk > ai.def then
+			x2 = newCol(m.site, m.c, ai.lv, now, { armored = m.u == "armored" and m.n or 0, drones = m.u == "drones" and m.n or 0 })
+			table.insert(c0.list, x2)
+			msg = ("⚔ Victory! %s taken from %s (%d vs %d): a level %d colony"):format(site[1], ai.a, m.atk, ai.def, ai.lv)
+		else
+			msg = ("💥 %s repelled your assault on %s (%d vs %d)"):format(ai.a, site[1], m.atk, ai.def)
+		end
+	else
+		if not x then
+			msg = ("📦 %s is no longer yours: the %s cargo was lost"):format(site[1], string.lower(CO.T[m.t][1]))
+		else
+			CO.Prod(x, now)
+			if m.t == "supply" then
+				x.sup = math.min(CO.C.supCap, x.sup + CO.C.supAdd)
+				msg = ("📦 Supplies landed at %s: %d days in store"):format(site[1], math.floor(x.sup))
+			elseif m.t == "expand" then
+				x.lv = math.min(CO.C.lvMax, x.lv + 1)
+				msg = ("🏙 %s grew to level %d"):format(site[1], x.lv)
+			elseif m.t == "build" then
+				local b = CO.UP[m.b] and m.b or "dome"
+				x.up[b] = math.min(CO.C.upMax, CO.Up(x, b) + 1)
+				msg = ("🔧 %s at %s is now level %d"):format(CO.UP[b][1], site[1], x.up[b])
+			elseif m.t == "crew" then
+				x.crewTo = now + CO.C.crewDays * H
+				msg = ("👩‍🚀 A fresh crew landed at %s: ×%.1f ore and research for %d h"):format(site[1], CO.C.crewX, CO.C.crewDays)
+			elseif m.t == "tour" then
+				local pay, n = x.lv * CO.C.tourPay, x.lv * CO.C.tourN
+				s.cash += pay
+				c0.tourists = (c0.tourists or 0) + n
+				x.tour = (x.tour or 0) + n
+				msg = ("🎢 %d space tourists visited %s: %s in ticket sales"):format(n, site[1], money(pay))
+			else
+				x.gar[m.u] = (x.gar[m.u] or 0) + m.n
+				msg = ("🛡 %d %s now guard %s"):format(m.n, m.u, site[1])
+			end
+			x2 = x
+		end
+	end
+	local ore = nil
+	if x2 then
+		local q = math.floor(x2.ore)
+		if q > 0 then
+			x2.ore -= q
+			ore = { g = site[2], q = math.floor(q * (1 + CO.C.driver * CO.Up(x2, "driver"))) }
+		end
+	end
+	c0.seq += 1
+	table.insert(c0.ms, { id = c0.seq, site = m.site, t = m.t, at = now, eta = now + CO.C.days * H, from = m.from, c = m.c, ret = true, ore = ore })
+	table.insert(log, msg .. (ore and (" · ship returning with %d %s"):format(ore.q, string.lower(gname(ore.g))) or ""))
+end
+-- every 5 s: production, research, arrivals, ships home, asteroid missions
+function CO.Tick(s, log, invOf)
+	local now = os.time()
+	if s.col then
+		local c0 = s.col
+		for _, x in ipairs(c0.list) do
+			CO.Prod(x, now)
+			if (x.rpAcc or 0) >= 1 then
+				local r = math.floor(x.rpAcc)
+				s.rp = (s.rp or 0) + r
+				x.rpAcc -= r
+			end
+		end
+		for _ = 1, 10 do
+			local j
+			for k, m in ipairs(c0.ms) do
+				if m.eta <= now then
+					j = k
+					break
+				end
+			end
+			if not j then
+				break
+			end
+			local m = table.remove(c0.ms, j)
+			if m.ret then
+				if m.ore and m.ore.q > 0 then
+					local inv = invOf(m.from)
+					inv[m.ore.g] = (inv[m.ore.g] or 0) + m.ore.q
+					table.insert(log, ("🌙 Ship home in %s with %d %s (worth %s to a government buyer)"):format(Data.Cities[m.from].name, m.ore.q, string.lower(gname(m.ore.g)), money(m.ore.q * (Data.Goods[m.ore.g] and Data.Goods[m.ore.g].price or 0) * CO.C.broker)))
+				end
+			else
+				arrive(s, m, now, log)
+			end
+		end
+	end
+	if s.ast then
+		local a = s.ast
+		for _ = 1, 10 do
+			local j
+			for k, m in ipairs(a.ms) do
+				if m.eta <= now then
+					j = k
+					break
+				end
+			end
+			if not j then
+				break
+			end
+			local m = table.remove(a.ms, j)
+			local t = CO.ASTK[m.k]
+			if math.random() * 100 < m.fail then
+				a.fail += 1
+				table.insert(log, ("💥 The mining mission to %s was lost. %s and the rocket are gone"):format(t.n, money(m.cash)))
+			else
+				local q = math.floor(t.q * (0.8 + math.random() * 0.4) + 0.5)
+				local inv = invOf(m.from)
+				inv[t.g] = (inv[t.g] or 0) + q
+				a.ok += 1
+				a.ore += q
+				table.insert(log, ("%s Mining ship back from %s: %d %s unloaded in %s"):format(t.i, t.n, q, string.lower(gname(t.g)), Data.Cities[m.from].name))
+			end
+		end
+	end
+end
+-- asteroid mining
+function CO.AstS(s)
+	s.ast = s.ast or { ms = {}, log = {}, seq = 0, ok = 0, fail = 0, ore = 0 }
+	return s.ast
+end
+function CO.AstFail(s, k, isDev)
+	local t = CO.ASTK[k]
+	if not t then
+		return 100
+	end
+	if isDev then
+		return 0
+	end
+	return math.max(math.ceil(t.fail / 2), t.fail - math.min(10, CO.AstS(s).ok * 2))
+end
+function CO.AstLaunch(s, k, from, inv, hasSpace, isDev)
+	local t = CO.ASTK[k]
+	if not t then
+		return false, "Pick a target"
+	end
+	if not hasSpace then
+		return false, "Research Launch complex first"
+	end
+	if not inv or (inv.launches or 0) < t.ln or (inv.fuel or 0) < t.fuel then
+		return false, ("That spaceport needs %d orbital launches and %d fuel"):format(t.ln, t.fuel)
+	end
+	if s.cash < t.cash then
+		return false, "Mission costs " .. money(t.cash)
+	end
+	local a = CO.AstS(s)
+	inv.launches -= t.ln
+	inv.fuel -= t.fuel
+	s.cash -= t.cash
+	a.seq += 1
+	local f = CO.AstFail(s, k, isDev)
+	table.insert(a.ms, { id = a.seq, k = k, from = from, at = os.time(), eta = os.time() + t.days * H, fail = f, cash = t.cash })
+	return true, ("%s Mining mission to %s launched: %d%% failure risk, back in %d h"):format(t.i, t.n, f, t.days)
+end
+-- sell lunar/asteroid ore to a government buyer (broker 85%)
+function CO.SellOre(s, inv, g)
+	local q = math.floor(inv and inv[g] or 0)
+	local G = Data.Goods[g]
+	if q <= 0 or not G then
+		return false, "Nothing to sell"
+	end
+	inv[g] -= q
+	local v = q * G.price * CO.C.broker
+	s.cash += v
+	return true, ("Sold %d %s to a government buyer for %s"):format(q, string.lower(G.name), money(v))
+end
+return CO
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="6">
+        <Properties>
           <string name="Name">Companies</string>
           <string name="Source"><![CDATA[-- Multiple named companies (index.html COCFG / coSt / coHr / coAcc / coNew / coWithdraw / coMove / coClose).
 -- Each shop belongs to a company; its profit goes to that company's profits account
@@ -626,7 +1057,7 @@ return Companies
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="6">
+      <Item class="ModuleScript" referent="7">
         <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
@@ -652,7 +1083,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="7">
+      <Item class="ModuleScript" referent="8">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -891,7 +1322,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="8">
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs).
@@ -1097,12 +1528,12 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
 return {
-	Goods={wheat={name="Wheat",price=250,tier="raw"},corn={name="Corn",price=200,tier="raw"},cattle={name="Cattle",price=3200,tier="raw"},ore={name="Iron ore",price=110,tier="raw"},coal={name="Coal",price=130,tier="raw"},sand={name="Sand",price=20,tier="raw"},flour={name="Flour",price=500,tier="mid"},beef={name="Beef",price=2400,tier="mid"},steel={name="Steel",price=670,tier="mid"},glass={name="Glass",price=200,tier="mid"},concrete={name="Concrete",price=90,tier="mid"},lime={name="Limestone",price=25,tier="raw"},bread={name="Bread",price=370,tier="fin"},burgers={name="Burgers",price=3600,tier="fin"},electronics={name="Electronics",price=3300,tier="fin"},power={name="Electricity (MWh)",price=45,tier="mid"},oil={name="Crude oil",price=550,tier="raw"},fuel={name="Fuel",price=800,tier="mid"},plastics={name="Plastics",price=800,tier="mid"},cars={name="Cars",price=24000,tier="fin"},chips={name="Microchips",price=9100,tier="mid"},medicine={name="Medicine",price=5700,tier="fin"},aero={name="Aerospace parts",price=72000,tier="mid"},robots={name="Robots",price=34000,tier="fin"},uranium={name="Uranium (U3O8)",price=150,tier="raw"},launches={name="Orbital launches",price=5000000,tier=99,gov=true},rice={name="Rice",price=220,tier="raw"},soy={name="Soybeans",price=260,tier="raw"},cane={name="Sugar cane",price=170,tier="raw"},cotton={name="Cotton",price=300,tier="raw"},fruit={name="Fruit",price=280,tier="raw"},grapes={name="Grapes",price=350,tier="raw"},logs={name="Timber logs",price=180,tier="raw"},milk={name="Milk",price=350,tier="raw"},pigs={name="Pigs",price=1300,tier="raw"},eggs={name="Eggs",price=130,tier="raw"},wool={name="Wool",price=400,tier="raw"},gold={name="Gold",price=60000,tier="raw"},silver={name="Silver",price=7000,tier="raw"},bauxite={name="Bauxite",price=120,tier="raw"},ree={name="Rare earths",price=2200,tier="raw"},salt={name="Salt",price=40,tier="raw"},gas={name="Natural gas",price=450,tier="raw"},lumber={name="Lumber",price=400,tier="mid"},paper={name="Paper",price=280,tier="fin"},fabric={name="Fabric",price=550,tier="mid"},clothes={name="Clothing",price=520,tier="fin"},fert={name="Fertilizer",price=380,tier="mid"},chem={name="Chemicals",price=420,tier="mid"},alu={name="Aluminium",price=1100,tier="mid"},batteries={name="Batteries",price=3000,tier="fin"},canned={name="Canned fruit",price=380,tier="fin"},cheese={name="Cheese",price=900,tier="fin"},sugar={name="Sugar",price=380,tier="fin"},wine={name="Wine",price=700,tier="fin"},pork={name="Pork",price=400,tier="fin"},jewelry={name="Jewelry",price=4000,tier="fin"},cbeans={name="Canned beans",price=360,tier="fin"},ccorn={name="Canned corn",price=300,tier="fin"},cmeat={name="Canned meat",price=520,tier="fin"},cbeef={name="Canned beef",price=750,tier="fin"},soup={name="Canned soup",price=600,tier="fin"},ships={name="Cargo ships",price=600000,tier="fin"},softdrinks={name="Soft drinks",price=260,tier="fin"},juice={name="Juice",price=420,tier="fin"},coffee={name="Coffee",price=650,tier="fin"},water={name="Bottled water",price=90,tier="fin"},butter={name="Butter",price=800,tier="fin"},yoghurt={name="Yoghurt",price=520,tier="fin"},chicken={name="Chicken",price=380,tier="fin"},veg={name="Vegetables",price=240,tier="raw"},pasta={name="Pasta",price=420,tier="fin"},snacks={name="Snacks",price=360,tier="fin"},soap={name="Soap",price=300,tier="fin"},detergent={name="Detergent",price=480,tier="fin"},tpaper={name="Toilet paper",price=200,tier="fin"}},
+	Goods={wheat={name="Wheat",price=250,tier="raw"},corn={name="Corn",price=200,tier="raw"},cattle={name="Cattle",price=3200,tier="raw"},ore={name="Iron ore",price=110,tier="raw"},coal={name="Coal",price=130,tier="raw"},sand={name="Sand",price=20,tier="raw"},flour={name="Flour",price=500,tier="mid"},beef={name="Beef",price=2400,tier="mid"},steel={name="Steel",price=670,tier="mid"},glass={name="Glass",price=200,tier="mid"},concrete={name="Concrete",price=90,tier="mid"},lime={name="Limestone",price=25,tier="raw"},bread={name="Bread",price=370,tier="fin"},burgers={name="Burgers",price=3600,tier="fin"},electronics={name="Electronics",price=3300,tier="fin"},power={name="Electricity (MWh)",price=45,tier="mid"},oil={name="Crude oil",price=550,tier="raw"},fuel={name="Fuel",price=800,tier="mid"},plastics={name="Plastics",price=800,tier="mid"},cars={name="Cars",price=24000,tier="fin"},chips={name="Microchips",price=9100,tier="mid"},medicine={name="Medicine",price=5700,tier="fin"},aero={name="Aerospace parts",price=72000,tier="mid"},robots={name="Robots",price=34000,tier="fin"},uranium={name="Uranium (U3O8)",price=150,tier="raw"},launches={name="Orbital launches",price=5000000,tier=99,gov=true},rice={name="Rice",price=220,tier="raw"},soy={name="Soybeans",price=260,tier="raw"},cane={name="Sugar cane",price=170,tier="raw"},cotton={name="Cotton",price=300,tier="raw"},fruit={name="Fruit",price=280,tier="raw"},grapes={name="Grapes",price=350,tier="raw"},logs={name="Timber logs",price=180,tier="raw"},milk={name="Milk",price=350,tier="raw"},pigs={name="Pigs",price=1300,tier="raw"},eggs={name="Eggs",price=130,tier="raw"},wool={name="Wool",price=400,tier="raw"},gold={name="Gold",price=60000,tier="raw"},silver={name="Silver",price=7000,tier="raw"},bauxite={name="Bauxite",price=120,tier="raw"},ree={name="Rare earths",price=2200,tier="raw"},salt={name="Salt",price=40,tier="raw"},gas={name="Natural gas",price=450,tier="raw"},lumber={name="Lumber",price=400,tier="mid"},paper={name="Paper",price=280,tier="fin"},fabric={name="Fabric",price=550,tier="mid"},clothes={name="Clothing",price=520,tier="fin"},fert={name="Fertilizer",price=380,tier="mid"},chem={name="Chemicals",price=420,tier="mid"},alu={name="Aluminium",price=1100,tier="mid"},batteries={name="Batteries",price=3000,tier="fin"},canned={name="Canned fruit",price=380,tier="fin"},cheese={name="Cheese",price=900,tier="fin"},sugar={name="Sugar",price=380,tier="fin"},wine={name="Wine",price=700,tier="fin"},pork={name="Pork",price=400,tier="fin"},jewelry={name="Jewelry",price=4000,tier="fin"},cbeans={name="Canned beans",price=360,tier="fin"},ccorn={name="Canned corn",price=300,tier="fin"},cmeat={name="Canned meat",price=520,tier="fin"},cbeef={name="Canned beef",price=750,tier="fin"},soup={name="Canned soup",price=600,tier="fin"},ships={name="Cargo ships",price=600000,tier="fin"},softdrinks={name="Soft drinks",price=260,tier="fin"},juice={name="Juice",price=420,tier="fin"},coffee={name="Coffee",price=650,tier="fin"},water={name="Bottled water",price=90,tier="fin"},butter={name="Butter",price=800,tier="fin"},yoghurt={name="Yoghurt",price=520,tier="fin"},chicken={name="Chicken",price=380,tier="fin"},veg={name="Vegetables",price=240,tier="raw"},pasta={name="Pasta",price=420,tier="fin"},snacks={name="Snacks",price=360,tier="fin"},soap={name="Soap",price=300,tier="fin"},detergent={name="Detergent",price=480,tier="fin"},tpaper={name="Toilet paper",price=200,tier="fin"},he3={name="Helium-3",price=60000,tier=99,gov=true},ilm={name="Ilmenite",price=20000,tier=99,gov=true},lice={name="Lunar ice",price=25000,tier=99,gov=true},kreep={name="KREEP rare earths",price=45000,tier=99,gov=true},anor={name="Anorthite",price=20000,tier=99,gov=true},rglass={name="Regolith glass",price=30000,tier=99,gov=true},dice={name="Deuterium ice",price=150000,tier=99,gov=true}},
 	Ops={{key="wheat",name="Wheat farm",cat="Farm",inputs={},outputs={wheat=6},upkeep=420,cost=6200,deposit=null,tech=null,rp=0},{key="corn",name="Corn farm",cat="Farm",inputs={},outputs={corn=7},upkeep=400,cost=6000,deposit=null,tech=null,rp=0},{key="ranch",name="Cattle ranch",cat="Ranch",inputs={corn=0.6},outputs={cattle=0.4},upkeep=300,cost=18000,deposit=null,tech=null,rp=0},{key="ironmine",name="Iron mine",cat="Mine",inputs={},outputs={ore=10},upkeep=330,cost=15000,deposit="ore",tech=null,rp=0},{key="coalmine",name="Coal mine",cat="Mine",inputs={},outputs={coal=10},upkeep=430,cost=16000,deposit="coal",tech=null,rp=0},{key="quarry",name="Sand quarry",cat="Mine",inputs={},outputs={sand=20},upkeep=130,cost=4400,deposit="sand",tech=null,rp=0},{key="mill",name="Flour mill",cat="Factory",inputs={wheat=20},outputs={flour=14},upkeep=1000,cost=25000,deposit=null,tech=null,rp=0},{key="bakery",name="Industrial bakery",cat="Factory",inputs={flour=10},outputs={bread=20},upkeep=1300,cost=64000,deposit=null,tech=null,rp=0},{key="slaughter",name="Meat plant",cat="Factory",inputs={cattle=1},outputs={beef=10},upkeep=3400,cost=500000,deposit=null,tech=null,rp=0},{key="burger",name="Burger plant",cat="Factory",inputs={beef=4,bread=4},outputs={burgers=8},upkeep=4800,cost=380000,deposit=null,tech=null,rp=0},{key="steel",name="Steel mill",cat="Factory",inputs={ore=10,coal=5},outputs={steel=6},upkeep=750,cost=51000,deposit=null,tech=null,rp=0},{key="glass",name="Glassworks",cat="Factory",inputs={sand=20,coal=4},outputs={glass=12},upkeep=500,cost=32000,deposit=null,tech=null,rp=0},{key="limequarry",name="Limestone quarry",cat="Mine",inputs={},outputs={lime=15},upkeep=160,cost=5200,deposit="lime",tech=null,rp=0},{key="cement",name="Cement works",cat="Factory",inputs={lime=10,sand=10,coal=3},outputs={concrete=15},upkeep=400,cost=28000,deposit=null,tech=null,rp=0},{key="elec",name="Electronics plant",cat="Factory",inputs={glass=4,steel=2},outputs={electronics=2},upkeep=1400,cost=160000,deposit=null,tech=null,rp=0},{key="powerplant",name="Coal power plant",cat="Factory",inputs={coal=5},outputs={power=50},upkeep=230,cost=57000,deposit=null,tech=null,rp=0},{key="nuclear",name="Nuclear power plant (burns uranium)",cat="Factory",inputs={uranium=0.25},outputs={power=200},upkeep=680,cost=470000,deposit=null,tech="nuclear",rp=0},{key="solar",name="Solar farm",cat="Factory",inputs={},outputs={power=32},upkeep=110,cost=68000,deposit=null,tech="renew",rp=0},{key="lab",name="Research lab",cat="Factory",inputs={},outputs={},upkeep=15,cost=2500,deposit=null,tech=null,rp=2},{key="uramine",name="Uranium mine (permit)",cat="Mine",inputs={},outputs={uranium=1.5},upkeep=50,cost=6000,deposit="uranium",tech=null,rp=0},{key="oilwell",name="Oil well",cat="Mine",inputs={},outputs={oil=8},upkeep=1300,cost=89000,deposit="oil",tech="oil",rp=0},{key="refinery",name="Oil refinery",cat="Factory",inputs={oil=10},outputs={fuel=10},upkeep=440,cost=47000,deposit=null,tech="oil",rp=0},{key="plastic",name="Plastics plant",cat="Factory",inputs={oil=6},outputs={plastics=8},upkeep=600,cost=63000,deposit=null,tech="plastics",rp=0},{key="pharma",name="Pharmaceutical plant",cat="Factory",inputs={oil=6},outputs={medicine=3},upkeep=3300,cost=550000,deposit=null,tech="pharma",rp=0},{key="carplant",name="Car factory",cat="Factory",inputs={steel=4,plastics=2},outputs={cars=0.5},upkeep=3300,cost=170000,deposit=null,tech="auto",rp=0},{key="chipfab",name="Chip fab",cat="Factory",inputs={sand=10,electronics=1},outputs={chips=4},upkeep=1900,cost=140000,deposit=null,tech="semis",rp=0},{key="advlab",name="Advanced R&D center",cat="Factory",inputs={electronics=0.07},outputs={},upkeep=60,cost=20000,deposit=null,tech="semis",rp=8},{key="aerofab",name="Aerospace works",cat="Factory",inputs={steel=6,chips=2,plastics=2},outputs={aero=0.5},upkeep=6400,cost=390000,deposit=null,tech="aero",rp=0},{key="robofab",name="Robotics plant",cat="Factory",inputs={chips=2,steel=3},outputs={robots=1},upkeep=4500,cost=440000,deposit=null,tech="robotics",rp=0},{key="rice",name="Rice farm",cat="Farm",inputs={},outputs={rice=7},upkeep=400,cost=6400,deposit=null,tech=null,rp=0},{key="soy",name="Soybean farm",cat="Farm",inputs={},outputs={soy=6},upkeep=410,cost=6200,deposit=null,tech=null,rp=0},{key="cane",name="Sugar cane plantation",cat="Farm",inputs={},outputs={cane=9},upkeep=420,cost=7000,deposit=null,tech=null,rp=0},{key="cotton",name="Cotton farm",cat="Farm",inputs={},outputs={cotton=5},upkeep=400,cost=7500,deposit=null,tech=null,rp=0},{key="orchard",name="Fruit orchard",cat="Farm",inputs={},outputs={fruit=6},upkeep=450,cost=9000,deposit=null,tech=null,rp=0},{key="vineyard",name="Vineyard",cat="Farm",inputs={},outputs={grapes=5},upkeep=500,cost=14000,deposit=null,tech=null,rp=0},{key="forest",name="Timber forest",cat="Farm",inputs={},outputs={logs=8},upkeep=380,cost=8000,deposit=null,tech=null,rp=0},{key="dairy",name="Dairy farm",cat="Ranch",inputs={corn=0.6},outputs={milk=4},upkeep=400,cost=20000,deposit=null,tech=null,rp=0},{key="pigfarm",name="Pig farm",cat="Ranch",inputs={corn=1},outputs={pigs=1},upkeep=350,cost=15000,deposit=null,tech=null,rp=0},{key="poultry",name="Poultry farm",cat="Ranch",inputs={corn=1},outputs={eggs=10},upkeep=400,cost=12000,deposit=null,tech=null,rp=0},{key="sheep",name="Sheep ranch",cat="Ranch",inputs={corn=0.4},outputs={wool=3},upkeep=300,cost=14000,deposit=null,tech=null,rp=0},{key="goldmine",name="Gold mine",cat="Mine",inputs={},outputs={gold=0.03},upkeep=600,cost=40000,deposit="gold",tech=null,rp=0},{key="silvermine",name="Silver mine",cat="Mine",inputs={},outputs={silver=0.2},upkeep=450,cost=26000,deposit="silver",tech=null,rp=0},{key="bauxmine",name="Bauxite mine",cat="Mine",inputs={},outputs={bauxite=10},upkeep=350,cost=15000,deposit="bauxite",tech=null,rp=0},{key="reemine",name="Rare earth mine",cat="Mine",inputs={},outputs={ree=1},upkeep=700,cost=48000,deposit="ree",tech=null,rp=0},{key="saltmine",name="Salt mine",cat="Mine",inputs={},outputs={salt=20},upkeep=200,cost=6000,deposit="salt",tech=null,rp=0},{key="gaswell",name="Gas well",cat="Mine",inputs={},outputs={gas=8},upkeep=900,cost=70000,deposit="gas",tech="oil",rp=0},{key="sawmill",name="Sawmill",cat="Factory",inputs={logs=10},outputs={lumber=8},upkeep=700,cost=22000,deposit=null,tech=null,rp=0},{key="papermill",name="Paper mill",cat="Factory",inputs={logs=8},outputs={paper=10},upkeep=700,cost=30000,deposit=null,tech=null,rp=0},{key="textile",name="Textile mill",cat="Factory",inputs={cotton=6},outputs={fabric=6},upkeep=800,cost=35000,deposit=null,tech=null,rp=0},{key="clothing",name="Clothing factory",cat="Factory",inputs={fabric=4},outputs={clothes=8},upkeep=1100,cost=60000,deposit=null,tech=null,rp=0},{key="fertplant",name="Fertilizer plant",cat="Factory",inputs={gas=4},outputs={fert=8},upkeep=600,cost=45000,deposit=null,tech="oil",rp=0},{key="chemplant",name="Chemical plant",cat="Factory",inputs={salt=10,gas=2},outputs={chem=6},upkeep=700,cost=50000,deposit=null,tech="oil",rp=0},{key="smelter",name="Aluminium smelter",cat="Factory",inputs={bauxite=12,power=20},outputs={alu=4},upkeep=1300,cost=90000,deposit=null,tech=null,rp=0},{key="battery",name="Battery factory",cat="Factory",inputs={ree=1,alu=1,chem=2},outputs={batteries=2},upkeep=1500,cost=150000,deposit=null,tech="semis",rp=0},{key="cannery",name="Fruit cannery",cat="Factory",inputs={fruit=6,alu=1},outputs={canned=10},upkeep=600,cost=40000,deposit=null,tech=null,rp=0},{key="beancan",name="Bean cannery",cat="Factory",inputs={soy=6,alu=1},outputs={cbeans=10},upkeep=600,cost=40000,deposit=null,tech=null,rp=0},{key="corncan",name="Corn cannery",cat="Factory",inputs={corn=8,alu=1},outputs={ccorn=11},upkeep=500,cost=38000,deposit=null,tech=null,rp=0},{key="meatcan",name="Meat cannery",cat="Factory",inputs={pork=3,alu=1},outputs={cmeat=8},upkeep=700,cost=48000,deposit=null,tech=null,rp=0},{key="beefcan",name="Beef cannery",cat="Factory",inputs={beef=1,alu=1},outputs={cbeef=6},upkeep=700,cost=50000,deposit=null,tech=null,rp=0},{key="soupcan",name="Soup cannery",cat="Factory",inputs={beef=1,corn=4,alu=1},outputs={soup=10},upkeep=900,cost=65000,deposit=null,tech=null,rp=0},{key="dairyplant",name="Dairy plant",cat="Factory",inputs={milk=8},outputs={cheese=5},upkeep=1000,cost=55000,deposit=null,tech=null,rp=0},{key="sugarref",name="Sugar refinery",cat="Factory",inputs={cane=20},outputs={sugar=12},upkeep=600,cost=38000,deposit=null,tech=null,rp=0},{key="winery",name="Winery",cat="Factory",inputs={grapes=6},outputs={wine=6},upkeep=900,cost=60000,deposit=null,tech=null,rp=0},{key="porkplant",name="Pork plant",cat="Factory",inputs={pigs=1},outputs={pork=6},upkeep=600,cost=42000,deposit=null,tech=null,rp=0},{key="vegfarm",name="Vegetable farm",cat="Farm",inputs={},outputs={veg=6},upkeep=420,cost=7000,deposit=null,tech=null,rp=0},{key="coffeefarm",name="Coffee plantation",cat="Farm",inputs={},outputs={coffee=2},upkeep=450,cost=12000,deposit=null,tech=null,rp=0},{key="broiler",name="Broiler farm",cat="Ranch",inputs={corn=1},outputs={chicken=3},upkeep=400,cost=16000,deposit=null,tech=null,rp=0},{key="sodaplant",name="Soft drink plant",cat="Factory",inputs={sugar=2,alu=1},outputs={softdrinks=10},upkeep=600,cost=42000,deposit=null,tech=null,rp=0},{key="juiceplant",name="Juice plant",cat="Factory",inputs={fruit=6,plastics=0.5},outputs={juice=6},upkeep=500,cost=38000,deposit=null,tech=null,rp=0},{key="bottler",name="Water bottling plant",cat="Factory",inputs={plastics=1},outputs={water=16},upkeep=400,cost=30000,deposit=null,tech=null,rp=0},{key="creamery",name="Creamery",cat="Factory",inputs={milk=8},outputs={butter=5},upkeep=800,cost=50000,deposit=null,tech=null,rp=0},{key="yoghurtplant",name="Yoghurt plant",cat="Factory",inputs={milk=6,plastics=0.5},outputs={yoghurt=6},upkeep=700,cost=48000,deposit=null,tech=null,rp=0},{key="pastaplant",name="Pasta factory",cat="Factory",inputs={flour=4,eggs=4},outputs={pasta=8},upkeep=700,cost=45000,deposit=null,tech=null,rp=0},{key="snackplant",name="Snack factory",cat="Factory",inputs={corn=6,salt=1,plastics=0.5},outputs={snacks=8},upkeep=600,cost=44000,deposit=null,tech=null,rp=0},{key="soapworks",name="Soap works",cat="Factory",inputs={chem=2,plastics=0.5},outputs={soap=8},upkeep=500,cost=40000,deposit=null,tech=null,rp=0},{key="detplant",name="Detergent plant",cat="Factory",inputs={chem=3,plastics=1},outputs={detergent=7},upkeep=700,cost=52000,deposit=null,tech=null,rp=0},{key="tissuemill",name="Tissue mill",cat="Factory",inputs={paper=4},outputs={tpaper=8},upkeep=500,cost=36000,deposit=null,tech=null,rp=0},{key="jeweler",name="Jewelry works",cat="Factory",inputs={gold=0.02,silver=0.1},outputs={jewelry=1},upkeep=1100,cost=120000,deposit=null,tech=null,rp=0},{key="shipyard",name="Shipyard",cat="Factory",inputs={steel=20,electronics=1},outputs={ships=0.05},upkeep=6000,cost=2500000,deposit=null,tech=null,rp=0}},
 	Cities={{name="Montréal",country="Canada",lon=-73.57,lat=45.5,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Toronto",country="Canada",lon=-79.38,lat=43.65,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Vancouver",country="Canada",lon=-123.12,lat=49.28,size=3,deposits={"ore","coal"},jobs={"dish","cashier","courier","warehouse","security","miner","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="New York",country="USA",lon=-74,lat=40.71,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Los Angeles",country="USA",lon=-118.24,lat=34.05,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Chicago",country="USA",lon=-87.63,lat=41.88,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Miami",country="USA",lon=-80.19,lat=25.76,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Houston",country="USA",lon=-95.37,lat=29.76,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Mexico City",country="Mexico",lon=-99.13,lat=19.43,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Bogotá",country="Colombia",lon=-74.07,lat=4.71,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Lima",country="Peru",lon=-77.04,lat=-12.05,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="São Paulo",country="Brazil",lon=-46.63,lat=-23.55,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Buenos Aires",country="Argentina",lon=-58.38,lat=-34.6,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="London",country="UK",lon=-0.13,lat=51.51,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Paris",country="France",lon=2.35,lat=48.86,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Madrid",country="Spain",lon=-3.7,lat=40.42,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Berlin",country="Germany",lon=13.4,lat=52.52,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Rome",country="Italy",lon=12.5,lat=41.9,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Amsterdam",country="Netherlands",lon=4.9,lat=52.37,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Stockholm",country="Sweden",lon=18.07,lat=59.33,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Warsaw",country="Poland",lon=21.01,lat=52.23,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Istanbul",country="Türkiye",lon=28.98,lat=41.01,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Cairo",country="Egypt",lon=31.24,lat=30.04,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Lagos",country="Nigeria",lon=3.38,lat=6.52,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Nairobi",country="Kenya",lon=36.82,lat=-1.29,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Johannesburg",country="South Africa",lon=28.05,lat=-26.2,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Casablanca",country="Morocco",lon=-7.59,lat=33.57,size=2,deposits={},jobs={"dish","cashier","courier","farmhand","warehouse","security","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Dubai",country="UAE",lon=55.27,lat=25.2,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Riyadh",country="Saudi Arabia",lon=46.68,lat=24.71,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Mumbai",country="India",lon=72.88,lat=19.08,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Delhi",country="India",lon=77.21,lat=28.61,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Bangkok",country="Thailand",lon=100.5,lat=13.76,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Singapore",country="Singapore",lon=103.82,lat=1.35,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Jakarta",country="Indonesia",lon=106.85,lat=-6.21,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Manila",country="Philippines",lon=120.98,lat=14.6,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Hong Kong",country="China",lon=114.17,lat=22.32,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Shanghai",country="China",lon=121.47,lat=31.23,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Beijing",country="China",lon=116.4,lat=39.9,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Seoul",country="South Korea",lon=126.98,lat=37.57,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Tokyo",country="Japan",lon=139.69,lat=35.69,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Sydney",country="Australia",lon=151.21,lat=-33.87,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Melbourne",country="Australia",lon=144.96,lat=-37.81,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Auckland",country="New Zealand",lon=174.76,lat=-36.85,size=2,deposits={},jobs={"dish","cashier","courier","farmhand","warehouse","security","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Reykjavík",country="Iceland",lon=-21.94,lat=64.15,size=1,deposits={},jobs={"dish","cashier","courier","farmhand","warehouse","security","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Anchorage",country="USA",lon=-149.9,lat=61.22,size=1,deposits={},jobs={"dish","cashier","courier","farmhand","warehouse","security","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Perth",country="Australia",lon=115.86,lat=-31.95,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Kalgoorlie",country="Australia",lon=121.47,lat=-30.75,size=1,deposits={"ore","sand","uranium"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Newcastle",country="Australia",lon=151.78,lat=-32.93,size=1,deposits={"coal","sand"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Saskatoon",country="Canada",lon=-106.67,lat=52.13,size=1,deposits={"uranium"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Sudbury",country="Canada",lon=-80.99,lat=46.49,size=1,deposits={"ore","uranium","sand","coal"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Des Moines",country="USA",lon=-93.61,lat=41.59,size=2,deposits={},jobs={"dish","cashier","courier","farmhand","warehouse","security","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Pittsburgh",country="USA",lon=-79.99,lat=40.44,size=2,deposits={"coal"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Santiago",country="Chile",lon=-70.67,lat=-33.45,size=3,deposits={"sand"},jobs={"dish","cashier","courier","warehouse","security","miner","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Antofagasta",country="Chile",lon=-70.4,lat=-23.65,size=1,deposits={"ore","sand"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Fort McMurray",country="Canada",lon=-111.38,lat=56.73,size=1,deposits={"oil","sand"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Midland",country="USA",lon=-102.08,lat=31.99,size=1,deposits={"oil"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Kirkuk",country="Iraq",lon=44.39,lat=35.47,size=2,deposits={"oil"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Port Harcourt",country="Nigeria",lon=7.01,lat=4.82,size=2,deposits={"oil"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Lubumbashi",country="DR Congo",lon=27.48,lat=-11.66,size=1,deposits={"ore","coal","uranium"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Ulaanbaatar",country="Mongolia",lon=106.91,lat=47.89,size=1,deposits={"coal","ore"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Ruhr (Essen)",country="Germany",lon=7.01,lat=51.46,size=2,deposits={"coal"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Kiruna",country="Sweden",lon=20.23,lat=67.86,size=1,deposits={"ore"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="Ludhiana",country="India",lon=75.86,lat=30.9,size=2,deposits={},jobs={"dish","cashier","courier","farmhand","warehouse","security","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Moscow",country="Russia",lon=37.62,lat=55.76,size=5,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","director","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","banker","teacher","doctor"}},{name="Saint Petersburg",country="Russia",lon=30.34,lat=59.93,size=4,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","engineer","pilot","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","datasci","teacher","doctor"}},{name="Novosibirsk",country="Russia",lon=82.92,lat=55.03,size=2,deposits={"coal"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Yekaterinburg",country="Russia",lon=60.6,lat=56.84,size=3,deposits={"ore"},jobs={"dish","cashier","courier","warehouse","security","miner","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Vladivostok",country="Russia",lon=131.89,lat=43.12,size=2,deposits={},jobs={"dish","cashier","courier","farmhand","warehouse","security","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Surgut",country="Russia",lon=73.4,lat=61.25,size=1,deposits={"oil"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","cook","construction","mechanic","electrician","corrections","paramedic","firefighter","police"}},{name="San Diego",country="USA",lon=-117.16,lat=32.72,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Québec City",country="Canada",lon=-71.21,lat=46.81,size=2,deposits={},jobs={"dish","cashier","courier","farmhand","warehouse","security","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Calgary",country="Canada",lon=-114.07,lat=51.05,size=3,deposits={"oil","sand","coal"},jobs={"dish","cashier","courier","warehouse","security","miner","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}},{name="Edmonton",country="Canada",lon=-113.49,lat=53.55,size=2,deposits={"oil"},jobs={"dish","cashier","courier","farmhand","warehouse","security","miner","trucker","supervisor","barista","retail","cook","construction","mechanic","electrician","nurse","dispatcher","corrections","paramedic","firefighter","police","teacher"}},{name="Ottawa",country="Canada",lon=-75.7,lat=45.42,size=3,deposits={},jobs={"dish","cashier","courier","warehouse","security","clerk","trucker","supervisor","manager","barista","retail","cook","callcentre","construction","dock","teller","mechanic","electrician","nurse","chef","realtor","accountant","dispatcher","corrections","paramedic","firefighter","police","detective","lawyer","teacher","doctor"}}},
 	Jobs={{key="dish",name="Dishwasher",wage=10,exp=0,desc="Back-of-house at a busy diner.",req={}},{key="cashier",name="Cashier",wage=12,exp=0,desc="Grocery checkout, evening shifts.",req={}},{key="courier",name="Delivery courier",wage=13,exp=0,desc="Bike deliveries around downtown.",req={}},{key="farmhand",name="Farm hand",wage=11,exp=0,desc="Seasonal field work.",req={}},{key="warehouse",name="Warehouse worker",wage=14,exp=2,desc="Picking and packing orders.",req={}},{key="security",name="Security agent",wage=16,exp=5,desc="Site patrols and access control.",req={"seclic","clean"}},{key="miner",name="Mine worker",wage=24,exp=5,desc="Underground shifts. Hard work, good pay.",req={}},{key="clerk",name="Office clerk",wage=20,exp=15,desc="Data entry and filing.",req={"hs"}},{key="trucker",name="Truck driver",wage=22,exp=20,desc="Regional freight runs.",req={"cdl"}},{key="supervisor",name="Shift supervisor",wage=28,exp=40,desc="Run a team of twelve.",req={"hs"}},{key="manager",name="Operations manager",wage=38,exp=80,desc="Budgets, staffing and logistics.",req={"bba"}},{key="barista",name="Barista",wage=11,exp=0,desc="Early shifts, espresso and small talk.",req={}},{key="retail",name="Retail associate",wage=12,exp=0,desc="Stocking shelves and helping customers.",req={}},{key="cook",name="Line cook",wage=14,exp=3,desc="Fast-paced kitchen work.",req={"food"}},{key="callcentre",name="Call centre agent",wage=15,exp=4,desc="Headset on, eight hours of calls.",req={"hs"}},{key="construction",name="Construction worker",wage=21,exp=6,desc="Heavy work on new builds.",req={}},{key="dock",name="Dock worker",wage=23,exp=10,desc="Loading container ships at the port.",req={}},{key="teller",name="Bank teller",wage=18,exp=12,desc="Counting cash and opening accounts.",req={"hs"}},{key="mechanic",name="Mechanic",wage=24,exp=18,desc="Engines, brakes and oil changes.",req={"trade"}},{key="electrician",name="Electrician",wage=31,exp=35,desc="Licensed trade work. In demand everywhere.",req={"trade"}},{key="nurse",name="Registered nurse",wage=36,exp=50,desc="Twelve-hour hospital shifts.",req={"bsn"}},{key="chef",name="Head chef",wage=34,exp=60,desc="Run a restaurant kitchen.",req={"food","hs"}},{key="realtor",name="Real estate agent",wage=30,exp=45,desc="Showings, open houses and commissions.",req={"hs"}},{key="accountant",name="Accountant",wage=42,exp=90,desc="Books, audits and tax season.",req={"bba"}},{key="engineer",name="Software engineer",wage=58,exp=140,desc="Build apps for a tech firm.",req={"bcs"}},{key="pilot",name="Airline pilot",wage=72,exp=200,desc="Fly passengers around the world.",req={"atpl"}},{key="director",name="Company director",wage=95,exp=300,desc="Run a division of a large firm.",req={"mba"}},{key="dispatcher",name="911 dispatcher",wage=19,exp=2,desc="Answer emergency calls and send help.",req={"hs","clean"}},{key="corrections",name="Corrections officer",wage=23,exp=4,desc="Guard shifts at the local prison.",req={"hs","seclic","clean"}},{key="paramedic",name="Paramedic",wage=28,exp=5,desc="Ambulance crew. Every call is different.",req={"para"}},{key="firefighter",name="Firefighter",wage=30,exp=8,desc="Fires, crashes and rescues.",req={"fire","clean"}},{key="police",name="Police officer",wage=32,exp=10,desc="Patrol, respond, investigate.",req={"police","clean"}},{key="detective",name="Detective",wage=48,exp=80,desc="Plain clothes, big cases.",req={"police","clean"}},{key="lawyer",name="Lawyer",wage=78,exp=110,desc="Criminal and corporate law.",req={"jd","clean"}},{key="datasci",name="Data scientist",wage=76,exp=120,desc="Models, dashboards and machine learning.",req={"msc"}},{key="banker",name="Investment banker",wage=110,exp=180,desc="Mergers, IPOs and very long nights.",req={"mba"}},{key="teacher",name="Teacher",wage=27,exp=10,desc="A classroom of thirty kids.",req={"bed"}},{key="doctor",name="Doctor",wage=120,exp=150,desc="Diagnose, treat, repeat.",req={"md"}}},
@@ -1118,7 +1549,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -1499,7 +1930,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -1810,7 +2241,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -1971,7 +2402,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -2100,7 +2531,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -2426,7 +2857,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 2048x1024 equirectangular map, 3 colours
@@ -3460,7 +3891,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -3570,7 +4001,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -4253,7 +4684,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -4515,7 +4946,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
@@ -4753,7 +5184,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -4917,7 +5348,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -5271,7 +5702,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -5433,7 +5864,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -5796,7 +6227,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -6072,7 +6503,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -6336,7 +6767,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="26">
+      <Item class="ModuleScript" referent="27">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -6446,7 +6877,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="27">
+      <Item class="ModuleScript" referent="28">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -6963,7 +7394,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -7155,11 +7586,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="29">
+  <Item class="ServerScriptService" referent="30">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="30">
+    <Item class="Script" referent="31">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -7193,6 +7624,7 @@ local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
+local Colony = require(Shared:WaitForChild("Colony"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -8055,6 +8487,19 @@ function handlers.space(player, s, a, x, y)
 	end
 	return false, "Unknown action"
 end
+function handlers.colony(player, s, a, i, t, from, u, b)
+	if a == "send" then
+		local ci = tonumber(from)
+		return Colony.Send(s, tonumber(i), t, ci, ci and Fleet.Inv(s, ci), Research.Has(s, "lunar"), u, b)
+	elseif a == "ast" then
+		local ci = tonumber(from)
+		return Colony.AstLaunch(s, i, ci, ci and Fleet.Inv(s, ci), Research.Has(s, "spaceport"), Economy.IsDev(player))
+	elseif a == "sell" then
+		local ci = tonumber(from)
+		return Colony.SellOre(s, ci and Fleet.Inv(s, ci), i)
+	end
+	return false, "Unknown action"
+end
 function handlers.ug(player, s, a, x)
 	return UG.Act(s, a, x, Economy.IsDev(player))
 end
@@ -8482,6 +8927,16 @@ task.spawn(function()
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
 			Space.Acc(s, hours)
 			do
+				local cl = {}
+				Colony.Tick(s, cl, function(ci)
+					return Fleet.Inv(s, ci)
+				end)
+				for _, line in ipairs(cl) do
+					logLine(s, line)
+					notice(player, line)
+				end
+			end
+			do
 				local reLog = {}
 				RealEstate.Tick(s, hours * 24, reLog)
 				for _, line in ipairs(reLog) do
@@ -8901,7 +9356,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="31">
+    <Item class="ModuleScript" referent="32">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -9252,15 +9707,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="32">
+  <Item class="StarterPlayer" referent="33">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="33">
+    <Item class="StarterPlayerScripts" referent="34">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="34">
+      <Item class="LocalScript" referent="35">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -9293,6 +9748,7 @@ local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
+local Colony = require(Shared:WaitForChild("Colony"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -12056,6 +12512,86 @@ local function renderPhone()
 				n += 1
 				text(body, ("%s (%s) · %s · %s · %d min ago"):format(e.a, e.c, Space.T[e.ty][1], e.ok and "success" or "failed", math.floor((os.time() - e.t) / 60)), 12, T.muted, SANS, n)
 			end
+			n += 1
+			section(body, "🌙 Moon colonies", n)
+			n += 1
+			if not Colony.Gov(state) then
+				text(body, "Only a player who holds office can run a national space colony (Gov tab).", 12, T.muted, SANS, n)
+			elseif not Research.Has(state, "lunar") then
+				text(body, "Research Lunar outpost to found colonies on the Moon.", 12, T.muted, SANS, n)
+			else
+				text(body, ("Missions take %d h each way and fly from a spaceport depot. Colonies dig ore and research while supplies last."):format(Colony.C.days), 12, T.muted, SANS, n)
+				local port
+				for ci, inv in pairs(state.inv or {}) do
+					if (inv.launches or 0) >= 1 then
+						port = tonumber(ci)
+						break
+					end
+				end
+				for i, site in ipairs(Colony.SITES) do
+					local x = Colony.Get(state, i)
+					local ai = not x and Colony.Ai(state, i) or nil
+					n += 1
+					local r = row(body, n)
+					local d
+					if x then
+						d = ("%s · level %d · supplies %d days · ore %d %s · defence %d"):format(site[1], x.lv, math.floor(Colony.Sup(x)), math.floor(x.ore), Data.Goods[site[2]] and Data.Goods[site[2]].name or site[2], Colony.DefFull(x))
+					elseif ai then
+						d = ("%s · held by %s (level %d, defence %d)"):format(site[1], ai.a, ai.lv, ai.def)
+					else
+						d = site[1] .. " · free"
+					end
+					text(r, d, 13, x and T.good or T.ink, SANS, 1)
+					local br = buttonRow(r, 2)
+					for _, k in ipairs(Colony.TORDER) do
+						local ok = (k == "found" and not x and not ai) or (k == "assault" and ai) or (x and k ~= "found" and k ~= "assault" and k ~= "build")
+						if ok then
+							pill(br, Colony.T[k][2] .. " " .. Colony.T[k][1], "chip", function()
+								act("colony", "send", i, k, port, "armored")
+							end)
+						end
+					end
+					if x then
+						for _, b in ipairs(Colony.UORDER) do
+							pill(br, Colony.UP[b][2] .. " " .. Colony.UP[b][1] .. " " .. Colony.Up(x, b), "ghost", function()
+								act("colony", "send", i, "build", port, "armored", b)
+							end)
+						end
+					end
+				end
+				for _, m in ipairs((state.col or {}).ms or {}) do
+					n += 1
+					text(body, ("%s %s · %s · %s · %d min left"):format(Colony.T[m.t][2], Colony.T[m.t][1], Colony.SITES[m.site][1], m.ret and "returning" or "outbound", math.max(0, math.floor((m.eta - os.time()) / 60))), 12, T.muted, SANS, n)
+				end
+			end
+			n += 1
+			section(body, "☄ Asteroid mining", n)
+			for _, a in ipairs(Colony.AST) do
+				n += 1
+				local r = row(body, n)
+				text(r, ("%s %s · %s · %d h · %d%% risk · %d launches, %d fuel, %s"):format(a.i, a.n, a.d, a.days, Colony.AstFail(state, a.k), a.ln, a.fuel, money(a.cash)), 12, T.ink, SANS, 1)
+				pill(buttonRow(r, 2), "Launch", "solid", function()
+					for ci, inv in pairs(state.inv or {}) do
+						if (inv.launches or 0) >= a.ln then
+							act("colony", "ast", a.k, nil, tonumber(ci))
+							return
+						end
+					end
+					act("colony", "ast", a.k, nil, nil)
+				end)
+			end
+			for ci, inv in pairs(state.inv or {}) do
+				for _, g in ipairs({ "lice", "ilm", "he3", "kreep", "anor", "rglass", "dice" }) do
+					if (inv[g] or 0) >= 1 then
+						n += 1
+						local r = row(body, n)
+						text(r, ("%s · %d %s"):format(Data.Cities[tonumber(ci)].name, math.floor(inv[g]), Data.Goods[g].name), 12, T.ink, SANS, 1)
+						pill(buttonRow(r, 2), "Sell to government 85%", "ghost", function()
+							act("colony", "sell", g, nil, tonumber(ci))
+						end)
+					end
+				end
+			end
 		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")
@@ -13041,12 +13577,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="35">
+  <Item class="Workspace" referent="36">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="36">
+    <Item class="Part" referent="37">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -13073,7 +13609,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="37">
+    <Item class="SpawnLocation" referent="38">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
