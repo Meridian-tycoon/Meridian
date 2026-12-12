@@ -218,7 +218,7 @@ function MapTiles.Build(city, origin, parent)
 		return origin + Vector3.new((tx + u - cx) * metres, 0, (ty + v - cy) * metres)
 	end
 	local count, n = 0, 0
-	local blds = {}
+	local blds, roads = {}, {}
 	-- Download all tiles at once instead of one after another.
 	local fetched, pending = {}, 0
 	for dy = -RADIUS, RADIUS do
@@ -274,7 +274,11 @@ function MapTiles.Build(city, origin, parent)
 								local b = toWorld(tx, ty, ring[k + 2], ring[k + 3])
 								local len = (b - a).Magnitude
 								if len > 2 and ((a + b) / 2 - origin).Magnitude < ROAD_RADIUS then
-									part({ Size = Vector3.new(w, 0.3, len + w * 0.5), CFrame = CFrame.lookAt((a + b) / 2 + Vector3.new(0, 0.2, 0), b + Vector3.new(0, 0.2, 0)), Color = Color3.fromRGB(62, 56, 48), Material = Enum.Material.SmoothPlastic, CanCollide = false }, model)
+									-- Sent to the client, which merges roads into a few meshes (no thousands of parts to replicate).
+									local r1 = function(v)
+										return math.floor(v * 10 + 0.5) / 10
+									end
+									table.insert(roads, { r1(a.X - origin.X), r1(a.Z - origin.Z), r1(b.X - origin.X), r1(b.Z - origin.Z), w })
 								end
 							end
 						end
@@ -294,7 +298,7 @@ function MapTiles.Build(city, origin, parent)
 						local k2 = k + 2 <= #ring - 1 and k + 2 or 1
 						area += ring[k] * ring[k2 + 1] - ring[k2] * ring[k + 1]
 					end
-					if count < MAX_BUILDINGS and area > 0 and #ring >= 6 and h - mh >= 1 then
+					if count < MAX_BUILDINGS and area > 0 and #ring >= 6 and h - mh >= 1 and math.abs(area) * metres * metres * 0.5 >= 25 then -- skip sheds under 25 m²
 						-- Oriented box along the ring's longest edge.
 						local pts = {}
 						for k = 1, #ring, 2 do
@@ -335,6 +339,6 @@ function MapTiles.Build(city, origin, parent)
 		blds[k] = nil
 	end
 	MapTiles.Buildings[model] = blds
-	return model, blds
+	return model, blds, roads
 end
 return MapTiles
