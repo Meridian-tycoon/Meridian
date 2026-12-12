@@ -7252,6 +7252,164 @@ return SM
       </Item>
       <Item class="ModuleScript" referent="27">
         <Properties>
+          <string name="Name">Travel</string>
+          <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
+-- there in person to buy or rent somewhere. Fly (both cities size 2+), train (same landmass, ≤2,500 km), coach (≤4,000 km) or drive your car.
+-- s.loc = {city}; s.trip = {mode, n, from, to, dep, arr}; s.car = {k}. Trip times are real minutes, as on the web.
+-- Not ported: rides inside a city (walk/bus/taxi/helicopter), Air One and the other government jets, the luxury yacht and private jet,
+-- discounts from owning an airline/airport/railway/bus line/taxi company, uninhabitable cities.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+
+local T = {}
+T.CARS = {
+	{ k = "compact", n = "Used compact", p = 6500, f = 1, fuel = 0.12 },
+	{ k = "sedan", n = "Sedan", p = 24000, f = 1.1, fuel = 0.14 },
+	{ k = "suv", n = "SUV", p = 38000, f = 1.1, fuel = 0.19 },
+	{ k = "sports", n = "Sports car", p = 95000, f = 1.45, fuel = 0.24 },
+	{ k = "limo", n = "Luxury limousine", p = 450000, f = 1.6, fuel = 0.3 },
+	{ k = "supercar", n = "Supercar", p = 1200000, f = 1.9, fuel = 0.38 },
+	{ k = "hypercar", n = "Hypercar", p = 3500000, f = 2.4, fuel = 0.5 },
+}
+T.CK = {}
+for _, c in ipairs(T.CARS) do
+	T.CK[c.k] = c
+end
+local ISLAND = {}
+for i, c in ipairs(Data.Cities) do
+	if c.name == "Reykjavík" or c.name == "Auckland" or c.name == "Tokyo" or c.name == "Manila" or c.name == "Jakarta" then
+		ISLAND[i] = true
+	end
+end
+local function money(n)
+	local neg = n < 0
+	n = math.floor(math.abs(n) * 100 + 0.5) / 100
+	local w = tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	local c = math.floor((n % 1) * 100 + 0.5)
+	return (neg and "-$" or "$") .. w .. (c > 0 and (".%02d"):format(c) or "")
+end
+function T.Land(i)
+	local c = Data.Cities[i]
+	if ISLAND[i] then
+		return "i" .. i
+	end
+	return c.lon < -30 and "am" or (c.lat < -10 and c.lon > 110) and "oc" or "afeu"
+end
+function T.Km(a, b)
+	local A, B = Data.Cities[a], Data.Cities[b]
+	local r = math.pi / 180
+	local h = math.sin((B.lat - A.lat) * r / 2) ^ 2 + math.cos(A.lat * r) * math.cos(B.lat * r) * math.sin((B.lon - A.lon) * r / 2) ^ 2
+	return 2 * 6371 * math.asin(math.min(1, math.sqrt(h)))
+end
+function T.Airport(i)
+	return (Data.Cities[i].size or 1) >= 2
+end
+function T.Loc(s)
+	if not s.loc then
+		local id = s.home and s.home.city or (s.shops and s.shops[1] and s.shops[1].city) or (s.biz and s.biz[1] and s.biz[1].city) or 1
+		s.loc = { city = id }
+	end
+	return s.loc.city
+end
+function T.Options(s, from, to)
+	local km = T.Km(from, to)
+	local same = T.Land(from) == T.Land(to)
+	local o = {}
+	if T.Airport(from) and T.Airport(to) then
+		table.insert(o, { m = "plane", n = "Flight", price = math.floor(90 + 0.11 * km + 0.5), min = 2 + km / 1000, note = "Economy, airport to airport" })
+	end
+	if same and km <= 2500 then
+		table.insert(o, { m = "train", n = "Train", price = math.floor(15 + 0.09 * km + 0.5), min = 1 + km / 300, note = "City centre to city centre" })
+	end
+	if same and km <= 4000 then
+		table.insert(o, { m = "bus", n = "Coach bus", price = math.floor(8 + 0.05 * km + 0.5), min = 1 + km / 180, note = "Cheapest way overland" })
+	end
+	if same and s.car and T.CK[s.car.k] then
+		local c = T.CK[s.car.k]
+		table.insert(o, { m = "car", n = "Drive your " .. string.lower(c.n), price = math.floor(km * c.fuel + 0.5), min = km / (200 * c.f), note = "Fuel only" })
+	end
+	return km, o
+end
+-- nil when you can buy here, else the reason
+function T.Here(s, ci)
+	if s.trip then
+		return "You're still travelling. Wait until you arrive."
+	end
+	if T.Loc(s) ~= ci then
+		return ("You're in %s. Travel to %s to buy there."):format(Data.Cities[T.Loc(s)].name, Data.Cities[ci].name)
+	end
+	return nil
+end
+function T.Go(s, to, m, jailed, warLvl)
+	local from = T.Loc(s)
+	if jailed then
+		return false, "You can't travel from prison"
+	end
+	if s.trip then
+		return false, "You're already travelling"
+	end
+	local dc = Data.Cities[to]
+	if not dc or to == from then
+		return false, "Pick another city"
+	end
+	if warLvl(dc.country) >= 4 then
+		return false, dc.country .. " is at war: transport there is suspended"
+	end
+	local _, o = T.Options(s, from, to)
+	local opt
+	for _, x in ipairs(o) do
+		if x.m == m then
+			opt = x
+		end
+	end
+	if not opt then
+		return false, "No such connection"
+	end
+	if s.cash < opt.price then
+		return false, "You need " .. money(opt.price) .. " for that"
+	end
+	s.cash -= opt.price
+	local now = os.time()
+	local dur = opt.min * 60
+	s.trip = { mode = m, n = opt.n, from = from, to = to, dep = now, arr = now + dur }
+	return true, ("%s to %s · %dm · %s"):format(opt.n, dc.name, math.ceil(opt.min), money(opt.price))
+end
+function T.Tick(s, log)
+	local t = s.trip
+	if not t or os.time() < t.arr then
+		return
+	end
+	s.loc = { city = t.to }
+	s.trip = nil
+	table.insert(log, ("%s in %s · Welcome to %s"):format(t.mode == "plane" and "Landed" or "Arrived", Data.Cities[t.to].name, Data.Cities[t.to].name))
+end
+function T.Car(s, a, k)
+	if a == "buy" then
+		local c = T.CK[k]
+		if not c then
+			return false, "Pick a car"
+		end
+		local trade = s.car and T.CK[s.car.k] and T.CK[s.car.k].p * 0.6 or 0
+		if s.cash < c.p then
+			return false, c.n .. " costs " .. money(c.p)
+		end
+		s.cash += trade - c.p
+		s.car = { k = k }
+		return true, ("You bought a %s%s"):format(string.lower(c.n), trade > 0 and (" (trade-in " .. money(trade) .. ")") or "")
+	elseif a == "sell" and s.car and T.CK[s.car.k] then
+		local v = T.CK[s.car.k].p * 0.6
+		s.cash += v
+		s.car = nil
+		return true, "Car sold"
+	end
+	return false, "No car"
+end
+return T
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="28">
+        <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
 -- s.ug = {heat, rep, gang = {n, col, m, own}, cd, turf, t, earned}; s.jail = {until, city, reason, bail}; s.rec = {{t, what}}.
@@ -7526,7 +7684,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -7791,7 +7949,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -7901,7 +8059,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -8418,7 +8576,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -8610,11 +8768,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="32">
+  <Item class="ServerScriptService" referent="33">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="33">
+    <Item class="Script" referent="34">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -8650,6 +8808,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Army = require(Shared:WaitForChild("Army"))
+local Travel = require(Shared:WaitForChild("Travel"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -8853,6 +9012,12 @@ end
 
 -- Retail (buy, upgrade, sell shops; like data-buy / data-up / data-sell on the web Business tab).
 function handlers.buyshop(player, s, key, ci)
+	do
+		local why = tonumber(ci) and Data.Cities[tonumber(ci)] and Travel.Here(s, tonumber(ci))
+		if why then
+			return false, why
+		end
+	end
 	local b, c = Retail.ByKey[key], Data.Cities[ci]
 	if not (b and c) then
 		return false, "Unknown business"
@@ -9269,6 +9434,12 @@ end
 
 -- Land (buy a zoned plot, then build an operation on it).
 function handlers.buyplot(player, s, cityIndex, zone, size)
+	do
+		local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
+		if why then
+			return false, why
+		end
+	end
 	local c = Data.Cities[cityIndex]
 	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
 		return false, "Unknown plot"
@@ -9515,6 +9686,14 @@ end
 function handlers.dip(player, s, a, id, side)
 	return require(Shared:WaitForChild("Diplomacy")).Act(s, a, id, side)
 end
+function handlers.travel(player, s, a, x, m)
+	if a == "go" then
+		return Travel.Go(s, tonumber(x), m, UG.Jailed(s), function(n)
+			return War.Lvl(s, n)
+		end)
+	end
+	return Travel.Car(s, a, x)
+end
 function handlers.army(player, s, a, x, y, city)
 	return Army.Act(s, a, x, y, tonumber(city), Research.Has(s, "rocketry"), Economy.IsDev(player))
 end
@@ -9707,6 +9886,12 @@ local function logLine(s, msg)
 end
 
 function handlers.rent(player, s, homeKey, cityIndex)
+	do
+		local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
+		if why then
+			return false, why
+		end
+	end
 	local H, c = Life.HomeByKey[homeKey], Data.Cities[cityIndex]
 	if not (H and c) then
 		return false, "Unknown home"
@@ -9720,6 +9905,12 @@ function handlers.rent(player, s, homeKey, cityIndex)
 end
 
 function handlers.buyhome(player, s, homeKey, cityIndex)
+	do
+		local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
+		if why then
+			return false, why
+		end
+	end
 	local H, c = Life.HomeByKey[homeKey], Data.Cities[cityIndex]
 	if not (H and c) or H.buy <= 0 then
 		return false, "This home can't be bought"
@@ -9957,6 +10148,14 @@ task.spawn(function()
 			Retail.Step(s, hours)
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
 			Space.Acc(s, hours)
+			do
+				local tl = {}
+				Travel.Tick(s, tl)
+				for _, line in ipairs(tl) do
+					logLine(s, line)
+					notice(player, line)
+				end
+			end
 			do
 				local cl = {}
 				Colony.Tick(s, cl, function(ci)
@@ -10388,7 +10587,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="34">
+    <Item class="ModuleScript" referent="35">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -10739,15 +10938,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="35">
+  <Item class="StarterPlayer" referent="36">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="36">
+    <Item class="StarterPlayerScripts" referent="37">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="37">
+      <Item class="LocalScript" referent="38">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -10782,6 +10981,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Army = require(Shared:WaitForChild("Army"))
+local Travel = require(Shared:WaitForChild("Travel"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -11401,6 +11601,7 @@ local APPS = {
 	{ "ant", "Antarctica", "0c4a6e", "🧊" },
 }
 local APP_BY_KEY = {}
+local tvDest = nil
 for _, a in ipairs(APPS) do
 	APP_BY_KEY[a[1]] = a
 end
@@ -13804,6 +14005,63 @@ local function renderPhone()
 			n += 1
 			text(body, l, 11, T.muted, SANS, n)
 		end
+	elseif phoneApp == "travel" then
+		local here = state.loc and state.loc.city or Travel.Loc(table.clone(state))
+		local tr = state.trip
+		if tr then
+			text(body, ("✈ %s to %s · arriving in %d min"):format(tr.n, Data.Cities[tr.to].name, math.max(0, math.ceil((tr.arr - os.time()) / 60))), 15, T.ink, BOLD, 1)
+		else
+			text(body, ("📍 You're in %s, %s. You must be there in person to buy or rent somewhere."):format(Data.Cities[here].name, Data.Cities[here].country), 14, T.ink, BOLD, 1)
+		end
+		local n = 1
+		if not tr and tvDest and tvDest ~= here then
+			local km, o = Travel.Options(state, here, tvDest)
+			n += 1
+			section(body, ("To %s · %d km"):format(Data.Cities[tvDest].name, math.floor(km)), n)
+			if #o == 0 then
+				n += 1
+				text(body, "No connection: both cities need an airport (size 2+), or the same landmass for trains, coaches and cars.", 12, T.muted, SANS, n)
+			end
+			for _, x in ipairs(o) do
+				n += 1
+				local r = row(body, n)
+				text(r, ("%s · %s · %d min · %s"):format(x.n, money(x.price), math.ceil(x.min), x.note), 13, T.ink, SANS, 1)
+				local dest = tvDest
+				pill(buttonRow(r, 2), "Go", "solid", function()
+					act("travel", "go", dest, x.m)
+				end)
+			end
+		end
+		n += 1
+		section(body, "Destinations", n)
+		n += 1
+		local r = row(body, n)
+		local br = buttonRow(r, 1)
+		for i, c in ipairs(Data.Cities) do
+			if i ~= here then
+				pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tvDest == i and "chipOn" or "chip", function()
+					tvDest = i
+					renderPhone()
+				end)
+			end
+		end
+		n += 1
+		section(body, "🚗 Cars", n)
+		for _, c in ipairs(Travel.CARS) do
+			n += 1
+			local r2 = row(body, n)
+			local mine = state.car and state.car.k == c.k
+			text(r2, ("%s · %s · ×%.2f speed · fuel $%.2f/km%s"):format(c.n, money(c.p), c.f, c.fuel, mine and " · yours" or ""), 12, mine and T.good or T.ink, SANS, 1)
+			if mine then
+				pill(buttonRow(r2, 2), "Sell (60%)", "ghost", function()
+					act("travel", "sell")
+				end)
+			else
+				pill(buttonRow(r2, 2), "Buy", "solid", function()
+					act("travel", "buy", c.k)
+				end)
+			end
+		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}
@@ -14788,12 +15046,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="38">
+  <Item class="Workspace" referent="39">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="39">
+    <Item class="Part" referent="40">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -14820,7 +15078,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="40">
+    <Item class="SpawnLocation" referent="41">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

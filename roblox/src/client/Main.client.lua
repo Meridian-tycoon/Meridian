@@ -30,6 +30,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Army = require(Shared:WaitForChild("Army"))
+local Travel = require(Shared:WaitForChild("Travel"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -649,6 +650,7 @@ local APPS = {
 	{ "ant", "Antarctica", "0c4a6e", "🧊" },
 }
 local APP_BY_KEY = {}
+local tvDest = nil
 for _, a in ipairs(APPS) do
 	APP_BY_KEY[a[1]] = a
 end
@@ -3051,6 +3053,63 @@ local function renderPhone()
 		for _, l in ipairs(m.log or {}) do
 			n += 1
 			text(body, l, 11, T.muted, SANS, n)
+		end
+	elseif phoneApp == "travel" then
+		local here = state.loc and state.loc.city or Travel.Loc(table.clone(state))
+		local tr = state.trip
+		if tr then
+			text(body, ("✈ %s to %s · arriving in %d min"):format(tr.n, Data.Cities[tr.to].name, math.max(0, math.ceil((tr.arr - os.time()) / 60))), 15, T.ink, BOLD, 1)
+		else
+			text(body, ("📍 You're in %s, %s. You must be there in person to buy or rent somewhere."):format(Data.Cities[here].name, Data.Cities[here].country), 14, T.ink, BOLD, 1)
+		end
+		local n = 1
+		if not tr and tvDest and tvDest ~= here then
+			local km, o = Travel.Options(state, here, tvDest)
+			n += 1
+			section(body, ("To %s · %d km"):format(Data.Cities[tvDest].name, math.floor(km)), n)
+			if #o == 0 then
+				n += 1
+				text(body, "No connection: both cities need an airport (size 2+), or the same landmass for trains, coaches and cars.", 12, T.muted, SANS, n)
+			end
+			for _, x in ipairs(o) do
+				n += 1
+				local r = row(body, n)
+				text(r, ("%s · %s · %d min · %s"):format(x.n, money(x.price), math.ceil(x.min), x.note), 13, T.ink, SANS, 1)
+				local dest = tvDest
+				pill(buttonRow(r, 2), "Go", "solid", function()
+					act("travel", "go", dest, x.m)
+				end)
+			end
+		end
+		n += 1
+		section(body, "Destinations", n)
+		n += 1
+		local r = row(body, n)
+		local br = buttonRow(r, 1)
+		for i, c in ipairs(Data.Cities) do
+			if i ~= here then
+				pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tvDest == i and "chipOn" or "chip", function()
+					tvDest = i
+					renderPhone()
+				end)
+			end
+		end
+		n += 1
+		section(body, "🚗 Cars", n)
+		for _, c in ipairs(Travel.CARS) do
+			n += 1
+			local r2 = row(body, n)
+			local mine = state.car and state.car.k == c.k
+			text(r2, ("%s · %s · ×%.2f speed · fuel $%.2f/km%s"):format(c.n, money(c.p), c.f, c.fuel, mine and " · yours" or ""), 12, mine and T.good or T.ink, SANS, 1)
+			if mine then
+				pill(buttonRow(r2, 2), "Sell (60%)", "ghost", function()
+					act("travel", "sell")
+				end)
+			else
+				pill(buttonRow(r2, 2), "Buy", "solid", function()
+					act("travel", "buy", c.k)
+				end)
+			end
 		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")
