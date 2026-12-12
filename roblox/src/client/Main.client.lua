@@ -659,6 +659,7 @@ local APPS = {
 }
 local APP_BY_KEY = {}
 local tvDest = nil
+local adCity = nil
 for _, a in ipairs(APPS) do
 	APP_BY_KEY[a[1]] = a
 end
@@ -3010,6 +3011,47 @@ local function renderPhone()
 					pill(buttonRow(r, 2), "Declare war", "ghost", function()
 						act("army", "declare", c)
 					end)
+				end
+			end
+		end
+		do
+			local AD = Army.AD
+			local am = m
+			local ads = am.ads or { n = 0, h = 0 }
+			n += 1
+			section(body, ("🛡 Air defence · %d/%d interceptor charges · %d/%d shot down"):format(am.adc or 0, AD.chg.max, ads.h, ads.n), n)
+			n += 1
+			local rc = row(body, n)
+			text(rc, "Each intercept attempt uses one charge ($5B). With 0 charges your batteries can't fire. Gas and other WMDs can't be stopped.", 12, T.muted, SANS, 1)
+			local brc = buttonRow(rc, 2)
+			for _, q in ipairs({ 1, 5 }) do
+				pill(brc, ("Buy %d"):format(q), "solid", function() act("army", "adchg", q) end)
+			end
+			local ci = adCity or hc or (state.loc and state.loc.city)
+			n += 1
+			local rp = row(body, n)
+			local brp = buttonRow(rp, 1)
+			for i, c in ipairs(Data.Cities) do
+				if c.country == p.c or (p.ctrl or {})[c.country] or (am.ad or {})[tostring(i)] then
+					pill(brp, c.name, ci == i and "chipOn" or "chip", function()
+						adCity = i
+						renderPhone()
+					end)
+				end
+			end
+			if ci and Data.Cities[ci] then
+				local b = (am.ad or {})[tostring(ci)] or {}
+				for _, key in ipairs(AD.order) do
+					local y = AD.s[key]
+					if not y.dev or isDev then
+						n += 1
+						local r = row(body, n)
+						text(r, ("%s %s over %s · level %d/%d · %d%% per level · %s"):format(y.ic, y.n, Data.Cities[ci].name, b[key] or 0, AD.max, math.floor(y.p * 100), money(y.cost)), 12, T.ink, SANS, 1)
+						if (b[key] or 0) < AD.max then
+							local cc = ci
+							pill(buttonRow(r, 2), "Deploy", "solid", function() act("army", "adbuy", key, cc) end)
+						end
+					end
 				end
 			end
 		end

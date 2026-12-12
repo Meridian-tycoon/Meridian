@@ -314,9 +314,59 @@ function A.CityMult(s, ci)
 	end
 	return math.max(0, f)
 end
+-- Air defence (web ADCFG/adCover/adRoll/adBuy/adChg): batteries over your cities (or sent abroad +20%), one interceptor charge per attempt.
+A.AD = { max = 3, fee = 0.2, chg = { max = 50, cost = 5e9 }, order = { "pat", "thd", "gmd" }, s = {
+	pat = { n = "Patriot battery", ic = "🛡", cost = 250e6, p = 0.35, k = { msl = true, clu = true } },
+	thd = { n = "THAAD battery", ic = "🛰", cost = 2e9, p = 0.3, k = { nuke = true, hbomb = true, emp = true }, dev = true },
+	gmd = { n = "GMD interceptor", ic = "🚀", cost = 8e9, p = 0.25, k = { icbm = true }, dev = true },
+} }
+function A.ADSt(s)
+	local m = A.M(s)
+	m.ad = m.ad or {}
+	m.adc = math.clamp(m.adc or 0, 0, A.AD.chg.max)
+	m.ads = m.ads or { n = 0, h = 0 }
+	return m
+end
+function A.ADCover(s, k, ci)
+	local p = s.pol
+	if not p or (p.r or -1) < 0 then
+		return 0
+	end
+	local b = A.ADSt(s).ad[tostring(ci)]
+	if not b then
+		return 0
+	end
+	local q = 1
+	for key, y in pairs(A.AD.s) do
+		if y.k[k] and (b[key] or 0) > 0 then
+			q *= (1 - y.p) ^ math.min(A.AD.max, b[key])
+		end
+	end
+	return 1 - q
+end
+local function adRoll(s, k, ci)
+	local pr = A.ADCover(s, k, ci)
+	local m = A.ADSt(s)
+	if pr <= 0 or m.adc < 1 then
+		return false
+	end
+	m.adc -= 1
+	m.ads.n += 1
+	local h = math.random() < pr
+	if h then
+		m.ads.h += 1
+	end
+	return h
+end
 local function wpnLand(s, n, k, ci, log)
 	local m, p = A.M(s)
 	local W, E = A.W[k], A.WC.ret.hit[k]
+	if adRoll(s, k, ci) then
+		local t = ("🛡 Air defence over %s shot down %s's %s"):format(Data.Cities[ci].name, n, string.lower(W.n))
+		logm(m, t)
+		table.insert(log, "Government: " .. t)
+		return
+	end
 	local now = os.time()
 	local w = m.wars[n]
 	for i = #m.strikes, 1, -1 do
@@ -642,6 +692,44 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		local bt = W.build * H * (1 - 0.04 * blv(s, "air"))
 		table.insert(m.wq, { k = x, done = now + bt })
 		return true, ("%s in production · ready in %d min"):format(W.n, math.ceil(bt / 60))
+	elseif a == "adbuy" then
+		local y, ci = A.AD.s[x], tonumber(y)
+		local c = ci and Data.Cities[ci]
+		if not y or not c or (y.dev and not isDev) then
+			return false, "Pick a system and a city"
+		end
+		if not ld then
+			return false, "Only a Leader can order air defence"
+		end
+		local mine = c.country == p.c or (p.ctrl and p.ctrl[c.country])
+		local cost = math.floor(y.cost * (mine and 1 or 1 + A.AD.fee))
+		local am = A.ADSt(s)
+		local b = am.ad[tostring(ci)] or {}
+		if (b[x] or 0) >= A.AD.max then
+			return false, c.name .. " already has the maximum " .. y.n .. " level"
+		end
+		if s.cash < cost then
+			return false, ("A %s costs $%s"):format(y.n, string.format("%.0f", cost))
+		end
+		s.cash -= cost
+		b[x] = (b[x] or 0) + 1
+		am.ad[tostring(ci)] = b
+		return true, ("%s %s deployed over %s (level %d)"):format(y.ic, y.n, c.name, b[x])
+	elseif a == "adchg" then
+		if not ld then
+			return false, "Only a Leader can order interceptors"
+		end
+		local am = A.ADSt(s)
+		local q = math.min(tonumber(x) or 1, A.AD.chg.max - am.adc, math.floor(s.cash / A.AD.chg.cost))
+		if A.AD.chg.max - am.adc <= 0 then
+			return false, "Interceptor stock is full (" .. A.AD.chg.max .. ")"
+		end
+		if q < 1 then
+			return false, "One interceptor charge costs $5B"
+		end
+		s.cash -= q * A.AD.chg.cost
+		am.adc += q
+		return true, ("🚀 %d interceptor charges bought (%d/%d)"):format(q, am.adc, A.AD.chg.max)
 	elseif a == "fire" then
 		local W = A.W[x]
 		local ci = tonumber(y)
@@ -11936,6 +12024,7 @@ local APPS = {
 }
 local APP_BY_KEY = {}
 local tvDest = nil
+local adCity = nil
 for _, a in ipairs(APPS) do
 	APP_BY_KEY[a[1]] = a
 end
@@ -14287,6 +14376,47 @@ local function renderPhone()
 					pill(buttonRow(r, 2), "Declare war", "ghost", function()
 						act("army", "declare", c)
 					end)
+				end
+			end
+		end
+		do
+			local AD = Army.AD
+			local am = m
+			local ads = am.ads or { n = 0, h = 0 }
+			n += 1
+			section(body, ("🛡 Air defence · %d/%d interceptor charges · %d/%d shot down"):format(am.adc or 0, AD.chg.max, ads.h, ads.n), n)
+			n += 1
+			local rc = row(body, n)
+			text(rc, "Each intercept attempt uses one charge ($5B). With 0 charges your batteries can't fire. Gas and other WMDs can't be stopped.", 12, T.muted, SANS, 1)
+			local brc = buttonRow(rc, 2)
+			for _, q in ipairs({ 1, 5 }) do
+				pill(brc, ("Buy %d"):format(q), "solid", function() act("army", "adchg", q) end)
+			end
+			local ci = adCity or hc or (state.loc and state.loc.city)
+			n += 1
+			local rp = row(body, n)
+			local brp = buttonRow(rp, 1)
+			for i, c in ipairs(Data.Cities) do
+				if c.country == p.c or (p.ctrl or {})[c.country] or (am.ad or {})[tostring(i)] then
+					pill(brp, c.name, ci == i and "chipOn" or "chip", function()
+						adCity = i
+						renderPhone()
+					end)
+				end
+			end
+			if ci and Data.Cities[ci] then
+				local b = (am.ad or {})[tostring(ci)] or {}
+				for _, key in ipairs(AD.order) do
+					local y = AD.s[key]
+					if not y.dev or isDev then
+						n += 1
+						local r = row(body, n)
+						text(r, ("%s %s over %s · level %d/%d · %d%% per level · %s"):format(y.ic, y.n, Data.Cities[ci].name, b[key] or 0, AD.max, math.floor(y.p * 100), money(y.cost)), 12, T.ink, SANS, 1)
+						if (b[key] or 0) < AD.max then
+							local cc = ci
+							pill(buttonRow(r, 2), "Deploy", "solid", function() act("army", "adbuy", key, cc) end)
+						end
+					end
 				end
 			end
 		end
