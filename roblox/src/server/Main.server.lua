@@ -339,8 +339,10 @@ end)
 -- Production days -------------------------------------------------------------------
 task.spawn(function()
 	local sinceSave = 0
+	workspace:SetAttribute("DayStart", workspace:GetServerTimeNow())
 	while true do
 		task.wait(Config.DaySeconds)
+		workspace:SetAttribute("DayStart", workspace:GetServerTimeNow())
 		sinceSave += 1
 		for player, s in pairs(states) do
 			local upkeep, earned = 0, 0

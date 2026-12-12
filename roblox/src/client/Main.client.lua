@@ -1,9 +1,11 @@
--- Meridia client: the phone UI and the planet camera.
+-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
+-- phone with apps, bottom nav) plus the planet camera.
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local StarterGui = game:GetService("StarterGui")
 
 local player = Players.LocalPlayer
 local Shared = RS:WaitForChild("Shared")
@@ -13,17 +15,48 @@ local Economy = require(Shared:WaitForChild("Economy"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
 
-local state = { cash = 0, stock = {}, biz = {}, autoSell = {} }
+pcall(function()
+	StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
+end)
+
+local state = { cash = 0, stock = {}, biz = {}, autoSell = {}, days = 0 }
 local isDev = false
 local selectedCity = 1
-local tab = "City"
+local newsLog = { "You start with $50,000. Tap a city on the planet, then build your first business." }
 
--- Formatting ----------------------------------------------------------------------
+-- Theme: the web game's dark theme ---------------------------------------------------------
+local T = {
+	space = Color3.fromHex("070d0f"),
+	panel = Color3.fromHex("141f21"),
+	card = Color3.fromHex("1b2a2c"),
+	line = Color3.fromHex("2c3a38"),
+	ink = Color3.fromHex("e8efe9"),
+	muted = Color3.fromHex("94a3a0"),
+	accent = Color3.fromHex("fb923c"),
+	own = Color3.fromHex("2dd4bf"),
+	good = Color3.fromHex("4ade80"),
+	bad = Color3.fromHex("f87171"),
+	chip = Color3.fromHex("253536"),
+}
+local SANS = Enum.Font.GothamMedium
+local BOLD = Enum.Font.GothamBold
+local MONO = Enum.Font.RobotoMono
+
+-- Helpers -------------------------------------------------------------------------------------
 local function money(n)
 	n = math.floor(n or 0)
-	local neg = n < 0
-	local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
-	return (neg and "-$" or "$") .. s
+	local a = math.abs(n)
+	local s
+	if a >= 1e9 then
+		s = string.format("%.2fB", a / 1e9)
+	elseif a >= 1e6 then
+		s = string.format("%.2fM", a / 1e6)
+	elseif a >= 1e5 then
+		s = string.format("%.1fK", a / 1e3)
+	else
+		s = tostring(a):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	end
+	return (n < 0 and "-$" or "$") .. s
 end
 local function qty(n)
 	if n >= 100 then
@@ -31,14 +64,6 @@ local function qty(n)
 	end
 	return string.format("%.1f", n)
 end
-
--- UI building blocks -------------------------------------------------------------
-local INK = Color3.fromRGB(235, 238, 245)
-local MUTED = Color3.fromRGB(150, 158, 175)
-local BG = Color3.fromRGB(18, 22, 30)
-local CARD = Color3.fromRGB(30, 36, 48)
-local ACCENT = Color3.fromRGB(255, 196, 60)
-local GOOD = Color3.fromRGB(74, 222, 128)
 
 local function make(class, props, parent)
 	local o = Instance.new(class)
@@ -49,137 +74,127 @@ local function make(class, props, parent)
 	return o
 end
 local function corner(o, r)
-	make("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o)
+	make("UICorner", { CornerRadius = UDim.new(0, r or 10) }, o)
 	return o
 end
-local function label(parent, text, size, color, bold)
+local function stroke(o, c, t)
+	make("UIStroke", { Color = c or T.line, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
+	return o
+end
+local function pad(o, x, y)
+	make("UIPadding", {
+		PaddingLeft = UDim.new(0, x),
+		PaddingRight = UDim.new(0, x),
+		PaddingTop = UDim.new(0, y or x),
+		PaddingBottom = UDim.new(0, y or x),
+	}, o)
+	return o
+end
+local function vlist(o, gap)
+	make("UIListLayout", { Padding = UDim.new(0, gap or 6), SortOrder = Enum.SortOrder.LayoutOrder }, o)
+	return o
+end
+local function hlist(o, gap, valign)
+	make("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, gap or 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		VerticalAlignment = valign or Enum.VerticalAlignment.Center,
+	}, o)
+	return o
+end
+local function text(parent, str, size, color, font, order)
 	return make("TextLabel", {
 		BackgroundTransparency = 1,
-		Text = text,
+		Text = str,
 		TextSize = size or 14,
-		TextColor3 = color or INK,
-		Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham,
+		TextColor3 = color or T.ink,
+		Font = font or SANS,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextWrapped = true,
+		RichText = true,
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Size = UDim2.new(1, 0, 0, 0),
+		LayoutOrder = order or 0,
 	}, parent)
 end
-local function button(parent, text, color, onClick)
+-- Pill button like the web game's .buy buttons. style: "solid" | "ghost" | "chip" | "chipOn"
+local function pill(parent, str, style, onClick, order)
+	local solid = style == "solid"
+	local on = style == "chipOn"
 	local b = make("TextButton", {
-		Text = text,
+		Text = str,
 		TextSize = 13,
-		Font = Enum.Font.GothamBold,
-		TextColor3 = Color3.new(0.08, 0.08, 0.1),
-		BackgroundColor3 = color or ACCENT,
+		Font = BOLD,
+		TextColor3 = solid and T.space or (on and T.space or T.ink),
+		BackgroundColor3 = solid and T.ink or (on and T.ink or T.chip),
+		BackgroundTransparency = style == "ghost" and 1 or 0,
 		AutoButtonColor = true,
-		Size = UDim2.new(0, 0, 0, 28),
+		Size = UDim2.new(0, 0, 0, 30),
 		AutomaticSize = Enum.AutomaticSize.X,
+		LayoutOrder = order or 0,
 	}, parent)
-	make("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, b)
-	corner(b, 6)
-	b.Activated:Connect(onClick)
+	pad(b, 12, 0)
+	corner(b, 15)
+	if style == "ghost" then
+		stroke(b, T.line)
+	end
+	if onClick then
+		b.Activated:Connect(onClick)
+	end
 	return b
 end
-
--- Our phone shows cash and net worth, so hide Roblox's player list that would cover it.
-pcall(function()
-	game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, false)
-end)
-
-local gui = make("ScreenGui", { Name = "MeridiaPhone", ResetOnSpawn = false, IgnoreGuiInset = false }, player:WaitForChild("PlayerGui"))
-
--- Top bar: cash and planet toggle
-local top = corner(make("Frame", {
-	BackgroundColor3 = BG,
-	BackgroundTransparency = 0.1,
-	Size = UDim2.new(0, 360, 0, 44),
-	Position = UDim2.new(0, 12, 0, 64),
-}, gui), 10)
-make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 10) }, top)
-make("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, top)
-local cashLabel = label(top, "$0", 20, GOOD, true)
-cashLabel.Size = UDim2.new(0, 170, 0, 24)
-cashLabel.AutomaticSize = Enum.AutomaticSize.None
-local planetBtn
-
--- Toasts
-local toast = make("TextLabel", {
-	BackgroundColor3 = BG,
-	TextColor3 = INK,
-	Font = Enum.Font.GothamMedium,
-	TextSize = 14,
-	Size = UDim2.new(0, 420, 0, 36),
-	AnchorPoint = Vector2.new(0.5, 1),
-	Position = UDim2.new(0.5, 0, 1, -20),
-	Visible = false,
-	Text = "",
-}, gui)
-corner(toast, 8)
-local toastId = 0
-local function showToast(text)
-	toastId += 1
-	local my = toastId
-	toast.Text = text
-	toast.Visible = true
-	task.delay(3, function()
-		if toastId == my then
-			toast.Visible = false
-		end
-	end)
-end
-Remotes:WaitForChild("Notice").OnClientEvent:Connect(showToast)
-
-local function act(kind, ...)
-	local ok, msg = Action:InvokeServer(kind, ...)
-	if msg then
-		showToast(msg)
-	end
-	return ok
-end
-
--- Phone
-local phone = corner(make("Frame", {
-	Name = "Phone",
-	BackgroundColor3 = BG,
-	Size = UDim2.new(0, 380, 1, -80),
-	AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(1, -12, 0, 12),
-}, gui), 16)
-make("UIStroke", { Color = Color3.fromRGB(60, 68, 86), Thickness = 2 }, phone)
-local tabs = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -16, 0, 34), Position = UDim2.new(0, 8, 0, 8) }, phone)
-make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, tabs)
-local body = make("ScrollingFrame", {
-	BackgroundTransparency = 1,
-	Size = UDim2.new(1, -16, 1, -54),
-	Position = UDim2.new(0, 8, 0, 48),
-	CanvasSize = UDim2.new(),
-	AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	ScrollBarThickness = 4,
-	BorderSizePixel = 0,
-}, phone)
-
-local render -- forward
-
-local function row(parent)
-	local f = corner(make("Frame", {
-		BackgroundColor3 = CARD,
-		Size = UDim2.new(1, -6, 0, 0),
+local function row(parent, order)
+	local f = make("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
-	}, parent), 8)
-	make("UIPadding", {
-		PaddingLeft = UDim.new(0, 10),
-		PaddingRight = UDim.new(0, 10),
-		PaddingTop = UDim.new(0, 8),
-		PaddingBottom = UDim.new(0, 8),
+		LayoutOrder = order or 0,
+	}, parent)
+	vlist(f, 4)
+	make("Frame", {
+		BackgroundColor3 = T.line,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 1),
+		LayoutOrder = 1000,
 	}, f)
-	make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, f)
 	return f
 end
-local function buttons(parent)
-	local f = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 99 }, parent)
-	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, f)
+local function buttonRow(parent, order)
+	local f = make("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 30),
+		LayoutOrder = order or 100,
+	}, parent)
+	hlist(f, 6)
 	return f
+end
+local function section(parent, title, order)
+	local f = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = order or 0 }, parent)
+	text(f, string.upper(title), 12, T.ink, BOLD).Position = UDim2.new(0, 0, 0, 6)
+	make("Frame", { BackgroundColor3 = T.line, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1) }, f)
+	return f
+end
+local function scroller(parent, size, pos)
+	local s = make("ScrollingFrame", {
+		BackgroundTransparency = 1,
+		Size = size,
+		Position = pos or UDim2.new(),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = T.line,
+		BorderSizePixel = 0,
+	}, parent)
+	vlist(s, 8)
+	return s
+end
+local function clear(f)
+	for _, ch in ipairs(f:GetChildren()) do
+		if ch:IsA("GuiObject") then
+			ch:Destroy()
+		end
+	end
 end
 local function recipe(op)
 	local ins, outs = {}, {}
@@ -191,150 +206,469 @@ local function recipe(op)
 	end
 	return (#ins > 0 and (table.concat(ins, ", ") .. " → ") or "") .. table.concat(outs, ", ") .. " a day"
 end
+-- Rough profit a business makes per game day at market prices.
+local function bizProfit(b)
+	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
+	if not (op and c) then
+		return 0
+	end
+	local lv = b.level or 1
+	local v = 0
+	for g, n in pairs(op.outputs) do
+		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv
+	end
+	for g, n in pairs(op.inputs) do
+		v -= Economy.SellPrice(g, c) * n * lv
+	end
+	return v - Economy.Upkeep(op, c) * lv
+end
+local function netWorth()
+	local w = state.cash
+	for g, n in pairs(state.stock) do
+		w += Economy.SellPrice(g) * n
+	end
+	for _, b in ipairs(state.biz) do
+		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
+		if op and c then
+			w += Economy.BuildCost(op, c) * 0.5 * (b.level or 1)
+		end
+	end
+	return w
+end
 
--- Optional 3D item models: put Models named by good key (e.g. "cattle") in ReplicatedStorage.ItemModels.
+-- Root ------------------------------------------------------------------------------------------
+local gui = make("ScreenGui", {
+	Name = "MeridiaUI",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, player:WaitForChild("PlayerGui"))
+local inset = game:GetService("GuiService"):GetGuiInset().Y
+
+-- Toast
+local toast = corner(make("TextLabel", {
+	BackgroundColor3 = T.panel,
+	TextColor3 = T.ink,
+	Font = SANS,
+	TextSize = 14,
+	Size = UDim2.new(0, 0, 0, 36),
+	AutomaticSize = Enum.AutomaticSize.X,
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -84),
+	Visible = false,
+	ZIndex = 50,
+}, gui), 18)
+pad(toast, 16, 0)
+stroke(toast)
+local toastId = 0
+local tickerLabel
+local function showToast(str)
+	toastId += 1
+	local my = toastId
+	toast.Text = str
+	toast.Visible = true
+	task.delay(3, function()
+		if toastId == my then
+			toast.Visible = false
+		end
+	end)
+end
+local function news(str)
+	table.insert(newsLog, 1, str)
+	if #newsLog > 40 then
+		table.remove(newsLog)
+	end
+	if tickerLabel then
+		tickerLabel.Text = str
+	end
+end
+Remotes:WaitForChild("Notice").OnClientEvent:Connect(function(str)
+	news(str)
+end)
+
+local render -- forward
+local function act(kind, ...)
+	local ok, msg = Action:InvokeServer(kind, ...)
+	if msg then
+		showToast(msg)
+		if ok then
+			news(msg)
+		end
+	end
+	return ok
+end
+
+-- HUD (top bar) -------------------------------------------------------------------------------------
+local hud = make("Frame", {
+	BackgroundColor3 = T.space,
+	BackgroundTransparency = 0.05,
+	BorderSizePixel = 0,
+	Size = UDim2.new(1, 0, 0, inset + 62),
+}, gui)
+make("Frame", { BackgroundColor3 = T.line, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1) }, hud)
+local hudInner = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -32, 0, 62), Position = UDim2.new(0, 16, 0, inset) }, hud)
+-- Logo + clock
+local logo = make("TextLabel", {
+	BackgroundTransparency = 1,
+	RichText = true,
+	Text = 'Meridia<font color="#fb923c">.</font>',
+	Font = BOLD,
+	TextSize = 24,
+	TextColor3 = T.ink,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Size = UDim2.new(0, 160, 0, 28),
+	Position = UDim2.new(0, 0, 0, 6),
+}, hudInner)
+local clockLabel = make("TextLabel", {
+	BackgroundTransparency = 1,
+	Text = "6:00 AM",
+	Font = MONO,
+	TextSize = 13,
+	TextColor3 = T.ink,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Size = UDim2.new(0, 160, 0, 16),
+	Position = UDim2.new(0, 0, 0, 34),
+}, hudInner)
+-- Cash and per-day
+local function stat(xScale, xOff, big, small, color)
+	local f = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0, 130, 0, 50), Position = UDim2.new(xScale, xOff, 0, 6) }, hudInner)
+	local v = make("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = big,
+		Font = MONO,
+		TextSize = 20,
+		TextColor3 = color or T.ink,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, 0, 0, 24),
+	}, f)
+	make("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = small,
+		Font = SANS,
+		TextSize = 11,
+		TextColor3 = T.muted,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, 0, 0, 14),
+		Position = UDim2.new(0, 0, 0, 26),
+	}, f)
+	return v
+end
+local cashLabel = stat(0.5, -150, "$0", "💰 CASH")
+local incomeLabel = stat(0.5, -10, "+$0", "⏱ PER DAY", T.good)
+-- Needs bars
+local needs = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0, 110, 0, 40), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 10) }, hudInner)
+for i = 1, 3 do
+	corner(make("Frame", {
+		BackgroundColor3 = T.good,
+		BorderSizePixel = 0,
+		Size = UDim2.new(0, 32, 0, 7),
+		Position = UDim2.new(0, (i - 1) * 37, 0, 4),
+	}, needs), 4)
+end
+make("TextLabel", {
+	BackgroundTransparency = 1,
+	Text = "NEEDS",
+	Font = SANS,
+	TextSize = 11,
+	TextColor3 = T.muted,
+	Size = UDim2.new(1, 0, 0, 14),
+	Position = UDim2.new(0, 0, 0, 16),
+}, needs)
+
+-- News ticker
+local ticker = corner(make("Frame", {
+	BackgroundColor3 = T.panel,
+	BackgroundTransparency = 0.1,
+	Size = UDim2.new(0, 460, 0, 28),
+	Position = UDim2.new(0, 16, 0, inset + 72),
+}, gui), 14)
+stroke(ticker)
+corner(make("Frame", { BackgroundColor3 = T.accent, BorderSizePixel = 0, Size = UDim2.new(0, 7, 0, 7), Position = UDim2.new(0, 12, 0.5, -3) }, ticker), 4)
+tickerLabel = make("TextLabel", {
+	BackgroundTransparency = 1,
+	Text = newsLog[1],
+	Font = MONO,
+	TextSize = 13,
+	TextColor3 = T.ink,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextTruncate = Enum.TextTruncate.AtEnd,
+	Size = UDim2.new(1, -36, 1, 0),
+	Position = UDim2.new(0, 26, 0, 0),
+}, ticker)
+
+-- Stats pill
+local statsOpen = false
+local statsPill = corner(make("TextButton", {
+	Text = "📊  Stats  +",
+	Font = BOLD,
+	TextSize = 14,
+	TextColor3 = T.ink,
+	BackgroundColor3 = T.panel,
+	Size = UDim2.new(0, 120, 0, 34),
+	Position = UDim2.new(0, 16, 0, inset + 110),
+}, gui), 17)
+stroke(statsPill)
+local statsBox = corner(make("Frame", {
+	BackgroundColor3 = T.panel,
+	Size = UDim2.new(0, 220, 0, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	Position = UDim2.new(0, 16, 0, inset + 150),
+	Visible = false,
+}, gui), 12)
+stroke(statsBox)
+pad(statsBox, 12, 10)
+vlist(statsBox, 4)
+statsPill.Activated:Connect(function()
+	statsOpen = not statsOpen
+	statsBox.Visible = statsOpen
+	statsPill.Text = statsOpen and "📊  Stats  −" or "📊  Stats  +"
+end)
+
+-- Bottom nav ---------------------------------------------------------------------------------------------
+local nav = make("Frame", {
+	BackgroundColor3 = T.space,
+	BackgroundTransparency = 0.05,
+	BorderSizePixel = 0,
+	Size = UDim2.new(1, 0, 0, 64),
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 0, 1, 0),
+}, gui)
+make("Frame", { BackgroundColor3 = T.line, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1) }, nav)
+local navInner = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 1, 0) }, nav)
+make("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	HorizontalAlignment = Enum.HorizontalAlignment.Center,
+	VerticalAlignment = Enum.VerticalAlignment.Center,
+	Padding = UDim.new(0, 0),
+}, navInner)
+local navTab = "Map"
+local navButtons = {}
+local NAV = { { "Map", "🗺" }, { "Empire", "🏛" }, { "Research", "⚗" }, { "Saves", "💾" }, { "Phone", "📱" } }
+
+-- City sheet (bottom-left panel) -------------------------------------------------------------------------------
+local sheet = corner(make("Frame", {
+	BackgroundColor3 = T.panel,
+	Size = UDim2.new(0, 430, 1, -(inset + 72 + 64 + 70)),
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 16, 1, -72),
+	Visible = false,
+}, gui), 18)
+stroke(sheet)
+local sheetHead = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -32, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Position = UDim2.new(0, 16, 0, 14) }, sheet)
+vlist(sheetHead, 6)
+local sheetBody = scroller(sheet, UDim2.new(1, -32, 1, -150), UDim2.new(0, 16, 0, 146))
+local sheetClose = corner(make("TextButton", {
+	Text = "✕",
+	Font = BOLD,
+	TextSize = 16,
+	TextColor3 = T.ink,
+	BackgroundColor3 = T.chip,
+	Size = UDim2.new(0, 34, 0, 34),
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -14, 0, 14),
+	ZIndex = 3,
+}, sheet), 17)
+local sheetMode = "city" -- "city" | "empire" | "research" | "saves"
+local cityTab = "Business"
+sheetClose.Activated:Connect(function()
+	sheet.Visible = false
+	navTab = "Map"
+	render()
+end)
+
+-- Phone ------------------------------------------------------------------------------------------------------------------
+local phone = corner(make("Frame", {
+	BackgroundColor3 = Color3.fromHex("0b1214"),
+	Size = UDim2.new(0, 340, 0, 600),
+	AnchorPoint = Vector2.new(1, 1),
+	Position = UDim2.new(1, -24, 1, -76),
+	Visible = false,
+}, gui), 34)
+stroke(phone, Color3.fromHex("3b4a48"), 3)
+local phoneTop = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -40, 0, 30), Position = UDim2.new(0, 20, 0, 10) }, phone)
+make("TextLabel", {
+	BackgroundTransparency = 1,
+	Text = "Meridia · 5G",
+	Font = MONO,
+	TextSize = 12,
+	TextColor3 = T.muted,
+	Size = UDim2.new(1, 0, 1, 0),
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, phoneTop)
+local phoneMin = corner(make("TextButton", {
+	Text = "−",
+	Font = BOLD,
+	TextSize = 16,
+	TextColor3 = T.ink,
+	BackgroundColor3 = T.chip,
+	Size = UDim2.new(0, 26, 0, 26),
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, 0, 0, 2),
+}, phoneTop), 13)
+local screen = corner(make("Frame", {
+	BackgroundColor3 = Color3.fromHex("11201f"),
+	ClipsDescendants = true,
+	Size = UDim2.new(1, -20, 1, -60),
+	Position = UDim2.new(0, 10, 0, 44),
+}, phone), 26)
+make("UIGradient", {
+	Rotation = 90,
+	Color = ColorSequence.new(Color3.fromHex("1d3b3a"), Color3.fromHex("0d1617")),
+}, screen)
+corner(make("Frame", {
+	BackgroundColor3 = T.muted,
+	BorderSizePixel = 0,
+	Size = UDim2.new(0, 110, 0, 4),
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -6),
+}, phone), 2)
+local phoneApp = nil -- nil = home screen
+phoneMin.Activated:Connect(function()
+	phone.Visible = false
+	render()
+end)
+
+-- The web game's 32 phone apps, in the same order and colours.
+local APPS = {
+	{ "settings", "Settings", "52525b", "⚙" },
+	{ "wallet", "Wallet", "0f766e", "👛" },
+	{ "hq", "HQ", "0e7490", "🏢" },
+	{ "news", "News", "c2410c", "📰" },
+	{ "needs", "Health", "be185d", "♥" },
+	{ "food", "Eats", "a16207", "🍴" },
+	{ "job", "Work", "1d4ed8", "💼" },
+	{ "weather", "Weather", "475569", "⛅" },
+	{ "market", "Market", "7c3aed", "📊" },
+	{ "travel", "Travel", "15803d", "📍" },
+	{ "calc", "Calc", "334155", "🧮" },
+	{ "bank", "Bank", "1e3a8a", "🏛" },
+	{ "freight", "Freight", "b45309", "🚚" },
+	{ "cartel", "Cartel", "7f1d1d", "🛡" },
+	{ "obank", "My Bank", "14532d", "🏦" },
+	{ "gig", "Gigs", "b45309", "✋" },
+	{ "ug", "Underground", "111827", "🕶" },
+	{ "stocks", "Stocks", "15803d", "📈" },
+	{ "shop", "Shop", "db2777", "🛍" },
+	{ "govt", "Government", "7c2d12", "🏛" },
+	{ "rig", "Oil Rigs", "0f172a", "🛢" },
+	{ "props", "Properties", "166534", "🏠" },
+	{ "pop", "Population", "0369a1", "👥" },
+	{ "trophy", "Trophies", "a16207", "🏆" },
+	{ "story", "Story", "6d28d9", "📖" },
+	{ "lotto", "Lottery", "9333ea", "🎟" },
+	{ "club", "Sports", "16a34a", "⚽" },
+	{ "auction", "Auction", "7c2d12", "🔨" },
+	{ "events", "Events", "b91c1c", "📅" },
+	{ "spy", "Spy", "1f2937", "🕵" },
+	{ "space", "Space", "312e81", "🚀" },
+	{ "ant", "Antarctica", "0c4a6e", "🧊" },
+}
+local APP_BY_KEY = {}
+for _, a in ipairs(APPS) do
+	APP_BY_KEY[a[1]] = a
+end
+
+-- Shared page builders (used by the city sheet, the Empire sheet and phone apps) -------------------------------------------
+local buildCat = "Farm"
+local function buildList(parent, cityIndex)
+	local c = Data.Cities[cityIndex]
+	local chips = buttonRow(parent, 1)
+	for i, cat in ipairs({ "Farm", "Ranch", "Mine", "Factory" }) do
+		pill(chips, cat, cat == buildCat and "chipOn" or "chip", function()
+			buildCat = cat
+			render()
+		end, i)
+	end
+	section(parent, "Build a " .. string.lower(buildCat) .. " in " .. c.name, 2)
+	local n = 2
+	for _, op in ipairs(Data.Ops) do
+		if op.cat == buildCat then
+			n += 1
+			local r = row(parent, n)
+			local cost = Economy.BuildCost(op, c)
+			local rate = Economy.OutputRate(op, c)
+			text(r, op.name, 15, T.ink, BOLD, 1)
+			text(r, recipe(op), 12, T.muted, SANS, 2)
+			text(r, ("Upkeep %s a day%s"):format(money(Economy.Upkeep(op, c)), rate < 1 and ' · <font color="#fb923c">no deposit here, half output</font>' or ""), 12, T.muted, SANS, 3)
+			local br = buttonRow(r, 4)
+			local b = pill(br, "Build " .. money(cost), state.cash >= cost and "solid" or "chip", function()
+				act("build", op.key, cityIndex)
+			end)
+			if state.cash < cost then
+				b.TextColor3 = T.muted
+			end
+		end
+	end
+end
+
+local function bizList(parent, filterCity)
+	local any = false
+	for i, b in ipairs(state.biz) do
+		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
+		if op and c and (not filterCity or b.city == filterCity) then
+			any = true
+			local r = row(parent, 10 + i)
+			text(r, ("%s · Lv %d"):format(op.name, b.level or 1), 15, T.ink, BOLD, 1)
+			local p = bizProfit(b)
+			text(r, ('%s · <font color="#%s">%s%s a day</font>'):format(c.name, p >= 0 and "4ade80" or "f87171", p >= 0 and "+" or "", money(p)), 12, T.muted, SANS, 2)
+			text(r, recipe(op) .. " per level", 12, T.muted, SANS, 3)
+			local br = buttonRow(r, 4)
+			pill(br, "Upgrade " .. money(Economy.UpgradeCost(b)), "solid", function()
+				act("upgrade", b.id)
+			end)
+			pill(br, "Sell", "ghost", function()
+				act("demolish", b.id)
+			end)
+			if not filterCity then
+				pill(br, "City", "chip", function()
+					selectedCity = b.city
+					sheetMode = "city"
+					cityTab = "Business"
+					sheet.Visible = true
+					render()
+				end)
+			end
+		end
+	end
+	if not any then
+		text(parent, "No businesses yet. Tap a city on the planet and build one.", 13, T.muted, SANS, 10)
+	end
+end
+
 local itemModels = RS:FindFirstChild("ItemModels")
 local function itemPreview(parent, good)
 	local src = itemModels and itemModels:FindFirstChild(good)
 	if not src then
 		return
 	end
-	local vp = make("ViewportFrame", { Size = UDim2.new(0, 56, 0, 56), BackgroundTransparency = 1, LayoutOrder = -1 }, parent)
+	local vp = make("ViewportFrame", { Size = UDim2.new(0, 56, 0, 56), BackgroundTransparency = 1, LayoutOrder = 0 }, parent)
 	local m = src:Clone()
 	m.Parent = vp
-	local cf, size = (m:IsA("Model") and m:GetBoundingBox()) or m.CFrame, (m:IsA("Model") and select(2, m:GetBoundingBox())) or m.Size
+	local cf, size
+	if m:IsA("Model") then
+		cf, size = m:GetBoundingBox()
+	else
+		cf, size = m.CFrame, m.Size
+	end
 	local cam = make("Camera", { FieldOfView = 40 }, vp)
 	vp.CurrentCamera = cam
 	cam.CFrame = CFrame.lookAt(cf.Position + Vector3.new(1, 0.7, 1).Unit * size.Magnitude * 1.4, cf.Position)
 end
 
--- Pages ------------------------------------------------------------------------------
-local pages = {}
-
-function pages.City()
-	local c = Data.Cities[selectedCity]
-	local head = row(body)
-	label(head, c.name .. ", " .. c.country, 18, ACCENT, true)
-	local dep = #c.deposits > 0 and ("Deposits: " .. table.concat(c.deposits, ", ")) or "No special deposits (mines run at half speed here)"
-	label(head, ("City size %d · %s"):format(c.size, dep), 12, MUTED)
-	label(head, "Tap a gold dot on the planet, or pick a city below.", 12, MUTED)
-	local mine = 0
-	for _, b in ipairs(state.biz) do
-		if b.city == selectedCity then
-			mine += 1
-		end
-	end
-	label(head, ("You own %d businesses here."):format(mine), 13)
-	local bb = buttons(head)
-	button(bb, "Build here", ACCENT, function()
-		tab = "Build"
+local depotMode = "Stock"
+local function depotList(parent, cityIndex)
+	local chips = buttonRow(parent, 1)
+	pill(chips, "My stock", depotMode == "Stock" and "chipOn" or "chip", function()
+		depotMode = "Stock"
 		render()
 	end)
-	local list = row(body)
-	label(list, "All cities", 14, INK, true)
-	local sorted = {}
-	for i, cc in ipairs(Data.Cities) do
-		table.insert(sorted, { i = i, c = cc })
-	end
-	table.sort(sorted, function(a, b)
-		return a.c.name < b.c.name
+	pill(chips, "Buy inputs", depotMode == "Buy" and "chipOn" or "chip", function()
+		depotMode = "Buy"
+		render()
 	end)
-	for _, e in ipairs(sorted) do
-		local b = make("TextButton", {
-			Text = e.c.name .. " · " .. e.c.country,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Font = Enum.Font.Gotham,
-			TextSize = 13,
-			TextColor3 = e.i == selectedCity and ACCENT or INK,
-			BackgroundTransparency = 1,
-			Size = UDim2.new(1, 0, 0, 22),
-		}, list)
-		b.Activated:Connect(function()
-			selectedCity = e.i
-			render()
-		end)
-	end
-end
-
-local CATS = { "Farm", "Ranch", "Mine", "Factory" }
-local buildCat = "Farm"
-function pages.Build()
-	local c = Data.Cities[selectedCity]
-	local head = row(body)
-	label(head, "Build in " .. c.name, 16, ACCENT, true)
-	local bb = buttons(head)
-	for _, cat in ipairs(CATS) do
-		button(bb, cat, cat == buildCat and ACCENT or Color3.fromRGB(90, 98, 115), function()
-			buildCat = cat
-			render()
-		end)
-	end
-	for _, op in ipairs(Data.Ops) do
-		if op.cat == buildCat then
-			local r = row(body)
-			label(r, op.name, 14, INK, true)
-			label(r, recipe(op), 12, MUTED)
-			local rate = Economy.OutputRate(op, c)
-			label(r, ("Cost %s · upkeep %s a day%s"):format(
-				money(Economy.BuildCost(op, c)),
-				money(Economy.Upkeep(op, c)),
-				rate < 1 and " · no deposit here, half output" or ""
-			), 12, rate < 1 and Color3.fromRGB(250, 160, 90) or MUTED)
-			local b = buttons(r)
-			local btn = button(b, "Build", ACCENT, function()
-				act("build", op.key, selectedCity)
-			end)
-			if state.cash < Economy.BuildCost(op, c) then
-				btn.BackgroundColor3 = Color3.fromRGB(80, 84, 94)
-			end
-		end
-	end
-end
-
-function pages.Mine()
-	if #state.biz == 0 then
-		label(row(body), "You don't own any businesses yet. Pick a city and build one.", 14)
-		return
-	end
-	local total = 0
-	for _, b in ipairs(state.biz) do
-		total += Economy.Upkeep(Economy.OpByKey[b.op], Data.Cities[b.city]) * (b.level or 1)
-	end
-	label(row(body), ("%d businesses · upkeep %s a day"):format(#state.biz, money(total)), 14, INK, true)
-	for _, b in ipairs(state.biz) do
-		local op = Economy.OpByKey[b.op]
-		local c = Data.Cities[b.city]
-		if op and c then
-			local r = row(body)
-			label(r, ("%s · Lv %d"):format(op.name, b.level or 1), 14, INK, true)
-			label(r, c.name .. " · " .. recipe(op) .. " per level", 12, MUTED)
-			local bb = buttons(r)
-			button(bb, "Upgrade " .. money(Economy.UpgradeCost(b)), ACCENT, function()
-				act("upgrade", b.id)
-			end)
-			button(bb, "Sell", Color3.fromRGB(240, 120, 110), function()
-				act("demolish", b.id)
-			end)
-			button(bb, "Go to city", Color3.fromRGB(140, 170, 255), function()
-				selectedCity = b.city
-				tab = "City"
-				render()
-			end)
-		end
-	end
-end
-
-local marketMode = "Stock"
-function pages.Market()
-	local head = row(body)
-	local bb = buttons(head)
-	for _, m in ipairs({ "Stock", "Buy" }) do
-		button(bb, m == "Stock" and "My stock" or "Buy inputs", m == marketMode and ACCENT or Color3.fromRGB(90, 98, 115), function()
-			marketMode = m
-			render()
-		end)
-	end
-	if marketMode == "Stock" then
+	local city = cityIndex and Data.Cities[cityIndex]
+	if depotMode == "Stock" then
+		section(parent, "Warehouse", 2)
 		local keys = {}
 		for g, n in pairs(state.stock) do
 			if n >= 0.01 and Data.Goods[g] then
@@ -345,25 +679,25 @@ function pages.Market()
 			return Data.Goods[a].name < Data.Goods[b].name
 		end)
 		if #keys == 0 then
-			label(head, "Your warehouse is empty. Businesses fill it every game day.", 13, MUTED)
+			text(parent, "Empty. Your businesses fill it every game day.", 13, T.muted, SANS, 3)
 		end
-		for _, g in ipairs(keys) do
+		for i, g in ipairs(keys) do
 			local n = state.stock[g]
-			local r = row(body)
+			local r = row(parent, 3 + i)
 			itemPreview(r, g)
-			label(r, ("%s · %s"):format(Data.Goods[g].name, qty(n)), 14, INK, true)
-			label(r, ("Sells for %s each · %s total"):format(money(Economy.SellPrice(g)), money(Economy.SellPrice(g) * n)), 12, MUTED)
-			local b = buttons(r)
-			button(b, "Sell all", GOOD, function()
+			text(r, ("%s · %s"):format(Data.Goods[g].name, qty(n)), 15, T.ink, BOLD, 1)
+			text(r, ("%s each%s · %s total"):format(money(Economy.SellPrice(g, city)), city and (" in " .. city.name) or "", money(Economy.SellPrice(g, city) * n)), 12, T.muted, SANS, 2)
+			local br = buttonRow(r, 3)
+			pill(br, "Sell all", "solid", function()
 				act("sell", g, n)
 			end)
 			local on = state.autoSell[g]
-			button(b, on and "Auto-sell: on" or "Auto-sell: off", on and GOOD or Color3.fromRGB(90, 98, 115), function()
+			pill(br, on and "Auto-sell on" or "Auto-sell off", on and "chipOn" or "chip", function()
 				act("autosell", g, not on)
 			end)
 		end
 	else
-		label(head, "Buy inputs for your factories at market price plus 15%.", 12, MUTED)
+		section(parent, "Buy inputs · market price + 15%", 2)
 		local keys = {}
 		for g in pairs(Data.Goods) do
 			table.insert(keys, g)
@@ -371,12 +705,12 @@ function pages.Market()
 		table.sort(keys, function(a, b)
 			return Data.Goods[a].name < Data.Goods[b].name
 		end)
-		for _, g in ipairs(keys) do
-			local r = row(body)
-			label(r, ("%s · %s each"):format(Data.Goods[g].name, money(Economy.BuyPrice(g))), 13, INK, true)
-			local b = buttons(r)
+		for i, g in ipairs(keys) do
+			local r = row(parent, 3 + i)
+			text(r, ("%s · %s each"):format(Data.Goods[g].name, money(Economy.BuyPrice(g))), 14, T.ink, BOLD, 1)
+			local br = buttonRow(r, 2)
 			for _, n in ipairs({ 1, 10, 100 }) do
-				button(b, "Buy " .. n, ACCENT, function()
+				pill(br, "Buy " .. n, "chip", function()
 					act("buy", g, n)
 				end)
 			end
@@ -384,59 +718,349 @@ function pages.Market()
 	end
 end
 
-function pages.Import()
-	local r = row(body)
-	label(r, "Import your web save", 16, ACCENT, true)
-	label(r, "In the web game open the Dev tab, press Copy save for Roblox, then paste the code here. This replaces your Roblox save.", 12, MUTED)
+local function comingSoon(parent, name)
+	local box = corner(make("Frame", {
+		BackgroundColor3 = T.card,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = 5,
+	}, parent), 12)
+	pad(box, 14, 12)
+	vlist(box, 4)
+	text(box, name .. " is coming to Roblox", 15, T.ink, BOLD, 1)
+	text(box, "This part of Meridia still runs only in the web game. It will be ported in a later update.", 12, T.muted, SANS, 2)
+end
+
+local function importBox(parent)
+	section(parent, "Import your web save", 20)
+	text(parent, "In the web game open Dev, press Copy save for Roblox, then paste the code here. This replaces your Roblox save.", 12, T.muted, SANS, 21)
 	local box = corner(make("TextBox", {
 		Text = "",
 		PlaceholderText = "MRB1:…",
 		ClearTextOnFocus = false,
-		TextColor3 = INK,
-		BackgroundColor3 = BG,
-		Font = Enum.Font.Code,
+		TextColor3 = T.ink,
+		PlaceholderColor3 = T.muted,
+		BackgroundColor3 = T.space,
+		Font = MONO,
 		TextSize = 12,
 		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
 		Size = UDim2.new(1, 0, 0, 80),
-		LayoutOrder = 50,
-	}, r), 6)
-	button(buttons(r), "Import", ACCENT, function()
+		LayoutOrder = 22,
+	}, parent), 8)
+	pad(box, 8, 6)
+	pill(buttonRow(parent, 23), "Import", "solid", function()
 		act("import", box.Text)
 	end)
 end
 
-local TAB_NAMES = { "City", "Build", "Mine", "Market" }
-render = function()
-	cashLabel.Text = money(state.cash)
-	for _, ch in ipairs(tabs:GetChildren()) do
-		if ch:IsA("GuiObject") then
-			ch:Destroy()
+-- City sheet pages ---------------------------------------------------------------------------------------------------------------
+local CITY_TABS = { "Life", "HQ", "Business", "Land", "Depot", "Gov" }
+local function renderSheet()
+	clear(sheetHead)
+	clear(sheetBody)
+	if sheetMode == "city" then
+		local c = Data.Cities[selectedCity]
+		text(sheetHead, c.name, 28, T.ink, BOLD, 1)
+		local dots = string.rep("●", c.size) .. string.rep("○", 5 - c.size)
+		text(sheetHead, ("%s · market size %s"):format(c.country, dots), 13, T.muted, SANS, 2)
+		text(sheetHead, ('<font color="#94a3a0">Deposits</font>  %s'):format(#c.deposits > 0 and table.concat(c.deposits, ", ") or "none"), 13, T.ink, MONO, 3)
+		local tabs = make("ScrollingFrame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, 0, 0, 34),
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.X,
+			ScrollBarThickness = 0,
+			ScrollingDirection = Enum.ScrollingDirection.X,
+			LayoutOrder = 4,
+		}, sheetHead)
+		hlist(tabs, 6)
+		for i, t in ipairs(CITY_TABS) do
+			pill(tabs, t, t == cityTab and "chipOn" or "chip", function()
+				cityTab = t
+				render()
+			end, i)
+		end
+		if cityTab == "Business" then
+			local mine = 0
+			for _, b in ipairs(state.biz) do
+				if b.city == selectedCity then
+					mine += 1
+				end
+			end
+			if mine > 0 then
+				section(sheetBody, "Your businesses here", 0)
+				bizList(sheetBody, selectedCity)
+			end
+			local holder = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 500 }, sheetBody)
+			vlist(holder, 8)
+			buildList(holder, selectedCity)
+		elseif cityTab == "Depot" then
+			depotList(sheetBody, selectedCity)
+		else
+			comingSoon(sheetBody, cityTab)
+		end
+	elseif sheetMode == "empire" then
+		text(sheetHead, "Empire", 28, T.ink, BOLD, 1)
+		local total = 0
+		for _, b in ipairs(state.biz) do
+			total += bizProfit(b)
+		end
+		text(sheetHead, ("%d businesses · %s%s a day"):format(#state.biz, total >= 0 and "+" or "", money(total)), 13, T.muted, SANS, 2)
+		bizList(sheetBody)
+	elseif sheetMode == "research" then
+		text(sheetHead, "Research", 28, T.ink, BOLD, 1)
+		comingSoon(sheetBody, "Research")
+	elseif sheetMode == "saves" then
+		text(sheetHead, "Saves", 28, T.ink, BOLD, 1)
+		text(sheetHead, "Your game saves to Roblox automatically every few game days and when you leave.", 13, T.muted, SANS, 2)
+		section(sheetBody, "This save", 1)
+		text(sheetBody, ("Day %d · cash %s · net worth %s · %d businesses"):format(state.days or 0, money(state.cash), money(netWorth()), #state.biz), 13, T.ink, MONO, 2)
+		if isDev then
+			importBox(sheetBody)
 		end
 	end
-	local names = table.clone(TAB_NAMES)
-	if isDev then
-		table.insert(names, "Import")
-	end
-	for _, n in ipairs(names) do
-		button(tabs, n == "Mine" and "My biz" or n, n == tab and ACCENT or Color3.fromRGB(70, 78, 95), function()
-			tab = n
-			render()
-		end)
-	end
-	local y = body.CanvasPosition
-	for _, ch in ipairs(body:GetChildren()) do
-		if not ch:IsA("UIListLayout") then
-			ch:Destroy()
-		end
-	end
-	if not body:FindFirstChildOfClass("UIListLayout") then
-		make("UIListLayout", { Padding = UDim.new(0, 6) }, body)
-	end
-	pages[tab]()
-	body.CanvasPosition = y
 end
 
--- Don't rebuild the page while the player types in a box.
+-- Phone pages -------------------------------------------------------------------------------------------------------------------
+local function renderPhone()
+	clear(screen)
+	if not phoneApp then
+		local clock = make("TextLabel", {
+			Name = "Clock",
+			BackgroundTransparency = 1,
+			Text = clockLabel.Text,
+			Font = BOLD,
+			TextSize = 44,
+			TextColor3 = T.ink,
+			Size = UDim2.new(1, 0, 0, 50),
+			Position = UDim2.new(0, 0, 0, 18),
+		}, screen)
+		make("TextLabel", {
+			BackgroundTransparency = 1,
+			Text = "Day " .. tostring((state.days or 0) + 1),
+			Font = SANS,
+			TextSize = 13,
+			TextColor3 = T.muted,
+			Size = UDim2.new(1, 0, 0, 16),
+			Position = UDim2.new(0, 0, 0, 68),
+		}, screen)
+		local grid = make("ScrollingFrame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.new(1, -24, 1, -110),
+			Position = UDim2.new(0, 12, 0, 98),
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 0,
+			BorderSizePixel = 0,
+		}, screen)
+		make("UIGridLayout", {
+			CellSize = UDim2.new(0, 88, 0, 84),
+			CellPadding = UDim2.new(0, 6, 0, 4),
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, grid)
+		for i, a in ipairs(APPS) do
+			if a[1] ~= "settings" or isDev then
+				local cell = make("TextButton", { Text = "", BackgroundTransparency = 1, LayoutOrder = i }, grid)
+				local icon = corner(make("TextLabel", {
+					BackgroundColor3 = Color3.fromHex(a[3]),
+					Text = a[4],
+					TextSize = 26,
+					Font = SANS,
+					TextColor3 = Color3.new(1, 1, 1),
+					Size = UDim2.new(0, 54, 0, 54),
+					AnchorPoint = Vector2.new(0.5, 0),
+					Position = UDim2.new(0.5, 0, 0, 2),
+				}, cell), 14)
+				icon.Active = false
+				make("TextLabel", {
+					BackgroundTransparency = 1,
+					Text = a[2],
+					Font = SANS,
+					TextSize = 12,
+					TextColor3 = T.ink,
+					Size = UDim2.new(1, 0, 0, 16),
+					Position = UDim2.new(0, 0, 0, 60),
+				}, cell)
+				cell.Activated:Connect(function()
+					phoneApp = a[1]
+					render()
+				end)
+			end
+		end
+		return
+	end
+	local a = APP_BY_KEY[phoneApp]
+	local bar = make("Frame", { BackgroundColor3 = Color3.fromHex(a[3]), BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52) }, screen)
+	local back = make("TextButton", {
+		Text = "‹ Home",
+		Font = BOLD,
+		TextSize = 14,
+		TextColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 1,
+		Size = UDim2.new(0, 70, 1, 0),
+		Position = UDim2.new(0, 12, 0, 0),
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, bar)
+	back.Activated:Connect(function()
+		phoneApp = nil
+		render()
+	end)
+	make("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = a[4] .. "  " .. a[2],
+		Font = BOLD,
+		TextSize = 16,
+		TextColor3 = Color3.new(1, 1, 1),
+		Size = UDim2.new(1, -100, 1, 0),
+		Position = UDim2.new(0, 84, 0, 0),
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, bar)
+	local body = scroller(screen, UDim2.new(1, -24, 1, -64), UDim2.new(0, 12, 0, 60))
+	if phoneApp == "wallet" then
+		section(body, "Balance", 1)
+		text(body, money(state.cash), 30, T.good, MONO, 2)
+		local total = 0
+		for _, b in ipairs(state.biz) do
+			total += bizProfit(b)
+		end
+		text(body, ("Net worth %s"):format(money(netWorth())), 13, T.ink, MONO, 3)
+		text(body, ("Businesses earn about %s%s a day"):format(total >= 0 and "+" or "", money(total)), 13, T.muted, SANS, 4)
+	elseif phoneApp == "hq" then
+		bizList(body)
+	elseif phoneApp == "market" then
+		depotList(body, nil)
+	elseif phoneApp == "news" then
+		for i, n in ipairs(newsLog) do
+			text(body, n, 13, i == 1 and T.ink or T.muted, SANS, i)
+		end
+	elseif phoneApp == "calc" then
+		local out = text(body, "0", 30, T.ink, MONO, 1)
+		local input = corner(make("TextBox", {
+			Text = "",
+			PlaceholderText = "e.g. 6200*3+420",
+			ClearTextOnFocus = false,
+			TextColor3 = T.ink,
+			PlaceholderColor3 = T.muted,
+			BackgroundColor3 = T.space,
+			Font = MONO,
+			TextSize = 16,
+			Size = UDim2.new(1, 0, 0, 40),
+			LayoutOrder = 2,
+		}, body), 8)
+		input:GetPropertyChangedSignal("Text"):Connect(function()
+			local expr = input.Text
+			if expr:match("^[%d%.%+%-%*/%(%)%s]+$") then
+				-- simple left-to-right evaluator (no loadstring on clients)
+				local ok, v = pcall(function()
+					local tokens = {}
+					for num, opch in expr:gsub("%s", ""):gmatch("([%d%.]*)([%+%-%*/]?)") do
+						if num ~= "" then
+							table.insert(tokens, tonumber(num))
+						end
+						if opch ~= "" then
+							table.insert(tokens, opch)
+						end
+					end
+					-- * and / first
+					local i = 2
+					while i <= #tokens do
+						if tokens[i] == "*" or tokens[i] == "/" then
+							local r = tokens[i] == "*" and tokens[i - 1] * tokens[i + 1] or tokens[i - 1] / tokens[i + 1]
+							tokens[i - 1] = r
+							table.remove(tokens, i)
+							table.remove(tokens, i)
+						else
+							i += 2
+						end
+					end
+					local acc = tokens[1]
+					for j = 2, #tokens, 2 do
+						acc = tokens[j] == "+" and acc + tokens[j + 1] or acc - tokens[j + 1]
+					end
+					return acc
+				end)
+				out.Text = ok and v and tostring(v) or "…"
+			end
+		end)
+	elseif phoneApp == "settings" then
+		importBox(body)
+	else
+		comingSoon(body, a[2])
+	end
+end
+
+-- Render everything -------------------------------------------------------------------------------------------------------------------
+render = function()
+	cashLabel.Text = money(state.cash)
+	local total = 0
+	for _, b in ipairs(state.biz) do
+		total += bizProfit(b)
+	end
+	incomeLabel.Text = (total >= 0 and "+" or "") .. money(total)
+	incomeLabel.TextColor3 = total >= 0 and T.good or T.bad
+	clear(statsBox)
+	text(statsBox, ("Net worth  <b>%s</b>"):format(money(netWorth())), 13, T.ink, MONO, 1)
+	text(statsBox, ("Businesses <b>%d</b>"):format(#state.biz), 13, T.ink, MONO, 2)
+	text(statsBox, ("Day        <b>%d</b>"):format((state.days or 0) + 1), 13, T.ink, MONO, 3)
+	-- nav
+	for _, b in pairs(navButtons) do
+		b:Destroy()
+	end
+	navButtons = {}
+	for i, n in ipairs(NAV) do
+		local on = (n[1] == "Phone" and phone.Visible) or (n[1] ~= "Phone" and n[1] == navTab)
+		local b = make("TextButton", {
+			Text = "",
+			BackgroundTransparency = 1,
+			Size = UDim2.new(0, 110, 1, 0),
+			LayoutOrder = i,
+		}, navInner)
+		make("TextLabel", {
+			BackgroundTransparency = 1,
+			Text = n[2],
+			TextSize = 20,
+			Font = SANS,
+			TextColor3 = on and T.accent or T.ink,
+			Size = UDim2.new(1, 0, 0, 24),
+			Position = UDim2.new(0, 0, 0, 10),
+		}, b)
+		make("TextLabel", {
+			BackgroundTransparency = 1,
+			Text = n[1],
+			TextSize = 12,
+			Font = SANS,
+			TextColor3 = on and T.accent or T.ink,
+			Size = UDim2.new(1, 0, 0, 14),
+			Position = UDim2.new(0, 0, 0, 38),
+		}, b)
+		b.Activated:Connect(function()
+			if n[1] == "Phone" then
+				phone.Visible = not phone.Visible
+			elseif n[1] == "Map" then
+				navTab = "Map"
+				sheet.Visible = false
+			else
+				navTab = n[1]
+				sheetMode = string.lower(n[1])
+				sheet.Visible = true
+			end
+			render()
+		end)
+		table.insert(navButtons, b)
+	end
+	if sheet.Visible then
+		local y = sheetBody.CanvasPosition
+		renderSheet()
+		sheetBody.CanvasPosition = y
+	end
+	if phone.Visible then
+		renderPhone()
+	end
+end
+
 Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev)
 	state = s
 	isDev = dev
@@ -447,63 +1071,108 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev)
 	render()
 end)
 
--- Planet view ------------------------------------------------------------------------------
+-- Game clock: one game day per Config.DaySeconds, starting at 6:00 AM.
+RunService.Heartbeat:Connect(function()
+	local start = workspace:GetAttribute("DayStart")
+	if not start then
+		return
+	end
+	local frac = math.clamp((workspace:GetServerTimeNow() - start) / Config.DaySeconds, 0, 1)
+	local mins = math.floor((6 * 60 + frac * 24 * 60) % (24 * 60))
+	local h, m = math.floor(mins / 60), mins % 60
+	local h12 = h % 12 == 0 and 12 or h % 12
+	local str = ("%d:%02d %s"):format(h12, m - m % 10, h < 12 and "AM" or "PM")
+	if clockLabel.Text ~= str then
+		clockLabel.Text = str
+		local c = screen:FindFirstChild("Clock")
+		if c then
+			c.Text = str
+		end
+	end
+end)
+
+-- Planet view ----------------------------------------------------------------------------------------------------------------------
 local camera = workspace.CurrentCamera
 local planet = workspace:WaitForChild("Planet")
 local cityParts = planet:WaitForChild("Cities")
-local planetOn = false
-local yaw, pitch, dist = math.rad(75), math.rad(25), Config.GlobeRadius * 2.6
-local dragging = false
+local yaw, pitch, dist = math.rad(-73), math.rad(30), Config.GlobeRadius * 2.6
+local dragging, dragMoved = false, 0
 
-local function cityDir(i)
-	local c = Data.Cities[i]
-	local la, lo = math.rad(c.lat), math.rad(c.lon)
-	return la, lo
+-- Floating city names like the web map.
+for _, p in ipairs(cityParts:GetChildren()) do
+	local bb = make("BillboardGui", {
+		Size = UDim2.new(0, 140, 0, 20),
+		StudsOffsetWorldSpace = Vector3.new(0, 0, 0),
+		SizeOffset = Vector2.new(0.55, 0),
+		AlwaysOnTop = false,
+		MaxDistance = Config.GlobeRadius * 3.2,
+		LightInfluence = 0,
+		Adornee = p,
+	}, gui)
+	make("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = p:GetAttribute("CityName") or "",
+		Font = SANS,
+		TextSize = 13,
+		TextColor3 = T.ink,
+		TextStrokeTransparency = 0.5,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, 0, 1, 0),
+	}, bb)
 end
 
 local function focusCity(i)
-	local la, lo = cityDir(i)
-	local goal = { yaw = lo, pitch = la }
-	local start = { yaw = yaw, pitch = pitch }
+	local c = Data.Cities[i]
+	local goalYaw, goalPitch = math.rad(c.lon), math.rad(c.lat)
+	-- spin the short way round
+	local d = (goalYaw - yaw + math.pi) % (2 * math.pi) - math.pi
+	local startYaw, startPitch = yaw, pitch
 	local t0 = os.clock()
 	task.spawn(function()
-		while os.clock() - t0 < 0.5 do
-			local a = TweenService:GetValue((os.clock() - t0) / 0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-			yaw = start.yaw + (goal.yaw - start.yaw) * a
-			pitch = start.pitch + (goal.pitch - start.pitch) * a
+		while os.clock() - t0 < 0.6 do
+			local a = TweenService:GetValue((os.clock() - t0) / 0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+			yaw = startYaw + d * a
+			pitch = startPitch + (goalPitch - startPitch) * a
 			task.wait()
 		end
 	end)
 end
 
-local function setPlanet(on)
-	planetOn = on
-	planetBtn.Text = on and "Leave planet view" or "Planet view"
-	camera.CameraType = on and Enum.CameraType.Scriptable or Enum.CameraType.Custom
+local function openCity(i)
+	selectedCity = i
+	sheetMode = "city"
+	navTab = "Map"
+	sheet.Visible = true
+	focusCity(i)
+	render()
 end
-planetBtn = button(top, "Planet view", Color3.fromRGB(140, 170, 255), function()
-	setPlanet(not planetOn)
-end)
 
-RunService.RenderStepped:Connect(function()
-	if not planetOn then
-		return
-	end
+RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 1, function()
+	camera.CameraType = Enum.CameraType.Scriptable
 	local center = Config.GlobeCenter
 	local dir = Vector3.new(math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
 	camera.CFrame = CFrame.lookAt(center + dir * dist, center)
 	for _, p in ipairs(cityParts:GetChildren()) do
-		local sel = tonumber(p.Name) == selectedCity
-		p.Color = sel and Color3.fromRGB(80, 255, 140) or Color3.fromRGB(255, 196, 60)
+		local sel = tonumber(p.Name) == selectedCity and sheet.Visible
+		p.Color = sel and T.accent or Color3.fromRGB(250, 236, 200)
 	end
 end)
 
 UIS.InputBegan:Connect(function(input, processed)
-	if processed or not planetOn then
+	if processed then
 		return
 	end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = true
+		dragging, dragMoved = true, 0
+	end
+end)
+UIS.InputEnded:Connect(function(input, processed)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		local wasDrag = dragMoved > 6
+		dragging = false
+		if processed or wasDrag then
+			return
+		end
 		local pos = input.Position
 		local ray = camera:ViewportPointToRay(pos.X, pos.Y)
 		local params = RaycastParams.new()
@@ -511,48 +1180,24 @@ UIS.InputBegan:Connect(function(input, processed)
 		params.FilterDescendantsInstances = { cityParts }
 		local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
 		if hit and hit.Instance:GetAttribute("CityIndex") then
-			selectedCity = hit.Instance:GetAttribute("CityIndex")
-			tab = "City"
-			render()
-			showToast(Data.Cities[selectedCity].name)
+			openCity(hit.Instance:GetAttribute("CityIndex"))
 		end
 	end
 end)
-UIS.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = false
-	end
-end)
 UIS.InputChanged:Connect(function(input, processed)
-	if not planetOn then
-		return
-	end
 	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		yaw -= input.Delta.X * 0.006
-		pitch = math.clamp(pitch + input.Delta.Y * 0.006, -1.4, 1.4)
+		dragMoved += input.Delta.Magnitude
+		local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
+		yaw -= input.Delta.X * k
+		pitch = math.clamp(pitch + input.Delta.Y * k, -1.4, 1.4)
 	elseif input.UserInputType == Enum.UserInputType.MouseWheel and not processed then
 		dist = math.clamp(dist - input.Position.Z * 8, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
 	end
 end)
 UIS.TouchPinch:Connect(function(_, scale, _, st, processed)
-	if planetOn and not processed and st == Enum.UserInputState.Change then
+	if not processed and st == Enum.UserInputState.Change then
 		dist = math.clamp(dist / scale, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
 	end
 end)
 
--- Clicking a city in the list spins the planet to it.
-local lastCity = selectedCity
-RunService.Heartbeat:Connect(function()
-	if selectedCity ~= lastCity then
-		lastCity = selectedCity
-		if planetOn then
-			focusCity(selectedCity)
-		end
-	end
-end)
-
 render()
-task.defer(function()
-	setPlanet(true)
-	focusCity(selectedCity)
-end)
