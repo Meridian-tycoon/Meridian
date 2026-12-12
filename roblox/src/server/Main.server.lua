@@ -9,6 +9,7 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
+local CityWorld = require(Shared:WaitForChild("CityWorld"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -381,6 +382,20 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- Street view: build a city's 3D district the first time anyone zooms into it.
+local cityFolder = Instance.new("Folder")
+cityFolder.Name = "Streets"
+cityFolder.Parent = workspace
+function handlers.streets(player, s, cityIndex)
+	if type(cityIndex) ~= "number" or not Data.Cities[cityIndex] then
+		return false
+	end
+	if not cityFolder:FindFirstChild("City" .. cityIndex) then
+		CityWorld.Build(cityIndex, cityFolder)
+	end
+	return true
+end
 
 function handlers.import(player, s, code)
 	if not Economy.IsDev(player) then

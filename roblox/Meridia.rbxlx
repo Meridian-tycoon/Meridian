@@ -9,6 +9,158 @@
       </Properties>
       <Item class="ModuleScript" referent="2">
         <Properties>
+          <string name="Name">CityWorld</string>
+          <string name="Source"><![CDATA[-- Walkable 3D cities. Each city gets its own district far from the planet, generated from a
+-- seed (the city index), so it is the same for everyone. Bigger cities get more blocks and
+-- taller downtowns. Built once on the server the first time someone enters.
+local Data = require(script.Parent:WaitForChild("GameData"))
+
+local CityWorld = {}
+CityWorld.BLOCK = 64 -- block size in studs
+CityWorld.ROAD = 26
+
+function CityWorld.Origin(i)
+	return Vector3.new(6000 + ((i - 1) % 10) * 1600, 0, 6000 + math.floor((i - 1) / 10) * 1600)
+end
+function CityWorld.Grid(i)
+	return 3 + Data.Cities[i].size * 2 -- blocks per side: 5..13
+end
+function CityWorld.Spawn(i)
+	return CityWorld.Origin(i) + Vector3.new(CityWorld.ROAD / 2, 4, CityWorld.ROAD / 2)
+end
+-- Centre of block (bx, bz), 1-based, relative to the city origin.
+function CityWorld.BlockCentre(i, bx, bz)
+	local n = CityWorld.Grid(i)
+	local step = CityWorld.BLOCK + CityWorld.ROAD
+	local half = (n * step) / 2
+	return CityWorld.Origin(i) + Vector3.new(-half + (bx - 0.5) * step + CityWorld.ROAD / 2, 0, -half + (bz - 0.5) * step + CityWorld.ROAD / 2)
+end
+
+local PALETTE = {
+	Color3.fromRGB(70, 78, 88),
+	Color3.fromRGB(96, 102, 110),
+	Color3.fromRGB(120, 112, 100),
+	Color3.fromRGB(150, 140, 126),
+	Color3.fromRGB(60, 72, 84),
+	Color3.fromRGB(170, 160, 146),
+	Color3.fromRGB(88, 96, 104),
+}
+
+local function part(props, parent)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	for k, v in pairs(props) do
+		p[k] = v
+	end
+	p.Parent = parent
+	return p
+end
+
+function CityWorld.Build(i, parent)
+	local c = Data.Cities[i]
+	local rng = Random.new(i * 7919)
+	local n = CityWorld.Grid(i)
+	local step = CityWorld.BLOCK + CityWorld.ROAD
+	local o = CityWorld.Origin(i)
+	local model = Instance.new("Model")
+	model.Name = "City" .. i
+	-- Asphalt ground under the whole district, with a grass margin around it.
+	local span = n * step + CityWorld.ROAD
+	part({ Name = "Grass", Size = Vector3.new(span + 400, 2, span + 400), CFrame = CFrame.new(o + Vector3.new(0, -1.2, 0)), Color = Color3.fromRGB(46, 70, 44), Material = Enum.Material.Grass }, model)
+	part({ Name = "Roads", Size = Vector3.new(span, 2, span), CFrame = CFrame.new(o + Vector3.new(0, -1, 0)), Color = Color3.fromRGB(38, 40, 44), Material = Enum.Material.Asphalt }, model)
+	local mid = (n + 1) / 2
+	local maxH = ({ 40, 70, 120, 200, 320 })[c.size]
+	for bx = 1, n do
+		for bz = 1, n do
+			local centre = CityWorld.BlockCentre(i, bx, bz)
+			-- Sidewalk slab for the block.
+			part({ Size = Vector3.new(CityWorld.BLOCK, 0.6, CityWorld.BLOCK), CFrame = CFrame.new(centre + Vector3.new(0, 0.3, 0)), Color = Color3.fromRGB(120, 122, 126), Material = Enum.Material.Concrete }, model)
+			-- Downtown is tallest in the middle.
+			local d = math.max(math.abs(bx - mid), math.abs(bz - mid)) / math.max(1, mid - 1)
+			local park = rng:NextNumber() < 0.08 and d > 0.2
+			if park then
+				part({ Size = Vector3.new(CityWorld.BLOCK - 6, 0.8, CityWorld.BLOCK - 6), CFrame = CFrame.new(centre + Vector3.new(0, 0.7, 0)), Color = Color3.fromRGB(60, 110, 60), Material = Enum.Material.Grass }, model)
+				for _ = 1, 5 do
+					local tp = centre + Vector3.new(rng:NextNumber(-24, 24), 0, rng:NextNumber(-24, 24))
+					part({ Size = Vector3.new(1.6, 8, 1.6), CFrame = CFrame.new(tp + Vector3.new(0, 4.6, 0)), Color = Color3.fromRGB(90, 64, 44), Material = Enum.Material.Wood }, model)
+					part({ Shape = Enum.PartType.Ball, Size = Vector3.one * 9, CFrame = CFrame.new(tp + Vector3.new(0, 11, 0)), Color = Color3.fromRGB(50, 100, 52), Material = Enum.Material.Grass }, model)
+				end
+			else
+				-- 1 to 4 buildings per block.
+				local split = rng:NextInteger(1, 2)
+				local cell = (CityWorld.BLOCK - 8) / split
+				for sx = 1, split do
+					for sz = 1, split do
+						local h = math.max(10, maxH * (1 - d * 0.85) * rng:NextNumber(0.35, 1))
+						local w = cell - rng:NextNumber(2, 6)
+						local pos = centre + Vector3.new(-((CityWorld.BLOCK - 8) / 2) + (sx - 0.5) * cell, 0.6 + h / 2, -((CityWorld.BLOCK - 8) / 2) + (sz - 0.5) * cell)
+						local glassy = h > 60 and rng:NextNumber() < 0.6
+						local b = part({
+							Name = "Building",
+							Size = Vector3.new(w, h, w),
+							CFrame = CFrame.new(pos),
+							Color = glassy and Color3.fromRGB(70, 96, 120) or PALETTE[rng:NextInteger(1, #PALETTE)],
+							Material = glassy and Enum.Material.Glass or Enum.Material.Concrete,
+							Reflectance = glassy and 0.15 or 0,
+						}, model)
+						-- Lit windows: a few neon bands on the street sides.
+						if h > 16 then
+							for f = 1, math.min(12, math.floor(h / 14)) do
+								if rng:NextNumber() < 0.55 then
+									part({
+										Size = Vector3.new(w + 0.2, 1.2, w + 0.2),
+										CFrame = CFrame.new(pos + Vector3.new(0, -h / 2 + f * 12, 0)),
+										Color = Color3.fromRGB(255, 214, 150),
+										Material = Enum.Material.Neon,
+										Transparency = 0.35,
+										CanCollide = false,
+										CastShadow = false,
+									}, b)
+								end
+							end
+						end
+					end
+				end
+			end
+			-- Street lamp at the block corner.
+			local lp = centre + Vector3.new(CityWorld.BLOCK / 2 + 2, 0, CityWorld.BLOCK / 2 + 2)
+			part({ Size = Vector3.new(0.8, 14, 0.8), CFrame = CFrame.new(lp + Vector3.new(0, 7, 0)), Color = Color3.fromRGB(40, 42, 46), Material = Enum.Material.Metal }, model)
+			local bulb = part({ Size = Vector3.new(2, 1, 2), CFrame = CFrame.new(lp + Vector3.new(0, 14.5, 0)), Color = Color3.fromRGB(255, 220, 160), Material = Enum.Material.Neon, CanCollide = false }, model)
+			local light = Instance.new("PointLight")
+			light.Range = 40
+			light.Brightness = 1.4
+			light.Color = Color3.fromRGB(255, 214, 160)
+			light.Shadows = false
+			light.Parent = bulb
+		end
+	end
+	-- City name sign at the spawn corner.
+	local sign = part({ Size = Vector3.new(1, 1, 1), Transparency = 1, CanCollide = false, CFrame = CFrame.new(CityWorld.Spawn(i) + Vector3.new(0, 10, 0)) }, model)
+	local bb = Instance.new("BillboardGui")
+	bb.Size = UDim2.fromOffset(300, 50)
+	bb.AlwaysOnTop = false
+	bb.MaxDistance = 300
+	local t = Instance.new("TextLabel")
+	t.BackgroundTransparency = 1
+	t.Size = UDim2.fromScale(1, 1)
+	t.Font = Enum.Font.GothamBold
+	t.TextScaled = true
+	t.TextColor3 = Color3.new(1, 1, 1)
+	t.TextStrokeTransparency = 0.5
+	t.Text = c.name .. ", " .. c.country
+	t.Parent = bb
+	bb.Parent = sign
+	model.Parent = parent
+	return model
+end
+return CityWorld
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="3">
+        <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
 return {
@@ -33,7 +185,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="3">
+      <Item class="ModuleScript" referent="4">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -132,7 +284,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="4">
+      <Item class="ModuleScript" referent="5">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -147,7 +299,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="5">
+      <Item class="ModuleScript" referent="6">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -266,7 +418,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="6">
+      <Item class="ModuleScript" referent="7">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 2048x1024 equirectangular map, 3 colours
@@ -1300,7 +1452,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="7">
+      <Item class="ModuleScript" referent="8">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -1492,11 +1644,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="8">
+  <Item class="ServerScriptService" referent="9">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="9">
+    <Item class="Script" referent="10">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -1511,6 +1663,7 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
+local CityWorld = require(Shared:WaitForChild("CityWorld"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -1884,6 +2037,20 @@ task.spawn(function()
 	end
 end)
 
+-- Street view: build a city's 3D district the first time anyone zooms into it.
+local cityFolder = Instance.new("Folder")
+cityFolder.Name = "Streets"
+cityFolder.Parent = workspace
+function handlers.streets(player, s, cityIndex)
+	if type(cityIndex) ~= "number" or not Data.Cities[cityIndex] then
+		return false
+	end
+	if not cityFolder:FindFirstChild("City" .. cityIndex) then
+		CityWorld.Build(cityIndex, cityFolder)
+	end
+	return true
+end
+
 function handlers.import(player, s, code)
 	if not Economy.IsDev(player) then
 		return false, "Import is for the developer account only"
@@ -2104,15 +2271,15 @@ end
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="10">
+  <Item class="StarterPlayer" referent="11">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="11">
+    <Item class="StarterPlayerScripts" referent="12">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="12">
+      <Item class="LocalScript" referent="13">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -2130,6 +2297,7 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
+local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
 
@@ -3697,7 +3865,87 @@ make("TextButton", { BackgroundTransparency = 1, Text = "", Size = UDim2.new(1, 
 	openCity(state.home and state.home.city or (state.job and state.job.city) or selectedCity or 1)
 end)
 
+-- Street view: keep zooming into a city and the camera flies down to its 3D streets,
+-- like the web game's planet-to-streets zoom. Zoom back out to return to the planet.
+local street = nil -- { city, yaw, pitch, dist, fly = { from, t0 } }
+local STREET_MAX, STREET_MIN = 700, 25
+local backPill
+local function nearestFacingCity()
+	local camDir = (camera.CFrame.Position - Config.GlobeCenter).Unit
+	local best, bestDot = nil, -1
+	for i, c in ipairs(Data.Cities) do
+		local la, lo = math.rad(c.lat), math.rad(c.lon)
+		local d = Vector3.new(math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo))
+		local dot = d:Dot(camDir)
+		if dot > bestDot then
+			best, bestDot = i, dot
+		end
+	end
+	return best
+end
+local function enterStreets(i)
+	if street then
+		return
+	end
+	task.spawn(function()
+		Action:InvokeServer("streets", i)
+	end)
+	street = { city = i, yaw = math.rad(35), pitch = math.rad(55), dist = STREET_MAX * 0.9, fly = { from = camera.CFrame, t0 = os.clock() } }
+	sheet.Visible = false
+	if backPill then
+		backPill.Visible = true
+		backPill.Text = "🌍  Back to planet · " .. Data.Cities[i].name
+	end
+	bgGui.Enabled = false
+	planet.Parent = nil
+end
+local function leaveStreets()
+	if not street then
+		return
+	end
+	local i = street.city
+	street = nil
+	planet.Parent = workspace
+	bgGui.Enabled = true
+	if backPill then
+		backPill.Visible = false
+	end
+	dist = Config.GlobeRadius * 1.5
+	focusCity(i)
+end
+backPill = corner(make("TextButton", {
+	Text = "",
+	Font = BOLD,
+	TextSize = 14,
+	TextColor3 = T.ink,
+	BackgroundColor3 = T.panel,
+	AutomaticSize = Enum.AutomaticSize.X,
+	Size = UDim2.new(0, 0, 0, 38),
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, inset + 72),
+	Visible = false,
+}, gui), 19)
+stroke(backPill)
+pad(backPill, 16, 0)
+backPill.Activated:Connect(leaveStreets)
+
 RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 1, function()
+	if street then
+		camera.CameraType = Enum.CameraType.Scriptable
+		local target = CityWorld.Origin(street.city) + Vector3.new(0, 4, 0)
+		local dir = Vector3.new(math.cos(street.pitch) * math.sin(street.yaw), math.sin(street.pitch), math.cos(street.pitch) * math.cos(street.yaw))
+		local goal = CFrame.lookAt(target + dir * street.dist, target)
+		if street.fly then
+			local a = math.clamp((os.clock() - street.fly.t0) / 0.9, 0, 1)
+			camera.CFrame = street.fly.from:Lerp(goal, TweenService:GetValue(a, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut))
+			if a >= 1 then
+				street.fly = nil
+			end
+		else
+			camera.CFrame = goal
+		end
+		return
+	end
 	camera.CameraType = Enum.CameraType.Scriptable
 	local center = Config.GlobeCenter
 	local dir = Vector3.new(math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
@@ -3752,6 +4000,27 @@ local function isPress(t)
 	return t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch
 end
 
+-- One zoom path for wheel and pinch: planet → (at the closest zoom) city streets → back out.
+local function zoomBy(f)
+	local minD, maxD = Config.GlobeRadius * 1.25, Config.GlobeRadius * 5
+	if street then
+		if street.fly then
+			return
+		end
+		street.dist = street.dist / f
+		if street.dist > STREET_MAX then
+			leaveStreets()
+		else
+			street.dist = math.max(STREET_MIN, street.dist)
+		end
+		return
+	end
+	if f > 1 and dist <= minD + 0.5 then
+		enterStreets(sheet.Visible and selectedCity or nearestFacingCity())
+		return
+	end
+	dist = math.clamp(dist / f, minD, maxD)
+end
 UIS.InputBegan:Connect(function(input)
 	if isPress(input.UserInputType) and not overUi(input.Position) then
 		dragging, dragMoved = true, 0
@@ -3785,9 +4054,14 @@ RunService.RenderStepped:Connect(function()
 			local d = m - lastMouse
 			if d.Magnitude > 0 then
 				dragMoved += d.Magnitude
-				local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
-				yaw -= d.X * k
-				pitch = math.clamp(pitch + d.Y * k, -1.4, 1.4)
+				if street then
+					street.yaw -= d.X * 0.006
+					street.pitch = math.clamp(street.pitch + d.Y * 0.006, 0.08, 1.45)
+				else
+					local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
+					yaw -= d.X * k
+					pitch = math.clamp(pitch + d.Y * k, -1.4, 1.4)
+				end
 			end
 		end
 		lastMouse = m
@@ -3803,12 +4077,12 @@ UIS.InputChanged:Connect(function(input)
 		yaw -= input.Delta.X * k
 		pitch = math.clamp(pitch + input.Delta.Y * k, -1.4, 1.4)
 	elseif t == Enum.UserInputType.MouseWheel and not overUi(UIS:GetMouseLocation() - Vector2.new(0, 0)) then
-		dist = math.clamp(dist - input.Position.Z * Config.GlobeRadius * 0.12, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
+		zoomBy(input.Position.Z > 0 and 1.12 or 1 / 1.12)
 	end
 end)
 UIS.TouchPinch:Connect(function(_, scale, _, st)
 	if st == Enum.UserInputState.Change then
-		dist = math.clamp(dist / scale, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
+		zoomBy(scale)
 	end
 end)
 
@@ -3818,12 +4092,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="13">
+  <Item class="Workspace" referent="14">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="14">
+    <Item class="Part" referent="15">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -3850,7 +4124,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="15">
+    <Item class="SpawnLocation" referent="16">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
