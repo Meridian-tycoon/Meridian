@@ -1,0 +1,113 @@
+-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
+-- Same numbers as index.html (COL, wage, homeRent, homeBuy, DECAY, HOMECAP, wageMult, hireChance).
+local Data = require(script.Parent:WaitForChild("GameData"))
+
+local Life = {}
+Life.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 } -- by city size 1..5
+Life.HOMECAP = 85
+Life.DECAY = { h = 1.2, f = 6, m = 4 } -- per real hour without a home
+Life.WAGECUT = 0.95
+Life.NEEDS = { { "h", "Health" }, { "f", "Food" }, { "m", "Mind" } }
+Life.JobByKey, Life.HomeByKey, Life.ItemByKey = {}, {}, {}
+for _, j in ipairs(Data.Jobs) do
+	Life.JobByKey[j.key] = j
+end
+for _, h in ipairs(Data.Homes) do
+	Life.HomeByKey[h.key] = h
+end
+for _, i in ipairs(Data.Items) do
+	Life.ItemByKey[i.key] = i
+end
+
+local function r2(x)
+	return math.floor(x * 100 + 0.5) / 100
+end
+function Life.COL(c)
+	return 0.7 + 0.3 * Life.PRICE[c.size]
+end
+function Life.Wage(j, c)
+	return r2(j.wage * Life.COL(c))
+end
+function Life.Rent(h, c)
+	return r2(h.rent * Life.COL(c) * Life.PRICE[c.size])
+end
+function Life.Buy(h, c)
+	return math.floor(h.buy * Life.PRICE[c.size] * Life.PRICE[c.size] + 0.5)
+end
+function Life.ItemPrice(it, c)
+	return r2(it.price * Life.COL(c))
+end
+function Life.NeedMin(s)
+	local n = s.need
+	return math.min(n.h, n.f, n.m)
+end
+function Life.WageMult(s)
+	local m = Life.NeedMin(s)
+	if m < 10 then
+		return 0
+	end
+	return Life.WAGECUT * (m < 25 and 0.6 or m < 50 and 0.85 or m >= 95 and 1.1 or 1)
+end
+function Life.Missing(j, s)
+	local out = {}
+	for _, k in ipairs(j.req or {}) do
+		if not (s.edu and s.edu[k]) then
+			table.insert(out, k)
+		end
+	end
+	return out
+end
+function Life.HireChance(j, s)
+	local home = s.home and s.home.k ~= "room" and 0.1 or 0
+	return math.min(0.95, 0.65 + home + math.min(0.25, ((s.exp or 0) - j.exp) * 0.01))
+end
+function Life.JobsIn(cityIndex)
+	local out = {}
+	for _, k in ipairs(Data.Cities[cityIndex].jobs or {}) do
+		table.insert(out, Life.JobByKey[k])
+	end
+	return out
+end
+-- Money per real hour from your job minus rent (like lifeIncome()).
+function Life.Income(s)
+	local v = 0
+	if s.job then
+		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s)
+	end
+	if s.home and not s.home.own then
+		v -= Life.Rent(Life.HomeByKey[s.home.k], Data.Cities[s.home.city])
+	end
+	return v
+end
+-- Advance needs by `hours` (runNeeds). Returns true if you collapsed.
+function Life.RunNeeds(s, hours)
+	local N, collapsed = s.need, false
+	local left = hours
+	while left > 1e-6 do
+		local h = math.min(0.25, left)
+		left -= h
+		for _, kn in ipairs(Life.NEEDS) do
+			local k = kn[1]
+			local d = -Life.DECAY[k]
+			if k == "h" then
+				if N.f <= 0 then
+					d -= 4
+				end
+				if N.m <= 0 then
+					d -= 1
+				end
+			end
+			if s.home and N[k] < Life.HOMECAP then
+				N[k] = math.min(Life.HOMECAP, N[k] + 15 * h)
+			else
+				N[k] = math.max(s.home and Life.HOMECAP or 0, N[k] + d * h)
+			end
+		end
+		if N.h <= 0 then
+			collapsed = true
+			N.h = 40
+		end
+	end
+	return collapsed
+end
+return Life
