@@ -82,8 +82,9 @@ function RE.Rent(pj)
 end
 function RE.Income(s)
 	local t = 0
+	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, pj in ipairs((s.sky or {}).l or {}) do
-		t += RE.Rent(pj)
+		t += RE.Rent(pj) * Gov.RentLaw(s, city(pj))
 	end
 	return t
 end

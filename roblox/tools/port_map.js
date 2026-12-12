@@ -21,6 +21,7 @@ const SYSTEMS = [
   ["Supermarket", ["SM_TIER", "smS", "smParts", "smHour", "smFill"], "Shared/Supermarket.lua, Business tab store panel", "partial"],
   ["Real estate developments", ["SKY", "skyQuote", "skyStep", "skyDay", "skyRent"], "Shared/RealEstate.lua, Business tab", "partial"],
   ["Disasters, insurance, seasons, lottery, sports clubs", ["GXCFG", "dzHit", "dzDay", "ssnMult", "ltDraw", "spSeason", "gxAct"], "Shared/WorldExtras.lua, phone Weather/Lottery/Sports", "partial"],
+  ["Governments, laws, elections, lobbying, strikes, research licence", ["PARTIES", "LAWS", "lawMult", "govHour", "election", "lobby"], "Shared/Gov.lua, city Gov tab, phone Government", "partial"],
   ["Research / tech tree", ["TIERS", "TECH"], "Shared/Research.lua, phone Research app", "partial"],
   ["Vehicles, depots, logistics", ["VEH", "TPU", "FUELFIX", "depart", "runFleet"], "Shared/Fleet.lua, city Depot tab", "partial"],
   ["Land and zoning", ["LAND", "ZONE", "plotPrice", "siteEst"], "Shared/Economy.lua (land), city Land tab", "partial"],

@@ -7,6 +7,7 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Retail = require(Shared:WaitForChild("Retail"))
+local Gov = require(Shared:WaitForChild("Gov"))
 
 local HQ = {}
 HQ.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
@@ -207,7 +208,7 @@ function HQ.Taxable(s)
 	for _, b in ipairs(s.biz or {}) do
 		local p = math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
 		if b.reg and HQ.Has(s, Data.Cities[b.city]) then
-			reg += p
+			reg += p * Gov.TaxRate(s, Data.Cities[b.city]) / HQ.TAX_REG
 		else
 			un += p
 		end
@@ -215,7 +216,7 @@ function HQ.Taxable(s)
 	for _, x in ipairs(s.shops or {}) do
 		local p = math.max(0, HQ.ShopProfit(s, x))
 		if x.reg and HQ.Has(s, Data.Cities[x.city]) then
-			reg += p
+			reg += p * Gov.TaxRate(s, Data.Cities[x.city]) / HQ.TAX_REG
 		else
 			un += p
 		end
