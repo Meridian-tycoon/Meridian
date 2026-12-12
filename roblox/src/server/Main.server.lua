@@ -30,6 +30,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Army = require(Shared:WaitForChild("Army"))
+local Travel = require(Shared:WaitForChild("Travel"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -233,6 +234,12 @@ end
 
 -- Retail (buy, upgrade, sell shops; like data-buy / data-up / data-sell on the web Business tab).
 function handlers.buyshop(player, s, key, ci)
+	do
+		local why = tonumber(ci) and Data.Cities[tonumber(ci)] and Travel.Here(s, tonumber(ci))
+		if why then
+			return false, why
+		end
+	end
 	local b, c = Retail.ByKey[key], Data.Cities[ci]
 	if not (b and c) then
 		return false, "Unknown business"
@@ -649,6 +656,12 @@ end
 
 -- Land (buy a zoned plot, then build an operation on it).
 function handlers.buyplot(player, s, cityIndex, zone, size)
+	do
+		local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
+		if why then
+			return false, why
+		end
+	end
 	local c = Data.Cities[cityIndex]
 	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
 		return false, "Unknown plot"
@@ -895,6 +908,14 @@ end
 function handlers.dip(player, s, a, id, side)
 	return require(Shared:WaitForChild("Diplomacy")).Act(s, a, id, side)
 end
+function handlers.travel(player, s, a, x, m)
+	if a == "go" then
+		return Travel.Go(s, tonumber(x), m, UG.Jailed(s), function(n)
+			return War.Lvl(s, n)
+		end)
+	end
+	return Travel.Car(s, a, x)
+end
 function handlers.army(player, s, a, x, y, city)
 	return Army.Act(s, a, x, y, tonumber(city), Research.Has(s, "rocketry"), Economy.IsDev(player))
 end
@@ -1087,6 +1108,12 @@ local function logLine(s, msg)
 end
 
 function handlers.rent(player, s, homeKey, cityIndex)
+	do
+		local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
+		if why then
+			return false, why
+		end
+	end
 	local H, c = Life.HomeByKey[homeKey], Data.Cities[cityIndex]
 	if not (H and c) then
 		return false, "Unknown home"
@@ -1100,6 +1127,12 @@ function handlers.rent(player, s, homeKey, cityIndex)
 end
 
 function handlers.buyhome(player, s, homeKey, cityIndex)
+	do
+		local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
+		if why then
+			return false, why
+		end
+	end
 	local H, c = Life.HomeByKey[homeKey], Data.Cities[cityIndex]
 	if not (H and c) or H.buy <= 0 then
 		return false, "This home can't be bought"
@@ -1337,6 +1370,14 @@ task.spawn(function()
 			Retail.Step(s, hours)
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
 			Space.Acc(s, hours)
+			do
+				local tl = {}
+				Travel.Tick(s, tl)
+				for _, line in ipairs(tl) do
+					logLine(s, line)
+					notice(player, line)
+				end
+			end
 			do
 				local cl = {}
 				Colony.Tick(s, cl, function(ci)
