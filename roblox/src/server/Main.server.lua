@@ -10,6 +10,7 @@ local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
+local Bank = require(Shared:WaitForChild("Bank"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -343,6 +344,32 @@ function handlers.enroll(player, s, eduKey, cityIndex)
 	return true, ("You earned your %s!"):format(e.name)
 end
 
+-- Bank (bankHtml / applyLoan / applyCard / repayLoan / payCard).
+function handlers.loan(player, s, typ, amt)
+	return Bank.ApplyLoan(s, typ, tonumber(amt), Economy.IsDev(player))
+end
+function handlers.loanterm(player, s, typ, t)
+	if not Bank.LOANT[typ] or not (t == 1 or t == 2 or t == 3) then
+		return false, "Bad term"
+	end
+	local b = Bank.State(s)
+	b.terms = b.terms or {}
+	b.terms[typ] = t
+	return true, nil
+end
+function handlers.card(player, s)
+	return Bank.ApplyCard(s)
+end
+function handlers.paycard(player, s, all)
+	return Bank.PayCard(s, all == true)
+end
+function handlers.advance(player, s)
+	return Bank.Advance(s)
+end
+function handlers.repay(player, s, id)
+	return Bank.Repay(s, tonumber(id))
+end
+
 function handlers.item(player, s, itemKey, cityIndex)
 	local it, c = Life.ItemByKey[itemKey], Data.Cities[cityIndex]
 	if not (it and c) then
@@ -395,6 +422,21 @@ task.spawn(function()
 				else
 					notice(player, ("Not hired as %s this time. Try again."):format(j.name))
 				end
+				changed = true
+			end
+			-- Bank runs once per real hour, like bankHour().
+			s.bankAcc = (s.bankAcc or 0) + hours
+			while s.bankAcc >= 1 do
+				s.bankAcc -= 1
+				for _, line in ipairs(Bank.Hour(s)) do
+					logLine(s, line)
+					notice(player, line)
+				end
+				changed = true
+			end
+			local before = s.cash
+			Bank.CardCover(s)
+			if s.cash ~= before then
 				changed = true
 			end
 			push(player, not changed)

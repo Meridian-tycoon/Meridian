@@ -13,6 +13,7 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
+local Bank = require(Shared:WaitForChild("Bank"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -209,21 +210,7 @@ local function recipe(op)
 	return (#ins > 0 and (table.concat(ins, ", ") .. " → ") or "") .. table.concat(outs, ", ") .. " a day"
 end
 -- Rough profit a business makes per game day at market prices.
-local function bizProfit(b)
-	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
-	if not (op and c) then
-		return 0
-	end
-	local lv = b.level or 1
-	local v = 0
-	for g, n in pairs(op.outputs) do
-		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv
-	end
-	for g, n in pairs(op.inputs) do
-		v -= Economy.SellPrice(g, c) * n * lv
-	end
-	return v - Economy.Upkeep(op, c) * lv
-end
+local bizProfit = Economy.Profit
 local function netWorth()
 	local w = state.cash
 	for g, n in pairs(state.stock) do
@@ -782,6 +769,95 @@ local function depotList(parent, cityIndex)
 	end
 end
 
+-- Phone Bank app (bankHtml): credit score, factors, card, loans and offers.
+local function bankPage(body)
+	local s = state
+	local b = Bank.State(s)
+	local sc = Bank.Score(s)
+	local band, bc = Bank.Band(sc)
+	local f = Bank.Factors(s)
+	section(body, "Credit score", 1)
+	local hdr = text(body, ('%d  <font size="14">%s</font>'):format(sc, band), 34, bc, MONO, 2)
+	hdr.RichText = true
+	local function pct(x)
+		return math.floor(x * 100 + 0.5) .. "%"
+	end
+	local facs = {
+		{ "Payment history", f.ph, ("%d on time, %d late marks"):format(b.ontime, #b.lates) },
+		{ "Card utilization", f.ut, f.util and pct(f.util) .. " used" or "no card yet" },
+		{ "Credit age", f.age, b.first > 0 and ("%d h"):format((os.time() - b.first) // 3600) or "new" },
+		{ "Hard inquiries", f.iq, ("%d in 48 h"):format(f.inq) },
+		{ "Credit mix", f.mix, (b.card and "card" or "no card") .. " · " .. (#b.loans > 0 and "loans" or "no loans") },
+		{ "Debt to income", f.dti, money(Bank.Debt(s)) .. " owed" },
+	}
+	for i, x in ipairs(facs) do
+		local r = row(body, 2 + i)
+		text(r, ("%s  <b>%s</b>"):format(x[1], pct(x[2])), 13, x[2] >= 0.7 and T.good or x[2] >= 0.4 and T.ink or T.bad, SANS, 1).RichText = true
+		text(r, x[3], 12, T.muted, SANS, 2)
+	end
+	section(body, "Credit card", 20)
+	local c = b.card
+	if c then
+		local r = row(body, 21)
+		text(r, ("Balance %s of %s · %.1f%%/hr"):format(money(c.bal), money(c.lim), c.rate * 100), 14, T.ink, BOLD, 1)
+		text(r, ("Statement %s · due in %d h · min %s"):format(money(c.stmt), math.max(0, (c.due - os.time()) // 3600), money(math.min(c.bal, math.max(25, c.bal * 0.03)))), 12, T.muted, SANS, 2)
+		local br = buttonRow(r, 3)
+		pill(br, "Pay min", "ghost", function()
+			act("paycard", false)
+		end)
+		pill(br, "Pay all", "solid", function()
+			act("paycard", true)
+		end)
+		pill(br, "Cash advance", "chip", function()
+			act("advance")
+		end)
+	else
+		local r = row(body, 21)
+		text(r, ("Apply for a card. Rate %.1f%%/hr. It covers you automatically if cash goes negative."):format(Bank.CardRate(sc) * 100), 12, T.muted, SANS, 1)
+		pill(buttonRow(r, 2), "Apply for card", "solid", function()
+			act("card")
+		end)
+	end
+	section(body, "Your loans", 30)
+	if #b.loans == 0 then
+		text(body, "No loans.", 12, T.muted, SANS, 31)
+	end
+	for i, l in ipairs(b.loans) do
+		local r = row(body, 31 + i)
+		text(r, ("%s · %s left%s"):format(Bank.LOANT[l.type].n, money(l.bal), l.coll and " · COLLECTIONS" or ""), 14, l.coll and T.bad or T.ink, BOLD, 1)
+		text(r, ("%s/hr · %.2f%%/hr · %d h left%s"):format(money(l.pay), l.rate * 100, l.left, l.miss > 0 and (" · " .. l.miss .. " missed") or ""), 12, T.muted, SANS, 2)
+		pill(buttonRow(r, 3), "Pay off", "solid", function()
+			act("repay", l.id)
+		end)
+	end
+	section(body, "Borrow", 60)
+	for i, typ in ipairs(Bank.TYPES) do
+		local T0 = Bank.LOANT[typ]
+		local r = row(body, 60 + i)
+		local term = Bank.Term(s, typ)
+		local rate = Bank.LoanRate(s, sc, typ, isDev)
+		text(r, ("%s  <font color=\"#94a3a0\">%.2f%%/hr · min score %d</font>"):format(T0.n, rate * 100, T0.min), 14, T.ink, BOLD, 1).RichText = true
+		local offers, room = Bank.Offers(s, typ)
+		text(r, ("%s You can borrow %s."):format(T0.d, money(room)), 12, T.muted, SANS, 2)
+		local tr = buttonRow(r, 3)
+		for k, h in ipairs(T0.terms) do
+			pill(tr, ("%s %dh"):format(Bank.TERMN[k], h), k == term and "chipOn" or "chip", function()
+				act("loanterm", typ, k)
+			end)
+		end
+		if sc < T0.min then
+			text(r, ("Needs a %d+ score."):format(T0.min), 12, T.bad, SANS, 4)
+		elseif #offers > 0 then
+			local orow = buttonRow(r, 5)
+			for _, v in ipairs(offers) do
+				local pay = Bank.Amort(v, rate, T0.terms[term])
+				pill(orow, ("%s (%s/hr)"):format(money(v), money(pay)), "solid", function()
+					act("loan", typ, v)
+				end)
+			end
+		end
+	end
+end
 local function comingSoon(parent, name)
 	local box = corner(make("Frame", {
 		BackgroundColor3 = T.card,
@@ -1206,6 +1282,8 @@ local function renderPhone()
 				out.Text = ok and v and tostring(v) or "…"
 			end
 		end)
+	elseif phoneApp == "bank" then
+		bankPage(body)
 	elseif phoneApp == "settings" then
 		importBox(body)
 	else
