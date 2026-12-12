@@ -25,6 +25,7 @@ const SYSTEMS = [
   ["Conflicts between countries, war damage, talks, arms, supply contracts", ["WARL", "warHour", "warAct", "wsupDay"], "Shared/War.lua, Gov tab + phone Government", "partial"],
   ["Player offices and military base", ["GOVCFG", "polRun", "polHour", "polSetTax", "MBACFG"], "Shared/Office.lua, Gov tab + phone Government", "partial"],
   ["Your own bank (core)", ["BANKCFG", "econMonth", "obMonth", "obGenApps", "obApprove", "obFound"], "Shared/OBank.lua, phone My Bank", "partial"],
+  ["Underground hustles, gangs, turf, prison and bail", ["UGJ", "GANGS", "ugDo", "ugAct", "ugTick", "arrest"], "Shared/Underground.lua, phone Underground", "partial"],
   ["Research / tech tree", ["TIERS", "TECH"], "Shared/Research.lua, phone Research app", "partial"],
   ["Vehicles, depots, logistics", ["VEH", "TPU", "FUELFIX", "depart", "runFleet"], "Shared/Fleet.lua, city Depot tab", "partial"],
   ["Land and zoning", ["LAND", "ZONE", "plotPrice", "siteEst"], "Shared/Economy.lua (land), city Land tab", "partial"],
