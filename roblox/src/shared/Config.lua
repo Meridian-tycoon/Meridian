@@ -13,9 +13,8 @@ return {
 	-- Usernames work too; the server looks up their user id when it starts.
 	DevUsernames = { "Vanzmtl" },
 	-- Globe
-	GlobeRadius = 60,
-	GlobeCenter = Vector3.new(0, 80, 0),
-	-- Upload docs/roblox/earth.jpg to Roblox (Studio > Asset Manager > Import) and paste
-	-- its id here, e.g. "rbxassetid://1234567890". Empty = plain blue planet.
+	GlobeRadius = 160,
+	GlobeCenter = Vector3.new(0, 260, 0),
+	-- Not used any more: the planet is smooth terrain painted from WorldMap.
 	EarthTexture = "",
 }

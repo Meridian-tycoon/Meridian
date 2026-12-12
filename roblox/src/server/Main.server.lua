@@ -377,65 +377,71 @@ local function latLonToVector(lat, lon, r)
 end
 
 local function buildGlobe()
+	local R = Config.GlobeRadius
+	local C = Config.GlobeCenter
+	local terrain = workspace.Terrain
+	-- Smooth terrain is far rounder than a Ball part: an ocean ball with
+	-- continents painted on from the web game's Earth map (WorldMap).
+	terrain:SetMaterialColor(Enum.Material.Asphalt, Color3.fromRGB(14, 36, 66))
+	terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(86, 128, 70))
+	terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(150, 128, 92))
+	terrain:SetMaterialColor(Enum.Material.Snow, Color3.fromRGB(236, 242, 246))
+	terrain.WaterColor = Color3.fromRGB(24, 78, 140)
+	terrain.WaterTransparency = 0.25
+	terrain.WaterReflectance = 0.15
+	terrain.WaterWaveSize = 0
+	terrain.WaterWaveSpeed = 0
+	terrain:FillBall(C, R - 3, Enum.Material.Asphalt)
+	terrain:FillBall(C, R, Enum.Material.Water)
+
 	local folder = Instance.new("Folder")
 	folder.Name = "Planet"
-	local globe = Instance.new("Part")
-	globe.Name = "Earth"
-	globe.Shape = Enum.PartType.Ball
-	globe.Size = Vector3.one * Config.GlobeRadius * 2
-	globe.Position = Config.GlobeCenter
-	globe.Anchored = true
-	globe.CanCollide = false
-	globe.Material = Enum.Material.SmoothPlastic
-	globe.CastShadow = false
-	globe.Color = Color3.fromRGB(32, 74, 120)
-	globe.Parent = folder
-	-- A sphere mesh renders much smoother than a big Ball part, and lets an
-	-- equirectangular Earth texture wrap it.
-	local mesh = Instance.new("SpecialMesh")
-	mesh.MeshType = Enum.MeshType.Sphere
-	mesh.TextureId = Config.EarthTexture
-	mesh.Parent = globe
-	-- A faint atmosphere shell like the web globe's glow.
-	local air = Instance.new("Part")
-	air.Name = "Atmosphere"
-	air.Shape = Enum.PartType.Ball
-	air.Size = Vector3.one * (Config.GlobeRadius * 2 + 3)
-	air.Position = Config.GlobeCenter
-	air.Anchored = true
-	air.CanCollide = false
-	air.CanQuery = false
-	air.CastShadow = false
-	air.Material = Enum.Material.ForceField
-	air.Color = Color3.fromRGB(120, 200, 255)
-	air.Transparency = 0.3
-	local airMesh = Instance.new("SpecialMesh")
-	airMesh.MeshType = Enum.MeshType.Sphere
-	airMesh.Parent = air
-	air.Parent = folder
 	local cities = Instance.new("Folder")
 	cities.Name = "Cities"
 	cities.Parent = folder
+	local scale = R / 60
 	for i, c in ipairs(Data.Cities) do
 		local p = Instance.new("Part")
 		p.Name = tostring(i)
 		p.Shape = Enum.PartType.Ball
-		p.Size = Vector3.one * (0.5 + c.size * 0.18)
-		-- half sunk into the surface so the dot sits flush on the planet
-		p.Position = Config.GlobeCenter + latLonToVector(c.lat, c.lon, Config.GlobeRadius)
-		p.CastShadow = false
+		p.Size = Vector3.one * (0.5 + c.size * 0.18) * scale
+		p.Position = C + latLonToVector(c.lat, c.lon, R + 1.2)
 		p.Anchored = true
 		p.CanCollide = false
+		p.CastShadow = false
 		p.Material = Enum.Material.Neon
 		p.Color = Color3.fromRGB(255, 196, 60)
 		p:SetAttribute("CityIndex", i)
 		p:SetAttribute("CityName", c.name)
-		local cd = Instance.new("ClickDetector")
-		cd.MaxActivationDistance = 1000
-		cd.Parent = p
 		p.Parent = cities
 	end
 	folder.Parent = workspace
+	task.spawn(function()
+		local WorldMap = require(Shared:WaitForChild("WorldMap"))
+		local cell = math.rad(1) * R -- studs per degree at the surface
+		local n = 0
+		for row, line in ipairs(WorldMap) do
+			local lat = 90.5 - row
+			local col = 0
+			local stepLon = math.clamp(math.floor(1 / math.max(math.cos(math.rad(lat)), 0.05)), 1, 12)
+			for kind, len in line:gmatch("([#%.i])(%d+)") do
+				len = tonumber(len)
+				if kind ~= "." then
+					local mat = kind == "i" and Enum.Material.Snow or (math.abs(lat) > 58 and Enum.Material.Ground or Enum.Material.Grass)
+					for k = 0, len - 1, stepLon do
+						local lon = -179.5 + col + k
+						local pos = C + latLonToVector(lat, lon, R - 1.5)
+						terrain:FillBall(pos, math.max(4.5, cell * 0.9 * math.max(1, stepLon * math.cos(math.rad(lat)))), mat)
+						n += 1
+						if n % 400 == 0 then
+							task.wait()
+						end
+					end
+				end
+				col += len
+			end
+		end
+	end)
 end
 buildGlobe()
 
