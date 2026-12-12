@@ -27,6 +27,7 @@ local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
+local Space = require(Shared:WaitForChild("Space"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -2683,6 +2684,56 @@ local function renderPhone()
 		end
 		n += 1
 		text(body, "Turf pays protection money every hour but slowly adds heat. Every arrest goes on your record and can mean prison time (real hours).", 12, T.muted, SANS, n)
+	elseif phoneApp == "space" then
+		if not Research.Has(state, "spaceport") then
+			text(body, "🔒 Space program", 15, T.ink, BOLD, 1)
+			text(body, "Run your own orbital launches and satellite fleet. Unlocks with the Launch complex research (after Rocketry and Satellites), then build a Spaceport on industrial land.", 12, T.muted, SANS, 2)
+		else
+			local sp = state.space or { fl = {}, log = {} }
+			text(body, ("🚀 %d satellites in orbit · demand +%.1f%% (cap +50%%) · failure chance %.1f%% · data fees earned %s"):format(state.sats or 0, math.min(50, (state.sats or 0) * 0.5), Space.Fail(state) * 100, money(sp.inc or 0)), 13, T.ink, MONO, 1)
+			text(body, ("Each launch uses one orbital launch from a spaceport city's depot; the government pays %s for it. Satellites wear out over %d hours."):format(money(Space.Pay()), Space.C.life), 12, T.muted, SANS, 2)
+			local n = 2
+			for ci, inv in pairs(state.inv or {}) do
+				local q = math.floor(inv.launches or 0)
+				if q >= 1 then
+					local c = Data.Cities[tonumber(ci)]
+					n += 1
+					local r = row(body, n)
+					text(r, ("%s · %d launch%s ready"):format(c.name, q, q == 1 and "" or "es"), 14, T.ink, BOLD, 1)
+					local br = buttonRow(r, 2)
+					for _, k in ipairs(Space.ORDER) do
+						pill(br, Space.T[k][2] .. " " .. Space.T[k][1], "solid", function()
+							act("space", "launch", tonumber(ci), k)
+						end)
+					end
+				end
+			end
+			if n == 2 then
+				n += 1
+				text(body, "No launches ready. Spaceports turn engines, satellites and fuel into orbital launches.", 12, T.muted, SANS, n)
+			end
+			n += 1
+			section(body, "Your fleet", n)
+			for _, k in ipairs(Space.ORDER) do
+				n += 1
+				text(body, ("%s %s × %d · %s"):format(Space.T[k][2], Space.T[k][1], Space.Cnt(state, k), Space.T[k][3]), 12, T.muted, SANS, n)
+			end
+			for i = #sp.fl, math.max(1, #sp.fl - 9), -1 do
+				local x = sp.fl[i]
+				n += 1
+				local r = row(body, n)
+				text(r, ("#%d %s %s · health %d%%"):format(x.id, Space.T[x.t][2], Space.T[x.t][1], math.floor(Space.Hp(x))), 13, T.ink, SANS, 1)
+				pill(buttonRow(r, 2), "Deorbit", "ghost", function()
+					act("space", "deorbit", x.id)
+				end)
+			end
+			n += 1
+			section(body, "World launch registry", n)
+			for _, e in ipairs(Space.Feed(os.time(), 8)) do
+				n += 1
+				text(body, ("%s (%s) · %s · %s · %d min ago"):format(e.a, e.c, Space.T[e.ty][1], e.ok and "success" or "failed", math.floor((os.time() - e.t) / 60)), 12, T.muted, SANS, n)
+			end
+		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}
