@@ -17,7 +17,7 @@ const SYSTEMS = [
   ["Life: needs, homes, jobs, shop items", ["COL", "JOBS", "HOMES", "ITEMS", "RENT", "WAGECUT"], "Shared/Life.lua", "done"],
   ["Education", ["EDU", "JREQ"], "Shared/Life.lua (HasEdu, EduCost, EduBlock), Life tab", "done"],
   ["Stock market (stocks, coins)", ["ASSETS", "mktStep", "trade", "MKT_LIM"], "Shared/Market.lua, phone Stocks app", "partial"],
-  ["Research / tech tree", ["TIERS", "TECH"], "-", "todo"],
+  ["Research / tech tree", ["TIERS", "TECH"], "Shared/Research.lua, phone Research app", "partial"],
   ["Vehicles, depots, logistics", ["VEH", "TPU", "FUELFIX", "depart", "runFleet"], "Shared/Fleet.lua, city Depot tab", "partial"],
   ["Land and zoning", ["LAND", "ZONE", "plotPrice", "siteEst"], "Shared/Economy.lua (land), city Land tab", "partial"],
   ["Retail (BIZ shops)", ["BIZ", "cost", "upCost", "profit", "bizWage"], "Shared/Retail.lua, city Business tab", "partial"],

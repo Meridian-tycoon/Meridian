@@ -16,6 +16,7 @@ local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
+local Research = require(Shared:WaitForChild("Research"))
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
 local MKT = { px = {}, hist = {} }
@@ -657,6 +658,10 @@ function handlers.buildsite(player, s, plotId, opKey)
 			if not (op and Economy.ZONE[pl.zone].cats[op.cat]) then
 				return false, "That can't be built on this land"
 			end
+			if op.tech and not Research.Has(s, op.tech) then
+				local t = Research.ByKey[op.tech]
+				return false, "Needs research: " .. (t and t.name or op.tech)
+			end
 			if pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit) then
 				return false, "No " .. op.deposit .. " deposit here"
 			end
@@ -725,6 +730,9 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
+function handlers.research(player, s, k)
+	return Research.Buy(s, k)
+end
 function handlers.whbuy(player, s, ci)
 	local c = Data.Cities[ci]
 	if not c or Fleet.HasWh(s, ci) then
@@ -1314,7 +1322,9 @@ task.spawn(function()
 		for player, s in pairs(states) do
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s), Fleet.Room(s, b.city))
+				local opd = Economy.OpByKey[b.op]
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city))
+				up *= opd and Research.Up(s, opd) or 1
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
 			-- auto-sell is per city depot and needs an HQ in that country; 3% handling cut (web S.auto)
@@ -1335,6 +1345,9 @@ task.spawn(function()
 				end
 			end
 			s.cash -= upkeep
+			s.rp = (s.rp or 0) + Research.Rate(s, Economy.EffHa, function(b)
+				return Economy.CrewF(b, s)
+			end)
 			s.days = (s.days or 0) + 1
 			push(player)
 			if #s.biz > 0 then

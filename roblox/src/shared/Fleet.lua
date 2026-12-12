@@ -2,6 +2,7 @@
 -- Goods live in the city depot where they were made or bought; vehicles move them between cities.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
+local Research = require(script.Parent:WaitForChild("Research"))
 
 local Fleet = {}
 Fleet.FUELFIX = 0.4
@@ -38,7 +39,7 @@ function Fleet.HasWh(s, ci)
 end
 function Fleet.Cap(s, ci)
 	local l = (s.wh or {})[tostring(ci)]
-	return l and 400 * 2 ^ l or 0
+	return l and 400 * 2 ^ l * Research.Wh(s) or 0
 end
 function Fleet.Room(s, ci)
 	return math.max(0, Fleet.Cap(s, ci) - Fleet.Stored(s, ci))
@@ -97,8 +98,9 @@ function Fleet.CanGo(v, from, to)
 	return from ~= to and (Fleet.ByKey[v.type].cls ~= "truck" or Fleet.Landmass(from) == Fleet.Landmass(to))
 end
 -- Units of g one vehicle loads (cap is tonnes).
-function Fleet.CapU(v, g)
-	return Fleet.ByKey[v.type].cap / Fleet.Tpu(g)
+function Fleet.CapU(v, g, s)
+	local V = Fleet.ByKey[v.type]
+	return V.cap * (s and Research.VehCap(s, V.cls) or 1) / Fleet.Tpu(g)
 end
 -- Fuel for a leg: full-load cost per km × (40% fixed + 60% by load).
 function Fleet.Fuel(v, km, tons)
@@ -114,7 +116,7 @@ function Fleet.LegSec(v, from, to, s)
 			k = V.cls == "truck" and 0.75 or 0.8
 		end
 	end
-	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / V.spd * 3600 * k
+	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / (V.spd * Research.VehSpd(s or {}, V.cls)) * 3600 * k
 end
 -- Send a vehicle; g loads up to capacity from the depot. Returns ok, message.
 function Fleet.Depart(s, v, to, g)
@@ -126,7 +128,7 @@ function Fleet.Depart(s, v, to, g)
 		return false, "Trucks can't cross oceans"
 	end
 	local inv = Fleet.Inv(s, from)
-	local q = g and math.min(Fleet.CapU(v, g), inv[g] or 0) or 0
+	local q = g and math.min(Fleet.CapU(v, g, s), inv[g] or 0) or 0
 	local km = Fleet.Km(Data.Cities[from], Data.Cities[to])
 	local fuel = Fleet.Fuel(v, km, q * (g and Fleet.Tpu(g) or 0))
 	if s.cash < fuel then
@@ -153,7 +155,7 @@ local function routeStep(s, v, log)
 	end
 	if v.city == r.from then
 		local have = Fleet.Inv(s, r.from)[r.g] or 0
-		local min = math.min(Fleet.CapU(v, r.g) * 0.5, ({ truck = 20, ship = 200, plane = 12.5 })[Fleet.ByKey[v.type].cls])
+		local min = math.min(Fleet.CapU(v, r.g, s) * 0.5, ({ truck = 20, ship = 200, plane = 12.5 })[Fleet.ByKey[v.type].cls])
 		if have >= min and not Fleet.Depart(s, v, r.to, r.g) then
 			v.route = nil
 			table.insert(log, ("Route stopped: not enough cash for fuel (#%d)"):format(v.id))

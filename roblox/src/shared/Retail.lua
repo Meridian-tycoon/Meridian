@@ -4,6 +4,7 @@
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local World = require(Shared:WaitForChild("World"))
+local Research = require(Shared:WaitForChild("Research"))
 
 local Retail = {}
 Retail.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
@@ -307,7 +308,7 @@ function Retail.Bonus(b, c, s)
 	return 1
 end
 function Retail.Wage(b, c, lv, s, ci, x)
-	return (x and x.nostaff and not Retail.TENANT[b.key] and 0.25 or 1) * Retail.WAGECUT * b.up * 1.15 * Retail.PRICE[c.size or 3] * ((s and s.bonus or {})[tostring(ci)] and 1.25 or 1) * (1 + 0.15 * (lv - 1))
+	return (x and x.nostaff and not Retail.TENANT[b.key] and 0.25 or 1) * Retail.WAGECUT * b.up * 1.15 * Retail.PRICE[c.size or 3] * ((s and s.bonus or {})[tostring(ci)] and 1.25 or 1) * (1 + 0.15 * (lv - 1)) * (s and Research.Wage(s) or 1)
 end
 -- Profit per real hour (one game day on the web). hqMult: HQ network and staff bonus.
 function Retail.Profit(x, s, hqMult)
@@ -317,7 +318,7 @@ function Retail.Profit(x, s, hqMult)
 	end
 	local lv = x.level or 1
 	local mgr = ((s and s.mgr or {})[tostring(x.city)] and 1.2 or 1) * (x.opf or 1) * Retail.CompMult(s, x.city)
-	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (hqMult or 1)
+	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (hqMult or 1)
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).
