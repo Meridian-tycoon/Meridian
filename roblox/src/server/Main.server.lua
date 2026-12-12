@@ -15,6 +15,7 @@ local HQ = require(Shared:WaitForChild("HQ"))
 local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -65,6 +66,17 @@ local function load(player)
 	s.need = s.need or { h = 100, f = 100, m = 100 }
 	s.exp = s.exp or 0
 	s.log = s.log or {}
+	-- Stock is kept per city depot now (S.inv); move old global stock into one city.
+	if next(s.stock) and not s.inv then
+		local ci = (s.home and s.home.city) or (s.biz[1] and s.biz[1].city) or 1
+		local inv = Fleet.Inv(s, ci)
+		for g, n in pairs(s.stock) do
+			inv[g] = (inv[g] or 0) + n
+		end
+	end
+	s.stock = {}
+	s.inv = s.inv or {}
+	s.fleet = s.fleet or {}
 	return s
 end
 
@@ -84,9 +96,12 @@ end
 -- Helpers ---------------------------------------------------------------------
 local function netWorth(s)
 	local w = s.cash
-	for good, n in pairs(s.stock) do
-		w += Economy.SellPrice(good) * n
+	for ci, inv in pairs(s.inv or {}) do
+		for good, n in pairs(inv) do
+			w += Economy.SellPrice(good, Data.Cities[tonumber(ci)]) * n
+		end
 	end
+	w += Fleet.Value(s)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
 		local city = Data.Cities[b.city]
@@ -127,15 +142,16 @@ local function notice(player, text)
 	NoticeEvent:FireClient(player, text)
 end
 
-local function sellGood(s, good, qty, city)
-	qty = math.min(qty, s.stock[good] or 0)
+local function sellGood(s, good, qty, ci)
+	local inv = Fleet.Inv(s, ci)
+	qty = math.min(qty, inv[good] or 0)
 	if qty <= 0 then
 		return 0
 	end
-	local money = Economy.SellPrice(good, city) * qty
-	s.stock[good] -= qty
-	if s.stock[good] < 1e-6 then
-		s.stock[good] = nil
+	local money = Economy.SellPrice(good, Data.Cities[ci]) * qty
+	inv[good] -= qty
+	if inv[good] < 1e-6 then
+		inv[good] = nil
 	end
 	s.cash += money
 	return money
@@ -304,6 +320,71 @@ function handlers.ownland(player, s, id)
 		end
 	end
 	return false, "Not rented land"
+end
+
+-- Vehicles (buy, send, routes, sell).
+local function vehById(s, id)
+	for i, v in ipairs(s.fleet) do
+		if v.id == id then
+			return v, i
+		end
+	end
+	return nil
+end
+function handlers.buyveh(player, s, key, ci, n)
+	local V, c = Fleet.ByKey[key], Data.Cities[ci]
+	n = math.clamp(math.floor(tonumber(n) or 1), 1, 100)
+	if not (V and c) then
+		return false, "Unknown vehicle"
+	end
+	if V.cls == "ship" and (c.size or 3) < 3 then
+		return false, "Ships need a size 3+ port city"
+	end
+	if s.cash < V.cost * n then
+		return false, "Not enough cash"
+	end
+	s.cash -= V.cost * n
+	for _ = 1, n do
+		table.insert(s.fleet, { id = s.nextId, type = key, city = ci, paid = V.cost })
+		s.nextId += 1
+	end
+	return true, ("%d× %s ready in %s"):format(n, V.name, c.name)
+end
+function handlers.sendveh(player, s, id, to, g)
+	local v = vehById(s, tonumber(id))
+	if not v or not Data.Cities[to] then
+		return false, "Vehicle not found"
+	end
+	if g ~= nil and not Data.Goods[g] then
+		g = nil
+	end
+	return Fleet.Depart(s, v, to, g)
+end
+function handlers.route(player, s, id, to, g, back)
+	local v = vehById(s, tonumber(id))
+	if not v or not v.city or not Data.Cities[to] or not Data.Goods[g] or not Fleet.CanGo(v, v.city, to) then
+		return false, "Can't set that route"
+	end
+	v.route = { from = v.city, to = to, g = g, back = Data.Goods[back] and back or nil }
+	return true, ("Route: %s %s → %s"):format(Data.Goods[g].name, Data.Cities[v.city].name, Data.Cities[to].name)
+end
+function handlers.stoproute(player, s, id)
+	local v = vehById(s, tonumber(id))
+	if not v then
+		return false, "Vehicle not found"
+	end
+	v.route = nil
+	return true, "Route stopped"
+end
+function handlers.sellveh(player, s, id)
+	local v, i = vehById(s, tonumber(id))
+	if not v or v.arr then
+		return false, "Vehicle is on the road"
+	end
+	local val = math.floor((v.paid or Fleet.ByKey[v.type].cost) * 0.6)
+	s.cash += val
+	table.remove(s.fleet, i)
+	return true, ("Sold for $%d"):format(val)
 end
 
 -- Companies (coNew / coWithdraw / coMove / coClose / rename).
@@ -543,18 +624,18 @@ function handlers.demolish(player, s, id)
 	return false, "Business not found"
 end
 
-function handlers.sell(player, s, good, qty)
-	if type(qty) ~= "number" or qty ~= qty then
+function handlers.sell(player, s, good, qty, ci)
+	if type(qty) ~= "number" or qty ~= qty or not Data.Cities[ci] then
 		return false, "Bad amount"
 	end
-	local money = sellGood(s, good, qty)
+	local money = sellGood(s, good, qty, ci)
 	if money <= 0 then
 		return false, "Nothing to sell"
 	end
 	return true, ("Sold for $%d"):format(money)
 end
 
-function handlers.buy(player, s, good, qty)
+function handlers.buy(player, s, good, qty, ci)
 	if type(qty) ~= "number" or qty ~= qty or qty <= 0 or qty > 1e6 then
 		return false, "Bad amount"
 	end
@@ -566,8 +647,12 @@ function handlers.buy(player, s, good, qty)
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end
+	if not Data.Cities[ci] then
+		return false, "Pick a city"
+	end
 	s.cash -= cost
-	s.stock[good] = (s.stock[good] or 0) + qty
+	local inv = Fleet.Inv(s, ci)
+	inv[good] = (inv[good] or 0) + qty
 	return true, ("Bought %d %s"):format(qty, g.name)
 end
 
@@ -860,6 +945,11 @@ task.spawn(function()
 		last = now
 		for player, s in pairs(states) do
 			local changed = false
+			for _, line in ipairs(Fleet.Run(s)) do
+				logLine(s, line)
+				notice(player, line)
+				changed = true
+			end
 			Retail.Rivals(s)
 			Retail.Step(s, hours)
 			s.cash += (Life.Income(s) - Economy.LandRent(s)) * hours
@@ -998,9 +1088,11 @@ function handlers.import(player, s, code)
 			skipped += 1
 		end
 	end
+	local home = fresh.biz[1] and fresh.biz[1].city or 1
+	fresh.inv = { [tostring(home)] = {} }
 	for good, n in pairs(w.stock or {}) do
 		if Data.Goods[good] and tonumber(n) then
-			fresh.stock[good] = tonumber(n)
+			fresh.inv[tostring(home)][good] = tonumber(n)
 		end
 	end
 	for k in pairs(s) do
@@ -1065,11 +1157,13 @@ task.spawn(function()
 		for player, s in pairs(states) do
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
-				local _, up = Economy.RunDay(b, s.stock, HQ.Mult(s, b.city) * Economy.SiteMult(b, s))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s))
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
 			for good in pairs(s.autoSell) do
-				earned += sellGood(s, good, s.stock[good] or 0)
+				for ci, inv in pairs(s.inv) do
+					earned += sellGood(s, good, inv[good] or 0, tonumber(ci))
+				end
 			end
 			s.cash -= upkeep
 			s.days = (s.days or 0) + 1
