@@ -2546,6 +2546,116 @@ return {
       </Item>
       <Item class="ModuleScript" referent="13">
         <Properties>
+          <string name="Name">Market</string>
+          <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
+-- player on the server, like the web's shared world/mkt. Company and coin names are invented
+-- versions of the web list (same sector, start price and volatility): no real brands on Roblox.
+local Market = {}
+Market.FEE = 0.01
+Market.LIM = { one = 5e9, all = 20e9, day = 1e9 }
+Market.CAP = 800e9
+-- { ticker, name, type (s stock / c coin), start price, volatility, sector }
+local A = {
+	{ "LUMN", "Lumen Devices", "s", 230, 0.012, "tech" },
+	{ "MCRS", "Microsys", "s", 480, 0.011, "tech" },
+	{ "VRTX", "Vertexa Chips", "s", 170, 0.025, "tech" },
+	{ "SRCH", "Searchwell", "s", 190, 0.014, "tech" },
+	{ "PRCL", "Parcelia", "s", 220, 0.015, "tech" },
+	{ "SOCL", "Socialink", "s", 700, 0.018, "tech" },
+	{ "VOLT", "Voltra Motors", "s", 330, 0.032, "auto" },
+	{ "STRM", "Streamhaus", "s", 1200, 0.018, "media" },
+	{ "SHPY", "Shopwise", "s", 150, 0.026, "tech" },
+	{ "OAKH", "Oakhill Holdings", "s", 480, 0.007, "fin" },
+	{ "GRNH", "Granite Hall Bank", "s", 280, 0.01, "fin" },
+	{ "PAYV", "Payvault", "s", 340, 0.008, "fin" },
+	{ "MAPL", "Maple Crown Bank", "s", 170, 0.008, "fin" },
+	{ "BRMB", "Bramble Mart", "s", 100, 0.007, "retail" },
+	{ "FIZZ", "Fizzco Drinks", "s", 70, 0.005, "retail" },
+	{ "DRMW", "Dreamworld Studios", "s", 115, 0.013, "media" },
+	{ "HRBR", "Harbor Petroleum", "s", 110, 0.012, "energy" },
+	{ "AEGS", "Aegis Defense", "s", 470, 0.01, "defense" },
+	{ "SKYW", "Skyward Airlines", "s", 55, 0.02, "travel" },
+	{ "MRC", "Meridian Coin", "c", 100000, 0.03, "coin" },
+	{ "ETR", "Etherium Gold", "c", 3500, 0.038, "coin" },
+	{ "SUNC", "Suncoin", "c", 180, 0.05, "coin" },
+	{ "BXC", "Bourse Coin", "c", 650, 0.03, "coin" },
+	{ "RPL", "Ripplet", "c", 2.5, 0.045, "coin" },
+	{ "CRD", "Cardinal", "c", 0.7, 0.05, "coin" },
+	{ "PUP", "Pupcoin", "c", 0.2, 0.06, "coin" },
+	{ "LTE", "Litecent", "c", 90, 0.04, "coin" },
+	{ "OILP", "Meridian Oil Production", "s", 60, 0.016, "energy" },
+	{ "COALP", "Meridian Coal Mining", "s", 25, 0.014, "energy" },
+	{ "FUELP", "Meridian Fuel Refining", "s", 45, 0.016, "energy" },
+	{ "URANP", "Meridian Uranium Mining", "s", 120, 0.022, "energy" },
+	{ "STLP", "Meridian Steel Mills", "s", 80, 0.013, "energy" },
+	{ "PWRP", "Meridian Power Plants", "s", 35, 0.01, "energy" },
+}
+Market.ASSETS = {}
+Market.ByS = {}
+for _, a in ipairs(A) do
+	local x = { s = a[1], n = a[2], t = a[3], p0 = a[4], vol = a[5], sec = a[6] }
+	table.insert(Market.ASSETS, x)
+	Market.ByS[x.s] = x
+end
+
+-- One market step (every 10 s on the web): small drift, noise, and rare ±4×vol shocks with news.
+function Market.Step(px, hist)
+	local news = {}
+	for _, a in ipairs(Market.ASSETS) do
+		local p = px[a.s] or a.p0
+		local shock = 0
+		if math.random() < 0.004 then
+			shock = (math.random() < 0.5 and -1 or 1) * a.vol * 4
+		end
+		p = math.max(a.p0 * 0.05, p * math.exp(0.0002 + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
+		px[a.s] = p
+		local h = hist[a.s] or {}
+		table.insert(h, p)
+		while #h > 60 do
+			table.remove(h, 1)
+		end
+		hist[a.s] = h
+		if shock ~= 0 then
+			local good = { "strong earnings", "takeover rumours", "a big contract" }
+			local bad = { "a profit warning", "a lawsuit", "a data breach" }
+			table.insert(news, ("Markets: %s %s %d%% on %s"):format(a.n, shock > 0 and "surges" or "plunges", math.floor(math.abs(shock) * 100 + 0.5), (shock > 0 and good or bad)[math.random(3)]))
+		end
+	end
+	return news
+end
+function Market.HoldVal(s, px)
+	local v = 0
+	for k, h in pairs((s.mkt and s.mkt.hold) or {}) do
+		v += h.q * (px[k] or 0)
+	end
+	return v
+end
+-- How much more of s can be bought today (one / all / per-day caps).
+function Market.Room(st, sym, px, isDev)
+	if isDev then
+		return math.huge, nil
+	end
+	local m = st.mkt or {}
+	local all = Market.HoldVal(st, px)
+	local one = (px[sym] or 0) * (((m.hold or {})[sym] or {}).q or 0)
+	local day = (m.bd and m.bd.d == os.date("!%j") and m.bd.s[sym]) or 0
+	local r = {
+		{ Market.LIM.one - one, ("You can hold at most $%s of %s"):format("5B", sym) },
+		{ Market.LIM.all - all, "Your stocks and coins are capped at $20B in total" },
+		{ Market.LIM.day - day, ("You can buy at most $1B of %s per day"):format(sym) },
+	}
+	table.sort(r, function(a, b)
+		return a[1] < b[1]
+	end)
+	return math.max(0, r[1][1]), r[1][2]
+end
+
+return Market
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="14">
+        <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
 -- A Luau copy of index.html cost(), upCost(), uVal(), bonus(), profit() and bizWage().
@@ -2833,7 +2943,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -2943,7 +3053,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -3135,11 +3245,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="16">
+  <Item class="ServerScriptService" referent="17">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="17">
+    <Item class="Script" referent="18">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -3161,6 +3271,20 @@ local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
+local Market = require(Shared:WaitForChild("Market"))
+-- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
+local MKT = { px = {}, hist = {} }
+local MarketFolder = Instance.new("Folder")
+MarketFolder.Name = "Market"
+for _, a in ipairs(Market.ASSETS) do
+	MKT.px[a.s] = a.p0
+	local v = Instance.new("NumberValue")
+	v.Name = a.s
+	v.Value = a.p0
+	v:SetAttribute("Open", a.p0)
+	v.Parent = MarketFolder
+end
+MarketFolder.Parent = game:GetService("ReplicatedStorage")
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -3247,6 +3371,7 @@ local function netWorth(s)
 		end
 	end
 	w += Fleet.Value(s)
+	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
 		local city = Data.Cities[b.city]
@@ -3465,6 +3590,60 @@ function handlers.ownland(player, s, id)
 		end
 	end
 	return false, "Not rented land"
+end
+
+-- Stocks and coins (trade()).
+function handlers.trade(player, s, sym, amt)
+	local a = Market.ByS[sym]
+	amt = tonumber(amt)
+	if not a or not amt or amt ~= amt then
+		return false, "Unknown asset"
+	end
+	s.mkt = s.mkt or { hold = {}, realized = 0 }
+	local m = s.mkt
+	local p = MKT.px[sym]
+	local h = m.hold[sym] or { q = 0, avg = 0 }
+	local dev = Economy.IsDev(player)
+	if amt > 0 then -- amt = dollars to spend
+		local room, why = Market.Room(s, sym, MKT.px, dev)
+		local v = math.min(amt, room)
+		if not dev and v > Market.CAP then
+			v = Market.CAP
+		end
+		if v <= 0 then
+			return false, why or "Can't buy more"
+		end
+		local q = v / p
+		if a.t ~= "c" then
+			q = math.floor(q)
+		end
+		if q <= 0 then
+			return false, "Not enough for one share"
+		end
+		local cost = p * q * (1 + Market.FEE)
+		if s.cash < cost then
+			return false, "Not enough cash"
+		end
+		s.cash -= cost
+		h.avg = (h.avg * h.q + p * q) / (h.q + q)
+		h.q += q
+		m.hold[sym] = h
+		local d = os.date("!%j")
+		if not m.bd or m.bd.d ~= d then
+			m.bd = { d = d, s = {} }
+		end
+		m.bd.s[sym] = (m.bd.s[sym] or 0) + p * q
+		return true, ("Bought %s %s"):format(a.t == "c" and ("%.4f"):format(q) or tostring(q), sym)
+	end
+	local q = h.q -- sell all
+	if q <= 0 then
+		return false, "You don't hold " .. sym
+	end
+	local v = p * q * (1 - Market.FEE)
+	s.cash += v
+	m.realized = (m.realized or 0) + (p - h.avg) * q
+	m.hold[sym] = nil
+	return true, ("Sold %s for $%d"):format(sym, math.floor(v))
 end
 
 -- Vehicles (buy, send, routes, sell).
@@ -4424,10 +4603,29 @@ if not workspace:FindFirstChild("Baseplate") then
 	base.Color = Color3.fromRGB(70, 74, 82)
 	base.Parent = workspace
 end
+
+-- Market ticks every 10 s for the whole server.
+task.spawn(function()
+	while true do
+		task.wait(10)
+		local news = Market.Step(MKT.px, MKT.hist)
+		for _, a in ipairs(Market.ASSETS) do
+			local v = MarketFolder:FindFirstChild(a.s)
+			if v then
+				v.Value = MKT.px[a.s]
+			end
+		end
+		for _, line in ipairs(news) do
+			for _, s in pairs(states) do
+				logLine(s, line)
+			end
+		end
+	end
+end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="18">
+    <Item class="ModuleScript" referent="19">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -4778,15 +4976,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="19">
+  <Item class="StarterPlayer" referent="20">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="20">
+    <Item class="StarterPlayerScripts" referent="21">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="21">
+      <Item class="LocalScript" referent="22">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -4810,6 +5008,7 @@ local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
+local Market = require(Shared:WaitForChild("Market"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -6580,6 +6779,40 @@ local function renderPhone()
 				out.Text = ok and v and tostring(v) or "…"
 			end
 		end)
+	elseif phoneApp == "stocks" then
+		local mf = RS:FindFirstChild("Market")
+		local px = {}
+		for _, a in ipairs(Market.ASSETS) do
+			local v = mf and mf:FindFirstChild(a.s)
+			px[a.s] = v and v.Value or a.p0
+		end
+		local hv = Market.HoldVal(state, px)
+		text(body, ("Portfolio %s · realized %s · fee 1%% per trade"):format(money(hv), money((state.mkt and state.mkt.realized) or 0)), 13, T.ink, MONO, 1)
+		text(body, "Prices move all the time and every trade pays a small fee, so quick back-and-forth trading usually loses money.", 12, T.muted, SANS, 2)
+		for i, a in ipairs(Market.ASSETS) do
+			local v = mf and mf:FindFirstChild(a.s)
+			local open = v and v:GetAttribute("Open") or a.p0
+			local p = px[a.s]
+			local ch = (p / open - 1) * 100
+			local h = ((state.mkt and state.mkt.hold) or {})[a.s]
+			local r = row(body, 2 + i)
+			text(r, ('%s <font color="#94a3a0">%s</font>  %s  <font color="#%s">%+.1f%%</font>'):format(a.s, a.n, money(p < 10 and math.floor(p * 1000) / 1000 or p), ch >= 0 and "4ade80" or "f87171", ch), 14, T.ink, BOLD, 1)
+			if h then
+				local pl = (p - h.avg) * h.q
+				text(r, ("You hold %s · worth %s · %s%s"):format(a.t == "c" and ("%.4f"):format(h.q) or tostring(h.q), money(p * h.q), pl >= 0 and "+" or "-", money(math.abs(pl))), 12, pl >= 0 and T.good or T.bad, MONO, 2)
+			end
+			local br = buttonRow(r, 3)
+			for _, amt in ipairs({ 1000, 10000, 100000 }) do
+				pill(br, "Buy " .. money(amt), "chip", function()
+					act("trade", a.s, amt)
+				end)
+			end
+			if h then
+				pill(br, "Sell all", "solid", function()
+					act("trade", a.s, -1)
+				end)
+			end
+		end
 	elseif phoneApp == "bank" then
 		bankPage(body)
 	elseif phoneApp == "settings" then
@@ -7496,12 +7729,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="22">
+  <Item class="Workspace" referent="23">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="23">
+    <Item class="Part" referent="24">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -7528,7 +7761,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="24">
+    <Item class="SpawnLocation" referent="25">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
