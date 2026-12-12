@@ -12,6 +12,7 @@ local Life = require(Shared:WaitForChild("Life"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Bank = require(Shared:WaitForChild("Bank"))
 local HQ = require(Shared:WaitForChild("HQ"))
+local Retail = require(Shared:WaitForChild("Retail"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -91,6 +92,9 @@ local function netWorth(s)
 			w += Economy.Value(b) * 0.5
 		end
 	end
+	for _, x in ipairs(s.shops or {}) do
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1)
+	end
 	for _, pl in ipairs(s.plots or {}) do
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
@@ -154,6 +158,56 @@ function handlers.build(player, s, opKey, cityIndex)
 	table.insert(s.biz, { id = s.nextId, op = opKey, city = cityIndex, level = 1 })
 	s.nextId += 1
 	return true, ("Built %s in %s"):format(op.name, city.name)
+end
+
+-- Retail (buy, upgrade, sell shops; like data-buy / data-up / data-sell on the web Business tab).
+function handlers.buyshop(player, s, key, ci)
+	local b, c = Retail.ByKey[key], Data.Cities[ci]
+	if not (b and c) then
+		return false, "Unknown business"
+	end
+	s.shops = s.shops or {}
+	local why = Retail.Block(b, c, ci, s)
+	if why ~= "" then
+		return false, why
+	end
+	local p = Retail.Cost(b, c)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
+	s.nextId += 1
+	return true, ("Opened %s in %s"):format(b.name, c.name)
+end
+function handlers.upshop(player, s, id)
+	for _, x in ipairs(s.shops or {}) do
+		if x.id == id then
+			local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+			if x.level >= Retail.MAXLV then
+				return false, "Already max level"
+			end
+			local p = Retail.UpCost(b, c, x.level)
+			if s.cash < p then
+				return false, "Not enough cash"
+			end
+			s.cash -= p
+			x.level += 1
+			return true, ("%s upgraded to level %d"):format(b.name, x.level)
+		end
+	end
+	return false, "Business not found"
+end
+function handlers.sellshop(player, s, id)
+	for i, x in ipairs(s.shops or {}) do
+		if x.id == id then
+			local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) + 0.5)
+			s.cash += v
+			table.remove(s.shops, i)
+			return true, ("Sold %s for $%d"):format(Retail.ByKey[x.k].name, v)
+		end
+	end
+	return false, "Business not found"
 end
 
 -- Land (buy a zoned plot, then build an operation on it).
@@ -415,6 +469,12 @@ local function bizById(s, id)
 			return b
 		end
 	end
+	for _, b in ipairs(s.shops or {}) do
+		if b.id == id then
+			return b
+		end
+	end
+	return nil
 end
 function handlers.hqopen(player, s, ci)
 	local c = Data.Cities[ci]
@@ -551,7 +611,7 @@ task.spawn(function()
 		last = now
 		for player, s in pairs(states) do
 			local changed = false
-			s.cash += Life.Income(s) * hours
+			s.cash += (Life.Income(s) + HQ.ShopsHr(s)) * hours
 			if s.job then
 				s.exp = (s.exp or 0) + hours
 			end

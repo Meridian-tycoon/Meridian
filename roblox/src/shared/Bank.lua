@@ -29,10 +29,18 @@ function Bank.IncomeHr(s)
 	for _, b in ipairs(s.biz or {}) do
 		v += math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
 	end
+	local HQ = require(script.Parent:WaitForChild("HQ"))
+	for _, x in ipairs(s.shops or {}) do
+		v += math.max(0, HQ.ShopProfit(s, x))
+	end
 	return v
 end
 function Bank.BizAssets(s)
 	local a = 0
+	local Retail = require(script.Parent:WaitForChild("Retail"))
+	for _, x in ipairs(s.shops or {}) do
+		a += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) / 0.75
+	end
 	for _, b in ipairs(s.biz or {}) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
 		if op and c then
