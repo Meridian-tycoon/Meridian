@@ -13,6 +13,7 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
+local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
 
@@ -1580,7 +1581,87 @@ make("TextButton", { BackgroundTransparency = 1, Text = "", Size = UDim2.new(1, 
 	openCity(state.home and state.home.city or (state.job and state.job.city) or selectedCity or 1)
 end)
 
+-- Street view: keep zooming into a city and the camera flies down to its 3D streets,
+-- like the web game's planet-to-streets zoom. Zoom back out to return to the planet.
+local street = nil -- { city, yaw, pitch, dist, fly = { from, t0 } }
+local STREET_MAX, STREET_MIN = 700, 25
+local backPill
+local function nearestFacingCity()
+	local camDir = (camera.CFrame.Position - Config.GlobeCenter).Unit
+	local best, bestDot = nil, -1
+	for i, c in ipairs(Data.Cities) do
+		local la, lo = math.rad(c.lat), math.rad(c.lon)
+		local d = Vector3.new(math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo))
+		local dot = d:Dot(camDir)
+		if dot > bestDot then
+			best, bestDot = i, dot
+		end
+	end
+	return best
+end
+local function enterStreets(i)
+	if street then
+		return
+	end
+	task.spawn(function()
+		Action:InvokeServer("streets", i)
+	end)
+	street = { city = i, yaw = math.rad(35), pitch = math.rad(55), dist = STREET_MAX * 0.9, fly = { from = camera.CFrame, t0 = os.clock() } }
+	sheet.Visible = false
+	if backPill then
+		backPill.Visible = true
+		backPill.Text = "🌍  Back to planet · " .. Data.Cities[i].name
+	end
+	bgGui.Enabled = false
+	planet.Parent = nil
+end
+local function leaveStreets()
+	if not street then
+		return
+	end
+	local i = street.city
+	street = nil
+	planet.Parent = workspace
+	bgGui.Enabled = true
+	if backPill then
+		backPill.Visible = false
+	end
+	dist = Config.GlobeRadius * 1.5
+	focusCity(i)
+end
+backPill = corner(make("TextButton", {
+	Text = "",
+	Font = BOLD,
+	TextSize = 14,
+	TextColor3 = T.ink,
+	BackgroundColor3 = T.panel,
+	AutomaticSize = Enum.AutomaticSize.X,
+	Size = UDim2.new(0, 0, 0, 38),
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, inset + 72),
+	Visible = false,
+}, gui), 19)
+stroke(backPill)
+pad(backPill, 16, 0)
+backPill.Activated:Connect(leaveStreets)
+
 RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 1, function()
+	if street then
+		camera.CameraType = Enum.CameraType.Scriptable
+		local target = CityWorld.Origin(street.city) + Vector3.new(0, 4, 0)
+		local dir = Vector3.new(math.cos(street.pitch) * math.sin(street.yaw), math.sin(street.pitch), math.cos(street.pitch) * math.cos(street.yaw))
+		local goal = CFrame.lookAt(target + dir * street.dist, target)
+		if street.fly then
+			local a = math.clamp((os.clock() - street.fly.t0) / 0.9, 0, 1)
+			camera.CFrame = street.fly.from:Lerp(goal, TweenService:GetValue(a, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut))
+			if a >= 1 then
+				street.fly = nil
+			end
+		else
+			camera.CFrame = goal
+		end
+		return
+	end
 	camera.CameraType = Enum.CameraType.Scriptable
 	local center = Config.GlobeCenter
 	local dir = Vector3.new(math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
@@ -1635,6 +1716,27 @@ local function isPress(t)
 	return t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch
 end
 
+-- One zoom path for wheel and pinch: planet → (at the closest zoom) city streets → back out.
+local function zoomBy(f)
+	local minD, maxD = Config.GlobeRadius * 1.25, Config.GlobeRadius * 5
+	if street then
+		if street.fly then
+			return
+		end
+		street.dist = street.dist / f
+		if street.dist > STREET_MAX then
+			leaveStreets()
+		else
+			street.dist = math.max(STREET_MIN, street.dist)
+		end
+		return
+	end
+	if f > 1 and dist <= minD + 0.5 then
+		enterStreets(sheet.Visible and selectedCity or nearestFacingCity())
+		return
+	end
+	dist = math.clamp(dist / f, minD, maxD)
+end
 UIS.InputBegan:Connect(function(input)
 	if isPress(input.UserInputType) and not overUi(input.Position) then
 		dragging, dragMoved = true, 0
@@ -1668,9 +1770,14 @@ RunService.RenderStepped:Connect(function()
 			local d = m - lastMouse
 			if d.Magnitude > 0 then
 				dragMoved += d.Magnitude
-				local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
-				yaw -= d.X * k
-				pitch = math.clamp(pitch + d.Y * k, -1.4, 1.4)
+				if street then
+					street.yaw -= d.X * 0.006
+					street.pitch = math.clamp(street.pitch + d.Y * 0.006, 0.08, 1.45)
+				else
+					local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
+					yaw -= d.X * k
+					pitch = math.clamp(pitch + d.Y * k, -1.4, 1.4)
+				end
 			end
 		end
 		lastMouse = m
@@ -1686,12 +1793,12 @@ UIS.InputChanged:Connect(function(input)
 		yaw -= input.Delta.X * k
 		pitch = math.clamp(pitch + input.Delta.Y * k, -1.4, 1.4)
 	elseif t == Enum.UserInputType.MouseWheel and not overUi(UIS:GetMouseLocation() - Vector2.new(0, 0)) then
-		dist = math.clamp(dist - input.Position.Z * Config.GlobeRadius * 0.12, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
+		zoomBy(input.Position.Z > 0 and 1.12 or 1 / 1.12)
 	end
 end)
 UIS.TouchPinch:Connect(function(_, scale, _, st)
 	if st == Enum.UserInputState.Change then
-		dist = math.clamp(dist / scale, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
+		zoomBy(scale)
 	end
 end)
 
