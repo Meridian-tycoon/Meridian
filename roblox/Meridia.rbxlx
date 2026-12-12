@@ -54,7 +54,7 @@ function Bank.BizAssets(s)
 	for _, b in ipairs(s.biz or {}) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
 		if op and c then
-			a += Economy.BuildCost(op, c) * (b.level or 1)
+			a += Economy.Value(b)
 		end
 	end
 	return a
@@ -615,6 +615,66 @@ function Economy.BuyPrice(good)
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.
+-- Land (LAND, ZONE, haPrice, plotPrice, effHa, thr, supCost). A business on a plot (b.size set)
+-- scales by hectares like the web game's sites; one built without a plot counts as 1 ha.
+Economy.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
+Economy.LAND = { s = { "Small plot", 2 }, m = { "Field", 10 }, l = { "Estate", 40 } }
+Economy.SIZES = { "s", "m", "l" }
+Economy.ZONE = {
+	farm = { n = "Farmland", cats = { Farm = true, Ranch = true }, pm = 1, d = "Crops and livestock. Cheapest land; best in small towns." },
+	mine = { n = "Mining claim", cats = { Mine = true }, pm = 1.6, d = "Only where the ground has deposits. Pick which deposit when you build." },
+	ind = { n = "Industrial lot", cats = { Factory = true }, pm = 2.2, d = "Zoned for mills, plants and factories." },
+}
+Economy.ZONES = { "farm", "mine", "ind" }
+Economy.SITE_MAXLV = 3
+function Economy.HaPrice(c)
+	local p = Economy.PRICE[c.size or 3]
+	return math.floor(900 * p * p + 0.5)
+end
+function Economy.PlotPrice(c, z, k)
+	return math.floor(Economy.HaPrice(c) * Economy.ZONE[z].pm * Economy.LAND[k][2] + 0.5)
+end
+function Economy.ZoneOf(op)
+	for _, z in ipairs(Economy.ZONES) do
+		if Economy.ZONE[z].cats[op.cat] then
+			return z
+		end
+	end
+end
+function Economy.Ha(b)
+	return b.size and Economy.LAND[b.size][2] or 1
+end
+-- Unregistered land only works 2 ha (effHa).
+function Economy.EffHa(b)
+	local ha = Economy.Ha(b)
+	return b.size and not b.reg and math.min(2, ha) or ha
+end
+function Economy.OutMul(b)
+	local lv = b.level or 1
+	if b.size then
+		return Economy.EffHa(b) * (1 + 0.3 * (lv - 1))
+	end
+	return lv
+end
+function Economy.UpMul(b)
+	local lv = b.level or 1
+	if b.size then
+		return Economy.Ha(b) * (1 + 0.15 * (lv - 1))
+	end
+	return lv
+end
+-- What the business (and its plot) is worth at cost.
+function Economy.Value(b)
+	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
+	if not (op and c) then
+		return 0
+	end
+	if b.size then
+		return Economy.PlotPrice(c, b.zone or Economy.ZoneOf(op) or "farm", b.size) + op.cost * Economy.Ha(b) * (b.level or 1)
+	end
+	return Economy.BuildCost(op, c) * (b.level or 1)
+end
+
 -- mult scales output (HQ network and staff bonus).
 function Economy.RunDay(biz, stock, mult)
 	local op = Economy.OpByKey[biz.op]
@@ -626,22 +686,22 @@ function Economy.RunDay(biz, stock, mult)
 	-- how much of the recipe we can afford with the inputs on hand
 	local share = 1
 	for good, qty in pairs(op.inputs) do
-		local need = qty * level
+		local need = qty * Economy.OutMul(biz)
 		if need > 0 then
 			share = math.min(share, (stock[good] or 0) / need)
 		end
 	end
 	for good, qty in pairs(op.inputs) do
-		stock[good] = (stock[good] or 0) - qty * level * share
+		stock[good] = (stock[good] or 0) - qty * Economy.OutMul(biz) * share
 	end
 	local made = {}
-	local rate = Economy.OutputRate(op, city) * share * level * (mult or 1)
+	local rate = Economy.OutputRate(op, city) * share * Economy.OutMul(biz) * (mult or 1)
 	for good, qty in pairs(op.outputs) do
 		local n = qty * rate
 		stock[good] = (stock[good] or 0) + n
 		made[good] = n
 	end
-	return made, Economy.Upkeep(op, city) * level
+	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz)
 end
 
 -- Profit of one business per production day (sales minus inputs and upkeep).
@@ -658,17 +718,22 @@ function Economy.Profit(b, s)
 	end
 	local v = 0
 	for g, n in pairs(op.outputs) do
-		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv * m
+		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * Economy.OutMul(b) * m
 	end
 	for g, n in pairs(op.inputs) do
-		v -= Economy.SellPrice(g, c) * n * lv
+		v -= Economy.SellPrice(g, c) * n * Economy.OutMul(b)
 	end
-	return v - Economy.Upkeep(op, c) * lv
+	return v - Economy.Upkeep(op, c) * Economy.UpMul(b)
 end
 
 function Economy.UpgradeCost(biz)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
+	if biz.size then
+		-- supCost: build × ha × 0.6 × level, 30% off the last step
+		local lv = biz.level or 1
+		return math.floor(op.cost * Economy.Ha(biz) * 0.6 * lv * (lv == 2 and 0.7 or 1) + 0.5)
+	end
 	return math.floor(Economy.BuildCost(op, city) * 0.6 * (biz.level or 1))
 end
 
@@ -825,7 +890,7 @@ function HQ.RegFee(s, b)
 	if not (op and c) then
 		return 0
 	end
-	return math.floor(Economy.BuildCost(op, c) * (b.level or 1) * 0.07 * HQ.Perk(s, c) + 0.5)
+	return math.floor(Economy.Value(b) * (b.size and 0.05 or 0.07) * HQ.Perk(s, c) + 0.5)
 end
 function HQ.Unreg(s, country)
 	local out = {}
@@ -880,7 +945,7 @@ function HQ.Hour(s, incHr, nw)
 			if op and c then
 				local e = per[b.city] or { n = 0, v = 0 }
 				e.n += 1
-				e.v += Economy.BuildCost(op, c) * (b.level or 1)
+				e.v += Economy.Value(b)
 				per[b.city] = e
 			end
 		end
@@ -2388,8 +2453,11 @@ local function netWorth(s)
 		local op = Economy.OpByKey[b.op]
 		local city = Data.Cities[b.city]
 		if op and city then
-			w += Economy.BuildCost(op, city) * 0.5 * (b.level or 1)
+			w += Economy.Value(b) * 0.5
 		end
+	end
+	for _, pl in ipairs(s.plots or {}) do
+		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
 	for id in pairs(s.hq or {}) do
 		local c = Data.Cities[tonumber(id)]
@@ -2453,10 +2521,64 @@ function handlers.build(player, s, opKey, cityIndex)
 	return true, ("Built %s in %s"):format(op.name, city.name)
 end
 
+-- Land (buy a zoned plot, then build an operation on it).
+function handlers.buyplot(player, s, cityIndex, zone, size)
+	local c = Data.Cities[cityIndex]
+	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
+		return false, "Unknown plot"
+	end
+	s.plots = s.plots or {}
+	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
+		return false, "You own the maximum number of sites"
+	end
+	local p = Economy.PlotPrice(c, zone, size)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size })
+	s.nextId += 1
+	return true, ("Bought %s (%s, %d ha) in %s"):format(Economy.ZONE[zone].n, Economy.LAND[size][1], Economy.LAND[size][2], c.name)
+end
+function handlers.buildsite(player, s, plotId, opKey)
+	local op = Economy.OpByKey[opKey]
+	for i, pl in ipairs(s.plots or {}) do
+		if pl.id == plotId then
+			local c = Data.Cities[pl.city]
+			if not (op and Economy.ZONE[pl.zone].cats[op.cat]) then
+				return false, "That can't be built on this land"
+			end
+			if pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit) then
+				return false, "No " .. op.deposit .. " deposit here"
+			end
+			local cost = math.floor(op.cost * Economy.LAND[pl.size][2] + 0.5)
+			if s.cash < cost then
+				return false, "Not enough cash"
+			end
+			s.cash -= cost
+			table.remove(s.plots, i)
+			table.insert(s.biz, { id = pl.id, op = opKey, city = pl.city, level = 1, size = pl.size, zone = pl.zone, reg = pl.reg })
+			return true, ("Built %s on your %s in %s"):format(op.name, string.lower(Economy.LAND[pl.size][1]), c.name)
+		end
+	end
+	return false, "Plot not found"
+end
+function handlers.sellplot(player, s, plotId)
+	for i, pl in ipairs(s.plots or {}) do
+		if pl.id == plotId then
+			local v = math.floor(Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75)
+			s.cash += v
+			table.remove(s.plots, i)
+			return true, "Land sold for $" .. v
+		end
+	end
+	return false, "Plot not found"
+end
+
 function handlers.upgrade(player, s, id)
 	for _, b in ipairs(s.biz) do
 		if b.id == id then
-			if (b.level or 1) >= 10 then
+			if (b.level or 1) >= (b.size and Economy.SITE_MAXLV or 10) then
 				return false, "Already max level"
 			end
 			local cost = Economy.UpgradeCost(b)
@@ -2474,7 +2596,7 @@ end
 function handlers.demolish(player, s, id)
 	for i, b in ipairs(s.biz) do
 		if b.id == id then
-			local refund = math.floor(Economy.BuildCost(Economy.OpByKey[b.op], Data.Cities[b.city]) * 0.3)
+			local refund = math.floor(Economy.Value(b) * 0.3)
 			s.cash += refund
 			table.remove(s.biz, i)
 			return true, "Sold for $" .. refund
@@ -3692,10 +3814,13 @@ local function netWorth()
 	for g, n in pairs(state.stock) do
 		w += Economy.SellPrice(g) * n
 	end
+	for _, pl in ipairs(state.plots or {}) do
+		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
+	end
 	for _, b in ipairs(state.biz) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
 		if op and c then
-			w += Economy.BuildCost(op, c) * 0.5 * (b.level or 1)
+			w += Economy.Value(b) * 0.5
 		end
 	end
 	return w
@@ -4135,14 +4260,16 @@ local function bizList(parent, filterCity)
 		if op and c and (not filterCity or b.city == filterCity) then
 			any = true
 			local r = row(parent, 10 + i)
-			text(r, ("%s · Lv %d"):format(op.name, b.level or 1), 15, T.ink, BOLD, 1)
+			text(r, ("%s · Lv %d%s"):format(op.name, b.level or 1, b.size and (" · %s %d ha%s"):format(Economy.LAND[b.size][1], Economy.LAND[b.size][2], (not b.reg and Economy.LAND[b.size][2] > 2) and " (2 ha worked until registered)" or "") or ""), 15, T.ink, BOLD, 1)
 			local p = bizProfit(b)
 			text(r, ('%s · <font color="#%s">%s%s a day</font>'):format(c.name, p >= 0 and "4ade80" or "f87171", p >= 0 and "+" or "", money(p)), 12, T.muted, SANS, 2)
 			text(r, recipe(op) .. " per level", 12, T.muted, SANS, 3)
 			local br = buttonRow(r, 4)
-			pill(br, "Upgrade " .. money(Economy.UpgradeCost(b)), "solid", function()
-				act("upgrade", b.id)
-			end)
+			if (b.level or 1) < (b.size and Economy.SITE_MAXLV or 10) then
+				pill(br, "Upgrade " .. money(Economy.UpgradeCost(b)), "solid", function()
+					act("upgrade", b.id)
+				end)
+			end
 			pill(br, "Sell", "ghost", function()
 				act("demolish", b.id)
 			end)
@@ -4159,6 +4286,67 @@ local function bizList(parent, filterCity)
 	end
 	if not any then
 		text(parent, "No businesses yet. Tap a city on the planet and build one.", 13, T.muted, SANS, 10)
+	end
+end
+
+-- City sheet Land tab: buy zoned plots, build on them (LAND / ZONE / plotPrice).
+local landZone = "farm"
+local function landPage(parent, ci)
+	local c = Data.Cities[ci]
+	local chips = buttonRow(parent, 1)
+	for _, z in ipairs(Economy.ZONES) do
+		pill(chips, Economy.ZONE[z].n, z == landZone and "chipOn" or "chip", function()
+			landZone = z
+			render()
+		end)
+	end
+	local Z = Economy.ZONE[landZone]
+	text(parent, ("%s Land here is %s a hectare."):format(Z.d, money(Economy.HaPrice(c) * Z.pm)), 12, T.muted, SANS, 2)
+	for i, k in ipairs(Economy.SIZES) do
+		local L, p = Economy.LAND[k], Economy.PlotPrice(c, landZone, k)
+		local r = row(parent, 2 + i)
+		text(r, ("%s · %d ha"):format(L[1], L[2]), 14, T.ink, BOLD, 1)
+		text(r, L[2] > 2 and "Unregistered land only works 2 ha. Register it at your HQ to use it all." or "Works fully without registering.", 12, T.muted, SANS, 2)
+		pill(buttonRow(r, 3), "Buy " .. money(p), state.cash >= p and "solid" or "ghost", function()
+			act("buyplot", ci, landZone, k)
+		end)
+	end
+	local n = 0
+	for _, pl in ipairs(state.plots or {}) do
+		if pl.city == ci then
+			n += 1
+			if n == 1 then
+				section(parent, "Your empty land here", 20)
+			end
+			local PZ, L = Economy.ZONE[pl.zone], Economy.LAND[pl.size]
+			local r = row(parent, 20 + n)
+			text(r, ("%s · %s %d ha"):format(PZ.n, L[1], L[2]), 14, T.ink, BOLD, 1)
+			local br = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 }, r)
+			hlist(br, 6):FindFirstChildOfClass("UIListLayout").Wraps = true
+			for _, op in ipairs(Data.Ops) do
+				if PZ.cats[op.cat] and not (pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit)) then
+					local cost = math.floor(op.cost * L[2] + 0.5)
+					pill(br, ("%s %s"):format(op.name, money(cost)), state.cash >= cost and "chip" or "ghost", function()
+						act("buildsite", pl.id, op.key)
+					end)
+				end
+			end
+			pill(buttonRow(r, 4), "Sell land", "ghost", function()
+				act("sellplot", pl.id)
+			end)
+		end
+	end
+	local mine = false
+	for _, b in ipairs(state.biz) do
+		if b.city == ci and b.size then
+			mine = true
+		end
+	end
+	if mine then
+		section(parent, "Your sites here", 60)
+		local holder = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 61 }, parent)
+		vlist(holder, 8)
+		bizList(holder, ci)
 	end
 end
 
@@ -4691,6 +4879,8 @@ local function renderSheet()
 			depotList(sheetBody, selectedCity)
 		elseif cityTab == "Life" then
 			lifePage(sheetBody, selectedCity)
+		elseif cityTab == "Land" then
+			landPage(sheetBody, selectedCity)
 		elseif cityTab == "HQ" then
 			hqPage(sheetBody, selectedCity)
 		else

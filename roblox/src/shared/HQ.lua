@@ -128,7 +128,7 @@ function HQ.RegFee(s, b)
 	if not (op and c) then
 		return 0
 	end
-	return math.floor(Economy.BuildCost(op, c) * (b.level or 1) * 0.07 * HQ.Perk(s, c) + 0.5)
+	return math.floor(Economy.Value(b) * (b.size and 0.05 or 0.07) * HQ.Perk(s, c) + 0.5)
 end
 function HQ.Unreg(s, country)
 	local out = {}
@@ -183,7 +183,7 @@ function HQ.Hour(s, incHr, nw)
 			if op and c then
 				local e = per[b.city] or { n = 0, v = 0 }
 				e.n += 1
-				e.v += Economy.BuildCost(op, c) * (b.level or 1)
+				e.v += Economy.Value(b)
 				per[b.city] = e
 			end
 		end

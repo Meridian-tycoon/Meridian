@@ -219,10 +219,13 @@ local function netWorth()
 	for g, n in pairs(state.stock) do
 		w += Economy.SellPrice(g) * n
 	end
+	for _, pl in ipairs(state.plots or {}) do
+		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
+	end
 	for _, b in ipairs(state.biz) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
 		if op and c then
-			w += Economy.BuildCost(op, c) * 0.5 * (b.level or 1)
+			w += Economy.Value(b) * 0.5
 		end
 	end
 	return w
@@ -662,14 +665,16 @@ local function bizList(parent, filterCity)
 		if op and c and (not filterCity or b.city == filterCity) then
 			any = true
 			local r = row(parent, 10 + i)
-			text(r, ("%s · Lv %d"):format(op.name, b.level or 1), 15, T.ink, BOLD, 1)
+			text(r, ("%s · Lv %d%s"):format(op.name, b.level or 1, b.size and (" · %s %d ha%s"):format(Economy.LAND[b.size][1], Economy.LAND[b.size][2], (not b.reg and Economy.LAND[b.size][2] > 2) and " (2 ha worked until registered)" or "") or ""), 15, T.ink, BOLD, 1)
 			local p = bizProfit(b)
 			text(r, ('%s · <font color="#%s">%s%s a day</font>'):format(c.name, p >= 0 and "4ade80" or "f87171", p >= 0 and "+" or "", money(p)), 12, T.muted, SANS, 2)
 			text(r, recipe(op) .. " per level", 12, T.muted, SANS, 3)
 			local br = buttonRow(r, 4)
-			pill(br, "Upgrade " .. money(Economy.UpgradeCost(b)), "solid", function()
-				act("upgrade", b.id)
-			end)
+			if (b.level or 1) < (b.size and Economy.SITE_MAXLV or 10) then
+				pill(br, "Upgrade " .. money(Economy.UpgradeCost(b)), "solid", function()
+					act("upgrade", b.id)
+				end)
+			end
 			pill(br, "Sell", "ghost", function()
 				act("demolish", b.id)
 			end)
@@ -686,6 +691,67 @@ local function bizList(parent, filterCity)
 	end
 	if not any then
 		text(parent, "No businesses yet. Tap a city on the planet and build one.", 13, T.muted, SANS, 10)
+	end
+end
+
+-- City sheet Land tab: buy zoned plots, build on them (LAND / ZONE / plotPrice).
+local landZone = "farm"
+local function landPage(parent, ci)
+	local c = Data.Cities[ci]
+	local chips = buttonRow(parent, 1)
+	for _, z in ipairs(Economy.ZONES) do
+		pill(chips, Economy.ZONE[z].n, z == landZone and "chipOn" or "chip", function()
+			landZone = z
+			render()
+		end)
+	end
+	local Z = Economy.ZONE[landZone]
+	text(parent, ("%s Land here is %s a hectare."):format(Z.d, money(Economy.HaPrice(c) * Z.pm)), 12, T.muted, SANS, 2)
+	for i, k in ipairs(Economy.SIZES) do
+		local L, p = Economy.LAND[k], Economy.PlotPrice(c, landZone, k)
+		local r = row(parent, 2 + i)
+		text(r, ("%s · %d ha"):format(L[1], L[2]), 14, T.ink, BOLD, 1)
+		text(r, L[2] > 2 and "Unregistered land only works 2 ha. Register it at your HQ to use it all." or "Works fully without registering.", 12, T.muted, SANS, 2)
+		pill(buttonRow(r, 3), "Buy " .. money(p), state.cash >= p and "solid" or "ghost", function()
+			act("buyplot", ci, landZone, k)
+		end)
+	end
+	local n = 0
+	for _, pl in ipairs(state.plots or {}) do
+		if pl.city == ci then
+			n += 1
+			if n == 1 then
+				section(parent, "Your empty land here", 20)
+			end
+			local PZ, L = Economy.ZONE[pl.zone], Economy.LAND[pl.size]
+			local r = row(parent, 20 + n)
+			text(r, ("%s · %s %d ha"):format(PZ.n, L[1], L[2]), 14, T.ink, BOLD, 1)
+			local br = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 }, r)
+			hlist(br, 6):FindFirstChildOfClass("UIListLayout").Wraps = true
+			for _, op in ipairs(Data.Ops) do
+				if PZ.cats[op.cat] and not (pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit)) then
+					local cost = math.floor(op.cost * L[2] + 0.5)
+					pill(br, ("%s %s"):format(op.name, money(cost)), state.cash >= cost and "chip" or "ghost", function()
+						act("buildsite", pl.id, op.key)
+					end)
+				end
+			end
+			pill(buttonRow(r, 4), "Sell land", "ghost", function()
+				act("sellplot", pl.id)
+			end)
+		end
+	end
+	local mine = false
+	for _, b in ipairs(state.biz) do
+		if b.city == ci and b.size then
+			mine = true
+		end
+	end
+	if mine then
+		section(parent, "Your sites here", 60)
+		local holder = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 61 }, parent)
+		vlist(holder, 8)
+		bizList(holder, ci)
 	end
 end
 
@@ -1218,6 +1284,8 @@ local function renderSheet()
 			depotList(sheetBody, selectedCity)
 		elseif cityTab == "Life" then
 			lifePage(sheetBody, selectedCity)
+		elseif cityTab == "Land" then
+			landPage(sheetBody, selectedCity)
 		elseif cityTab == "HQ" then
 			hqPage(sheetBody, selectedCity)
 		else
