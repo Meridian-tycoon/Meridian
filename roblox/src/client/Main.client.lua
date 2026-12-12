@@ -2977,6 +2977,77 @@ local function renderPhone()
 				end
 			end
 		end
+		do
+			local Dip = require(Shared:WaitForChild("Diplomacy"))
+			local War = require(Shared:WaitForChild("War"))
+			local me = (p.r or -1) >= 0 and p.c or nil
+			n += 1
+			section(body, "🌐 Diplomacy · world conflicts", n)
+			for _, w in ipairs(state.wars or {}) do
+				n += 1
+				local r = row(body, n)
+				local al = {}
+				for c, sd in pairs(w.al or {}) do
+					table.insert(al, ("%s with %s"):format(c == me and (c .. " (you)") or c, w[sd]))
+				end
+				text(r, ("%s vs %s · %s%s"):format(w.a, w.b, War.L[w.l], #al > 0 and (" · allies: " .. table.concat(al, ", ")) or ""), 12, T.ink, SANS, 1)
+				local br = buttonRow(r, 2)
+				if ld and me and w.a ~= me and w.b ~= me and w.l >= 3 then
+					if w.al and w.al[me] then
+						pill(br, "Bring troops home", "ghost", function()
+							act("dip", "join", w.id, "leave")
+						end)
+					else
+						for _, sd in ipairs({ "a", "b" }) do
+							pill(br, ("Fight for %s · %s"):format(w[sd], money(War.Cost(w) * Dip.ALLY.cost)), "chip", function()
+								act("dip", "join", w.id, sd)
+							end)
+						end
+					end
+				end
+				if ld and me and w.l >= 2 and (w.a == me or w.b == me or (w.al and w.al[me])) then
+					pill(br, "🕊 Send peace deal", "ghost", function()
+						act("dip", "peace", w.id)
+					end)
+				end
+			end
+			local d = state.dip
+			if d and d.gdp then
+				n += 1
+				section(body, "Economies (GDP $bn, growth per day)", n)
+				local list = {}
+				for c, v in pairs(d.gdp) do
+					table.insert(list, { c, v })
+				end
+				table.sort(list, function(x, y)
+					return x[2] > y[2]
+				end)
+				for i = 1, math.min(12, #list) do
+					local c = list[i][1]
+					n += 1
+					text(body, ("%s · %.1f · %+.2f%%%s%s"):format(c, list[i][2], (d.gr[c] or 0) * 100, d.ph[c] and (d.ph[c].g < 0 and " · recession" or " · boom") or "", Dip.EmbOn(state, me, c) and " · ⛔ embargo" or ""), 12, T.muted, SANS, n)
+				end
+			end
+			if ld and me then
+				n += 1
+				section(body, "Embargoes (your businesses lose 2% per embargo you set; theirs lose 4%)", n)
+				for _, c in ipairs(Dip.COUNTRIES) do
+					if c ~= me then
+						n += 1
+						local r = row(body, n)
+						local on = Dip.EmbOn(state, me, c)
+						text(r, c .. (on and " · ⛔ embargo on" or ""), 12, T.ink, SANS, 1)
+						pill(buttonRow(r, 2), on and "Lift embargo" or "Embargo", on and "chipOn" or "ghost", function()
+							act("dip", "emb", c)
+						end)
+					end
+				end
+			end
+			for _, l in ipairs(d and d.news or {}) do
+				n += 1
+				text(body, l, 11, T.muted, SANS, n)
+			end
+		end
 		for _, l in ipairs(m.log or {}) do
 			n += 1
 			text(body, l, 11, T.muted, SANS, n)

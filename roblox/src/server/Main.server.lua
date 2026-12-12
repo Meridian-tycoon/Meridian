@@ -892,6 +892,9 @@ function handlers.space(player, s, a, x, y)
 	end
 	return false, "Unknown action"
 end
+function handlers.dip(player, s, a, id, side)
+	return require(Shared:WaitForChild("Diplomacy")).Act(s, a, id, side)
+end
 function handlers.army(player, s, a, x, y, city)
 	return Army.Act(s, a, x, y, tonumber(city), Research.Has(s, "rocketry"), Economy.IsDev(player))
 end
