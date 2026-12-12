@@ -12,7 +12,7 @@ Retail.MAXLV = 5
 Retail.WAGECUT = 0.95
 Retail.ONE_PER_CITY = { airport = true, rail = true, port = true }
 Retail.CARTS = { cart = true, coffeecart = true, icecream = true, taco = true, pretzel = true, noodle = true, smoothie = true }
-Retail.HIDDEN = { dispensary = true } -- needs a government licence (not ported yet)
+Retail.HIDDEN = {}
 -- Menus for carts and restaurants: gross x g, supplies x u (MENUS). Switching costs 5% of the price.
 Retail.MENUS = {
 	cart = {
@@ -170,9 +170,8 @@ function Retail.RivalHour(s)
 end
 
 -- Run shops for h real hours: staff or self-run, supplies used, auto-restock (shopStep).
--- Goods some shops take from your depot in their city each hour (USE, per level). Stocked: +35% (dispensary +120% with all four kinds).
-Retail.USE = { cart = { burgers = 2 }, coffeecart = { bread = 1 }, icecream = { bread = 1 }, taco = { beef = 1, bread = 1 }, pretzel = { bread = 2 }, noodle = { beef = 1 }, smoothie = { bread = 1 }, kiosk = { bread = 3 }, shop = { bread = 4 }, rest = { burgers = 5, beef = 3 }, hotel = { bread = 8 }, dispensary = { cannabis = 2 }, pharmacy = { medicine = 2 }, cardealer = { cars = 1 } }
-Retail.WEEDSTOCK = { "cannabis", "prerolls", "edibles", "thcoil" }
+-- Goods some shops take from your depot in their city each hour (USE, per level). Stocked: +35%.
+Retail.USE = { cart = { burgers = 2 }, coffeecart = { bread = 1 }, icecream = { bread = 1 }, taco = { beef = 1, bread = 1 }, pretzel = { bread = 2 }, noodle = { beef = 1 }, smoothie = { bread = 1 }, kiosk = { bread = 3 }, shop = { bread = 4 }, rest = { burgers = 5, beef = 3 }, hotel = { bread = 8 }, pharmacy = { medicine = 2 }, cardealer = { cars = 1 } }
 Retail.GAS_FULL_H, Retail.GAS_FULL_B = 6, 0.8
 function Retail.DepotF(x)
 	if x.k == "gasstation" then
@@ -181,7 +180,7 @@ function Retail.DepotF(x)
 	if not Retail.USE[x.k] then
 		return 1
 	end
-	return 1 + (x.dispAll and 1.2 or 0.35) * (x.dsup or 0)
+	return 1 + 0.35 * (x.dsup or 0)
 end
 local function depotUse(s, x, h)
 	local U = Retail.USE[x.k]
@@ -203,21 +202,6 @@ local function depotUse(s, x, h)
 			end
 		end
 		return t
-	end
-	if x.k == "dispensary" then
-		local all = true
-		for _, g in ipairs(Retail.WEEDSTOCK) do
-			if not ((inv[g] or 0) > 0) then
-				all = false
-			end
-		end
-		x.dispAll = all or nil
-		local need, got = 2 * lv * h, 0
-		for _, g in ipairs(Retail.WEEDSTOCK) do
-			got += take(g, need - got)
-		end
-		x.dsup = need > 0 and got / need or 0
-		return
 	end
 	local f = 1
 	for g, q in pairs(U) do

@@ -12,7 +12,9 @@ const ctx={cityPermBuild:x=>x};vm.createContext(ctx);
 vm.runInContext(code+'\n'+lines.slice(cl,ce+1).join('\n')+'\nthis.G=G;this.OPS=OPS;this.CITIES=CITIES;',ctx);
 const {G,OPS,CITIES}=ctx;
 const lua=v=>{if(Array.isArray(v))return'{'+v.map(lua).join(',')+'}';if(v&&typeof v==='object')return'{'+Object.entries(v).map(([k,x])=>`[${JSON.stringify(k)}]=${lua(x)}`).join(',')+'}';if(typeof v==='string')return JSON.stringify(v);return String(v)};
-const goods={};for(const[k,[n,p,t]]of Object.entries(G)){if(k==='tools'||t==='gov')continue;goods[k]={name:n,price:p,tier:t}}
+// Mark 2026-12-12: no cannabis on Roblox (Roblox rules ban drug content).
+const NO_RBX=new Set(['cannabis','prerolls','edibles','thcoil']);
+const goods={};for(const[k,[n,p,t]]of Object.entries(G)){if(k==='tools'||t==='gov'||NO_RBX.has(k))continue;goods[k]={name:n,price:p,tier:t}}
 const ops=OPS.filter(o=>!o.gone&&!o.weed&&!o.rp&&Object.keys(o.out||{}).every(g=>goods[g])&&Object.keys(o.in||{}).every(g=>goods[g]))
   .map(o=>({key:o.k,name:o.n,cat:o.cat,inputs:o.in||{},outputs:o.out,upkeep:o.up,cost:o.build,deposit:o.dep||null,tech:o.req||null}));
 // Life: jobs, homes and shop items (personal needs).
@@ -32,7 +34,7 @@ const items=lctx.ITEMS.map(i=>({key:i.k,name:i.n,price:i.p,cat:i.cat,h:i.h||0,f:
 const bl=lines.findIndex(l=>l.startsWith('const BIZ=['));
 const be=lines.findIndex((l,i)=>i>bl&&l.startsWith('];'));
 const bctx={};vm.createContext(bctx);vm.runInContext(lines.slice(bl,be+1).join('\n')+'\nthis.BIZ=BIZ;',bctx);
-const biz=bctx.BIZ.map(b=>({key:b.k,name:b.n,desc:b.d,cost:b.cost,gross:b.gross,up:b.up}));
+const biz=bctx.BIZ.filter(b=>b.k!=='dispensary').map(b=>({key:b.k,name:b.n,desc:b.d,cost:b.cost,gross:b.gross,up:b.up}));
 // Freight: tonnes per unit (TPU) and vehicles (VEH).
 const tl=lines.findIndex(l=>l.startsWith('const TPU='));const vl=lines.findIndex(l=>l.startsWith('const VEH='));
 const fctx={};vm.createContext(fctx);vm.runInContext(lines[tl]+'\n'+lines.slice(vl,vl+3).join('\n')+'\nthis.TPU=TPU;this.VEH=VEH;',fctx);
