@@ -3184,6 +3184,243 @@ return Market
       </Item>
       <Item class="ModuleScript" referent="16">
         <Properties>
+          <string name="Name">RealEstate</string>
+          <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
+-- s.sky = {acc (game hours to run), l = {{id, city, k, s (stage), p (0..1), f (stage funded), paid, sk (strike game-hours left), u, up, done}}}.
+-- Each stage needs labour cash plus building materials from your depot in that city. Finished buildings earn rent.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Economy = require(Shared:WaitForChild("Economy"))
+
+local RE = {}
+RE.OCC, RE.SET, RE.SKP, RE.MAT = 0.9, 0.03, 0.05, 0.3
+RE.T = {
+	{ k = "apt", n = "Apartment block", i = "🏠", fl = 12, cost = 1200000, rent = 260000, d = { 1, 2, 1, 1 }, min = 1 },
+	{ k = "res", n = "Residential tower", i = "🏢", fl = 30, cost = 2500000, rent = 540000, d = { 2, 3, 2, 2 }, min = 1 },
+	{ k = "retail", n = "Retail park", i = "🏪", fl = 2, cost = 2000000, rent = 450000, d = { 1, 2, 2, 1 }, min = 1, shop = true },
+	{ k = "mall", n = "Shopping mall", i = "🛍️", fl = 3, cost = 4000000, rent = 900000, d = { 2, 3, 3, 2 }, min = 2, shop = true },
+	{ k = "off", n = "Office tower", i = "🏙️", fl = 55, cost = 6000000, rent = 1260000, d = { 2, 4, 3, 3 }, min = 3 },
+	{ k = "hotel", n = "Luxury hotel", i = "🏨", fl = 40, cost = 8000000, rent = 1720000, d = { 2, 4, 3, 3 }, min = 3 },
+	{ k = "mixed", n = "Mixed-use tower", i = "🌆", fl = 70, cost = 10000000, rent = 2150000, d = { 3, 4, 3, 3 }, min = 3 },
+	{ k = "mega", n = "Mega mall", i = "🏬", fl = 5, cost = 12000000, rent = 2520000, d = { 3, 4, 4, 3 }, min = 4, shop = true },
+	{ k = "arena", n = "Arena", i = "🏟️", fl = 4, cost = 15000000, rent = 3150000, d = { 3, 4, 4, 3 }, min = 4, shop = true },
+	{ k = "sup", n = "Supertall", i = "🗼", fl = 100, cost = 18000000, rent = 3600000, d = { 3, 5, 4, 4 }, min = 4 },
+	{ k = "mtall", n = "Megatall", i = "🌇", fl = 160, cost = 40000000, rent = 7800000, d = { 4, 6, 5, 5 }, min = 5 },
+}
+RE.TK = {}
+for _, t in ipairs(RE.T) do
+	RE.TK[t.k] = t
+end
+RE.ST = { { n = "Foundations", c = 0.2 }, { n = "Steel frame", c = 0.35 }, { n = "Facade", c = 0.25 }, { n = "Fit-out", c = 0.2 } }
+RE.ML = { { n = "Site works", c = 0.2 }, { n = "Structure", c = 0.35 }, { n = "Roof and atrium", c = 0.2 }, { n = "Shop fit-out", c = 0.25 } }
+RE.MX = { { concrete = 0.75, lumber = 0.25 }, { steel = 0.7, concrete = 0.3 }, { glass = 0.8, steel = 0.2 }, { glass = 0.5, electronics = 0.5 } }
+RE.U = { max = 18, c = 0.1, g = 1.22, r = 1.08 }
+RE.DEMAND = { 0.75, 0.9, 1, 1.15, 1.3 }
+
+local function city(pj)
+	return Data.Cities[pj.city]
+end
+local function P(c)
+	return Economy.PRICE[c.size or 3]
+end
+function RE.Stages(pj)
+	return RE.TK[pj.k].shop and RE.ML or RE.ST
+end
+function RE.Cost(T, c)
+	return math.floor(T.cost * P(c) ^ 1.3 + 0.5)
+end
+function RE.Mats(pj, st)
+	local c, T = city(pj), RE.TK[pj.k]
+	st = st or pj.s
+	local b = RE.Cost(T, c) * RE.Stages(pj)[st].c * RE.MAT
+	local o = {}
+	for g, share in pairs(RE.MX[st]) do
+		o[g] = math.ceil(b * share / Data.Goods[g].price)
+	end
+	return o
+end
+function RE.Quote(s, pj)
+	local c = city(pj)
+	local v = math.floor(RE.Cost(RE.TK[pj.k], c) * RE.Stages(pj)[pj.s].c * (1 - RE.MAT) + 0.5)
+	local need = RE.Mats(pj)
+	local inv = (s.inv or {})[tostring(pj.city)] or {}
+	local short = {}
+	local ok = true
+	for g, q in pairs(need) do
+		if (inv[g] or 0) < q then
+			short[g] = q - math.floor(inv[g] or 0)
+			ok = false
+		end
+	end
+	return { v = v, ok = ok, need = need, short = short }
+end
+function RE.UpCost(pj)
+	return math.floor(RE.Cost(RE.TK[pj.k], city(pj)) * RE.U.c * RE.U.g ^ (pj.u or 0) + 0.5)
+end
+function RE.Settle(pj)
+	return math.floor(RE.Cost(RE.TK[pj.k], city(pj)) * RE.SET + 0.5)
+end
+function RE.Rent(pj)
+	if not pj.done then
+		return 0
+	end
+	local T, c = RE.TK[pj.k], city(pj)
+	return T.rent * P(c) * RE.DEMAND[c.size or 3] * RE.U.r ^ math.min(RE.U.max, pj.u or 0) * RE.OCC
+end
+function RE.Income(s)
+	local t = 0
+	for _, pj in ipairs((s.sky or {}).l or {}) do
+		t += RE.Rent(pj)
+	end
+	return t
+end
+function RE.Val(pj)
+	return math.floor(pj.done and (RE.Cost(RE.TK[pj.k], city(pj)) * 0.9 + (pj.up or 0) * 0.6) or (pj.paid * 0.6))
+end
+function RE.Assets(s)
+	local t = 0
+	for _, pj in ipairs((s.sky or {}).l or {}) do
+		t += RE.Val(pj)
+	end
+	return t
+end
+function RE.Why(s, pj)
+	if pj.done then
+		return ""
+	end
+	if not pj.f then
+		return RE.Quote(s, pj).ok and "funds" or "mats"
+	end
+	if (pj.sk or 0) > 0 then
+		return "strike"
+	end
+	return ""
+end
+
+local function step(s, pj, log)
+	local T, c = RE.TK[pj.k], city(pj)
+	if pj.done then
+		return
+	end
+	if not pj.f then
+		local q = RE.Quote(s, pj)
+		if q.ok and s.cash >= q.v then
+			local inv = s.inv[tostring(pj.city)]
+			for g, n in pairs(q.need) do
+				inv[g] -= n
+				if inv[g] < 1e-6 then
+					inv[g] = nil
+				end
+			end
+			s.cash -= q.v
+			pj.paid += q.v
+			pj.f = true
+		else
+			return
+		end
+	end
+	if (pj.sk or 0) > 0 then
+		pj.sk -= 1
+		return
+	end
+	pj.p += 1 / (T.d[pj.s] * 24)
+	if pj.p >= 1 then
+		pj.p = 0
+		pj.s += 1
+		pj.f = false
+		if pj.s > #RE.Stages(pj) then
+			pj.done, pj.s, pj.p, pj.f = true, #RE.Stages(pj), 1, true
+			table.insert(log, ("%s Your %s in %s is finished. Tenants are moving in."):format(T.i, string.lower(T.n), c.name))
+		else
+			table.insert(log, ("%s %s: %s done, %s next."):format(T.i, c.name, string.lower(RE.Stages(pj)[pj.s - 1].n), string.lower(RE.Stages(pj)[pj.s].n)))
+		end
+	end
+end
+-- run game hours (24 per real hour)
+function RE.Tick(s, gameHours, log)
+	local sk = s.sky
+	if not sk or #sk.l == 0 then
+		return
+	end
+	sk.acc = (sk.acc or 0) + gameHours
+	while sk.acc >= 1 do
+		sk.acc -= 1
+		for _, pj in ipairs(sk.l) do
+			step(s, pj, log)
+		end
+	end
+end
+-- once per game day: crews may strike (5%), 1-3 days unless settled
+function RE.Day(s, log)
+	for _, pj in ipairs((s.sky or {}).l or {}) do
+		if not pj.done and pj.f and (pj.sk or 0) <= 0 and math.random() < RE.SKP then
+			local d = math.random(3)
+			pj.sk = d * 24
+			table.insert(log, ("🪧 Construction crews walked off your %s site in %s. Work stops for about %d day%s unless you settle."):format(string.lower(RE.TK[pj.k].n), city(pj).name, d, d > 1 and "s" or ""))
+		end
+	end
+end
+
+function RE.Act(s, a, x, y)
+	s.sky = s.sky or { l = {}, nid = 1 }
+	local sk = s.sky
+	if a == "start" then
+		local T, c = RE.TK[x], Data.Cities[y]
+		if not (T and c) then
+			return false, "Unknown building"
+		end
+		if (c.size or 3) < T.min then
+			return false, ("Needs a size %d+ city"):format(T.min)
+		end
+		sk.nid = (sk.nid or 1)
+		table.insert(sk.l, { id = sk.nid, city = y, k = x, s = 1, p = 0, f = false, paid = 0, sk = 0, u = 0, up = 0 })
+		sk.nid += 1
+		return true, ("%s site started in %s. Deliver materials to your depot there."):format(T.n, c.name)
+	end
+	local pj, idx
+	for i, p in ipairs(sk.l) do
+		if p.id == x then
+			pj, idx = p, i
+		end
+	end
+	if not pj then
+		return false, "Gone"
+	end
+	if a == "upg" then
+		if not pj.done or (pj.u or 0) >= RE.U.max then
+			return false, "Can't upgrade"
+		end
+		local k = RE.UpCost(pj)
+		if s.cash < k then
+			return false, "Not enough cash"
+		end
+		s.cash -= k
+		pj.u = (pj.u or 0) + 1
+		pj.up = (pj.up or 0) + k
+		return true, ("Upgraded to level %d"):format(pj.u)
+	elseif a == "settle" then
+		local k = RE.Settle(pj)
+		if s.cash < k then
+			return false, "Not enough cash"
+		end
+		s.cash -= k
+		pj.sk = 0
+		return true, "Strike settled: crews are back on site"
+	elseif a == "sell" then
+		local v = RE.Val(pj)
+		s.cash += v
+		table.remove(sk.l, idx)
+		return true, ("Sold for $%d"):format(v)
+	end
+	return false, "Unknown action"
+end
+
+return RE
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="17">
+        <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
 -- s.tech[k] = true once researched; s.rp = research points. Labs (ops with rp) and a base 8 RP per production day earn points.
@@ -3346,7 +3583,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -3695,7 +3932,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -4058,7 +4295,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -4168,7 +4405,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -4360,11 +4597,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="21">
+  <Item class="ServerScriptService" referent="22">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="22">
+    <Item class="Script" referent="23">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -4390,6 +4627,7 @@ local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
+local RealEstate = require(Shared:WaitForChild("RealEstate"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -4509,7 +4747,7 @@ local function netWorth(s)
 			w += Economy.SellPrice(good, Data.Cities[tonumber(ci)]) * n
 		end
 	end
-	w += Fleet.Value(s) + LC.Value(s)
+	w += Fleet.Value(s) + LC.Value(s) + RealEstate.Assets(s)
 	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
@@ -5120,6 +5358,9 @@ function handlers.mktdev(player, s, kind)
 	end
 	return false, "Unknown"
 end
+function handlers.sky(player, s, a, x, y)
+	return RealEstate.Act(s, a, x, y)
+end
 function handlers.sm(player, s, ci, a, x, y)
 	if not Data.Cities[ci] then
 		return false, "Pick a city"
@@ -5629,7 +5870,15 @@ task.spawn(function()
 			end
 			Retail.Rivals(s)
 			Retail.Step(s, hours)
-			s.cash += (Life.Income(s) - Economy.LandRent(s)) * hours
+			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
+			do
+				local reLog = {}
+				RealEstate.Tick(s, hours * 24, reLog)
+				for _, line in ipairs(reLog) do
+					logLine(s, line)
+					notice(player, line)
+				end
+			end
 			Companies.Acc(s, hours)
 			if s.job then
 				s.exp = (s.exp or 0) + hours
@@ -5684,6 +5933,7 @@ task.spawn(function()
 					end
 					local smLog = {}
 					Supermarket.Hour(s, smLog)
+					RealEstate.Day(s, smLog)
 					for _, line in ipairs(smLog) do
 						logLine(s, line)
 						notice(player, line)
@@ -6036,7 +6286,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="23">
+    <Item class="ModuleScript" referent="24">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -6387,15 +6637,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="24">
+  <Item class="StarterPlayer" referent="25">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="25">
+    <Item class="StarterPlayerScripts" referent="26">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="26">
+      <Item class="LocalScript" referent="27">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -6424,6 +6674,7 @@ local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
+local RealEstate = require(Shared:WaitForChild("RealEstate"))
 local hireG, hireTo
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
@@ -7246,6 +7497,62 @@ local function shopPage(parent, ci)
 				if isOn then
 					pill(r5, t.ab[g] and "⟳ on" or "⟳", t.ab[g] and "chipOn" or "ghost", sm("ab", g))
 				end
+			end
+		end
+	end
+	do
+		local RE = RealEstate
+		section(parent, "Real estate developments", 170)
+		text(parent, "Build a tower or mall in four stages over several game days. Each stage pays labour in cash and uses concrete, lumber, steel, glass or electronics from your depot here. Crews can strike. Finished buildings earn rent.", 12, T.muted, SANS, 171)
+		local n = 171
+		for _, pj in ipairs((state.sky or {}).l or {}) do
+			if pj.city == ci then
+				n += 1
+				local Tt = RE.TK[pj.k]
+				local r = row(parent, n)
+				local why = RE.Why(state, pj)
+				if pj.done then
+					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Rent(pj))), 14, T.own, BOLD, 1)
+				else
+					local st = RE.Stages(pj)[pj.s]
+					local extra = ""
+					if why == "mats" then
+						local q = RE.Quote(state, pj)
+						local parts = {}
+						for g, k in pairs(q.short) do
+							table.insert(parts, ("%d %s"):format(k, string.lower(Data.Goods[g].name)))
+						end
+						extra = " · 🧱 needs " .. table.concat(parts, ", ")
+					elseif why == "funds" then
+						extra = " · 💰 needs " .. money(RE.Quote(state, pj).v)
+					elseif why == "strike" then
+						extra = " · 🪧 crews on strike"
+					end
+					text(r, ("%s %s · %s %d%%%s"):format(Tt.i, Tt.n, st.n, math.floor(pj.p * 100), extra), 14, T.ink, BOLD, 1)
+				end
+				local br = buttonRow(r, 2)
+				if pj.done and (pj.u or 0) < RE.U.max then
+					pill(br, "Upgrade · " .. money(RE.UpCost(pj)), "chip", function()
+						act("sky", "upg", pj.id)
+					end)
+				end
+				if why == "strike" then
+					pill(br, "Settle · " .. money(RE.Settle(pj)), "solid", function()
+						act("sky", "settle", pj.id)
+					end)
+				end
+				pill(br, "Sell · " .. money(RE.Val(pj)), "ghost", function()
+					act("sky", "sell", pj.id)
+				end)
+			end
+		end
+		n += 1
+		local br = buttonRow(parent, n)
+		for _, Tt in ipairs(RE.T) do
+			if (c.size or 3) >= Tt.min then
+				pill(br, ("%s %s · %s"):format(Tt.i, Tt.n, money(RE.Cost(Tt, c))), "chip", function()
+					act("sky", "start", Tt.k, ci)
+				end)
 			end
 		end
 	end
@@ -9469,12 +9776,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="27">
+  <Item class="Workspace" referent="28">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="28">
+    <Item class="Part" referent="29">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -9501,7 +9808,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="29">
+    <Item class="SpawnLocation" referent="30">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

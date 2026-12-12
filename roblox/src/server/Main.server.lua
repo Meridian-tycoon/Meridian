@@ -20,6 +20,7 @@ local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
+local RealEstate = require(Shared:WaitForChild("RealEstate"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -139,7 +140,7 @@ local function netWorth(s)
 			w += Economy.SellPrice(good, Data.Cities[tonumber(ci)]) * n
 		end
 	end
-	w += Fleet.Value(s) + LC.Value(s)
+	w += Fleet.Value(s) + LC.Value(s) + RealEstate.Assets(s)
 	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
@@ -750,6 +751,9 @@ function handlers.mktdev(player, s, kind)
 	end
 	return false, "Unknown"
 end
+function handlers.sky(player, s, a, x, y)
+	return RealEstate.Act(s, a, x, y)
+end
 function handlers.sm(player, s, ci, a, x, y)
 	if not Data.Cities[ci] then
 		return false, "Pick a city"
@@ -1259,7 +1263,15 @@ task.spawn(function()
 			end
 			Retail.Rivals(s)
 			Retail.Step(s, hours)
-			s.cash += (Life.Income(s) - Economy.LandRent(s)) * hours
+			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
+			do
+				local reLog = {}
+				RealEstate.Tick(s, hours * 24, reLog)
+				for _, line in ipairs(reLog) do
+					logLine(s, line)
+					notice(player, line)
+				end
+			end
 			Companies.Acc(s, hours)
 			if s.job then
 				s.exp = (s.exp or 0) + hours
@@ -1314,6 +1326,7 @@ task.spawn(function()
 					end
 					local smLog = {}
 					Supermarket.Hour(s, smLog)
+					RealEstate.Day(s, smLog)
 					for _, line in ipairs(smLog) do
 						logLine(s, line)
 						notice(player, line)

@@ -24,6 +24,7 @@ local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
+local RealEstate = require(Shared:WaitForChild("RealEstate"))
 local hireG, hireTo
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
@@ -846,6 +847,62 @@ local function shopPage(parent, ci)
 				if isOn then
 					pill(r5, t.ab[g] and "⟳ on" or "⟳", t.ab[g] and "chipOn" or "ghost", sm("ab", g))
 				end
+			end
+		end
+	end
+	do
+		local RE = RealEstate
+		section(parent, "Real estate developments", 170)
+		text(parent, "Build a tower or mall in four stages over several game days. Each stage pays labour in cash and uses concrete, lumber, steel, glass or electronics from your depot here. Crews can strike. Finished buildings earn rent.", 12, T.muted, SANS, 171)
+		local n = 171
+		for _, pj in ipairs((state.sky or {}).l or {}) do
+			if pj.city == ci then
+				n += 1
+				local Tt = RE.TK[pj.k]
+				local r = row(parent, n)
+				local why = RE.Why(state, pj)
+				if pj.done then
+					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Rent(pj))), 14, T.own, BOLD, 1)
+				else
+					local st = RE.Stages(pj)[pj.s]
+					local extra = ""
+					if why == "mats" then
+						local q = RE.Quote(state, pj)
+						local parts = {}
+						for g, k in pairs(q.short) do
+							table.insert(parts, ("%d %s"):format(k, string.lower(Data.Goods[g].name)))
+						end
+						extra = " · 🧱 needs " .. table.concat(parts, ", ")
+					elseif why == "funds" then
+						extra = " · 💰 needs " .. money(RE.Quote(state, pj).v)
+					elseif why == "strike" then
+						extra = " · 🪧 crews on strike"
+					end
+					text(r, ("%s %s · %s %d%%%s"):format(Tt.i, Tt.n, st.n, math.floor(pj.p * 100), extra), 14, T.ink, BOLD, 1)
+				end
+				local br = buttonRow(r, 2)
+				if pj.done and (pj.u or 0) < RE.U.max then
+					pill(br, "Upgrade · " .. money(RE.UpCost(pj)), "chip", function()
+						act("sky", "upg", pj.id)
+					end)
+				end
+				if why == "strike" then
+					pill(br, "Settle · " .. money(RE.Settle(pj)), "solid", function()
+						act("sky", "settle", pj.id)
+					end)
+				end
+				pill(br, "Sell · " .. money(RE.Val(pj)), "ghost", function()
+					act("sky", "sell", pj.id)
+				end)
+			end
+		end
+		n += 1
+		local br = buttonRow(parent, n)
+		for _, Tt in ipairs(RE.T) do
+			if (c.size or 3) >= Tt.min then
+				pill(br, ("%s %s · %s"):format(Tt.i, Tt.n, money(RE.Cost(Tt, c))), "chip", function()
+					act("sky", "start", Tt.k, ci)
+				end)
 			end
 		end
 	end
