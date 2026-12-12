@@ -3,6 +3,7 @@
 -- Not ported yet: menus, supplies, managers, staff hiring, rivals, events, laws, licences.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
+local World = require(Shared:WaitForChild("World"))
 
 local Retail = {}
 Retail.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
@@ -12,6 +13,48 @@ Retail.WAGECUT = 0.95
 Retail.ONE_PER_CITY = { airport = true, rail = true, port = true }
 Retail.CARTS = { cart = true, coffeecart = true, icecream = true, taco = true, pretzel = true, noodle = true, smoothie = true }
 Retail.HIDDEN = { dispensary = true } -- needs a government licence (not ported yet)
+-- Menus for carts and restaurants: gross x g, supplies x u (MENUS). Switching costs 5% of the price.
+Retail.MENUS = {
+	cart = {
+		{ id = "hot", n = "Classic hot dogs", g = 1, u = 1, d = "Cheap and steady. The default." },
+		{ id = "taco", n = "Tacos", g = 1.02, u = 1.1, small = 0.14, d = "Street favourite: +14% sales in small towns (size 1-2)." },
+		{ id = "burg", n = "Gourmet burgers", g = 1.06, u = 1.35, big = 0.14, d = "Big tickets: +14% sales in big cities and real booms." },
+		{ id = "vegan", n = "Vegan bowls", g = 0.9, u = 0.72, slump = 0.3, d = "Lean on supplies; holds up in slumps (+30%)." },
+	},
+	rest = {
+		{ id = "diner", n = "Diner classics", g = 1, u = 1, d = "Reliable. The default." },
+		{ id = "steak", n = "Steakhouse", g = 1.05, u = 1.3, slump = 0.25, d = "Loyal regulars: +5% sales, +25% more in slumps." },
+		{ id = "pizza", n = "Pizzeria", g = 0.88, u = 0.75, small = 0.15, d = "Cheap dough; town favourite: +15% sales in small towns (size 1-2)." },
+		{ id = "fine", n = "Fine dining", g = 1.04, u = 1.4, big = 0.16, d = "Top prices: +16% sales in big cities and real booms." },
+	},
+}
+Retail.MENU_SW = 0.05
+function Retail.MenuOf(x)
+	local m = Retail.MENUS[x.k]
+	if not m then
+		return nil
+	end
+	for _, o in ipairs(m) do
+		if o.id == x.menu then
+			return o
+		end
+	end
+	return m[1]
+end
+function Retail.MenuG(x, c, s)
+	local m = Retail.MenuOf(x)
+	if not m then
+		return 1
+	end
+	local e = (s and s.events or {})[tostring(x.city)]
+	local boom, slump = e and e.m >= 1.5, e and e.m < 1
+	return m.g + ((m.small and (c.size or 3) <= 2) and m.small or 0) + ((m.big and ((c.size or 3) >= 5 or boom)) and m.big or 0) + ((m.slump and slump) and m.slump or 0)
+end
+-- City manager: +20% sales for every shop in the city; incidents cost 40% less.
+function Retail.MgrCost(c, perk)
+	return math.floor(20000 * Retail.PRICE[c.size or 3] * (perk or 1) + 0.5)
+end
+
 Retail.ByKey = {}
 for _, b in ipairs(Data.Biz) do
 	Retail.ByKey[b.key] = b
@@ -60,7 +103,8 @@ function Retail.Profit(x, s, hqMult)
 		return 0
 	end
 	local lv = x.level or 1
-	local m = b.gross * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * (hqMult or 1)
+	local mgr = (s and s.mgr or {})[tostring(x.city)] and 1.2 or 1
+	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * (hqMult or 1)
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).

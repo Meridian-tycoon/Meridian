@@ -104,6 +104,22 @@ function Economy.UpMul(b)
 	end
 	return lv
 end
+-- Crews: a site with no crew works at 40% only while you live in its city, and pays 20% upkeep (crewF).
+function Economy.CrewF(b, s)
+	if not b.nocrew then
+		return 1
+	end
+	return (s and s.home and s.home.city == b.city) and 0.4 or 0
+end
+-- Output factor from crews and industry events (drought, strike...).
+function Economy.SiteMult(b, s)
+	local op = Economy.OpByKey[b.op]
+	if not (s and op) then
+		return 1
+	end
+	return Economy.CrewF(b, s) * require(Shared:WaitForChild("World")).IevMult(s, b.city, op.cat)
+end
+
 -- What the business (and its plot) is worth at cost.
 function Economy.Value(b)
 	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -142,7 +158,7 @@ function Economy.RunDay(biz, stock, mult)
 		stock[good] = (stock[good] or 0) + n
 		made[good] = n
 	end
-	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz)
+	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1)
 end
 
 -- Profit of one business per production day (sales minus inputs and upkeep).
@@ -155,7 +171,7 @@ function Economy.Profit(b, s)
 	local lv = b.level or 1
 	local m = 1
 	if s then
-		m = require(Shared:WaitForChild("HQ")).Mult(s, b.city)
+		m = require(Shared:WaitForChild("HQ")).Mult(s, b.city) * Economy.SiteMult(b, s)
 	end
 	local v = 0
 	for g, n in pairs(op.outputs) do
@@ -164,7 +180,7 @@ function Economy.Profit(b, s)
 	for g, n in pairs(op.inputs) do
 		v -= Economy.SellPrice(g, c) * n * Economy.OutMul(b)
 	end
-	return v - Economy.Upkeep(op, c) * Economy.UpMul(b)
+	return v - Economy.Upkeep(op, c) * Economy.UpMul(b) * (b.nocrew and 0.2 or 1)
 end
 
 function Economy.UpgradeCost(biz)

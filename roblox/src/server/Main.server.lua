@@ -13,6 +13,7 @@ local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Bank = require(Shared:WaitForChild("Bank"))
 local HQ = require(Shared:WaitForChild("HQ"))
 local Retail = require(Shared:WaitForChild("Retail"))
+local World = require(Shared:WaitForChild("World"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -208,6 +209,81 @@ function handlers.sellshop(player, s, id)
 		end
 	end
 	return false, "Business not found"
+end
+
+-- Menus, city managers, crews, tax evasion.
+function handlers.menu(player, s, id, menuId)
+	for _, x in ipairs(s.shops or {}) do
+		if x.id == id then
+			local m
+			for _, o in ipairs(Retail.MENUS[x.k] or {}) do
+				if o.id == menuId then
+					m = o
+				end
+			end
+			if not m or Retail.MenuOf(x).id == menuId then
+				return false, "No change"
+			end
+			local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+			local fee = math.floor(Retail.Cost(b, c) * Retail.MENU_SW + 0.5)
+			if s.cash < fee then
+				return false, ("Switching menus costs $%d"):format(fee)
+			end
+			s.cash -= fee
+			x.menu = menuId
+			return true, ("%s now serves %s ($%d refit)"):format(b.name, m.n, fee)
+		end
+	end
+	return false, "Business not found"
+end
+function handlers.hiremgr(player, s, ci)
+	local c = Data.Cities[ci]
+	if not c then
+		return false, "Unknown city"
+	end
+	s.mgr = s.mgr or {}
+	if s.mgr[tostring(ci)] then
+		return false, "Already hired"
+	end
+	local p = Retail.MgrCost(c, HQ.Perk(s, c))
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	s.mgr[tostring(ci)] = true
+	return true, "Manager hired in " .. c.name
+end
+function handlers.firemgr(player, s, ci)
+	if not (s.mgr or {})[tostring(ci)] then
+		return false, "No manager here"
+	end
+	s.mgr[tostring(ci)] = nil
+	return true, "Manager fired. No refund."
+end
+function handlers.crew(player, s, id)
+	local b
+	for _, x in ipairs(s.biz) do
+		if x.id == tonumber(id) then
+			b = x
+		end
+	end
+	if not b then
+		return false, "Site not found"
+	end
+	b.nocrew = not b.nocrew or nil
+	return true, b.nocrew and "Crew let go. The site only works (40%) while you live in this city." or "Crew hired. Full output."
+end
+function handlers.hqhide(player, s, lv)
+	lv = tonumber(lv)
+	if not lv or lv < 0 or lv > 3 then
+		return false, "Bad level"
+	end
+	local t = HQ.Ev(s)
+	if os.time() < t.lock and lv > 0 then
+		return false, "Evasion is locked after an audit"
+	end
+	t.hide = math.floor(lv)
+	return true, ("Hiding %d%% of income"):format(HQ.EVADE.lv[t.hide + 1] * 100)
 end
 
 -- Land (buy a zoned plot, then build an operation on it).
@@ -643,6 +719,12 @@ task.spawn(function()
 			s.bankAcc = (s.bankAcc or 0) + hours
 			while s.bankAcc >= 1 do
 				s.bankAcc -= 1
+				for _, line in ipairs(World.Hour(s, function(x)
+					return Retail.Cost(Retail.ByKey[x.k], Data.Cities[x.city])
+				end)) do
+					logLine(s, line)
+					notice(player, line)
+				end
 				for _, line in ipairs(HQ.Hour(s, Bank.IncomeHr(s), netWorth(s))) do
 					logLine(s, line)
 					notice(player, line)
@@ -803,7 +885,7 @@ task.spawn(function()
 		for player, s in pairs(states) do
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
-				local _, up = Economy.RunDay(b, s.stock, HQ.Mult(s, b.city))
+				local _, up = Economy.RunDay(b, s.stock, HQ.Mult(s, b.city) * Economy.SiteMult(b, s))
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
 			for good in pairs(s.autoSell) do
