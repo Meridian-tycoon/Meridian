@@ -8,7 +8,7 @@ CityWorld.BLOCK = 64 -- block size in studs
 CityWorld.ROAD = 26
 
 function CityWorld.Origin(i)
-	return Vector3.new(6000 + ((i - 1) % 10) * 1600, 0, 6000 + math.floor((i - 1) / 10) * 1600)
+	return Vector3.new(10000 + ((i - 1) % 10) * 9000, 0, 10000 + math.floor((i - 1) / 10) * 9000)
 end
 function CityWorld.Grid(i)
 	return 3 + Data.Cities[i].size * 2 -- blocks per side: 5..13

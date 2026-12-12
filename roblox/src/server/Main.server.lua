@@ -387,12 +387,23 @@ end)
 local cityFolder = Instance.new("Folder")
 cityFolder.Name = "Streets"
 cityFolder.Parent = workspace
+local building = {}
+local MapTiles = require(game:GetService("ServerScriptService"):WaitForChild("MeridiaMap"))
 function handlers.streets(player, s, cityIndex)
 	if type(cityIndex) ~= "number" or not Data.Cities[cityIndex] then
 		return false
 	end
-	if not cityFolder:FindFirstChild("City" .. cityIndex) then
-		CityWorld.Build(cityIndex, cityFolder)
+	if not cityFolder:FindFirstChild("City" .. cityIndex) and not building[cityIndex] then
+		building[cityIndex] = true
+		-- Real streets from OpenFreeMap (like the web game); a generated city if that fails.
+		local ok, res = pcall(MapTiles.Build, Data.Cities[cityIndex], CityWorld.Origin(cityIndex), cityFolder)
+		if ok then
+			res.Name = "City" .. cityIndex
+		else
+			warn("Meridia: OpenFreeMap streets unavailable for " .. Data.Cities[cityIndex].name .. ": " .. tostring(res))
+			CityWorld.Build(cityIndex, cityFolder)
+		end
+		building[cityIndex] = nil
 	end
 	return true
 end
