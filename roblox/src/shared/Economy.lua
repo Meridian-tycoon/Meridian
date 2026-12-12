@@ -84,6 +84,23 @@ function Economy.RunDay(biz, stock)
 	return made, Economy.Upkeep(op, city) * level
 end
 
+-- Profit of one business per production day (sales minus inputs and upkeep).
+function Economy.Profit(b)
+	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
+	if not (op and c) then
+		return 0
+	end
+	local lv = b.level or 1
+	local v = 0
+	for g, n in pairs(op.outputs) do
+		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv
+	end
+	for g, n in pairs(op.inputs) do
+		v -= Economy.SellPrice(g, c) * n * lv
+	end
+	return v - Economy.Upkeep(op, c) * lv
+end
+
 function Economy.UpgradeCost(biz)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
