@@ -4620,6 +4620,28 @@ end
 
 -- One zoom path for wheel and pinch: planet → (at the closest zoom) city streets → back out.
 local lastTap = nil
+local pickCity
+-- The city on screen nearest the pointer (within 22 px), on the planet's near side.
+pickCity = function(pos)
+	if street then
+		return nil
+	end
+	local best, bestD = nil, 22
+	local camPos = camera.CFrame.Position
+	for _, p in ipairs(cityParts:GetChildren()) do
+		local ci = p:GetAttribute("CityIndex")
+		if ci and (p.Position - Config.GlobeCenter):Dot(camPos - p.Position) > 0 then
+			local v, on = camera:WorldToViewportPoint(p.Position)
+			if on then
+				local d = (Vector2.new(v.X, v.Y) - pos).Magnitude
+				if d < bestD then
+					best, bestD = ci, d
+				end
+			end
+		end
+	end
+	return best
+end
 local function zoomBy(f)
 	local minD, maxD = Config.GlobeRadius * 1.25, Config.GlobeRadius * 5
 	if street then
@@ -4632,6 +4654,14 @@ local function zoomBy(f)
 	dist = math.clamp(dist / f, minD, maxD)
 end
 UIS.InputBegan:Connect(function(input)
+	if isPress(input.UserInputType) and lastTap and os.clock() - lastTap.t < 0.45 then
+		local ci = pickCity(Vector2.new(input.Position.X, input.Position.Y))
+		if ci == lastTap.city then
+			lastTap = nil
+			enterStreets(ci)
+			return
+		end
+	end
 	if isPress(input.UserInputType) and not overUi(input.Position) then
 		dragging, dragMoved = true, 0
 	end
@@ -4644,20 +4674,8 @@ UIS.InputEnded:Connect(function(input)
 	if dragMoved > 6 then
 		return
 	end
-	local pos = input.Position
-	local ray = camera:ViewportPointToRay(pos.X, pos.Y)
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Include
-	params.FilterDescendantsInstances = { cityParts }
-	local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
-	if hit and hit.Instance:GetAttribute("CityIndex") then
-		local ci = hit.Instance:GetAttribute("CityIndex")
-		-- Double-click (or double-tap) a city to open its street view.
-		if lastTap and lastTap.city == ci and os.clock() - lastTap.t < 0.4 then
-			lastTap = nil
-			enterStreets(ci)
-			return
-		end
+	local ci = pickCity(Vector2.new(input.Position.X, input.Position.Y))
+	if ci then
 		lastTap = { city = ci, t = os.clock() }
 		openCity(ci)
 	end
