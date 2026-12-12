@@ -36,7 +36,7 @@ function Bank.BizAssets(s)
 	for _, b in ipairs(s.biz or {}) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
 		if op and c then
-			a += Economy.BuildCost(op, c) * (b.level or 1)
+			a += Economy.Value(b)
 		end
 	end
 	return a

@@ -88,8 +88,11 @@ local function netWorth(s)
 		local op = Economy.OpByKey[b.op]
 		local city = Data.Cities[b.city]
 		if op and city then
-			w += Economy.BuildCost(op, city) * 0.5 * (b.level or 1)
+			w += Economy.Value(b) * 0.5
 		end
+	end
+	for _, pl in ipairs(s.plots or {}) do
+		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
 	for id in pairs(s.hq or {}) do
 		local c = Data.Cities[tonumber(id)]
@@ -153,10 +156,64 @@ function handlers.build(player, s, opKey, cityIndex)
 	return true, ("Built %s in %s"):format(op.name, city.name)
 end
 
+-- Land (buy a zoned plot, then build an operation on it).
+function handlers.buyplot(player, s, cityIndex, zone, size)
+	local c = Data.Cities[cityIndex]
+	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
+		return false, "Unknown plot"
+	end
+	s.plots = s.plots or {}
+	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
+		return false, "You own the maximum number of sites"
+	end
+	local p = Economy.PlotPrice(c, zone, size)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size })
+	s.nextId += 1
+	return true, ("Bought %s (%s, %d ha) in %s"):format(Economy.ZONE[zone].n, Economy.LAND[size][1], Economy.LAND[size][2], c.name)
+end
+function handlers.buildsite(player, s, plotId, opKey)
+	local op = Economy.OpByKey[opKey]
+	for i, pl in ipairs(s.plots or {}) do
+		if pl.id == plotId then
+			local c = Data.Cities[pl.city]
+			if not (op and Economy.ZONE[pl.zone].cats[op.cat]) then
+				return false, "That can't be built on this land"
+			end
+			if pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit) then
+				return false, "No " .. op.deposit .. " deposit here"
+			end
+			local cost = math.floor(op.cost * Economy.LAND[pl.size][2] + 0.5)
+			if s.cash < cost then
+				return false, "Not enough cash"
+			end
+			s.cash -= cost
+			table.remove(s.plots, i)
+			table.insert(s.biz, { id = pl.id, op = opKey, city = pl.city, level = 1, size = pl.size, zone = pl.zone, reg = pl.reg })
+			return true, ("Built %s on your %s in %s"):format(op.name, string.lower(Economy.LAND[pl.size][1]), c.name)
+		end
+	end
+	return false, "Plot not found"
+end
+function handlers.sellplot(player, s, plotId)
+	for i, pl in ipairs(s.plots or {}) do
+		if pl.id == plotId then
+			local v = math.floor(Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75)
+			s.cash += v
+			table.remove(s.plots, i)
+			return true, "Land sold for $" .. v
+		end
+	end
+	return false, "Plot not found"
+end
+
 function handlers.upgrade(player, s, id)
 	for _, b in ipairs(s.biz) do
 		if b.id == id then
-			if (b.level or 1) >= 10 then
+			if (b.level or 1) >= (b.size and Economy.SITE_MAXLV or 10) then
 				return false, "Already max level"
 			end
 			local cost = Economy.UpgradeCost(b)
@@ -174,7 +231,7 @@ end
 function handlers.demolish(player, s, id)
 	for i, b in ipairs(s.biz) do
 		if b.id == id then
-			local refund = math.floor(Economy.BuildCost(Economy.OpByKey[b.op], Data.Cities[b.city]) * 0.3)
+			local refund = math.floor(Economy.Value(b) * 0.3)
 			s.cash += refund
 			table.remove(s.biz, i)
 			return true, "Sold for $" .. refund

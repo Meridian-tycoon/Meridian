@@ -56,6 +56,66 @@ function Economy.BuyPrice(good)
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.
+-- Land (LAND, ZONE, haPrice, plotPrice, effHa, thr, supCost). A business on a plot (b.size set)
+-- scales by hectares like the web game's sites; one built without a plot counts as 1 ha.
+Economy.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
+Economy.LAND = { s = { "Small plot", 2 }, m = { "Field", 10 }, l = { "Estate", 40 } }
+Economy.SIZES = { "s", "m", "l" }
+Economy.ZONE = {
+	farm = { n = "Farmland", cats = { Farm = true, Ranch = true }, pm = 1, d = "Crops and livestock. Cheapest land; best in small towns." },
+	mine = { n = "Mining claim", cats = { Mine = true }, pm = 1.6, d = "Only where the ground has deposits. Pick which deposit when you build." },
+	ind = { n = "Industrial lot", cats = { Factory = true }, pm = 2.2, d = "Zoned for mills, plants and factories." },
+}
+Economy.ZONES = { "farm", "mine", "ind" }
+Economy.SITE_MAXLV = 3
+function Economy.HaPrice(c)
+	local p = Economy.PRICE[c.size or 3]
+	return math.floor(900 * p * p + 0.5)
+end
+function Economy.PlotPrice(c, z, k)
+	return math.floor(Economy.HaPrice(c) * Economy.ZONE[z].pm * Economy.LAND[k][2] + 0.5)
+end
+function Economy.ZoneOf(op)
+	for _, z in ipairs(Economy.ZONES) do
+		if Economy.ZONE[z].cats[op.cat] then
+			return z
+		end
+	end
+end
+function Economy.Ha(b)
+	return b.size and Economy.LAND[b.size][2] or 1
+end
+-- Unregistered land only works 2 ha (effHa).
+function Economy.EffHa(b)
+	local ha = Economy.Ha(b)
+	return b.size and not b.reg and math.min(2, ha) or ha
+end
+function Economy.OutMul(b)
+	local lv = b.level or 1
+	if b.size then
+		return Economy.EffHa(b) * (1 + 0.3 * (lv - 1))
+	end
+	return lv
+end
+function Economy.UpMul(b)
+	local lv = b.level or 1
+	if b.size then
+		return Economy.Ha(b) * (1 + 0.15 * (lv - 1))
+	end
+	return lv
+end
+-- What the business (and its plot) is worth at cost.
+function Economy.Value(b)
+	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
+	if not (op and c) then
+		return 0
+	end
+	if b.size then
+		return Economy.PlotPrice(c, b.zone or Economy.ZoneOf(op) or "farm", b.size) + op.cost * Economy.Ha(b) * (b.level or 1)
+	end
+	return Economy.BuildCost(op, c) * (b.level or 1)
+end
+
 -- mult scales output (HQ network and staff bonus).
 function Economy.RunDay(biz, stock, mult)
 	local op = Economy.OpByKey[biz.op]
@@ -67,22 +127,22 @@ function Economy.RunDay(biz, stock, mult)
 	-- how much of the recipe we can afford with the inputs on hand
 	local share = 1
 	for good, qty in pairs(op.inputs) do
-		local need = qty * level
+		local need = qty * Economy.OutMul(biz)
 		if need > 0 then
 			share = math.min(share, (stock[good] or 0) / need)
 		end
 	end
 	for good, qty in pairs(op.inputs) do
-		stock[good] = (stock[good] or 0) - qty * level * share
+		stock[good] = (stock[good] or 0) - qty * Economy.OutMul(biz) * share
 	end
 	local made = {}
-	local rate = Economy.OutputRate(op, city) * share * level * (mult or 1)
+	local rate = Economy.OutputRate(op, city) * share * Economy.OutMul(biz) * (mult or 1)
 	for good, qty in pairs(op.outputs) do
 		local n = qty * rate
 		stock[good] = (stock[good] or 0) + n
 		made[good] = n
 	end
-	return made, Economy.Upkeep(op, city) * level
+	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz)
 end
 
 -- Profit of one business per production day (sales minus inputs and upkeep).
@@ -99,17 +159,22 @@ function Economy.Profit(b, s)
 	end
 	local v = 0
 	for g, n in pairs(op.outputs) do
-		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv * m
+		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * Economy.OutMul(b) * m
 	end
 	for g, n in pairs(op.inputs) do
-		v -= Economy.SellPrice(g, c) * n * lv
+		v -= Economy.SellPrice(g, c) * n * Economy.OutMul(b)
 	end
-	return v - Economy.Upkeep(op, c) * lv
+	return v - Economy.Upkeep(op, c) * Economy.UpMul(b)
 end
 
 function Economy.UpgradeCost(biz)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
+	if biz.size then
+		-- supCost: build × ha × 0.6 × level, 30% off the last step
+		local lv = biz.level or 1
+		return math.floor(op.cost * Economy.Ha(biz) * 0.6 * lv * (lv == 2 and 0.7 or 1) + 0.5)
+	end
 	return math.floor(Economy.BuildCost(op, city) * 0.6 * (biz.level or 1))
 end
 

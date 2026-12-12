@@ -18,7 +18,7 @@ const SYSTEMS = [
   ["Education", ["EDU", "JREQ"], "Shared/Life.lua (HasEdu, EduCost, EduBlock), Life tab", "done"],
   ["Research / tech tree", ["TIERS", "TECH"], "-", "todo"],
   ["Vehicles, depots, logistics", ["BASEVEH", "VEH", "FUELFIX"], "phone Depot app (partial)", "partial"],
-  ["Land and zoning", ["LAND", "ZONE"], "-", "todo"],
+  ["Land and zoning", ["LAND", "ZONE", "plotPrice", "siteEst"], "Shared/Economy.lua (land), city Land tab", "partial"],
   ["Retail", ["RETAIL"], "-", "todo"],
   ["Laws and government", ["LAWS", "GOVCFG"], "-", "todo"],
   ["Credit score, loans, credit card", ["LOANT", "creditScore", "bankHour"], "Shared/Bank.lua, phone Bank app", "done"],
