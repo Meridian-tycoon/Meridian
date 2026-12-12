@@ -3112,7 +3112,7 @@ end)
 
 make("TextLabel", {
 	BackgroundTransparency = 1,
-	Text = "Drag to spin · scroll or pinch to zoom from the planet down to the streets · tap a city",
+	Text = "Drag to spin · scroll or pinch to zoom · tap a city · double-click a city to see its streets",
 	Font = SANS,
 	TextSize = 14,
 	TextColor3 = Color3.fromRGB(190, 198, 205),
@@ -4619,22 +4619,14 @@ local function isPress(t)
 end
 
 -- One zoom path for wheel and pinch: planet → (at the closest zoom) city streets → back out.
+local lastTap = nil
 local function zoomBy(f)
 	local minD, maxD = Config.GlobeRadius * 1.25, Config.GlobeRadius * 5
 	if street then
 		if street.fly then
 			return
 		end
-		street.dist = street.dist / f
-		if street.dist > STREET_MAX then
-			leaveStreets()
-		else
-			street.dist = math.max(STREET_MIN, street.dist)
-		end
-		return
-	end
-	if f > 1 and dist <= minD + 0.5 then
-		enterStreets(sheet.Visible and selectedCity or nearestFacingCity())
+		street.dist = math.clamp(street.dist / f, STREET_MIN, STREET_MAX)
 		return
 	end
 	dist = math.clamp(dist / f, minD, maxD)
@@ -4659,7 +4651,15 @@ UIS.InputEnded:Connect(function(input)
 	params.FilterDescendantsInstances = { cityParts }
 	local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
 	if hit and hit.Instance:GetAttribute("CityIndex") then
-		openCity(hit.Instance:GetAttribute("CityIndex"))
+		local ci = hit.Instance:GetAttribute("CityIndex")
+		-- Double-click (or double-tap) a city to open its street view.
+		if lastTap and lastTap.city == ci and os.clock() - lastTap.t < 0.4 then
+			lastTap = nil
+			enterStreets(ci)
+			return
+		end
+		lastTap = { city = ci, t = os.clock() }
+		openCity(ci)
 	end
 end)
 -- Mouse drags are read every frame from the pointer position, which works even
