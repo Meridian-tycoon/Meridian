@@ -27,6 +27,7 @@ local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
+local Space = require(Shared:WaitForChild("Space"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -189,6 +190,9 @@ local function notice(player, text)
 end
 
 local function sellGood(s, good, qty, ci)
+	if Data.Goods[good] and Data.Goods[good].gov then
+		return 0 -- government-only goods (orbital launches) can't be sold on any market
+	end
 	local inv = Fleet.Inv(s, ci)
 	qty = math.min(qty, inv[good] or 0)
 	if qty <= 0 then
@@ -877,6 +881,15 @@ function handlers.logiauto(player, s)
 	l.auto = not l.auto
 	return true, l.auto and "Auto-dispatch on" or "Auto-dispatch off"
 end
+function handlers.space(player, s, a, x, y)
+	if a == "launch" then
+		local ci = tonumber(x)
+		return Space.Launch(s, ci, y, ci and Fleet.Inv(s, ci), Research.Has(s, "spaceport"), Economy.IsDev(player))
+	elseif a == "deorbit" then
+		return Space.Deorbit(s, x)
+	end
+	return false, "Unknown action"
+end
 function handlers.ug(player, s, a, x)
 	return UG.Act(s, a, x, Economy.IsDev(player))
 end
@@ -954,6 +967,9 @@ function handlers.buy(player, s, good, qty, ci)
 	local g = Data.Goods[good]
 	if not g then
 		return false, "Unknown good"
+	end
+	if g.gov then
+		return false, "Only governments buy orbital launches"
 	end
 	local cost = Economy.BuyPrice(good) * qty
 	if s.cash < cost then
@@ -1299,6 +1315,7 @@ task.spawn(function()
 			Retail.Rivals(s)
 			Retail.Step(s, hours)
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
+			Space.Acc(s, hours)
 			do
 				local reLog = {}
 				RealEstate.Tick(s, hours * 24, reLog)
