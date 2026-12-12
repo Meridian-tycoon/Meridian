@@ -1584,7 +1584,7 @@ end)
 -- Street view: keep zooming into a city and the camera flies down to its 3D streets,
 -- like the web game's planet-to-streets zoom. Zoom back out to return to the planet.
 local street = nil -- { city, yaw, pitch, dist, fly = { from, t0 } }
-local STREET_MAX, STREET_MIN = 700, 25
+local STREET_MAX, STREET_MIN = 2200, 25
 local backPill
 local function nearestFacingCity()
 	local camDir = (camera.CFrame.Position - Config.GlobeCenter).Unit
@@ -1606,7 +1606,7 @@ local function enterStreets(i)
 	task.spawn(function()
 		Action:InvokeServer("streets", i)
 	end)
-	street = { city = i, yaw = math.rad(35), pitch = math.rad(55), dist = STREET_MAX * 0.9, fly = { from = camera.CFrame, t0 = os.clock() } }
+	street = { city = i, yaw = math.rad(35), pitch = math.rad(55), dist = 900, fly = { from = camera.CFrame, t0 = os.clock() } }
 	sheet.Visible = false
 	if backPill then
 		backPill.Visible = true
