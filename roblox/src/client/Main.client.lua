@@ -1095,9 +1095,9 @@ local function depotList(parent, cityIndex)
 			pill(br, "Sell all", "solid", function()
 				act("sell", g, n, cityIndex)
 			end)
-			local on = state.autoSell[g]
-			pill(br, on and "Auto-sell on" or "Auto-sell off", on and "chipOn" or "chip", function()
-				act("autosell", g, not on)
+			local on = ((state.auto or {})[tostring(cityIndex)] or {})[g]
+			pill(br, on and "Auto-sell on (−3%)" or "Auto-sell off", on and "chipOn" or "chip", function()
+				act("autosell", g, not on, cityIndex)
 			end)
 		end
 	else

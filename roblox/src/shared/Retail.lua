@@ -170,6 +170,65 @@ function Retail.RivalHour(s)
 end
 
 -- Run shops for h real hours: staff or self-run, supplies used, auto-restock (shopStep).
+-- Goods some shops take from your depot in their city each hour (USE, per level). Stocked: +35% (dispensary +120% with all four kinds).
+Retail.USE = { cart = { burgers = 2 }, coffeecart = { bread = 1 }, icecream = { bread = 1 }, taco = { beef = 1, bread = 1 }, pretzel = { bread = 2 }, noodle = { beef = 1 }, smoothie = { bread = 1 }, kiosk = { bread = 3 }, shop = { bread = 4 }, rest = { burgers = 5, beef = 3 }, hotel = { bread = 8 }, dispensary = { cannabis = 2 }, pharmacy = { medicine = 2 }, cardealer = { cars = 1 } }
+Retail.WEEDSTOCK = { "cannabis", "prerolls", "edibles", "thcoil" }
+Retail.GAS_FULL_H, Retail.GAS_FULL_B = 6, 0.8
+function Retail.DepotF(x)
+	if x.k == "gasstation" then
+		return x.full and 1 + Retail.GAS_FULL_B or 1
+	end
+	if not Retail.USE[x.k] then
+		return 1
+	end
+	return 1 + (x.dispAll and 1.2 or 0.35) * (x.dsup or 0)
+end
+local function depotUse(s, x, h)
+	local U = Retail.USE[x.k]
+	if not U then
+		return
+	end
+	local inv = (s.inv or {})[tostring(x.city)]
+	if not inv then
+		x.dsup = 0
+		return
+	end
+	local lv = x.level or 1
+	local function take(g, q)
+		local t = math.min(inv[g] or 0, q)
+		if t > 0 then
+			inv[g] -= t
+			if inv[g] < 1e-6 then
+				inv[g] = nil
+			end
+		end
+		return t
+	end
+	if x.k == "dispensary" then
+		local all = true
+		for _, g in ipairs(Retail.WEEDSTOCK) do
+			if not ((inv[g] or 0) > 0) then
+				all = false
+			end
+		end
+		x.dispAll = all or nil
+		local need, got = 2 * lv * h, 0
+		for _, g in ipairs(Retail.WEEDSTOCK) do
+			got += take(g, need - got)
+		end
+		x.dsup = need > 0 and got / need or 0
+		return
+	end
+	local f = 1
+	for g, q in pairs(U) do
+		f = math.min(f, (inv[g] or 0) / (q * lv * h))
+	end
+	for g, q in pairs(U) do
+		take(g, q * lv * h * f)
+	end
+	x.dsup = f
+end
+
 function Retail.Step(s, h)
 	local spent = 0
 	for _, x in ipairs(s.shops or {}) do
@@ -190,6 +249,19 @@ function Retail.Step(s, h)
 		if Retail.SUP[x.k] then
 			local rate = Retail.UseRate(x, c)
 			x.stock = x.stock or rate * 12
+			-- gas stations top up from your own depot fuel first (free)
+			if x.k == "gasstation" then
+				local inv = (s.inv or {})[tostring(x.city)]
+				local room = rate * 12 - x.stock
+				if inv and (inv.fuel or 0) > 0 and room > 0 then
+					local t = math.min(inv.fuel, room)
+					inv.fuel -= t
+					if inv.fuel < 1e-6 then
+						inv.fuel = nil
+					end
+					x.stock += t
+				end
+			end
 			if x.auto and x.stock < rate * 2 then
 				local q = math.ceil(rate * 12 - x.stock)
 				local cost = q * Retail.UnitCost(x, c) * Retail.AUTO_FEE
@@ -203,9 +275,11 @@ function Retail.Step(s, h)
 			local f = need > 0 and math.min(1, x.stock / need) or 0
 			x.stock = math.max(0, x.stock - need * f)
 			x.opf = op * (need > 0 and f or (x.stock > 0 and 1 or 0))
+			x.full = (x.k == "gasstation" and rate > 0 and x.stock >= rate * Retail.GAS_FULL_H) or nil
 		else
 			x.opf = op
 		end
+		depotUse(s, x, h)
 	end
 	return spent
 end
@@ -259,7 +333,7 @@ function Retail.Profit(x, s, hqMult)
 	end
 	local lv = x.level or 1
 	local mgr = ((s and s.mgr or {})[tostring(x.city)] and 1.2 or 1) * (x.opf or 1) * Retail.CompMult(s, x.city)
-	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * (hqMult or 1)
+	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (hqMult or 1)
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).
