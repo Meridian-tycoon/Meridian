@@ -31,6 +31,49 @@ function Fleet.Stored(s, ci)
 	end
 	return t
 end
+-- Warehouses (whCap, whCost, whUp, whSell, ensureWh): each city's depot must be bought.
+-- s.wh[ci] = level; space is 400 t x 2^level. s.whFree[ci] = opened for free (land, deliveries).
+function Fleet.HasWh(s, ci)
+	return (s.wh or {})[tostring(ci)] ~= nil
+end
+function Fleet.Cap(s, ci)
+	local l = (s.wh or {})[tostring(ci)]
+	return l and 400 * 2 ^ l or 0
+end
+function Fleet.Room(s, ci)
+	return math.max(0, Fleet.Cap(s, ci) - Fleet.Stored(s, ci))
+end
+local function cprice(ci)
+	local E = require(script.Parent.Economy)
+	return E.PRICE[Data.Cities[tonumber(ci)].size or 3]
+end
+function Fleet.WhCost(ci)
+	return math.floor(3000 * cprice(ci) + 0.5)
+end
+function Fleet.WhUp(s, ci)
+	return math.floor(4000 * cprice(ci) * 2 ^ ((s.wh or {})[tostring(ci)] or 0) + 0.5)
+end
+function Fleet.WhSell(s, ci)
+	local k = tostring(ci)
+	local v = (s.whFree or {})[k] and 0 or Fleet.WhCost(ci)
+	for l = 0, ((s.wh or {})[k] or 0) - 1 do
+		v += math.floor(4000 * cprice(ci) * 2 ^ l + 0.5)
+	end
+	return math.floor(v * 0.5 + 0.5)
+end
+function Fleet.EnsureWh(s, ci, paid)
+	s.wh = s.wh or {}
+	local k = tostring(ci)
+	if s.wh[k] == nil then
+		s.wh[k] = 0
+		Fleet.Inv(s, ci)
+		if not paid then
+			s.whFree = s.whFree or {}
+			s.whFree[k] = true
+		end
+	end
+end
+
 function Fleet.Km(a, b)
 	local r = math.rad
 	local dlat, dlon = r(b.lat - a.lat), r(b.lon - a.lon)
@@ -128,6 +171,7 @@ function Fleet.Run(s)
 		if v.arr and now >= v.arr then
 			local d = v.dest
 			if v.cargo then
+				Fleet.EnsureWh(s, d)
 				local inv = Fleet.Inv(s, d)
 				inv[v.cargo.g] = (inv[v.cargo.g] or 0) + v.cargo.q
 				table.insert(log, ("%s #%d delivered %d %s to %s"):format(Fleet.ByKey[v.type].name, v.id, math.floor(v.cargo.q), string.lower(Data.Goods[v.cargo.g] and Data.Goods[v.cargo.g].name or v.cargo.g), Data.Cities[d].name))

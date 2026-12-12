@@ -147,7 +147,7 @@ function Economy.Value(b)
 end
 
 -- mult scales output (HQ network and staff bonus).
-function Economy.RunDay(biz, stock, mult)
+function Economy.RunDay(biz, stock, mult, room)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
 	if not op or not city then
@@ -167,6 +167,17 @@ function Economy.RunDay(biz, stock, mult)
 	end
 	local made = {}
 	local rate = Economy.OutputRate(op, city) * share * Economy.OutMul(biz) * (mult or 1)
+	-- warehouse full: output shrinks to the free tonnes (web: why = "Warehouse full")
+	if room then
+		local Tpu = (Data.Tpu or {})
+		local outT = 0
+		for good, qty in pairs(op.outputs) do
+			outT += qty * rate * (Tpu[good] or 1)
+		end
+		if outT > room then
+			rate *= math.max(0, room / outT)
+		end
+	end
 	for good, qty in pairs(op.outputs) do
 		local n = qty * rate
 		stock[good] = (stock[good] or 0) + n

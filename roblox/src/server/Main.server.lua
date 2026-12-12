@@ -90,6 +90,15 @@ local function load(player)
 	end
 	s.stock = {}
 	s.inv = s.inv or {}
+	-- older saves: cities that already hold stock keep a free depot
+	if not s.wh then
+		s.wh = {}
+		for ci, inv in pairs(s.inv) do
+			if next(inv) then
+				Fleet.EnsureWh(s, ci)
+			end
+		end
+	end
 	s.fleet = s.fleet or {}
 	return s
 end
@@ -317,6 +326,7 @@ function handlers.leaseland(player, s, cityIndex, zone, size)
 		return false, "You own the maximum number of sites"
 	end
 	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size, lease = true })
+	Fleet.EnsureWh(s, cityIndex)
 	s.nextId += 1
 	return true, ("Renting %d ha of %s in %s"):format(Economy.LAND[size][2], string.lower(Economy.ZONE[zone].n), c.name)
 end
@@ -625,6 +635,7 @@ function handlers.buyplot(player, s, cityIndex, zone, size)
 	end
 	s.cash -= p
 	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size })
+	Fleet.EnsureWh(s, cityIndex)
 	s.nextId += 1
 	return true, ("Bought %s (%s, %d ha) in %s"):format(Economy.ZONE[zone].n, Economy.LAND[size][1], Economy.LAND[size][2], c.name)
 end
@@ -704,6 +715,54 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
+function handlers.whbuy(player, s, ci)
+	local c = Data.Cities[ci]
+	if not c or Fleet.HasWh(s, ci) then
+		return false, "Already open"
+	end
+	local p = Fleet.WhCost(ci)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	Fleet.EnsureWh(s, ci, true)
+	return true, "Depot open in " .. c.name
+end
+function handlers.whup(player, s, ci)
+	if not Fleet.HasWh(s, ci) then
+		return false, "No depot here"
+	end
+	local p = Fleet.WhUp(s, ci)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	s.wh[tostring(ci)] += 1
+	return true, "Depot expanded"
+end
+function handlers.whsell(player, s, ci)
+	if not Fleet.HasWh(s, ci) then
+		return false, "No depot here"
+	end
+	if Fleet.Stored(s, ci) >= 0.05 then
+		return false, "Sell or ship the goods first"
+	end
+	local k = tostring(ci)
+	for _, v in ipairs(s.fleet or {}) do
+		if v.route and (v.route.from == ci or v.route.to == ci) then
+			return false, "Stop routes through this city first"
+		end
+	end
+	local v = Fleet.WhSell(s, ci)
+	s.cash += v
+	s.wh[k] = nil
+	if s.whFree then
+		s.whFree[k] = nil
+	end
+	s.inv[k] = nil
+	return true, ("Depot sold for $%d"):format(v)
+end
+
 function handlers.buy(player, s, good, qty, ci)
 	if type(qty) ~= "number" or qty ~= qty or qty <= 0 or qty > 1e6 then
 		return false, "Bad amount"
@@ -718,6 +777,12 @@ function handlers.buy(player, s, good, qty, ci)
 	end
 	if not Data.Cities[ci] then
 		return false, "Pick a city"
+	end
+	if not Fleet.HasWh(s, ci) then
+		return false, "Buy a depot in this city first"
+	end
+	if qty * Fleet.Tpu(good) > Fleet.Room(s, ci) + 1e-9 then
+		return false, ("Not enough depot space: %d t free"):format(math.floor(Fleet.Room(s, ci)))
 	end
 	s.cash -= cost
 	local inv = Fleet.Inv(s, ci)
@@ -1226,7 +1291,7 @@ task.spawn(function()
 		for player, s in pairs(states) do
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s), Fleet.Room(s, b.city))
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
 			for good in pairs(s.autoSell) do

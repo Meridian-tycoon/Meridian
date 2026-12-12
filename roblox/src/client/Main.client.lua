@@ -1045,7 +1045,30 @@ local function depotList(parent, cityIndex)
 		end)
 	end
 	local city = Data.Cities[cityIndex]
+	if not Fleet.HasWh(state, cityIndex) then
+		section(parent, "No depot in " .. city.name, 2)
+		text(parent, "Open a depot to store goods here: 400 t of space to start, and you can expand it. Buying or renting land here, or a delivery arriving, opens one for free.", 13, T.muted, SANS, 3)
+		pill(buttonRow(parent, 4), ("Open depot · %s"):format(money(Fleet.WhCost(cityIndex))), "solid", function()
+			act("whbuy", cityIndex)
+		end)
+		if depotMode == "Fleet" then
+			fleetSection(parent, cityIndex, 5)
+		end
+		return
+	end
 	local inv = Fleet.Inv(state, cityIndex)
+	do
+		local cap, used = Fleet.Cap(state, cityIndex), Fleet.Stored(state, cityIndex)
+		local r = row(parent, 2)
+		text(r, ("Depot · %d t / %d t (%d%%)"):format(math.floor(used), math.floor(cap), math.floor(cap > 0 and used / cap * 100 or 0)), 14, T.ink, BOLD, 1)
+		local br = buttonRow(r, 2)
+		pill(br, ("Expand x2 · %s"):format(money(Fleet.WhUp(state, cityIndex))), "chip", function()
+			act("whup", cityIndex)
+		end)
+		pill(br, ("Sell · %s"):format(money(Fleet.WhSell(state, cityIndex))), "chip", function()
+			act("whsell", cityIndex)
+		end)
+	end
 	if depotMode == "Fleet" then
 		fleetSection(parent, cityIndex, 2)
 	elseif depotMode == "Stock" then
