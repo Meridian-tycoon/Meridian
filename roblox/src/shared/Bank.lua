@@ -27,7 +27,7 @@ function Bank.IncomeHr(s)
 		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city])
 	end
 	for _, b in ipairs(s.biz or {}) do
-		v += math.max(0, Economy.Profit(b)) * 3600 / Config.DaySeconds
+		v += math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
 	end
 	return v
 end
@@ -122,8 +122,7 @@ function Bank.LoanMax(s, typ)
 	if typ == "personal" then
 		return math.floor(Bank.IncomeHr(s) * 120 * m / 100 + 0.5) * 100
 	elseif typ == "business" then
-		-- The web needs an HQ; Roblox has no HQ yet, so owning a business counts.
-		return #(s.biz or {}) > 0 and math.floor(Bank.BizAssets(s) * 0.6 * m / 1000 + 0.5) * 1000 or 0
+		return next(s.hq or {}) ~= nil and math.floor(Bank.BizAssets(s) * 0.6 * m / 1000 + 0.5) * 1000 or 0
 	elseif typ == "mortgage" then
 		local h = s.home
 		return h and h.own and math.floor(Life.Buy(Life.HomeByKey[h.k], Data.Cities[h.city]) * 0.8 / 100 + 0.5) * 100 or 0

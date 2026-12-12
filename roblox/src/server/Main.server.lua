@@ -11,6 +11,7 @@ local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Bank = require(Shared:WaitForChild("Bank"))
+local HQ = require(Shared:WaitForChild("HQ"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -88,6 +89,12 @@ local function netWorth(s)
 		local city = Data.Cities[b.city]
 		if op and city then
 			w += Economy.BuildCost(op, city) * 0.5 * (b.level or 1)
+		end
+	end
+	for id in pairs(s.hq or {}) do
+		local c = Data.Cities[tonumber(id)]
+		if c then
+			w += HQ.Cost(c) * 0.6
 		end
 	end
 	return math.floor(w)
@@ -344,6 +351,97 @@ function handlers.enroll(player, s, eduKey, cityIndex)
 	return true, ("You earned your %s!"):format(e.name)
 end
 
+-- HQ (renderHQ actions: open, regbiz, regall, link/unlink, bonus).
+local function bizById(s, id)
+	for _, b in ipairs(s.biz) do
+		if b.id == id then
+			return b
+		end
+	end
+end
+function handlers.hqopen(player, s, ci)
+	local c = Data.Cities[ci]
+	if not c then
+		return false, "Unknown city"
+	end
+	HQ.State(s)
+	local hc = HQ.City(s, c.country)
+	if hc then
+		return false, ("Your HQ in %s already covers %s"):format(hc.name, c.country)
+	end
+	local p = HQ.Cost(c)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	s.hq[tostring(ci)] = true
+	return true, ("HQ open in %s: covers all of %s"):format(c.name, c.country)
+end
+function handlers.hqreg(player, s, id)
+	local b = bizById(s, tonumber(id))
+	if not b or b.reg then
+		return false, "Nothing to register"
+	end
+	if not HQ.Has(s, Data.Cities[b.city]) then
+		return false, "Open an HQ in this country first"
+	end
+	local f = HQ.RegFee(s, b)
+	if s.cash < f then
+		return false, "Not enough cash"
+	end
+	s.cash -= f
+	b.reg = true
+	return true, "Registered"
+end
+function handlers.hqregall(player, s, ci)
+	local c = Data.Cities[ci]
+	if not (c and HQ.Has(s, c)) then
+		return false, "Open an HQ first"
+	end
+	local n, sk = 0, 0
+	for _, b in ipairs(HQ.Unreg(s, c.country)) do
+		local f = HQ.RegFee(s, b)
+		if s.cash >= f then
+			s.cash -= f
+			b.reg = true
+			n += 1
+		else
+			sk += 1
+		end
+	end
+	return n > 0, n > 0 and (("%d registered"):format(n) .. (sk > 0 and (" · " .. sk .. " skipped (not enough cash)") or "")) or "Not enough cash"
+end
+function handlers.hqlink(player, s, a, b, on)
+	HQ.State(s)
+	if type(a) ~= "string" or type(b) ~= "string" or a == b or not HQ.City(s, a) or not HQ.City(s, b) then
+		return false, "Need HQs in both countries"
+	end
+	local k = HQ.LK(a, b)
+	if on then
+		if s.hqlink[k] then
+			return false, "Already linked"
+		end
+		local p = HQ.LinkCost(s, a, b)
+		if s.cash < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		s.hqlink[k] = true
+		return true, ("%s HQ ↔ %s HQ connected"):format(a, b)
+	end
+	s.hqlink[k] = nil
+	return true, ("%s ↔ %s link closed"):format(a, b)
+end
+function handlers.hqbonus(player, s, ci)
+	if not Data.Cities[ci] then
+		return false, "Unknown city"
+	end
+	HQ.State(s)
+	local k = tostring(ci)
+	s.bonus[k] = not s.bonus[k] or nil
+	return true, s.bonus[k] and "Staff paid 25% above market: sales +8%" or "Staff bonus off"
+end
+
 -- Bank (bankHtml / applyLoan / applyCard / repayLoan / payCard).
 function handlers.loan(player, s, typ, amt)
 	return Bank.ApplyLoan(s, typ, tonumber(amt), Economy.IsDev(player))
@@ -428,6 +526,10 @@ task.spawn(function()
 			s.bankAcc = (s.bankAcc or 0) + hours
 			while s.bankAcc >= 1 do
 				s.bankAcc -= 1
+				for _, line in ipairs(HQ.Hour(s, Bank.IncomeHr(s), netWorth(s))) do
+					logLine(s, line)
+					notice(player, line)
+				end
 				for _, line in ipairs(Bank.Hour(s)) do
 					logLine(s, line)
 					notice(player, line)
@@ -584,8 +686,8 @@ task.spawn(function()
 		for player, s in pairs(states) do
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
-				local _, up = Economy.RunDay(b, s.stock)
-				upkeep += up
+				local _, up = Economy.RunDay(b, s.stock, HQ.Mult(s, b.city))
+				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
 			for good in pairs(s.autoSell) do
 				earned += sellGood(s, good, s.stock[good] or 0)

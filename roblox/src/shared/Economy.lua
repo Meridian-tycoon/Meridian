@@ -56,7 +56,8 @@ function Economy.BuyPrice(good)
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.
-function Economy.RunDay(biz, stock)
+-- mult scales output (HQ network and staff bonus).
+function Economy.RunDay(biz, stock, mult)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
 	if not op or not city then
@@ -75,7 +76,7 @@ function Economy.RunDay(biz, stock)
 		stock[good] = (stock[good] or 0) - qty * level * share
 	end
 	local made = {}
-	local rate = Economy.OutputRate(op, city) * share * level
+	local rate = Economy.OutputRate(op, city) * share * level * (mult or 1)
 	for good, qty in pairs(op.outputs) do
 		local n = qty * rate
 		stock[good] = (stock[good] or 0) + n
@@ -85,15 +86,20 @@ function Economy.RunDay(biz, stock)
 end
 
 -- Profit of one business per production day (sales minus inputs and upkeep).
-function Economy.Profit(b)
+-- s (optional) applies HQ network and staff bonus.
+function Economy.Profit(b, s)
 	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
 	if not (op and c) then
 		return 0
 	end
 	local lv = b.level or 1
+	local m = 1
+	if s then
+		m = require(Shared:WaitForChild("HQ")).Mult(s, b.city)
+	end
 	local v = 0
 	for g, n in pairs(op.outputs) do
-		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv
+		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv * m
 	end
 	for g, n in pairs(op.inputs) do
 		v -= Economy.SellPrice(g, c) * n * lv
