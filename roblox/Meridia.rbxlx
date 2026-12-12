@@ -2383,6 +2383,27 @@ local function value(s, a, b)
 	end
 end
 
+-- Roblox hands binary HTTP bodies back with every byte >= 0x80 re-encoded as UTF-8
+-- (Latin-1 -> UTF-8). Undo that so the protobuf bytes are exact again.
+local function unLatin1(body)
+	if not utf8.len(body) then
+		return body -- already raw bytes
+	end
+	local out, n = table.create(#body), 0
+	for _, cp in utf8.codes(body) do
+		if cp > 255 then
+			return body
+		end
+		n += 1
+		out[n] = cp
+	end
+	local parts = {}
+	for k = 1, n, 4096 do
+		table.insert(parts, string.char(table.unpack(out, k, math.min(n, k + 4095))))
+	end
+	return table.concat(parts)
+end
+
 -- Decode one tile into { layerName = { {props=..., type=1|2|3, rings={{x,y,...}}}, ... } } (only wanted layers).
 local WANT = { building = true, transportation = true, water = true, park = true }
 local function decodeTile(s)
@@ -2469,7 +2490,7 @@ local function part(props, parent)
 	return p
 end
 
-local ROAD_W = { motorway = 18, trunk = 16, primary = 14, secondary = 12, tertiary = 10, minor = 8, service = 5, track = 4, path = 2.5 }
+local ROAD_W = { motorway = 18, trunk = 16, primary = 14, secondary = 12, tertiary = 10, minor = 8 } -- service lanes and paths are skipped (too many parts)
 
 -- Builds the city into `parent` around `origin`. Returns the model (errors if tiles can't be fetched).
 function MapTiles.Build(city, origin, parent)
@@ -2480,7 +2501,7 @@ function MapTiles.Build(city, origin, parent)
 	local model = Instance.new("Model")
 	model.Name = "City"
 	local span = metres * (2 * RADIUS + 1)
-	part({ Name = "Ground", Size = Vector3.new(span + 400, 2, span + 400), CFrame = CFrame.new(origin + Vector3.new(0, -1, 0)), Color = Color3.fromRGB(22, 28, 34), Material = Enum.Material.SmoothPlastic }, model)
+	part({ Name = "Ground", Size = Vector3.new(span + 400, 2, span + 400), CFrame = CFrame.new(origin + Vector3.new(0, -1, 0)), Color = Color3.fromRGB(40, 48, 56), Material = Enum.Material.SmoothPlastic }, model)
 	model.Parent = parent
 	local function toWorld(tx, ty, u, v)
 		return origin + Vector3.new((tx + u - cx) * metres, 0, (ty + v - cy) * metres)
@@ -2492,7 +2513,11 @@ function MapTiles.Build(city, origin, parent)
 			local tileUrl = url:gsub("{z}", tostring(Z)):gsub("{x}", tostring(tx)):gsub("{y}", tostring(ty))
 			local ok, body = pcall(HttpService.GetAsync, HttpService, tileUrl, false)
 			if ok and body and #body > 0 then
+				body = unLatin1(body)
 				local okD, layers = pcall(decodeTile, body)
+				if okD then
+					print(("Meridia map tile %d/%d: %d bytes, %d buildings, %d roads"):format(tx, ty, #body, #(layers.building or {}), #(layers.transportation or {})))
+				end
 				if not okD then
 					warn("Meridia map tile decode failed", tileUrl, layers)
 					layers = {}
@@ -2512,15 +2537,15 @@ function MapTiles.Build(city, origin, parent)
 					end
 				end
 				for _, f in ipairs(layers.transportation or {}) do
-					if f.type == 2 then
-						local w = ROAD_W[f.props.class] or 6
+					if f.type == 2 and ROAD_W[f.props.class] then
+						local w = ROAD_W[f.props.class]
 						for _, ring in ipairs(f.rings) do
 							for k = 1, #ring - 3, 2 do
 								local a = toWorld(tx, ty, ring[k], ring[k + 1])
 								local b = toWorld(tx, ty, ring[k + 2], ring[k + 3])
 								local len = (b - a).Magnitude
-								if len > 0.5 then
-									part({ Size = Vector3.new(w, 0.3, len + w * 0.5), CFrame = CFrame.lookAt((a + b) / 2 + Vector3.new(0, 0.2, 0), b + Vector3.new(0, 0.2, 0)), Color = Color3.fromRGB(46, 52, 60), Material = Enum.Material.SmoothPlastic, CanCollide = false }, model)
+								if len > 2 then
+									part({ Size = Vector3.new(w, 0.3, len + w * 0.5), CFrame = CFrame.lookAt((a + b) / 2 + Vector3.new(0, 0.2, 0), b + Vector3.new(0, 0.2, 0)), Color = Color3.fromRGB(70, 78, 88), Material = Enum.Material.SmoothPlastic, CanCollide = false }, model)
 								end
 							end
 						end
@@ -2532,8 +2557,15 @@ function MapTiles.Build(city, origin, parent)
 					end
 					local h = tonumber(f.props.render_height) or 8
 					local mh = tonumber(f.props.render_min_height) or 0
-					local ring = f.rings[1]
-					if ring and #ring >= 6 and h - mh >= 1 then
+					-- OpenFreeMap merges buildings of the same height into one multipolygon feature,
+					-- so every outer ring is its own building (holes wind the other way and are skipped).
+					for _, ring in ipairs(f.rings) do
+					local area = 0
+					for k = 1, #ring - 2, 2 do
+						local k2 = k + 2 <= #ring - 1 and k + 2 or 1
+						area += ring[k] * ring[k2 + 1] - ring[k2] * ring[k + 1]
+					end
+					if count < MAX_BUILDINGS and area > 0 and #ring >= 6 and h - mh >= 1 then
 						-- Oriented box along the ring's longest edge.
 						local pts = {}
 						for k = 1, #ring, 2 do
@@ -2567,15 +2599,19 @@ function MapTiles.Build(city, origin, parent)
 								Color = tall and Color3.fromRGB(40 * shade + 20, 52 * shade + 22, 66 * shade + 26) or Color3.fromRGB(70 * shade + 18, 76 * shade + 18, 86 * shade + 20),
 								Material = tall and Enum.Material.Glass or Enum.Material.SmoothPlastic,
 							}, model)
-							if h >= 14 then
-								for fl = 1, math.min(10, math.floor((h - mh) / 10)) do
+							if h >= 20 then
+								for fl = 1, math.min(6, math.floor((h - mh) / 12)) do
 									if (count + fl) % 3 ~= 0 then
-										part({ Size = Vector3.new(L + 0.15, 0.8, W + 0.15), CFrame = CFrame.fromMatrix(Vector3.new(c.X, mh + fl * 9, c.Z), axis, Vector3.yAxis), Color = Color3.fromRGB(255, 210, 140), Material = Enum.Material.Neon, Transparency = 0.45, CanCollide = false }, b)
+										part({ Size = Vector3.new(L + 0.15, 0.8, W + 0.15), CFrame = CFrame.fromMatrix(Vector3.new(c.X, mh + fl * 11, c.Z), axis, Vector3.yAxis), Color = Color3.fromRGB(255, 210, 140), Material = Enum.Material.Neon, Transparency = 0.45, CanCollide = false }, b)
 									end
 								end
 							end
 							count += 1
+							if count % 150 == 0 then
+								task.wait()
+							end
 						end
+					end
 					end
 					n += 1
 					if n % 300 == 0 then
@@ -4225,6 +4261,9 @@ local function enterStreets(i)
 	end
 	bgGui.Enabled = false
 	planet.Parent = nil
+	-- Brighter night light in the streets so buildings read clearly.
+	local L = game:GetService("Lighting")
+	L.Ambient, L.OutdoorAmbient, L.Brightness = Color3.fromRGB(150, 160, 175), Color3.fromRGB(150, 160, 175), 2
 end
 local function leaveStreets()
 	if not street then
@@ -4234,6 +4273,8 @@ local function leaveStreets()
 	street = nil
 	planet.Parent = workspace
 	bgGui.Enabled = true
+	local L = game:GetService("Lighting")
+	L.Ambient, L.OutdoorAmbient, L.Brightness = Color3.fromRGB(120, 130, 140), Color3.fromRGB(130, 140, 150), 1
 	if backPill then
 		backPill.Visible = false
 	end
