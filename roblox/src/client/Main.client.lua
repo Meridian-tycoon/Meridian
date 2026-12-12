@@ -16,6 +16,7 @@ local Life = require(Shared:WaitForChild("Life"))
 local Bank = require(Shared:WaitForChild("Bank"))
 local HQ = require(Shared:WaitForChild("HQ"))
 local Retail = require(Shared:WaitForChild("Retail"))
+local World = require(Shared:WaitForChild("World"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -650,6 +651,16 @@ local function bizList(parent, filterCity)
 			pill(br, "Sell", "ghost", function()
 				act("demolish", b.id)
 			end)
+			pill(br, b.nocrew and "Hire crew" or "Let crew go", b.nocrew and "solid" or "chip", function()
+				act("crew", b.id)
+			end)
+			local ie = (state.iev or {})[tostring(b.city)]
+			if ie and World.IEV[ie.t] and World.IEV[ie.t].cats[op.cat] then
+				text(r, ("%s here: output ×%s for %d more h"):format(World.IEV[ie.t].n, tostring(World.IEV[ie.t].m), ie.d), 12, World.IEV[ie.t].m >= 1 and T.good or T.bad, BOLD, 5)
+			end
+			if b.nocrew then
+				text(r, "No crew: 40% output only while you live here, 20% upkeep.", 12, T.bad, SANS, 6)
+			end
 			if not filterCity then
 				pill(br, "City", "chip", function()
 					selectedCity = b.city
@@ -687,12 +698,42 @@ local function shopRows(parent, filterCity, order)
 			pill(br, "Sell " .. money(Retail.Value(b, c, x.level)), "ghost", function()
 				act("sellshop", x.id)
 			end)
+			if Retail.MENUS[x.k] then
+				local cur = Retail.MenuOf(x)
+				text(r, ("Menu: <b>%s</b> · %s · switching costs %s"):format(cur.n, cur.d, money(Retail.Cost(b, c) * Retail.MENU_SW)), 12, T.muted, SANS, 4)
+				local mr = buttonRow(r, 5)
+				for _, m in ipairs(Retail.MENUS[x.k]) do
+					pill(mr, m.n, m.id == cur.id and "chipOn" or "chip", function()
+						act("menu", x.id, m.id)
+					end)
+				end
+			end
 		end
 	end
 	return n
 end
 local function shopPage(parent, ci)
 	local c = Data.Cities[ci]
+	local ev = (state.events or {})[tostring(ci)]
+	if ev then
+		text(parent, ev.m > 1 and ("📈 Tourist boom: sales ×1.6 for %d more h"):format(ev.d) or ("📉 Economic slump: sales ×0.55 for %d more h"):format(ev.d), 13, ev.m > 1 and T.good or T.bad, BOLD, 0)
+	end
+	do
+		local on = (state.mgr or {})[tostring(ci)]
+		local r = row(parent, 0)
+		text(r, on and "City manager hired" or "Hire a city manager", 14, on and T.own or T.ink, BOLD, 1)
+		text(r, "+20% sales at every shop you own here, and incidents (break-ins, fines, lawsuits) cost 40% less.", 12, T.muted, SANS, 2)
+		if on then
+			pill(buttonRow(r, 3), "Fire (no refund)", "ghost", function()
+				act("firemgr", ci)
+			end)
+		else
+			local p = Retail.MgrCost(c, HQ.Perk(state, c))
+			pill(buttonRow(r, 3), "Hire " .. money(p), state.cash >= p and "solid" or "ghost", function()
+				act("hiremgr", ci)
+			end)
+		end
+	end
 	if shopRows(parent, ci, 1) > 0 then
 		section(parent, "Open another", 200)
 	else
@@ -884,6 +925,21 @@ local function hqPage(parent, ci)
 			text(parent, ("You have %d unregistered asset%s here."):format(un, un > 1 and "s" or ""), 13, T.bad, SANS, 4)
 		end
 		return
+	end
+	do
+		local t = s.tax or {}
+		local lv, locked = (os.time() < (t.lock or 0)) and 0 or (t.hide or 0), os.time() < (t.lock or 0)
+		local heat = t.heat or 0
+		local p = (t.ev or 0) > 0 and 0.12 * (heat / 100) ^ 2 or 0
+		local r = row(parent, 2)
+		text(r, ("Hide income <b>%d%%</b> · Heat %d/100"):format(HQ.EVADE.lv[lv + 1] * 100, heat), 14, heat >= 60 and T.bad or T.ink, BOLD, 1)
+		text(r, ("Under-report profit to pay less tax, but heat rises (4/9/18 per day at 25/50/75%%, cools 3/day). Audit chance now %.1f%%/day. A caught audit costs the saved tax plus 1.5x penalty and locks evasion for 3 days. A law firm cuts heat by 80%%. Saved but unpunished: %s · fined %s (%d audits)%s"):format(p * 100, money(t.ev or 0), money(t.fined or 0), t.audits or 0, locked and " · locked" or ""), 12, T.muted, SANS, 2)
+		local br = buttonRow(r, 3)
+		for i, v in ipairs(HQ.EVADE.lv) do
+			pill(br, math.floor(v * 100) .. "%", (t.hide or 0) == i - 1 and "chipOn" or "chip", function()
+				act("hqhide", i - 1)
+			end)
+		end
 	end
 	local nb = HQ.NetBonus(s, c)
 	text(parent, (hid == ci and ("Your %s HQ. It covers every city in %s."):format(c.country, c.country) or ("Your HQ in %s already covers %s."):format(hc.name, c.country)) .. (nb > 0 and (" HQ network: +%d%% income here."):format(math.floor(nb * 100 + 0.5)) or ""), 12, T.muted, SANS, 2)

@@ -14,7 +14,29 @@ HQ.TAXDAYS = 7
 HQ.TAXP = HQ.TAXDAYS * 24 * 3600
 HQ.TAX_REG, HQ.TAX_UNREG = 0.2, 0.4
 HQ.NET = { per = 0.03, cap = 0.15, link = 0.5, up = 0.25, perk = 0.75 }
-HQ.BONUS = 0.08 -- sales lift when staff are paid 25% above market
+HQ.BONUS = 0.08
+-- Tax evasion (EVADE): hide 0/25/50/75% of taxable profit. Heat rises while hiding; audits claw it back.
+HQ.EVADE = { lv = { 0, 0.25, 0.5, 0.75 }, gain = { 0, 4, 9, 18 }, decay = 3, pen = 1.5, lockD = 3 }
+function HQ.Ev(s)
+	local t = HQ.State(s).tax
+	for _, k in ipairs({ "hide", "heat", "ev", "saved", "fined", "audits", "lock" }) do
+		t[k] = tonumber(t[k]) or 0
+	end
+	return t
+end
+function HQ.EvLevel(s)
+	local t = HQ.Ev(s)
+	return os.time() < t.lock and 0 or t.hide
+end
+local function ownsLawFirm(s)
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "lawfirm" then
+			return true
+		end
+	end
+	return false
+end
+HQ.OwnsLawFirm = ownsLawFirm -- sales lift when staff are paid 25% above market
 
 function HQ.State(s)
 	s.hq = s.hq or {} -- [tostring(cityIndex)] = true
@@ -215,8 +237,29 @@ function HQ.Hour(s, incHr, nw)
 	local log = {}
 	s.cash -= HQ.TotalUpkeep(s)
 	local reg, un = HQ.Taxable(s)
-	s.tax.reg += reg
-	s.tax.unreg += un
+	local t = HQ.Ev(s)
+	local lv = HQ.EvLevel(s)
+	local h = HQ.EVADE.lv[lv + 1]
+	s.tax.reg += reg * (1 - h)
+	s.tax.unreg += un * (1 - h)
+	if h > 0 then
+		local sv = (reg * HQ.TAX_REG + un * HQ.TAX_UNREG) * h
+		t.ev += sv
+		t.saved += sv
+	end
+	local law = ownsLawFirm(s) and 0.2 or 1
+	t.heat = math.clamp(t.heat + (((h > 0 and reg + un > 0) and HQ.EVADE.gain[lv + 1] or 0) * law - HQ.EVADE.decay), 0, 100)
+	if t.ev > 0 and t.heat > 0 and math.random() < 0.12 * (t.heat / 100) ^ 2 then
+		local E = math.floor(t.ev + 0.5)
+		local due = math.min(E * (1 + HQ.EVADE.pen), math.max(E, math.floor(HQ.TaxCap(incHr, nw))))
+		s.cash -= due
+		t.fined += due
+		t.audits += 1
+		t.ev = 0
+		t.heat = 25
+		t.lock = os.time() + HQ.EVADE.lockD * 3600
+		table.insert(log, ("Tax audit: evasion found. Paid $%d in back taxes and fines. Evasion locked for %d days"):format(math.floor(due), HQ.EVADE.lockD))
+	end
 	-- audits: each unregistered business adds 0.2%/hr in its city; fine 15% of their value
 	local per = {}
 	for _, b in ipairs(s.biz or {}) do
