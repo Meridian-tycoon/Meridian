@@ -2062,21 +2062,6 @@ local function buildGlobe()
 		p.CastShadow = false
 		p.Material = Enum.Material.Neon
 		p.Color = Color3.fromRGB(255, 236, 190)
-		-- Soft warm glow around each city, like the web globe's city lights.
-		local halo = Instance.new("Part")
-		halo.Name = "Glow"
-		halo.Shape = Enum.PartType.Ball
-		halo.Size = p.Size * 3.2
-		halo.Position = p.Position
-		halo.Anchored = true
-		halo.CanCollide = false
-		halo.CanQuery = false
-		halo.CanTouch = false
-		halo.CastShadow = false
-		halo.Material = Enum.Material.Neon
-		halo.Color = Color3.fromRGB(255, 200, 120)
-		halo.Transparency = 0.82
-		halo.Parent = p
 		p:SetAttribute("CityIndex", i)
 		p:SetAttribute("CityName", c.name)
 		p.Parent = cities
@@ -2475,6 +2460,7 @@ local clockLabel = make("TextLabel", {
 	Size = UDim2.new(0, 160, 0, 16),
 	Position = UDim2.new(0, 0, 0, 34),
 }, hudInner)
+clockLabel.Size = UDim2.new(0, 320, 0, 16)
 local function placeClock()
 	clockLabel.Position = UDim2.new(0, logo.Position.X.Offset, 0, 34)
 end
@@ -2510,8 +2496,30 @@ local function stat(xScale, xOff, big, small, color)
 	}, f)
 	return v
 end
-local cashLabel = stat(0.5, -150, "$0", "💰 CASH")
-local incomeLabel = stat(0.5, -10, "+$0", "⏱ PER DAY", T.good)
+local cashLabel = stat(1, -560, "$0", "💰 CASH")
+local incomeLabel = stat(1, -420, "+$0", "⏱ PER HOUR", T.good)
+local worthLabel = stat(1, -280, "$0", "📈 NET WORTH")
+-- Date pill in the middle, like the web game: Day N · date · time (your real clock).
+local datePill = corner(make("TextLabel", {
+	BackgroundColor3 = T.space,
+	BackgroundTransparency = 0.2,
+	RichText = true,
+	Text = "",
+	Font = MONO,
+	TextSize = 15,
+	TextColor3 = T.ink,
+	AutomaticSize = Enum.AutomaticSize.X,
+	Size = UDim2.new(0, 0, 0, 34),
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, -60, 0, 12),
+}, hudInner), 17)
+stroke(datePill)
+pad(datePill, 18, 0)
+local function fitHud()
+	datePill.Visible = workspace.CurrentCamera.ViewportSize.X >= 1250
+end
+fitHud()
+workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fitHud)
 -- Needs bars
 local needs = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0, 110, 0, 40), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 10) }, hudInner)
 for i = 1, 3 do
@@ -2563,15 +2571,17 @@ local statsPill = corner(make("TextButton", {
 	TextSize = 14,
 	TextColor3 = T.ink,
 	BackgroundColor3 = T.panel,
-	Size = UDim2.new(0, 120, 0, 34),
-	Position = UDim2.new(0, 16, 0, inset + 110),
-}, gui), 17)
+	Size = UDim2.new(0, 130, 0, 40),
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -12, 0.36, 0),
+}, gui), 20)
 stroke(statsPill)
 local statsBox = corner(make("Frame", {
 	BackgroundColor3 = T.panel,
 	Size = UDim2.new(0, 220, 0, 0),
 	AutomaticSize = Enum.AutomaticSize.Y,
-	Position = UDim2.new(0, 16, 0, inset + 150),
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -12, 0.36, 48),
 	Visible = false,
 }, gui), 12)
 stroke(statsBox)
@@ -2585,7 +2595,7 @@ end)
 
 make("TextLabel", {
 	BackgroundTransparency = 1,
-	Text = "Drag to spin · scroll or pinch to zoom · tap a city",
+	Text = "Drag to spin · scroll or pinch to zoom from the planet down to the streets · tap a city",
 	Font = SANS,
 	TextSize = 14,
 	TextColor3 = Color3.fromRGB(190, 198, 205),
@@ -3299,8 +3309,11 @@ render = function()
 	for _, b in ipairs(state.biz) do
 		total += bizProfit(b)
 	end
-	incomeLabel.Text = (total >= 0 and "+" or "") .. money(total)
-	incomeLabel.TextColor3 = total >= 0 and T.good or T.bad
+	-- Per real hour, like the web HUD: business days (one per Config.DaySeconds) plus job and rent.
+	local hourly = total * 3600 / Config.DaySeconds + Life.Income(state)
+	incomeLabel.Text = (hourly >= 0 and "+" or "-") .. money(math.abs(hourly))
+	incomeLabel.TextColor3 = hourly >= 0 and T.good or T.bad
+	worthLabel.Text = money(netWorth())
 	clear(statsBox)
 	text(statsBox, ("Net worth  <b>%s</b>"):format(money(netWorth())), 13, T.ink, MONO, 1)
 	text(statsBox, ("Businesses <b>%d</b>"):format(#state.biz), 13, T.ink, MONO, 2)
@@ -3382,24 +3395,28 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	render()
 end)
 
--- Game clock: one game day per Config.DaySeconds, starting at 6:00 AM.
+-- Clock and date follow your real clock, like the web game.
+local SEASONS = { "❄ Winter", "❄ Winter", "🌱 Spring", "🌱 Spring", "🌱 Spring", "☀ Summer", "☀ Summer", "☀ Summer", "🍂 Autumn", "🍂 Autumn", "🍂 Autumn", "❄ Winter" }
+local lastSec = -1
 RunService.Heartbeat:Connect(function()
-	local start = workspace:GetAttribute("DayStart")
-	if not start then
+	local now = os.time()
+	if now == lastSec then
 		return
 	end
-	local frac = math.clamp((workspace:GetServerTimeNow() - start) / Config.DaySeconds, 0, 1)
-	local mins = math.floor((6 * 60 + frac * 24 * 60) % (24 * 60))
-	local h, m = math.floor(mins / 60), mins % 60
-	local h12 = h % 12 == 0 and 12 or h % 12
-	local str = ("%d:%02d %s"):format(h12, m - m % 10, h < 12 and "AM" or "PM")
+	lastSec = now
+	local t = os.date("*t", now)
+	local h12 = t.hour % 12 == 0 and 12 or t.hour % 12
+	local ampm = t.hour < 12 and "AM" or "PM"
+	local where = state.home and Data.Cities[state.home.city] and (" · in " .. Data.Cities[state.home.city].name) or ""
+	local str = ("%d:%02d %s · %s%s"):format(h12, t.min, ampm, SEASONS[t.month], where)
 	if clockLabel.Text ~= str then
 		clockLabel.Text = str
 		local c = screen:FindFirstChild("Clock")
 		if c then
-			c.Text = str
+			c.Text = ("%d:%02d"):format(h12, t.min)
 		end
 	end
+	datePill.Text = ('<font color="#fbbf24">Day %d</font>   %s   <b>%d:%02d:%02d %s</b>'):format((state.days or 0) + 1, os.date("%a, %b %d, %Y", now), h12, t.min, t.sec, ampm)
 end)
 
 -- Smooth map globe: two textured hemisphere meshes drawn from the web game's
@@ -3509,8 +3526,112 @@ end)
 
 -- Planet view ----------------------------------------------------------------------------------------------------------------------
 local camera = workspace.CurrentCamera
+
+-- Space backdrop like the web planet view (#gl): near-black navy (#04060d) with a soft
+-- blue glow top-left, a purple glow bottom-right, stars, and the globe's cyan halo.
+-- It is a big flat panel behind the planet that always faces the camera.
+local backdrop = make("Part", {
+	Name = "Backdrop",
+	Anchored = true,
+	CanCollide = false,
+	CanQuery = false,
+	CanTouch = false,
+	CastShadow = false,
+	Transparency = 1,
+	Size = Vector3.new(10, 10, 1),
+}, workspace)
+local bgGui = make("SurfaceGui", {
+	Face = Enum.NormalId.Front,
+	LightInfluence = 0,
+	Brightness = 1,
+	MaxDistance = 100000,
+	SizingMode = Enum.SurfaceGuiSizingMode.FixedSize,
+	CanvasSize = Vector2.new(1600, 1000),
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Adornee = backdrop,
+}, gui.Parent)
+local bgRoot = make("Frame", { BackgroundColor3 = Color3.fromHex("04060d"), BorderSizePixel = 0, Size = UDim2.fromScale(1, 1) }, bgGui)
+-- Soft radial blobs: stacked rounded ellipses, faint in the middle of each ring.
+local function blob(cx, cy, w, h, color, alpha)
+	for i = 12, 1, -1 do
+		local k = i / 12
+		corner(make("Frame", {
+			BackgroundColor3 = color,
+			BackgroundTransparency = 1 - alpha / 12,
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(cx, cy),
+			Size = UDim2.fromScale(w * k, h * k),
+		}, bgRoot), 2000)
+	end
+end
+blob(0.22, 0.18, 1.2, 0.9, Color3.fromRGB(70, 90, 190), 0.3)
+blob(0.82, 0.88, 1.0, 0.8, Color3.fromRGB(140, 60, 170), 0.25)
+local rng = Random.new(7)
+local STAR = { Color3.new(1, 1, 1), Color3.fromHex("cfe3ff"), Color3.fromHex("ffe9c4"), Color3.fromHex("9fb6ff") }
+for _ = 1, 260 do
+	local sz = rng:NextNumber() < 0.15 and 2 or 1
+	corner(make("Frame", {
+		BackgroundColor3 = STAR[rng:NextInteger(1, #STAR)],
+		BackgroundTransparency = rng:NextNumber(0, 0.5),
+		BorderSizePixel = 0,
+		Position = UDim2.fromScale(rng:NextNumber(), rng:NextNumber()),
+		Size = UDim2.fromOffset(sz, sz),
+		ZIndex = 2,
+	}, bgRoot), 2)
+end
+-- Cyan atmosphere halo right behind the globe (box-shadow glow on the web).
+local halo = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(0.3, 0.48), ZIndex = 3 }, bgRoot)
+make("UIAspectRatioConstraint", { AspectRatio = 1 }, halo)
+for i = 10, 1, -1 do
+	local k = 1 + (i - 1) * 0.016
+	corner(make("Frame", {
+		BackgroundColor3 = Color3.fromRGB(120, 200, 210),
+		BackgroundTransparency = 1 - 0.035,
+		BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromScale(k, k),
+		ZIndex = 3,
+	}, halo), 2000)
+end
+local function placeBackdrop()
+	local R = Config.GlobeRadius
+	local center = Config.GlobeCenter
+	local camPos = camera.CFrame.Position
+	local toCam = (camPos - center).Unit
+	-- Just behind the planet's centre: the near half of the globe still draws in front, and the
+	-- panel stays close enough for Roblox to draw its SurfaceGui (far panels vanish).
+	local far = R * 0.05
+	local d = (camPos - center).Magnitude + far
+	local hgt = 2 * d * math.tan(math.rad(camera.FieldOfView / 2)) * 1.05
+	local vp = camera.ViewportSize
+	local wid = hgt * (vp.X / math.max(1, vp.Y))
+	backdrop.Size = Vector3.new(math.min(wid, 2048), math.min(hgt, 2048), 1)
+	backdrop.CFrame = CFrame.lookAt(center - toCam * far, camPos, camera.CFrame.UpVector)
+	bgGui.CanvasSize = Vector2.new(1000 * wid / hgt, 1000)
+	-- The halo sits behind the globe: its size on the panel grows with how far back the panel is.
+	local glow = R * d / (camPos - center).Magnitude * 2.1
+	halo.Size = UDim2.fromScale(glow / wid, glow / hgt)
+end
 local planet = workspace:WaitForChild("Planet")
 local cityParts = planet:WaitForChild("Cities")
+-- Warm city lights like the web globe: a soft glow disc around every city.
+for _, p in ipairs(cityParts:GetChildren()) do
+	local c = Data.Cities[p:GetAttribute("CityIndex")]
+	local studs = (4 + c.size * 3.2) * Config.GlobeRadius / 60
+	local bb = make("BillboardGui", { Name = "Light", Size = UDim2.fromScale(studs, studs), LightInfluence = 0, AlwaysOnTop = false, ResetOnSpawn = false }, p)
+	for i = 8, 1, -1 do
+		corner(make("Frame", {
+			BackgroundColor3 = Color3.fromRGB(255, 214, 150),
+			BackgroundTransparency = 1 - 0.07 * (1 - (i - 1) / 8),
+			BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromScale(i / 8, i / 8),
+		}, bb), 999)
+	end
+end
 local yaw, pitch, dist = math.rad(-73), math.rad(30), Config.GlobeRadius * 2.6
 local dragging, dragMoved = false, 0
 
@@ -3581,6 +3702,7 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 	local center = Config.GlobeCenter
 	local dir = Vector3.new(math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
 	camera.CFrame = CFrame.lookAt(center + dir * dist, center)
+	placeBackdrop()
 	-- Only label cities on the near side, and small towns only when zoomed in,
 	-- so names don't pile up at the planet's edge.
 	local zoom = dist / Config.GlobeRadius
