@@ -23,6 +23,7 @@ local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
+local Supermarket = require(Shared:WaitForChild("Supermarket"))
 local hireG, hireTo
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
@@ -801,7 +802,54 @@ local function shopPage(parent, ci)
 			end)
 		end
 	end
-	if shopRows(parent, ci, 1) > 0 then
+	local nShops = shopRows(parent, ci, 1)
+	local t = Supermarket.Lv(state, ci) > 0 and state.smkt and state.smkt[tostring(ci)]
+	if t then
+		local SM = Supermarket
+		local tr = SM.TIER[t.tier]
+		local on = SM.In(t)
+		local function sm(a, x, y)
+			return function()
+				act("sm", ci, a, x, y)
+			end
+		end
+		section(parent, ("🛒 %s · %d/%d goods on the shelves · sales ×%.2f"):format(tr.n, #on, tr.slots, SM.Mult(state, ci)), 150)
+		local rep = t.rep[1]
+		text(parent, ("Last hour: %s units sold · rival %s takes %d%% · loyalty members %d%%%s"):format(rep and rep.u or 0, SM.Rival(ci).n, math.floor(t.rv * 100), math.floor(t.mem * 100), rep and rep.ab > 0 and (" · auto-buy " .. money(rep.ab)) or ""), 12, T.muted, SANS, 151)
+		local r1 = buttonRow(parent, 152)
+		local nx = SM.TIER[t.tier + 1]
+		if nx then
+			pill(r1, ("Upgrade to %s · %s"):format(nx.n, money(nx.up * Economy.PRICE[c.size or 3])), "solid", sm("tier"))
+		end
+		pill(r1, "📣 Flyer · " .. money(SM.PROMO_FEE * Economy.PRICE[c.size or 3]), "chip", sm("promo"))
+		pill(r1, t.loy and "✓ Loyalty card" or "Start loyalty card", t.loy and "chipOn" or "chip", sm("loy"))
+		pill(r1, t.sb and "✓ Store brand" or ("Store brand · " .. money(SM.SB_FEE * Economy.PRICE[c.size or 3])), t.sb and "chipOn" or "chip", sm("sb"))
+		local r2 = buttonRow(parent, 153)
+		for i, m in ipairs(SM.MK) do
+			pill(r2, m.n .. " prices", t.mk == i and "chipOn" or "chip", sm("mk", i))
+		end
+		local r3 = buttonRow(parent, 154)
+		for _, j in ipairs(SM.JOB) do
+			pill(r3, ("− %s"):format(j.n), "ghost", sm("staff", j.k, -1))
+			pill(r3, ("%s: %d +"):format(j.n, t.st[j.k] or 0), "chip", sm("staff", j.k, 1))
+		end
+		local r4 = buttonRow(parent, 155)
+		for _, ad in ipairs(SM.ADD) do
+			pill(r4, t.add[ad.k] and ("✓ " .. ad.n) or (ad.n .. " · " .. money(ad.cost * Economy.PRICE[c.size or 3])), t.add[ad.k] and "chipOn" or "chip", sm("add", ad.k))
+		end
+		text(parent, "Shelves (tap to put on sale or take off; ⟳ = auto-buy at market +5% when the depot runs out):", 12, T.muted, SANS, 156)
+		local r5 = buttonRow(parent, 157)
+		for _, g in ipairs(SM.G) do
+			if Data.Goods[g] then
+				local isOn = table.find(t.ls, g) ~= nil
+				pill(r5, ("%s%s"):format(Data.Goods[g].name, isOn and (" " .. math.floor(t.sh[g] or 0)) or ""), isOn and "chipOn" or "chip", sm("good", g))
+				if isOn then
+					pill(r5, t.ab[g] and "⟳ on" or "⟳", t.ab[g] and "chipOn" or "ghost", sm("ab", g))
+				end
+			end
+		end
+	end
+	if nShops > 0 then
 		section(parent, "Open another", 200)
 	else
 		section(parent, "Open a business in " .. c.name, 200)

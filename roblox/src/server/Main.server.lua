@@ -19,6 +19,7 @@ local Fleet = require(Shared:WaitForChild("Fleet"))
 local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
+local Supermarket = require(Shared:WaitForChild("Supermarket"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -733,6 +734,12 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
+function handlers.sm(player, s, ci, a, x, y)
+	if not Data.Cities[ci] then
+		return false, "Pick a city"
+	end
+	return Supermarket.Act(s, ci, a, x, y)
+end
 function handlers.lcbuy(player, s, ci)
 	if not Data.Cities[ci] or LC.Get(s, ci) then
 		return false, "Already open"
@@ -1282,6 +1289,19 @@ task.spawn(function()
 				for _, line in ipairs(HQ.Hour(s, Bank.IncomeHr(s), netWorth(s))) do
 					logLine(s, line)
 					notice(player, line)
+				end
+				do
+					for _, x in ipairs(s.shops or {}) do
+						if x.k == "smkt" then
+							Supermarket.S(s, x.city)
+						end
+					end
+					local smLog = {}
+					Supermarket.Hour(s, smLog)
+					for _, line in ipairs(smLog) do
+						logLine(s, line)
+						notice(player, line)
+					end
 				end
 				for _, line in ipairs(Bank.Hour(s)) do
 					logLine(s, line)
