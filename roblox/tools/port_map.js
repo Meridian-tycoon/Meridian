@@ -23,6 +23,7 @@ const SYSTEMS = [
   ["Laws and government", ["LAWS", "GOVCFG"], "-", "todo"],
   ["Credit score, loans, credit card", ["LOANT", "creditScore", "bankHour"], "Shared/Bank.lua, phone Bank app", "done"],
   ["Own bank (player-run bank)", ["BANKCFG", "obFix"], "-", "todo"],
+  ["Country HQ, registration, taxes, HQ network", ["hqCost", "HQNET", "runTax", "renderHQ"], "Shared/HQ.lua, city HQ tab", "partial"],
   ["Companies, HQ dashboard", ["COCFG"], "phone HQ app (partial)", "partial"],
   ["Rivals (AI companies)", ["RIVALS", "RIVAL_START"], "-", "todo"],
   ["Landmarks / street view", ["LANDMARKS"], "Server/MapTiles.lua, client street view", "partial"],

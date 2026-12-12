@@ -14,6 +14,7 @@ local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
 local Bank = require(Shared:WaitForChild("Bank"))
+local HQ = require(Shared:WaitForChild("HQ"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -210,7 +211,9 @@ local function recipe(op)
 	return (#ins > 0 and (table.concat(ins, ", ") .. " → ") or "") .. table.concat(outs, ", ") .. " a day"
 end
 -- Rough profit a business makes per game day at market prices.
-local bizProfit = Economy.Profit
+local function bizProfit(b)
+	return Economy.Profit(b, state)
+end
 local function netWorth()
 	local w = state.cash
 	for g, n in pairs(state.stock) do
@@ -769,6 +772,126 @@ local function depotList(parent, cityIndex)
 	end
 end
 
+-- City sheet HQ tab (renderHQ): open, register, staff bonus, network, tax year.
+local hqTab = "reg"
+local function hqPage(parent, ci)
+	local s, c = state, Data.Cities[ci]
+	local t = s.tax or { start = os.time(), reg = 0, unreg = 0, paid = 0 }
+	local left = math.max(0, t.start + HQ.TAXP - os.time())
+	text(parent, ("Tax year ends in %dd %dh · owed so far %s"):format(left // 86400, left % 86400 // 3600, money((s.tax and HQ.Owed(s)) or 0)), 13, T.muted, MONO, 1)
+	local hc, hid = HQ.City(s, c.country)
+	if not hc then
+		section(parent, "Open a headquarters in " .. c.country, 2)
+		local r = row(parent, 3)
+		text(r, "Country HQ in " .. c.name, 14, T.ink, BOLD, 1)
+		text(r, ("One HQ covers every city in %s. Lets you register businesses anywhere in %s and see every registered business you own. Registered assets pay 20%% tax each tax year (every %d days); unregistered ones pay 40%% and risk audit fines. Upkeep %s/hr."):format(c.country, c.country, HQ.TAXDAYS, money(HQ.Upkeep(c))), 12, T.muted, SANS, 2)
+		local p = HQ.Cost(c)
+		pill(buttonRow(r, 3), "Open " .. money(p), s.cash >= p and "solid" or "ghost", function()
+			act("hqopen", ci)
+		end)
+		local un = 0
+		for _, b in ipairs(s.biz) do
+			if b.city == ci and not b.reg then
+				un += 1
+			end
+		end
+		if un > 0 then
+			text(parent, ("You have %d unregistered asset%s here."):format(un, un > 1 and "s" or ""), 13, T.bad, SANS, 4)
+		end
+		return
+	end
+	local nb = HQ.NetBonus(s, c)
+	text(parent, (hid == ci and ("Your %s HQ. It covers every city in %s."):format(c.country, c.country) or ("Your HQ in %s already covers %s."):format(hc.name, c.country)) .. (nb > 0 and (" HQ network: +%d%% income here."):format(math.floor(nb * 100 + 0.5)) or ""), 12, T.muted, SANS, 2)
+	local tabs = buttonRow(parent, 3)
+	for _, x in ipairs({ { "reg", "📝 Register" }, { "emp", "👥 Staff" }, { "net", "🌐 Network" }, { "all", "📊 Registered" } }) do
+		pill(tabs, x[2], hqTab == x[1] and "chipOn" or "chip", function()
+			hqTab = x[1]
+			render()
+		end)
+	end
+	if hqTab == "reg" then
+		local ua = HQ.Unreg(s, c.country)
+		if #ua > 0 then
+			local tf = 0
+			for _, b in ipairs(ua) do
+				tf += HQ.RegFee(s, b)
+			end
+			pill(buttonRow(parent, 4), ("📝 Register all (%d) · %s"):format(#ua, money(tf)), "solid", function()
+				act("hqregall", ci)
+			end)
+		end
+		section(parent, "Businesses in " .. c.country, 5)
+		local n = 0
+		for _, b in ipairs(s.biz) do
+			local bc = Data.Cities[b.city]
+			if bc and bc.country == c.country then
+				n += 1
+				local op = Economy.OpByKey[b.op]
+				local r = row(parent, 5 + n)
+				text(r, ('%s · %s  <font color="#%s">%s</font>'):format(op and op.name or b.op, bc.name, b.reg and "4ade80" or "f87171", b.reg and "Registered" or "Unregistered"), 14, T.ink, BOLD, 1)
+				text(r, b.reg and "Taxed at 20%." or "Taxed at 40% and at risk of audit.", 12, T.muted, SANS, 2)
+				if not b.reg then
+					local f = HQ.RegFee(s, b)
+					pill(buttonRow(r, 3), "Register " .. money(f), s.cash >= f and "solid" or "ghost", function()
+						act("hqreg", b.id)
+					end)
+				end
+			end
+		end
+		if n == 0 then
+			text(parent, "No businesses here yet.", 13, T.muted, SANS, 6)
+		end
+	elseif hqTab == "emp" then
+		local on = (s.bonus or {})[tostring(ci)]
+		local r = row(parent, 4)
+		text(r, "Pay above market", 14, T.ink, BOLD, 1)
+		text(r, on and "On: staff paid 25% more, sales here are 8% higher." or "Pay your business staff 25% more; better service lifts sales here by 8%.", 12, T.muted, SANS, 2)
+		pill(buttonRow(r, 3), on and "Turn off" or "Turn on", on and "chipOn" or "solid", function()
+			act("hqbonus", ci)
+		end)
+	elseif hqTab == "net" then
+		local cs = HQ.Countries(s)
+		text(parent, ("Each link: +3%% business income in both countries (max +15%%), 25%% off registration fees in linked countries. Link upkeep is 25%% of both HQs' upkeep."), 12, T.muted, SANS, 4)
+		if #cs < 2 then
+			text(parent, "Own HQs in two or more countries to connect them into a network.", 13, T.muted, SANS, 5)
+		end
+		local n = 0
+		for _, o in ipairs(cs) do
+			if o ~= c.country then
+				n += 1
+				local on = HQ.Linked(s, c.country, o)
+				local r = row(parent, 5 + n)
+				text(r, (on and "Linked to " or "Connect to ") .. o .. " HQ", 14, on and T.own or T.ink, BOLD, 1)
+				text(r, ("%s ↔ %s · upkeep %s/hr"):format(hc.name, HQ.City(s, o).name, money(HQ.LinkUp(s, c.country, o))), 12, T.muted, SANS, 2)
+				pill(buttonRow(r, 3), on and "Disconnect" or ("Connect " .. money(HQ.LinkCost(s, c.country, o))), on and "ghost" or "solid", function()
+					act("hqlink", c.country, o, not on)
+				end)
+			end
+		end
+	else
+		local list, sum = {}, 0
+		for _, b in ipairs(s.biz) do
+			if b.reg then
+				local p = bizProfit(b) * 3600 / Config.DaySeconds
+				sum += p
+				table.insert(list, { b, p })
+			end
+		end
+		table.sort(list, function(x, y)
+			return x[2] > y[2]
+		end)
+		text(parent, ("Registered %d · earning %s/hr · tax rate 20%%"):format(#list, money(sum)), 13, T.ink, MONO, 4)
+		for i, x in ipairs(list) do
+			local op = Economy.OpByKey[x[1].op]
+			local r = row(parent, 4 + i)
+			text(r, ("%s · %s"):format(op and op.name or x[1].op, Data.Cities[x[1].city].name), 14, T.ink, BOLD, 1)
+			text(r, ("Lv %d · %s/hr"):format(x[1].level or 1, money(x[2])), 12, x[2] < 0 and T.bad or T.good, MONO, 2)
+		end
+		if #list == 0 then
+			text(parent, "Nothing registered yet.", 13, T.muted, SANS, 5)
+		end
+	end
+end
 -- Phone Bank app (bankHtml): credit score, factors, card, loans and offers.
 local function bankPage(body)
 	local s = state
@@ -1095,6 +1218,8 @@ local function renderSheet()
 			depotList(sheetBody, selectedCity)
 		elseif cityTab == "Life" then
 			lifePage(sheetBody, selectedCity)
+		elseif cityTab == "HQ" then
+			hqPage(sheetBody, selectedCity)
 		else
 			comingSoon(sheetBody, cityTab)
 		end

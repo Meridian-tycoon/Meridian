@@ -45,7 +45,7 @@ function Bank.IncomeHr(s)
 		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city])
 	end
 	for _, b in ipairs(s.biz or {}) do
-		v += math.max(0, Economy.Profit(b)) * 3600 / Config.DaySeconds
+		v += math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
 	end
 	return v
 end
@@ -140,8 +140,7 @@ function Bank.LoanMax(s, typ)
 	if typ == "personal" then
 		return math.floor(Bank.IncomeHr(s) * 120 * m / 100 + 0.5) * 100
 	elseif typ == "business" then
-		-- The web needs an HQ; Roblox has no HQ yet, so owning a business counts.
-		return #(s.biz or {}) > 0 and math.floor(Bank.BizAssets(s) * 0.6 * m / 1000 + 0.5) * 1000 or 0
+		return next(s.hq or {}) ~= nil and math.floor(Bank.BizAssets(s) * 0.6 * m / 1000 + 0.5) * 1000 or 0
 	elseif typ == "mortgage" then
 		local h = s.home
 		return h and h.own and math.floor(Life.Buy(Life.HomeByKey[h.k], Data.Cities[h.city]) * 0.8 / 100 + 0.5) * 100 or 0
@@ -616,7 +615,8 @@ function Economy.BuyPrice(good)
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.
-function Economy.RunDay(biz, stock)
+-- mult scales output (HQ network and staff bonus).
+function Economy.RunDay(biz, stock, mult)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
 	if not op or not city then
@@ -635,7 +635,7 @@ function Economy.RunDay(biz, stock)
 		stock[good] = (stock[good] or 0) - qty * level * share
 	end
 	local made = {}
-	local rate = Economy.OutputRate(op, city) * share * level
+	local rate = Economy.OutputRate(op, city) * share * level * (mult or 1)
 	for good, qty in pairs(op.outputs) do
 		local n = qty * rate
 		stock[good] = (stock[good] or 0) + n
@@ -645,15 +645,20 @@ function Economy.RunDay(biz, stock)
 end
 
 -- Profit of one business per production day (sales minus inputs and upkeep).
-function Economy.Profit(b)
+-- s (optional) applies HQ network and staff bonus.
+function Economy.Profit(b, s)
 	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
 	if not (op and c) then
 		return 0
 	end
 	local lv = b.level or 1
+	local m = 1
+	if s then
+		m = require(Shared:WaitForChild("HQ")).Mult(s, b.city)
+	end
 	local v = 0
 	for g, n in pairs(op.outputs) do
-		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv
+		v += Economy.SellPrice(g, c) * n * Economy.OutputRate(op, c) * lv * m
 	end
 	for g, n in pairs(op.inputs) do
 		v -= Economy.SellPrice(g, c) * n * lv
@@ -688,6 +693,223 @@ return {
         </Properties>
       </Item>
       <Item class="ModuleScript" referent="8">
+        <Properties>
+          <string name="Name">HQ</string>
+          <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
+-- and the HQ network. A Luau copy of index.html (hqCost, hqUpkeep, hqCity, HQNET, regFeeBiz,
+-- taxableRates, runTax, taxCap, audits, renderHQ). Tax law isn't ported yet, so every country
+-- uses the default 20% registered / 40% unregistered rates.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Config = require(Shared:WaitForChild("Config"))
+local Economy = require(Shared:WaitForChild("Economy"))
+
+local HQ = {}
+HQ.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
+HQ.TAXDAYS = 7
+HQ.TAXP = HQ.TAXDAYS * 24 * 3600
+HQ.TAX_REG, HQ.TAX_UNREG = 0.2, 0.4
+HQ.NET = { per = 0.03, cap = 0.15, link = 0.5, up = 0.25, perk = 0.75 }
+HQ.BONUS = 0.08 -- sales lift when staff are paid 25% above market
+
+function HQ.State(s)
+	s.hq = s.hq or {} -- [tostring(cityIndex)] = true
+	s.hqlink = s.hqlink or {} -- ["A|B"] = true (countries sorted)
+	s.bonus = s.bonus or {} -- [tostring(cityIndex)] = true
+	s.tax = s.tax or { start = os.time(), reg = 0, unreg = 0, paid = 0 }
+	return s
+end
+function HQ.Cost(c)
+	return math.floor(35000 * HQ.PRICE[c.size or 3] + 0.5)
+end
+function HQ.Upkeep(c)
+	return math.floor(40 * HQ.PRICE[c.size or 3] + 0.5)
+end
+-- The city holding your HQ for this country, or nil.
+function HQ.City(s, country)
+	for id in pairs(s.hq or {}) do
+		local c = Data.Cities[tonumber(id)]
+		if c and c.country == country then
+			return c, tonumber(id)
+		end
+	end
+	return nil
+end
+function HQ.Has(s, c)
+	return c ~= nil and HQ.City(s, c.country) ~= nil
+end
+function HQ.Any(s)
+	return next(s.hq or {}) ~= nil
+end
+function HQ.Countries(s)
+	local out = {}
+	for id in pairs(s.hq or {}) do
+		local c = Data.Cities[tonumber(id)]
+		if c then
+			table.insert(out, c.country)
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+-- Network ----------------------------------------------------------------------
+function HQ.LK(a, b)
+	if a > b then
+		a, b = b, a
+	end
+	return a .. "|" .. b
+end
+function HQ.Linked(s, a, b)
+	return a ~= b and (s.hqlink or {})[HQ.LK(a, b)] == true and HQ.City(s, a) ~= nil and HQ.City(s, b) ~= nil
+end
+function HQ.Links(s)
+	local out = {}
+	for k in pairs(s.hqlink or {}) do
+		local a, b = k:match("^(.-)|(.*)$")
+		if a and HQ.City(s, a) and HQ.City(s, b) then
+			table.insert(out, { a, b })
+		end
+	end
+	return out
+end
+function HQ.Deg(s, country)
+	local n = 0
+	for _, l in ipairs(HQ.Links(s)) do
+		if l[1] == country or l[2] == country then
+			n += 1
+		end
+	end
+	return n
+end
+function HQ.NetBonus(s, c)
+	return c and math.min(HQ.NET.cap, HQ.NET.per * HQ.Deg(s, c.country)) or 0
+end
+function HQ.Perk(s, c)
+	return c and HQ.Deg(s, c.country) > 0 and HQ.NET.perk or 1
+end
+function HQ.LinkCost(s, a, b)
+	return math.floor((HQ.Cost(HQ.City(s, a)) + HQ.Cost(HQ.City(s, b))) * HQ.NET.link + 0.5)
+end
+function HQ.LinkUp(s, a, b)
+	return math.floor((HQ.Upkeep(HQ.City(s, a)) + HQ.Upkeep(HQ.City(s, b))) * HQ.NET.up + 0.5)
+end
+
+-- Sales multiplier for a business in a city (network bonus and staff bonus).
+function HQ.Mult(s, cityIndex)
+	local c = Data.Cities[cityIndex]
+	if not (s and c) then
+		return 1
+	end
+	return (1 + HQ.NetBonus(s, c)) * ((s.bonus or {})[tostring(cityIndex)] and (1 + HQ.BONUS) or 1)
+end
+
+-- Hourly upkeep of all HQs and links.
+function HQ.TotalUpkeep(s)
+	local u = 0
+	for id in pairs(s.hq or {}) do
+		local c = Data.Cities[tonumber(id)]
+		if c then
+			u += HQ.Upkeep(c)
+		end
+	end
+	for _, l in ipairs(HQ.Links(s)) do
+		u += HQ.LinkUp(s, l[1], l[2])
+	end
+	return u
+end
+
+-- Registration -----------------------------------------------------------------
+function HQ.RegFee(s, b)
+	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
+	if not (op and c) then
+		return 0
+	end
+	return math.floor(Economy.BuildCost(op, c) * (b.level or 1) * 0.07 * HQ.Perk(s, c) + 0.5)
+end
+function HQ.Unreg(s, country)
+	local out = {}
+	for _, b in ipairs(s.biz or {}) do
+		local c = Data.Cities[b.city]
+		if c and c.country == country and not b.reg then
+			table.insert(out, b)
+		end
+	end
+	table.sort(out, function(x, y)
+		return HQ.RegFee(s, x) < HQ.RegFee(s, y)
+	end)
+	return out
+end
+
+-- Taxes ------------------------------------------------------------------------
+-- Positive profit per real hour, split into registered and unregistered.
+function HQ.Taxable(s)
+	local reg, un = 0, 0
+	for _, b in ipairs(s.biz or {}) do
+		local p = math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
+		if b.reg and HQ.Has(s, Data.Cities[b.city]) then
+			reg += p
+		else
+			un += p
+		end
+	end
+	return reg, un
+end
+function HQ.Owed(s)
+	local t = HQ.State(s).tax
+	return math.floor(t.reg * HQ.TAX_REG + t.unreg * HQ.TAX_UNREG + 0.5)
+end
+-- One bill never exceeds 48 h of income or 25% of net worth (the larger), min $10k.
+function HQ.TaxCap(incHr, nw)
+	return math.max(10000, 48 * math.max(0, incHr), 0.25 * math.max(0, nw))
+end
+
+-- One real hour: upkeep, tax build-up, audits and the tax year. Returns log lines.
+function HQ.Hour(s, incHr, nw)
+	HQ.State(s)
+	local log = {}
+	s.cash -= HQ.TotalUpkeep(s)
+	local reg, un = HQ.Taxable(s)
+	s.tax.reg += reg
+	s.tax.unreg += un
+	-- audits: each unregistered business adds 0.2%/hr in its city; fine 15% of their value
+	local per = {}
+	for _, b in ipairs(s.biz or {}) do
+		if not b.reg then
+			local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
+			if op and c then
+				local e = per[b.city] or { n = 0, v = 0 }
+				e.n += 1
+				e.v += Economy.BuildCost(op, c) * (b.level or 1)
+				per[b.city] = e
+			end
+		end
+	end
+	for ci, e in pairs(per) do
+		if math.random() < 0.002 * e.n then
+			local fine = math.min(math.floor(e.v * 0.15 + 0.5), math.floor(HQ.TaxCap(incHr, nw)))
+			s.cash -= fine
+			table.insert(log, ("Tax audit in %s: fined $%d for %d unregistered asset%s"):format(Data.Cities[ci].name, fine, e.n, e.n > 1 and "s" or ""))
+		end
+	end
+	local now = os.time()
+	while now >= s.tax.start + HQ.TAXP do
+		local full = HQ.Owed(s)
+		local due = math.min(full, math.floor(HQ.TaxCap(incHr, nw)))
+		s.cash -= due
+		s.tax.paid += due
+		table.insert(log, ("Tax year closed: paid $%d%s"):format(due, due < full and (" (capped, $" .. (full - due) .. " written off)") or ""))
+		s.tax.start += HQ.TAXP
+		s.tax.reg, s.tax.unreg = 0, 0
+	end
+	return log
+end
+
+return HQ
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -842,7 +1064,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 2048x1024 equirectangular map, 3 colours
@@ -1876,7 +2098,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -2068,11 +2290,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="11">
+  <Item class="ServerScriptService" referent="12">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="12">
+    <Item class="Script" referent="13">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -2089,6 +2311,7 @@ local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Bank = require(Shared:WaitForChild("Bank"))
+local HQ = require(Shared:WaitForChild("HQ"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -2166,6 +2389,12 @@ local function netWorth(s)
 		local city = Data.Cities[b.city]
 		if op and city then
 			w += Economy.BuildCost(op, city) * 0.5 * (b.level or 1)
+		end
+	end
+	for id in pairs(s.hq or {}) do
+		local c = Data.Cities[tonumber(id)]
+		if c then
+			w += HQ.Cost(c) * 0.6
 		end
 	end
 	return math.floor(w)
@@ -2422,6 +2651,97 @@ function handlers.enroll(player, s, eduKey, cityIndex)
 	return true, ("You earned your %s!"):format(e.name)
 end
 
+-- HQ (renderHQ actions: open, regbiz, regall, link/unlink, bonus).
+local function bizById(s, id)
+	for _, b in ipairs(s.biz) do
+		if b.id == id then
+			return b
+		end
+	end
+end
+function handlers.hqopen(player, s, ci)
+	local c = Data.Cities[ci]
+	if not c then
+		return false, "Unknown city"
+	end
+	HQ.State(s)
+	local hc = HQ.City(s, c.country)
+	if hc then
+		return false, ("Your HQ in %s already covers %s"):format(hc.name, c.country)
+	end
+	local p = HQ.Cost(c)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	s.hq[tostring(ci)] = true
+	return true, ("HQ open in %s: covers all of %s"):format(c.name, c.country)
+end
+function handlers.hqreg(player, s, id)
+	local b = bizById(s, tonumber(id))
+	if not b or b.reg then
+		return false, "Nothing to register"
+	end
+	if not HQ.Has(s, Data.Cities[b.city]) then
+		return false, "Open an HQ in this country first"
+	end
+	local f = HQ.RegFee(s, b)
+	if s.cash < f then
+		return false, "Not enough cash"
+	end
+	s.cash -= f
+	b.reg = true
+	return true, "Registered"
+end
+function handlers.hqregall(player, s, ci)
+	local c = Data.Cities[ci]
+	if not (c and HQ.Has(s, c)) then
+		return false, "Open an HQ first"
+	end
+	local n, sk = 0, 0
+	for _, b in ipairs(HQ.Unreg(s, c.country)) do
+		local f = HQ.RegFee(s, b)
+		if s.cash >= f then
+			s.cash -= f
+			b.reg = true
+			n += 1
+		else
+			sk += 1
+		end
+	end
+	return n > 0, n > 0 and (("%d registered"):format(n) .. (sk > 0 and (" · " .. sk .. " skipped (not enough cash)") or "")) or "Not enough cash"
+end
+function handlers.hqlink(player, s, a, b, on)
+	HQ.State(s)
+	if type(a) ~= "string" or type(b) ~= "string" or a == b or not HQ.City(s, a) or not HQ.City(s, b) then
+		return false, "Need HQs in both countries"
+	end
+	local k = HQ.LK(a, b)
+	if on then
+		if s.hqlink[k] then
+			return false, "Already linked"
+		end
+		local p = HQ.LinkCost(s, a, b)
+		if s.cash < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		s.hqlink[k] = true
+		return true, ("%s HQ ↔ %s HQ connected"):format(a, b)
+	end
+	s.hqlink[k] = nil
+	return true, ("%s ↔ %s link closed"):format(a, b)
+end
+function handlers.hqbonus(player, s, ci)
+	if not Data.Cities[ci] then
+		return false, "Unknown city"
+	end
+	HQ.State(s)
+	local k = tostring(ci)
+	s.bonus[k] = not s.bonus[k] or nil
+	return true, s.bonus[k] and "Staff paid 25% above market: sales +8%" or "Staff bonus off"
+end
+
 -- Bank (bankHtml / applyLoan / applyCard / repayLoan / payCard).
 function handlers.loan(player, s, typ, amt)
 	return Bank.ApplyLoan(s, typ, tonumber(amt), Economy.IsDev(player))
@@ -2506,6 +2826,10 @@ task.spawn(function()
 			s.bankAcc = (s.bankAcc or 0) + hours
 			while s.bankAcc >= 1 do
 				s.bankAcc -= 1
+				for _, line in ipairs(HQ.Hour(s, Bank.IncomeHr(s), netWorth(s))) do
+					logLine(s, line)
+					notice(player, line)
+				end
 				for _, line in ipairs(Bank.Hour(s)) do
 					logLine(s, line)
 					notice(player, line)
@@ -2662,8 +2986,8 @@ task.spawn(function()
 		for player, s in pairs(states) do
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
-				local _, up = Economy.RunDay(b, s.stock)
-				upkeep += up
+				local _, up = Economy.RunDay(b, s.stock, HQ.Mult(s, b.city))
+				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
 			for good in pairs(s.autoSell) do
 				earned += sellGood(s, good, s.stock[good] or 0)
@@ -2785,7 +3109,7 @@ end
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="13">
+    <Item class="ModuleScript" referent="14">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -3136,15 +3460,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="14">
+  <Item class="StarterPlayer" referent="15">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="15">
+    <Item class="StarterPlayerScripts" referent="16">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="16">
+      <Item class="LocalScript" referent="17">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -3163,6 +3487,7 @@ local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
 local Bank = require(Shared:WaitForChild("Bank"))
+local HQ = require(Shared:WaitForChild("HQ"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -3359,7 +3684,9 @@ local function recipe(op)
 	return (#ins > 0 and (table.concat(ins, ", ") .. " → ") or "") .. table.concat(outs, ", ") .. " a day"
 end
 -- Rough profit a business makes per game day at market prices.
-local bizProfit = Economy.Profit
+local function bizProfit(b)
+	return Economy.Profit(b, state)
+end
 local function netWorth()
 	local w = state.cash
 	for g, n in pairs(state.stock) do
@@ -3918,6 +4245,126 @@ local function depotList(parent, cityIndex)
 	end
 end
 
+-- City sheet HQ tab (renderHQ): open, register, staff bonus, network, tax year.
+local hqTab = "reg"
+local function hqPage(parent, ci)
+	local s, c = state, Data.Cities[ci]
+	local t = s.tax or { start = os.time(), reg = 0, unreg = 0, paid = 0 }
+	local left = math.max(0, t.start + HQ.TAXP - os.time())
+	text(parent, ("Tax year ends in %dd %dh · owed so far %s"):format(left // 86400, left % 86400 // 3600, money((s.tax and HQ.Owed(s)) or 0)), 13, T.muted, MONO, 1)
+	local hc, hid = HQ.City(s, c.country)
+	if not hc then
+		section(parent, "Open a headquarters in " .. c.country, 2)
+		local r = row(parent, 3)
+		text(r, "Country HQ in " .. c.name, 14, T.ink, BOLD, 1)
+		text(r, ("One HQ covers every city in %s. Lets you register businesses anywhere in %s and see every registered business you own. Registered assets pay 20%% tax each tax year (every %d days); unregistered ones pay 40%% and risk audit fines. Upkeep %s/hr."):format(c.country, c.country, HQ.TAXDAYS, money(HQ.Upkeep(c))), 12, T.muted, SANS, 2)
+		local p = HQ.Cost(c)
+		pill(buttonRow(r, 3), "Open " .. money(p), s.cash >= p and "solid" or "ghost", function()
+			act("hqopen", ci)
+		end)
+		local un = 0
+		for _, b in ipairs(s.biz) do
+			if b.city == ci and not b.reg then
+				un += 1
+			end
+		end
+		if un > 0 then
+			text(parent, ("You have %d unregistered asset%s here."):format(un, un > 1 and "s" or ""), 13, T.bad, SANS, 4)
+		end
+		return
+	end
+	local nb = HQ.NetBonus(s, c)
+	text(parent, (hid == ci and ("Your %s HQ. It covers every city in %s."):format(c.country, c.country) or ("Your HQ in %s already covers %s."):format(hc.name, c.country)) .. (nb > 0 and (" HQ network: +%d%% income here."):format(math.floor(nb * 100 + 0.5)) or ""), 12, T.muted, SANS, 2)
+	local tabs = buttonRow(parent, 3)
+	for _, x in ipairs({ { "reg", "📝 Register" }, { "emp", "👥 Staff" }, { "net", "🌐 Network" }, { "all", "📊 Registered" } }) do
+		pill(tabs, x[2], hqTab == x[1] and "chipOn" or "chip", function()
+			hqTab = x[1]
+			render()
+		end)
+	end
+	if hqTab == "reg" then
+		local ua = HQ.Unreg(s, c.country)
+		if #ua > 0 then
+			local tf = 0
+			for _, b in ipairs(ua) do
+				tf += HQ.RegFee(s, b)
+			end
+			pill(buttonRow(parent, 4), ("📝 Register all (%d) · %s"):format(#ua, money(tf)), "solid", function()
+				act("hqregall", ci)
+			end)
+		end
+		section(parent, "Businesses in " .. c.country, 5)
+		local n = 0
+		for _, b in ipairs(s.biz) do
+			local bc = Data.Cities[b.city]
+			if bc and bc.country == c.country then
+				n += 1
+				local op = Economy.OpByKey[b.op]
+				local r = row(parent, 5 + n)
+				text(r, ('%s · %s  <font color="#%s">%s</font>'):format(op and op.name or b.op, bc.name, b.reg and "4ade80" or "f87171", b.reg and "Registered" or "Unregistered"), 14, T.ink, BOLD, 1)
+				text(r, b.reg and "Taxed at 20%." or "Taxed at 40% and at risk of audit.", 12, T.muted, SANS, 2)
+				if not b.reg then
+					local f = HQ.RegFee(s, b)
+					pill(buttonRow(r, 3), "Register " .. money(f), s.cash >= f and "solid" or "ghost", function()
+						act("hqreg", b.id)
+					end)
+				end
+			end
+		end
+		if n == 0 then
+			text(parent, "No businesses here yet.", 13, T.muted, SANS, 6)
+		end
+	elseif hqTab == "emp" then
+		local on = (s.bonus or {})[tostring(ci)]
+		local r = row(parent, 4)
+		text(r, "Pay above market", 14, T.ink, BOLD, 1)
+		text(r, on and "On: staff paid 25% more, sales here are 8% higher." or "Pay your business staff 25% more; better service lifts sales here by 8%.", 12, T.muted, SANS, 2)
+		pill(buttonRow(r, 3), on and "Turn off" or "Turn on", on and "chipOn" or "solid", function()
+			act("hqbonus", ci)
+		end)
+	elseif hqTab == "net" then
+		local cs = HQ.Countries(s)
+		text(parent, ("Each link: +3%% business income in both countries (max +15%%), 25%% off registration fees in linked countries. Link upkeep is 25%% of both HQs' upkeep."), 12, T.muted, SANS, 4)
+		if #cs < 2 then
+			text(parent, "Own HQs in two or more countries to connect them into a network.", 13, T.muted, SANS, 5)
+		end
+		local n = 0
+		for _, o in ipairs(cs) do
+			if o ~= c.country then
+				n += 1
+				local on = HQ.Linked(s, c.country, o)
+				local r = row(parent, 5 + n)
+				text(r, (on and "Linked to " or "Connect to ") .. o .. " HQ", 14, on and T.own or T.ink, BOLD, 1)
+				text(r, ("%s ↔ %s · upkeep %s/hr"):format(hc.name, HQ.City(s, o).name, money(HQ.LinkUp(s, c.country, o))), 12, T.muted, SANS, 2)
+				pill(buttonRow(r, 3), on and "Disconnect" or ("Connect " .. money(HQ.LinkCost(s, c.country, o))), on and "ghost" or "solid", function()
+					act("hqlink", c.country, o, not on)
+				end)
+			end
+		end
+	else
+		local list, sum = {}, 0
+		for _, b in ipairs(s.biz) do
+			if b.reg then
+				local p = bizProfit(b) * 3600 / Config.DaySeconds
+				sum += p
+				table.insert(list, { b, p })
+			end
+		end
+		table.sort(list, function(x, y)
+			return x[2] > y[2]
+		end)
+		text(parent, ("Registered %d · earning %s/hr · tax rate 20%%"):format(#list, money(sum)), 13, T.ink, MONO, 4)
+		for i, x in ipairs(list) do
+			local op = Economy.OpByKey[x[1].op]
+			local r = row(parent, 4 + i)
+			text(r, ("%s · %s"):format(op and op.name or x[1].op, Data.Cities[x[1].city].name), 14, T.ink, BOLD, 1)
+			text(r, ("Lv %d · %s/hr"):format(x[1].level or 1, money(x[2])), 12, x[2] < 0 and T.bad or T.good, MONO, 2)
+		end
+		if #list == 0 then
+			text(parent, "Nothing registered yet.", 13, T.muted, SANS, 5)
+		end
+	end
+end
 -- Phone Bank app (bankHtml): credit score, factors, card, loans and offers.
 local function bankPage(body)
 	local s = state
@@ -4244,6 +4691,8 @@ local function renderSheet()
 			depotList(sheetBody, selectedCity)
 		elseif cityTab == "Life" then
 			lifePage(sheetBody, selectedCity)
+		elseif cityTab == "HQ" then
+			hqPage(sheetBody, selectedCity)
 		else
 			comingSoon(sheetBody, cityTab)
 		end
@@ -5347,12 +5796,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="17">
+  <Item class="Workspace" referent="18">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="18">
+    <Item class="Part" referent="19">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -5379,7 +5828,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="19">
+    <Item class="SpawnLocation" referent="20">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
