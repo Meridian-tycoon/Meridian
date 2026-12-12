@@ -4403,183 +4403,69 @@ local function buildStreetMeshes(i)
 		return
 	end
 	local O = CityWorld.Origin(i)
-	local meshes = {}
-	local function flush(key)
-		local m = meshes[key]
-		meshes[key] = nil
-		if not m or m.tris == 0 then
-			return
-		end
-		local kind = m.kind
-		local ok, part = pcall(AssetService.CreateMeshPartAsync, AssetService, Content.fromObject(m.em))
-		-- The MeshPart keeps its own copy; free the editable mesh so we stay under Roblox's memory budget.
-		pcall(function()
-			m.em:Destroy()
-		end)
-		if not ok then
-			warn("Meridia street mesh: " .. tostring(part))
-			return
-		end
-		part.Anchored, part.CanCollide, part.CastShadow, part.CanQuery = true, false, false, false
-		part.Material = Enum.Material.SmoothPlastic
-		part.CFrame = CFrame.new(m.c)
-		if kind == "road" then
-			part.Color = Color3.fromRGB(62, 56, 48)
-		else
-			part.TextureContent = Content.fromObject(winImage(kind))
-		end
-		part.Parent = folder
+	-- Plain parts made here on the client (nothing to replicate), with the web night-window
+	-- pattern as tiled Textures that all share one image per style. No EditableMesh memory needed.
+	local function box(size, cf, color, parent)
+		local p = Instance.new("Part")
+		p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = true, false, false, false, false
+		p.Material = Enum.Material.SmoothPlastic
+		p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+		p.Size, p.CFrame, p.Color = size, cf, color
+		p.Parent = parent
+		return p
 	end
-	-- One mesh per window style per 1000-stud cell (Roblox meshes must fit in 2048 studs).
-	local CELL = 1800
-	local function mesh(kind, p)
-		local gx, gz = math.floor(p.X / CELL), math.floor(p.Y / CELL)
-		local key = kind .. ":" .. gx .. ":" .. gz
-		local m = meshes[key]
-		if m and m.tris > 18000 then
-			flush(key)
-			m = nil
-		end
-		if not m then
-			local em = AssetService:CreateEditableMesh()
-			for _ = 1, 25 do -- over the memory budget: wait for finished meshes to be freed
-				if em then
-					break
-				end
-				task.wait(0.2)
-				em = AssetService:CreateEditableMesh()
-			end
-			if not em then
-				error("out of mesh memory")
-			end
-			m = { em = em, tris = 0, kind = kind, c = O + Vector3.new((gx + 0.5) * CELL, 0, (gz + 0.5) * CELL) }
-			meshes[key] = m
-		end
-		return m
-	end
-	-- Roads first: flat quads merged per area.
 	local roads = Action:InvokeServer("streetsRoads", i) or {}
+	local roadCol = Color3.fromRGB(62, 56, 48)
 	for k, r in ipairs(roads) do
-		local a, b, w = Vector2.new(r[1], r[2]), Vector2.new(r[3], r[4]), r[5]
-		local d = b - a
-		if d.Magnitude > 0.5 then
-			local u = d.Unit
-			a -= u * w * 0.25
-			b += u * w * 0.25
-			local n = Vector2.new(-u.Y, u.X) * w / 2
-			local m = mesh("road", a)
-			local em, c = m.em, m.c
-			local function V(p)
-				return em:AddVertex(Vector3.new(O.X + p.X, 0.2, O.Z + p.Y) - c)
-			end
-			local v1, v2, v3, v4 = V(a - n), V(b - n), V(b + n), V(a + n)
-			for _, t in ipairs({ { v1, v2, v3 }, { v1, v3, v4 } }) do
-				local x, y, z = t[1], t[2], t[3]
-				local pa, pb, pc = em:GetPosition(x), em:GetPosition(y), em:GetPosition(z)
-				if (pb - pa):Cross(pc - pa).Y < 0 then
-					y, z = z, y
-				end
-				em:AddTriangle(x, y, z)
-			end
-			m.tris += 2
+		local a, b = Vector3.new(O.X + r[1], 0.2, O.Z + r[2]), Vector3.new(O.X + r[3], 0.2, O.Z + r[4])
+		local len = (b - a).Magnitude
+		if len > 0.5 then
+			box(Vector3.new(r[5], 0.3, len + r[5] * 0.5), CFrame.lookAt((a + b) / 2, b), roadCol, folder)
 		end
-		if k % 500 == 0 then
+		if k % 400 == 0 then
 			task.wait()
 		end
 	end
-	for key in pairs(meshes) do
-		flush(key)
-	end
-	-- Nearest buildings first, shown in batches as they are built.
-	table.sort(all, function(a, b)
-		return a[1][1] * a[1][1] + a[1][2] * a[1][2] < b[1][1] * b[1][1] + b[1][2] * b[1][2]
-	end)
-	local roofUV
+	local imgs = {}
 	for k, b in ipairs(all) do
 		local flat, mh, h = b[1], b[2], b[3]
 		local kind = bldKind(h, k)
 		local pts = {}
 		for q = 1, #flat - 1, 2 do
-			local p = Vector2.new(flat[q], flat[q + 1])
-			if #pts == 0 or (p - pts[#pts]).Magnitude > 0.2 then
-				table.insert(pts, p)
+			table.insert(pts, Vector3.new(O.X + flat[q], 0, O.Z + flat[q + 1]))
+		end
+		-- Oriented box along the footprint's longest edge.
+		local best, axis = 0, Vector3.xAxis
+		for q = 1, #pts - 1 do
+			local e = pts[q + 1] - pts[q]
+			if e.Magnitude > best then
+				best, axis = e.Magnitude, e.Unit
 			end
 		end
-		if #pts > 2 and (pts[1] - pts[#pts]).Magnitude < 0.2 then
-			table.remove(pts)
+		local side = Vector3.yAxis:Cross(axis)
+		local a0, a1, s0, s1 = math.huge, -math.huge, math.huge, -math.huge
+		for _, p in ipairs(pts) do
+			local pa, ps = p:Dot(axis), p:Dot(side)
+			a0, a1 = math.min(a0, pa), math.max(a1, pa)
+			s0, s1 = math.min(s0, ps), math.max(s1, ps)
 		end
-		if #pts >= 3 then
-			local m = mesh(kind, pts[1])
-			local em, c = m.em, m.c
-			local cx, cz = 0, 0
-			for _, p in ipairs(pts) do
-				cx += p.X
-				cz += p.Y
-			end
-			local mid = Vector2.new(cx / #pts, cz / #pts)
-			local fl = math.max(1, math.floor((h - mh) / 3.2 + 0.5)) / 4
-			local u = (k * 0.37) % 1
-			for q = 1, #pts do
-				local a, bb = pts[q], pts[q % #pts + 1]
-				local len = (bb - a).Magnitude
-				if len > 0.3 then
-					local bays = math.max(1, math.floor(len / 3.6 + 0.5)) / 4
-					local function V(p, y)
-						return em:AddVertex(Vector3.new(O.X + p.X, y, O.Z + p.Y) - c)
-					end
-					local v1, v2, v3, v4 = V(a, mh), V(bb, mh), V(bb, h), V(a, h)
-					local t1, t2, t3, t4 = em:AddUV(Vector2.new(u, fl)), em:AddUV(Vector2.new(u + bays, fl)), em:AddUV(Vector2.new(u + bays, 0)), em:AddUV(Vector2.new(u, 0))
-					u += bays
-					local e = bb - a
-					local nrm = Vector3.new(e.Y, 0, -e.X).Unit
-					if Vector2.new(nrm.X, nrm.Z):Dot((a + bb) / 2 - mid) < 0 then
-						nrm = -nrm
-					end
-					local nid = em:AddNormal(nrm)
-					local function tri(x, y, z, ux, uy, uz)
-						local pa, pb, pc = em:GetPosition(x), em:GetPosition(y), em:GetPosition(z)
-						if (pb - pa):Cross(pc - pa):Dot(nrm) < 0 then
-							y, z, uy, uz = z, y, uz, uy
-						end
-						local f = em:AddTriangle(x, y, z)
-						em:SetFaceUVs(f, { ux, uy, uz })
-						em:SetFaceNormals(f, { nid, nid, nid })
-					end
-					tri(v1, v2, v3, t1, t2, t3)
-					tri(v1, v3, v4, t1, t3, t4)
-					m.tris += 2
-				end
-			end
-			-- Roof: flat, dark (a texel of the wall's frame colour).
-			local up = em:AddNormal(Vector3.yAxis)
-			roofUV = em:AddUV(Vector2.new(0.01, 0.99))
-			local rv = {}
-			for q, p in ipairs(pts) do
-				rv[q] = em:AddVertex(Vector3.new(O.X + p.X, h, O.Z + p.Y) - c)
-			end
-			for _, t in ipairs(triangulate(pts)) do
-				local x, y, z = rv[t[1]], rv[t[2]], rv[t[3]]
-				local pa, pb, pc = em:GetPosition(x), em:GetPosition(y), em:GetPosition(z)
-				if (pb - pa):Cross(pc - pa).Y < 0 then
-					y, z = z, y
-				end
-				local f = em:AddTriangle(x, y, z)
-				em:SetFaceUVs(f, { roofUV, roofUV, roofUV })
-				em:SetFaceNormals(f, { up, up, up })
-				m.tris += 1
+		local L, W = a1 - a0, s1 - s0
+		if L * W >= 12 and L < 600 and W < 600 then
+			local c = axis * (a0 + a1) / 2 + side * (s0 + s1) / 2
+			local part = box(Vector3.new(L, h - mh, W), CFrame.fromMatrix(Vector3.new(c.X, mh + (h - mh) / 2, c.Z), axis, Vector3.yAxis), Color3.fromRGB(29, 36, 45), folder)
+			imgs[kind] = imgs[kind] or Content.fromObject(winImage(kind))
+			for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back, Enum.NormalId.Left, Enum.NormalId.Right }) do
+				local t = Instance.new("Texture")
+				t.Face = face
+				t.ColorMapContent = imgs[kind]
+				t.StudsPerTileU, t.StudsPerTileV = 14.4, 12.8
+				t.OffsetStudsU = (k * 5.3) % 14.4
+				t.Parent = part
 			end
 		end
-		if k % 200 == 0 then
+		if k % 150 == 0 then
 			task.wait()
 		end
-		if k % 800 == 0 then
-			for key in pairs(meshes) do
-				flush(key)
-			end
-		end
-	end
-	for key in pairs(meshes) do
-		flush(key)
 	end
 end
 local function nearestFacingCity()
