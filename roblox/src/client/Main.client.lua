@@ -1130,6 +1130,112 @@ RunService.Heartbeat:Connect(function()
 	end
 end)
 
+-- Smooth map globe: two textured hemisphere meshes drawn from the web game's
+-- country shapes (MapImage), so coastlines and country borders show.
+task.spawn(function()
+	local planetFolder = workspace:WaitForChild("Planet")
+	local ok, err = pcall(function()
+		local AssetService = game:GetService("AssetService")
+		local Map = require(Shared:WaitForChild("MapImage"))
+		local PAL = {
+			[0] = { 10, 22, 30 }, -- ocean
+			{ 30, 44, 46 }, -- land
+			{ 120, 160, 158 }, -- borders and coasts
+		}
+		local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+		local dec = {}
+		for i = 1, 64 do
+			dec[string.byte(B64, i)] = i - 1
+		end
+		local W, H, HALF = 2048, 1024, 1024
+		local bufs = { buffer.create(HALF * H * 4), buffer.create(HALF * H * 4) }
+		for row = 1, H do
+			local line = Map[row]
+			local x = 0
+			for i = 1, #line, 2 do
+				local v = dec[string.byte(line, i)] * 64 + dec[string.byte(line, i + 1)]
+				local col = PAL[bit32.rshift(v, 10)]
+				local len = bit32.band(v, 1023)
+				local r, g, b = col[1], col[2], col[3]
+				for k = x, x + len - 1 do
+					local half = k < HALF and 1 or 2
+					local off = ((row - 1) * HALF + (k % HALF)) * 4
+					local buf = bufs[half]
+					buffer.writeu8(buf, off, r)
+					buffer.writeu8(buf, off + 1, g)
+					buffer.writeu8(buf, off + 2, b)
+					buffer.writeu8(buf, off + 3, 255)
+				end
+				x += len
+			end
+			if row % 128 == 0 then
+				task.wait()
+			end
+		end
+		local R, C = Config.GlobeRadius, Config.GlobeCenter
+		local function dir(lat, lon)
+			local la, lo = math.rad(lat), math.rad(lon)
+			return Vector3.new(math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo))
+		end
+		local LAT, LON = 72, 72
+		for h = 1, 2 do
+			local lon0 = h == 1 and -180 or 0
+			local em = AssetService:CreateEditableMesh()
+			local vid, uid, nid = {}, {}, {}
+			local mn, mx = Vector3.one * 1e9, -Vector3.one * 1e9
+			for i = 0, LAT do
+				local lat = 90 - 180 * i / LAT
+				for j = 0, LON do
+					local lon = lon0 + 180 * j / LON
+					local n = dir(lat, lon)
+					local p = n * R
+					mn, mx = mn:Min(p), mx:Max(p)
+					local k = i * (LON + 1) + j
+					vid[k] = em:AddVertex(p)
+					nid[k] = em:AddNormal(n)
+					uid[k] = em:AddUV(Vector2.new(j / LON, i / LAT))
+				end
+			end
+			local function tri(a, b, c)
+				local pa, pb, pc = em:GetPosition(vid[a]), em:GetPosition(vid[b]), em:GetPosition(vid[c])
+				if (pb - pa):Cross(pc - pa).Magnitude < 1e-6 then
+					return
+				end
+				if (pb - pa):Cross(pc - pa):Dot(pa + pb + pc) < 0 then
+					b, c = c, b
+				end
+				local f = em:AddTriangle(vid[a], vid[b], vid[c])
+				em:SetFaceUVs(f, { uid[a], uid[b], uid[c] })
+				em:SetFaceNormals(f, { nid[a], nid[b], nid[c] })
+			end
+			for i = 0, LAT - 1 do
+				for j = 0, LON - 1 do
+					local a = i * (LON + 1) + j
+					local b, c, d = a + 1, a + LON + 1, a + LON + 2
+					tri(a, c, b)
+					tri(b, c, d)
+				end
+			end
+			local img = AssetService:CreateEditableImage({ Size = Vector2.new(HALF, H) })
+			img:WritePixelsBuffer(Vector2.zero, Vector2.new(HALF, H), bufs[h])
+			local part = AssetService:CreateMeshPartAsync(Content.fromObject(em))
+			part.Name = "Globe" .. h
+			part.Anchored = true
+			part.CanCollide = false
+			part.CastShadow = false
+			part.Material = Enum.Material.SmoothPlastic
+			part.Size = mx - mn
+			part.CFrame = CFrame.new(C + (mn + mx) / 2)
+			part.TextureContent = Content.fromObject(img)
+			part.Parent = planetFolder
+		end
+		workspace.Terrain:Clear()
+	end)
+	if not ok then
+		warn("Map globe unavailable, using the plain planet: " .. tostring(err))
+	end
+end)
+
 -- Planet view ----------------------------------------------------------------------------------------------------------------------
 local camera = workspace.CurrentCamera
 local planet = workspace:WaitForChild("Planet")
