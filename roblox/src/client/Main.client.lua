@@ -20,6 +20,7 @@ local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
 local Market = require(Shared:WaitForChild("Market"))
+local Research = require(Shared:WaitForChild("Research"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -616,6 +617,7 @@ local APPS = {
 	{ "gig", "Gigs", "b45309", "✋" },
 	{ "ug", "Underground", "111827", "🕶" },
 	{ "stocks", "Stocks", "15803d", "📈" },
+	{ "research", "Research", "0369a1", "🔬" },
 	{ "shop", "Shop", "db2777", "🛍" },
 	{ "govt", "Government", "7c2d12", "🏛" },
 	{ "rig", "Oil Rigs", "0f172a", "🛢" },
@@ -855,7 +857,7 @@ local function landPage(parent, ci)
 			local br = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 3 }, r)
 			hlist(br, 6):FindFirstChildOfClass("UIListLayout").Wraps = true
 			for _, op in ipairs(Data.Ops) do
-				if PZ.cats[op.cat] and not (pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit)) then
+				if PZ.cats[op.cat] and not (pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit)) and not (op.tech and not Research.Has(state, op.tech)) then
 					local cost = math.floor(op.cost * L[2] + 0.5)
 					pill(br, ("%s %s"):format(op.name, money(cost)), state.cash >= cost and "chip" or "ghost", function()
 						act("buildsite", pl.id, op.key)
@@ -965,14 +967,14 @@ local function fleetSection(parent, ci, order)
 					end)
 					for g, q in pairs(Fleet.Inv(state, ci)) do
 						if q >= 1 and Data.Goods[g] then
-							pill(gr, ("%s (%d)"):format(Data.Goods[g].name, math.min(q, Fleet.CapU(v, g))), sendGood == g and "chipOn" or "chip", function()
+							pill(gr, ("%s (%d)"):format(Data.Goods[g].name, math.min(q, Fleet.CapU(v, g, state))), sendGood == g and "chipOn" or "chip", function()
 								sendGood = g
 								render()
 							end)
 						end
 					end
 					if sendTo then
-						local q = sendGood and math.min(Fleet.CapU(v, sendGood), Fleet.Inv(state, ci)[sendGood] or 0) or 0
+						local q = sendGood and math.min(Fleet.CapU(v, sendGood, state), Fleet.Inv(state, ci)[sendGood] or 0) or 0
 						local km = Fleet.Km(c, Data.Cities[sendTo])
 						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0))
 						text(r, ("%.1f h trip · fuel %s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel)), 12, T.ink, MONO, 7)
@@ -1813,6 +1815,38 @@ local function renderPhone()
 				out.Text = ok and v and tostring(v) or "…"
 			end
 		end)
+	elseif phoneApp == "research" then
+		local done = 0
+		for _ in pairs(state.tech or {}) do
+			done += 1
+		end
+		local rate = Research.Rate(state, Economy.EffHa, function(b)
+			return Economy.CrewF(b, state)
+		end)
+		text(body, ("%d RP · earning %.1f RP/day · %d / %d researched"):format(math.floor(state.rp or 0), rate, done, #Research.TECH), 13, T.ink, MONO, 1)
+		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need a government research permit, and government techs need a government (both coming to Roblox).", 12, T.muted, SANS, 2)
+		local n = 2
+		for ti, tn in ipairs(Research.TIERS) do
+			n += 1
+			section(body, tn, n)
+			for _, t in ipairs(Research.TECH) do
+				if t.tier == ti - 1 then
+					n += 1
+					local st = Research.State(state, t)
+					local r = row(body, n)
+					text(r, (st == "done" and "✓ " or "") .. t.name, 14, st == "done" and T.good or T.ink, BOLD, 1)
+					text(r, t.desc, 12, T.muted, SANS, 2)
+					if st ~= "done" then
+						local ok = st == "open" and (state.rp or 0) >= t.rp and state.cash >= t.cash
+						local lbl = st == "open" and ("Research · %d RP + %s"):format(t.rp, money(t.cash))
+							or ({ locked = "Locked: research earlier steps", lic = "Needs research permit", gov = "Needs a government" })[st]
+						pill(buttonRow(r, 3), lbl, ok and "solid" or "ghost", function()
+							act("research", t.key)
+						end)
+					end
+				end
+			end
+		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}
