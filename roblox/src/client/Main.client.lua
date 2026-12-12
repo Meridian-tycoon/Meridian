@@ -12,6 +12,7 @@ local Shared = RS:WaitForChild("Shared")
 local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
+local Life = require(Shared:WaitForChild("Life"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
 
@@ -382,12 +383,14 @@ local incomeLabel = stat(0.5, -10, "+$0", "⏱ PER DAY", T.good)
 -- Needs bars
 local needs = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0, 110, 0, 40), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 10) }, hudInner)
 for i = 1, 3 do
-	corner(make("Frame", {
-		BackgroundColor3 = T.good,
+	local track = corner(make("Frame", {
+		BackgroundColor3 = T.line,
 		BorderSizePixel = 0,
 		Size = UDim2.new(0, 32, 0, 7),
 		Position = UDim2.new(0, (i - 1) * 37, 0, 4),
 	}, needs), 4)
+	corner(make("Frame", { Name = "Fill", BackgroundColor3 = T.good, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0) }, track), 4)
+	track.Name = "N" .. i
 end
 make("TextLabel", {
 	BackgroundTransparency = 1,
@@ -790,6 +793,130 @@ local function importBox(parent)
 	end)
 end
 
+local function needColor(v)
+	return v < 25 and T.bad or v < 50 and T.accent or T.good
+end
+-- Life tab: needs, home, job, jobs here and the shop (like renderLife on the web).
+local function lifePage(parent, ci)
+	local c = Data.Cities[ci]
+	local s = state
+	local N = s.need or { h = 100, f = 100, m = 100 }
+	local inc = Life.Income(s)
+	text(parent, ('<font color="#94a3a0">Experience</font> %.1f h    <font color="#94a3a0">You</font> %s%s/hr'):format(s.exp or 0, inc >= 0 and "" or "-", money(math.abs(inc))), 13, T.ink, MONO, 1)
+	section(parent, "Your needs", 2)
+	for i, kn in ipairs(Life.NEEDS) do
+		local v = math.floor(N[kn[1]] + 0.5)
+		local r = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = 2 + i }, parent)
+		text(r, kn[2], 13, T.ink, SANS).Size = UDim2.new(0, 60, 1, 0)
+		local track = corner(make("Frame", { BackgroundColor3 = T.line, BorderSizePixel = 0, Size = UDim2.new(1, -116, 0, 8), Position = UDim2.new(0, 66, 0.5, -4) }, r), 4)
+		corner(make("Frame", { BackgroundColor3 = needColor(v), BorderSizePixel = 0, Size = UDim2.new(v / 100, 0, 1, 0) }, track), 4)
+		local l = text(r, v .. "%", 13, T.ink, MONO)
+		l.Size = UDim2.new(0, 44, 1, 0)
+		l.Position = UDim2.new(1, -44, 0, 0)
+		l.TextXAlignment = Enum.TextXAlignment.Right
+	end
+	local wm = Life.WageMult(s)
+	local note = s.home and ("Your home keeps each need at %d%% or better. Buy things to top up the rest."):format(Life.HOMECAP)
+		or ("No home: every need drains over time. Renting even a room keeps them at %d%%."):format(Life.HOMECAP)
+	if wm == 0 then
+		note ..= ' <font color="#f87171"><b>Too unwell to work: no wages until you recover.</b></font>'
+	elseif wm < Life.WAGECUT then
+		note ..= (' <font color="#f87171"><b>Wages ×%s while you\'re run down.</b></font>'):format(wm)
+	elseif wm > 1 then
+		note ..= ' <font color="#4ade80"><b>All needs above 95%: wages +10%.</b></font>'
+	end
+	text(parent, note, 12, T.muted, SANS, 6)
+	for i, cat in ipairs({ "Food", "Mind", "Health" }) do
+		for j, it in ipairs(Data.Items) do
+			if it.cat == cat then
+				local fx = {}
+				for _, kn in ipairs(Life.NEEDS) do
+					local d = it[kn[1]]
+					if d ~= 0 then
+						table.insert(fx, ("%s%d %s"):format(d > 0 and "+" or "", d, kn[2]:lower()))
+					end
+				end
+				local r = row(parent, 6 + i * 20 + j)
+				text(r, ("%s · %s"):format(it.name, money(Life.ItemPrice(it, c))), 14, T.ink, BOLD, 1)
+				text(r, cat .. " · " .. table.concat(fx, ", "), 12, T.muted, SANS, 2)
+				pill(buttonRow(r, 3), "Buy", "chip", function()
+					act("item", it.key, ci)
+				end)
+			end
+		end
+	end
+	section(parent, "Home", 100)
+	local hm = s.home
+	if hm then
+		local hc, H = Data.Cities[hm.city], Life.HomeByKey[hm.k]
+		local r = row(parent, 101)
+		text(r, ("%s in %s · %s"):format(H.name, hc.name, hm.own and "Owned" or ("rent " .. money(Life.Rent(H, hc)) .. "/hr")), 14, T.own, BOLD, 1)
+		text(r, hm.city == ci and "You live here." or ("You live in " .. hc.name .. ". You can only work in the city you live in."), 12, T.muted, SANS, 2)
+		if not hm.own and H.buy > 0 and hm.city == ci then
+			pill(buttonRow(r, 3), "Buy " .. money(Life.Buy(H, hc)), "solid", function()
+				act("buyhome", H.key, ci)
+			end)
+		end
+	end
+	for i, H in ipairs(Data.Homes) do
+		if not (hm and hm.city == ci and hm.k == H.key) then
+			local r = row(parent, 101 + i)
+			text(r, H.name, 14, T.ink, BOLD, 1)
+			text(r, ("%s %s/hr rent%s%s"):format(H.desc, money(Life.Rent(H, c)), H.buy > 0 and (" · or buy for " .. money(Life.Buy(H, c))) or "", hm and hm.city ~= ci and s.job and " · moving here ends your job" or ""), 12, T.muted, SANS, 2)
+			local br = buttonRow(r, 3)
+			pill(br, hm and "Move · rent" or "Rent", "solid", function()
+				act("rent", H.key, ci)
+			end)
+			if H.buy > 0 then
+				pill(br, "Buy " .. money(Life.Buy(H, c)), "chip", function()
+					act("buyhome", H.key, ci)
+				end)
+			end
+		end
+	end
+	section(parent, "Your job", 200)
+	if s.job then
+		local j, jc = Life.JobByKey[s.job.k], Data.Cities[s.job.city]
+		local r = row(parent, 201)
+		text(r, ("%s · %s"):format(j.name, jc.name), 14, T.ink, BOLD, 1)
+		text(r, ("Earning %s/hr"):format(money(Life.Wage(j, jc) * Life.WageMult(s))), 12, T.good, SANS, 2)
+		pill(buttonRow(r, 3), "Quit", "chip", function()
+			act("quit")
+		end)
+	elseif s.app then
+		text(parent, ("Application sent: %s · %s · reply in about a minute"):format(Life.JobByKey[s.app.k].name, Data.Cities[s.app.city].name), 13, T.muted, SANS, 201)
+	else
+		text(parent, "Unemployed." .. (hm and "" or " You need a home before you can apply."), 13, T.muted, SANS, 201)
+	end
+	section(parent, "Jobs in " .. c.name, 300)
+	local here = hm and hm.city == ci
+	for i, j in ipairs(Life.JobsIn(ci)) do
+		local miss = Life.Missing(j, s)
+		local locked = (s.exp or 0) < j.exp or #miss > 0
+		local cur = s.job and s.job.k == j.key and s.job.city == ci
+		local r = row(parent, 300 + i)
+		text(r, ("%s  %s/hr"):format(j.name, money(Life.Wage(j, c))), 14, locked and T.muted or T.ink, BOLD, 1)
+		local d = j.desc .. (j.exp > 0 and (" Needs %d h experience."):format(j.exp) or " No experience needed.")
+		if #j.req > 0 then
+			d ..= " Requires education: " .. table.concat(j.req, ", ") .. "."
+		end
+		if not locked and here and not cur then
+			d ..= (" %d%% chance."):format(math.floor(Life.HireChance(j, s) * 100 + 0.5))
+		end
+		text(r, d, 12, T.muted, SANS, 2)
+		if cur then
+			text(r, "Current", 12, T.own, BOLD, 3)
+		elseif not locked and here and not s.app then
+			pill(buttonRow(r, 3), s.job and "Switch" or "Apply", "solid", function()
+				act("apply", j.key, ci)
+			end)
+		end
+	end
+	if not here then
+		text(parent, hm and "Move here to apply for these jobs." or "Rent a home here to apply.", 12, T.muted, SANS, 400)
+	end
+end
+
 -- City sheet pages ---------------------------------------------------------------------------------------------------------------
 local CITY_TABS = { "Life", "HQ", "Business", "Land", "Depot", "Gov" }
 local function renderSheet()
@@ -833,6 +960,8 @@ local function renderSheet()
 			buildList(holder, selectedCity)
 		elseif cityTab == "Depot" then
 			depotList(sheetBody, selectedCity)
+		elseif cityTab == "Life" then
+			lifePage(sheetBody, selectedCity)
 		else
 			comingSoon(sheetBody, cityTab)
 		end
@@ -1100,10 +1229,21 @@ render = function()
 	end
 end
 
-Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev)
+local function updateNeeds()
+	local n = state.need or { h = 100, f = 100, m = 100 }
+	for i, k in ipairs({ "h", "f", "m" }) do
+		local f = needs:FindFirstChild("N" .. i)
+		if f then
+			f.Fill.Size = UDim2.new(math.clamp(n[k] / 100, 0, 1), 0, 1, 0)
+			f.Fill.BackgroundColor3 = needColor(n[k])
+		end
+	end
+end
+Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	state = s
 	isDev = dev
-	if UIS:GetFocusedTextBox() then
+	updateNeeds()
+	if light or UIS:GetFocusedTextBox() then
 		cashLabel.Text = money(state.cash)
 		return
 	end
@@ -1297,6 +1437,12 @@ local function openCity(i)
 	focusCity(i)
 	render()
 end
+
+-- Tapping the needs bars opens Life in your home city (like the web game).
+make("TextButton", { BackgroundTransparency = 1, Text = "", Size = UDim2.new(1, 0, 1, 0), ZIndex = 5 }, needs).Activated:Connect(function()
+	cityTab = "Life"
+	openCity(state.home and state.home.city or (state.job and state.job.city) or selectedCity or 1)
+end)
 
 RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 1, function()
 	camera.CameraType = Enum.CameraType.Scriptable

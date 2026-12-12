@@ -8,6 +8,7 @@ local Shared = RS:WaitForChild("Shared")
 local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
+local Life = require(Shared:WaitForChild("Life"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -35,7 +36,7 @@ end
 local states = {} -- [player] = { cash, stock, biz, day, autoSell }
 
 local function newState()
-	return { cash = Config.StartCash, stock = {}, biz = {}, autoSell = {}, nextId = 1, days = 0 }
+	return { cash = Config.StartCash, stock = {}, biz = {}, autoSell = {}, nextId = 1, days = 0, need = { h = 100, f = 100, m = 100 }, exp = 0 }
 end
 
 local function load(player)
@@ -55,6 +56,9 @@ local function load(player)
 	s.biz = s.biz or {}
 	s.autoSell = s.autoSell or {}
 	s.nextId = s.nextId or (#s.biz + 1)
+	s.need = s.need or { h = 100, f = 100, m = 100 }
+	s.exp = s.exp or 0
+	s.log = s.log or {}
 	return s
 end
 
@@ -87,7 +91,7 @@ local function netWorth(s)
 	return math.floor(w)
 end
 
-local function push(player)
+local function push(player, light)
 	local s = states[player]
 	if not s then
 		return
@@ -97,7 +101,7 @@ local function push(player)
 		ls.Cash.Value = math.floor(s.cash)
 		ls["Net worth"].Value = netWorth(s)
 	end
-	StateEvent:FireClient(player, s, Economy.IsDev(player))
+	StateEvent:FireClient(player, s, Economy.IsDev(player), light)
 end
 
 local function notice(player, text)
@@ -251,6 +255,133 @@ function Economy.IsDev(player)
 end
 
 -- Replaces this save with one copied from the web game. Dev accounts only.
+-- Life: homes, jobs and shop items ----------------------------------------------
+local function logLine(s, msg)
+	s.log = s.log or {}
+	table.insert(s.log, 1, msg)
+	while #s.log > 3 do
+		table.remove(s.log)
+	end
+end
+
+function handlers.rent(player, s, homeKey, cityIndex)
+	local H, c = Life.HomeByKey[homeKey], Data.Cities[cityIndex]
+	if not (H and c) then
+		return false, "Unknown home"
+	end
+	if s.job and s.job.city ~= cityIndex then
+		s.job = nil
+		logLine(s, "Moved away and left your job.")
+	end
+	s.home = { k = homeKey, city = cityIndex, own = false }
+	return true, ("Renting a %s in %s"):format(H.name:lower(), c.name)
+end
+
+function handlers.buyhome(player, s, homeKey, cityIndex)
+	local H, c = Life.HomeByKey[homeKey], Data.Cities[cityIndex]
+	if not (H and c) or H.buy <= 0 then
+		return false, "This home can't be bought"
+	end
+	local p = Life.Buy(H, c)
+	if s.cash < p then
+		return false, "Need " .. p
+	end
+	s.cash -= p
+	if s.job and s.job.city ~= cityIndex then
+		s.job = nil
+	end
+	s.home = { k = homeKey, city = cityIndex, own = true, paid = p }
+	return true, ("Bought a %s in %s"):format(H.name:lower(), c.name)
+end
+
+function handlers.apply(player, s, jobKey, cityIndex)
+	local j, c = Life.JobByKey[jobKey], Data.Cities[cityIndex]
+	if not (j and c) then
+		return false, "Unknown job"
+	end
+	if not (s.home and s.home.city == cityIndex) then
+		return false, "Live here to apply"
+	end
+	if s.app then
+		return false, "You already have an application out"
+	end
+	if (s.exp or 0) < j.exp then
+		return false, ("Needs %d h experience"):format(j.exp)
+	end
+	if #Life.Missing(j, s) > 0 then
+		return false, "You need more education for this job"
+	end
+	s.app = { k = jobKey, city = cityIndex, t = os.time() + 60 }
+	return true, "Application sent. Reply in about a minute."
+end
+
+function handlers.quit(player, s)
+	if not s.job then
+		return false, "No job"
+	end
+	s.job = nil
+	return true, "You quit your job"
+end
+
+function handlers.item(player, s, itemKey, cityIndex)
+	local it, c = Life.ItemByKey[itemKey], Data.Cities[cityIndex]
+	if not (it and c) then
+		return false, "Unknown item"
+	end
+	local p = Life.ItemPrice(it, c)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	for _, k in ipairs({ "h", "f", "m" }) do
+		s.need[k] = math.clamp(s.need[k] + (it[k] or 0), 0, 100)
+	end
+	return true, it.name
+end
+
+-- Every 5 seconds: wages, rent, needs, job replies (real-time hours like the web game).
+task.spawn(function()
+	local last = os.clock()
+	while true do
+		task.wait(5)
+		local now = os.clock()
+		local hours = (now - last) / 3600
+		last = now
+		for player, s in pairs(states) do
+			local changed = false
+			s.cash += Life.Income(s) * hours
+			if s.job then
+				s.exp = (s.exp or 0) + hours
+			end
+			if Life.RunNeeds(s, hours) then
+				local c = Data.Cities[(s.home or { city = 1 }).city]
+				local bill = math.floor(500 * Life.COL(c) + 0.5)
+				s.cash -= bill
+				local lost = ""
+				if s.job and math.random() < 0.5 then
+					s.job = nil
+					lost = " You lost your job while you recovered."
+				end
+				logLine(s, ("Collapsed and hospitalized. Bill: $%d.%s"):format(bill, lost))
+				notice(player, "You were hospitalized")
+				changed = true
+			end
+			if s.app and os.time() >= s.app.t then
+				local j, app = Life.JobByKey[s.app.k], s.app
+				s.app = nil
+				if math.random() < Life.HireChance(j, s) then
+					s.job = { k = app.k, city = app.city, since = os.time() }
+					notice(player, ("Hired: %s in %s"):format(j.name, Data.Cities[app.city].name))
+				else
+					notice(player, ("Not hired as %s this time. Try again."):format(j.name))
+				end
+				changed = true
+			end
+			push(player, not changed)
+		end
+	end
+end)
+
 function handlers.import(player, s, code)
 	if not Economy.IsDev(player) then
 		return false, "Import is for the developer account only"
