@@ -914,7 +914,10 @@ function handlers.travel(player, s, a, x, m)
 			return War.Lvl(s, n)
 		end)
 	end
-	return Travel.Car(s, a, x)
+	if a == "buy" or a == "sell" then
+		return Travel.Car(s, a, x)
+	end
+	return Travel.GovAct(s, a, x)
 end
 function handlers.army(player, s, a, x, y, city)
 	return Army.Act(s, a, x, y, tonumber(city), Research.Has(s, "rocketry"), Economy.IsDev(player))
@@ -1455,6 +1458,7 @@ task.spawn(function()
 					War.Hour(s, smLog)
 					Army.Hour(s, smLog)
 					Office.Hour(s, smLog)
+					Travel.Day(s, smLog)
 					for _, line in ipairs(smLog) do
 						logLine(s, line)
 						notice(player, line)

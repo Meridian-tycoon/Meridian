@@ -56,12 +56,104 @@ function T.Loc(s)
 	end
 	return s.loc.city
 end
+
+-- Government transport (web AIRCFG/G1CFG/S1CFG): Air One, Ground One motorcade, Sea One yacht. Office holders only (s.pol.r >= 0).
+T.AIR = { base = 20000, perKm = 20, cost = 750e6, lv = {
+	{ n = "Government flight", cost = 0, kpm = 2500 },
+	{ n = "Priority air clearance", cost = 300e6, kpm = 3500 },
+	{ n = "Long-range refit", cost = 800e6, kpm = 5000 },
+	{ n = "Military escort", cost = 2e9, kpm = 6500, war = true },
+	{ n = "Supersonic Air One", cost = 5e9, kpm = 9000, war = true },
+} }
+T.G1 = { base = 500, perKm = 8, atk = 0.25, escP = 0.08, maxP = 0.95, lv = {
+	{ n = "Armoured limousine", cost = 250e6, up = 1e6, esc = 2, kpm = 300, fer = 8 },
+	{ n = "Secure motorcade", cost = 500e6, up = 2e6, esc = 4, kpm = 380, fer = 7 },
+	{ n = "Counter-assault team", cost = 1e9, up = 4e6, esc = 6, kpm = 460, fer = 6 },
+	{ n = "War-zone convoy", cost = 2e9, up = 7e6, esc = 9, kpm = 540, fer = 4, war = true },
+	{ n = "The Beast", cost = 4e9, up = 12e6, esc = 12, kpm = 620, fer = 3, war = true },
+} }
+T.S1 = { base = 800, perKm = 8, atk = 0.25, escP = 0.12, maxP = 0.95, lv = {
+	{ n = "Patrol yacht", cost = 400e6, up = 1.5e6, esc = 1, kpm = 240 },
+	{ n = "Presidential yacht", cost = 800e6, up = 3e6, esc = 2, kpm = 290 },
+	{ n = "Escorted flagship", cost = 1.6e9, up = 6e6, esc = 3, kpm = 340 },
+	{ n = "Carrier group", cost = 3.2e9, up = 10e6, esc = 5, kpm = 400, war = true },
+	{ n = "Ocean fortress", cost = 6e9, up = 18e6, esc = 8, kpm = 460, war = true },
+} }
+-- Private jets and boats kept for your own use (web LUX jet/boat rows). Upkeep per game day (1 real hour).
+T.LUX = {
+	{ k = "jet", n = "Light jet", cost = 2.5e6, up = 6000, spd = 0.7 },
+	{ k = "bizjet", n = "Long-range business jet", cost = 20e6, up = 40000, spd = 0.6 },
+	{ k = "sonic", n = "Supersonic jet", cost = 90e6, up = 160000, spd = 0.4 },
+	{ k = "hsonic", n = "Supersonic flagship jet", cost = 150e9, up = 250e6, spd = 0.2 },
+	{ k = "speed", n = "Speedboat", cost = 120000, up = 250, sea = 60, max = 1500 },
+	{ k = "yacht", n = "Motor yacht", cost = 4e6, up = 9000, sea = 90 },
+	{ k = "superyacht", n = "Superyacht", cost = 30e6, up = 60000, sea = 130 },
+	{ k = "hydro", n = "Hydrofoil superyacht", cost = 65e6, up = 120000, sea = 200 },
+}
+T.LK = {}
+for _, x in ipairs(T.LUX) do
+	T.LK[x.k] = x
+end
+function T.Gov(s)
+	return s.pol ~= nil and (s.pol.r or -1) >= 0
+end
+function T.GovSt(s)
+	s.a1 = s.a1 or { own = false, tl = 1 }
+	s.g1 = s.g1 or { lv = 0 }
+	s.s1 = s.s1 or { lv = 0 }
+	s.luxv = s.luxv or {}
+	return s
+end
+local function jetSpd(s)
+	local m = 1
+	for _, k in ipairs(s.luxv or {}) do
+		local x = T.LK[k]
+		if x and x.spd then
+			m = math.min(m, x.spd)
+		end
+	end
+	return m
+end
+local function bestBoat(s, km)
+	local b
+	for _, k in ipairs(s.luxv or {}) do
+		local x = T.LK[k]
+		if x and x.sea and not (x.max and km > x.max) and (not b or x.sea > b.sea) then
+			b = x
+		end
+	end
+	return b
+end
+local function govOpts(s, from, to, km, same, o)
+	T.GovSt(s)
+	if T.Gov(s) and s.a1.own then
+		local L = T.AIR.lv[s.a1.tl] or T.AIR.lv[1]
+		table.insert(o, { m = "a1", n = "✈ Air One", price = math.floor(T.AIR.base + T.AIR.perKm * km + 0.5), min = 0.3 + km / L.kpm, note = "Your official plane · " .. L.n .. (L.war and " · can enter war zones" or ""), war = L.war })
+	end
+	local g = T.G1.lv[s.g1.lv]
+	if T.Gov(s) and g then
+		table.insert(o, { m = "g1", n = "🚙 Ground One", price = math.floor(T.G1.base + T.G1.perKm * km + 0.5), min = 0.5 + km / g.kpm + (same and 0 or g.fer), note = g.n .. " · " .. g.esc .. " escort guards" .. (g.war and " · can enter war zones" or ""), war = g.war, esc = g.esc })
+	end
+	local y = T.S1.lv[s.s1.lv]
+	if T.Gov(s) and y then
+		table.insert(o, { m = "s1", n = "🛥 Sea One", price = math.floor(T.S1.base + T.S1.perKm * km + 0.5), min = 1 + km / y.kpm, note = y.n .. " · " .. y.esc .. " escort ships" .. (y.war and " · can enter war zones" or ""), war = y.war, esc = y.esc })
+	end
+	local b = bestBoat(s, km)
+	if b then
+		table.insert(o, { m = "boat", n = "Sail your " .. string.lower(b.n), price = 0, min = km / b.sea, note = "Your own boat · port to port" })
+	end
+end
 function T.Options(s, from, to)
 	local km = T.Km(from, to)
 	local same = T.Land(from) == T.Land(to)
 	local o = {}
 	if T.Airport(from) and T.Airport(to) then
-		table.insert(o, { m = "plane", n = "Flight", price = math.floor(90 + 0.11 * km + 0.5), min = 2 + km / 1000, note = "Economy, airport to airport" })
+		local js = jetSpd(s)
+		if js < 1 then
+			table.insert(o, { m = "plane", n = "Fly your private jet", price = 0, min = (2 + km / 1000) * js, note = "Free, " .. math.floor((1 - js) * 100 + 0.5) .. "% faster than flying commercial" })
+		else
+			table.insert(o, { m = "plane", n = "Flight", price = math.floor(90 + 0.11 * km + 0.5), min = 2 + km / 1000, note = "Economy, airport to airport" })
+		end
 	end
 	if same and km <= 2500 then
 		table.insert(o, { m = "train", n = "Train", price = math.floor(15 + 0.09 * km + 0.5), min = 1 + km / 300, note = "City centre to city centre" })
@@ -73,6 +165,7 @@ function T.Options(s, from, to)
 		local c = T.CK[s.car.k]
 		table.insert(o, { m = "car", n = "Drive your " .. string.lower(c.n), price = math.floor(km * c.fuel + 0.5), min = km / (200 * c.f), note = "Fuel only" })
 	end
+	govOpts(s, from, to, km, same, o)
 	return km, o
 end
 -- nil when you can buy here, else the reason
@@ -97,9 +190,6 @@ function T.Go(s, to, m, jailed, warLvl)
 	if not dc or to == from then
 		return false, "Pick another city"
 	end
-	if warLvl(dc.country) >= 4 then
-		return false, dc.country .. " is at war: transport there is suspended"
-	end
 	local _, o = T.Options(s, from, to)
 	local opt
 	for _, x in ipairs(o) do
@@ -110,6 +200,9 @@ function T.Go(s, to, m, jailed, warLvl)
 	if not opt then
 		return false, "No such connection"
 	end
+	if warLvl(dc.country) >= 4 and not opt.war then
+		return false, dc.country .. " is at war: transport there is suspended"
+	end
 	if s.cash < opt.price then
 		return false, "You need " .. money(opt.price) .. " for that"
 	end
@@ -117,7 +210,21 @@ function T.Go(s, to, m, jailed, warLvl)
 	local now = os.time()
 	local dur = opt.min * 60
 	s.trip = { mode = m, n = opt.n, from = from, to = to, dep = now, arr = now + dur }
-	return true, ("%s to %s · %dm · %s"):format(opt.n, dc.name, math.ceil(opt.min), money(opt.price))
+	local amb = ""
+	if (m == "g1" or m == "s1") and s.pol and s.pol.mil and s.pol.mil.wars and s.pol.mil.wars[dc.country] then
+		local C = m == "g1" and T.G1 or T.S1
+		local st = m == "g1" and s.g1 or s.s1
+		if math.random() < C.atk then
+			if math.random() < math.min(C.maxP, (opt.esc or 0) * C.escP) then
+				amb = (" · ambushed on the way into %s: your escort fought them off"):format(dc.country)
+			else
+				st.lv -= 1
+				amb = st.lv > 0 and (" · ambushed in %s: you're unhurt but it drops to Level %d (%s)"):format(dc.country, st.lv, C.lv[st.lv].n)
+					or (" · ambushed in %s: you're unhurt but it's written off"):format(dc.country)
+			end
+		end
+	end
+	return true, ("%s to %s · %dm · %s%s"):format(opt.n, dc.name, math.ceil(opt.min), money(opt.price), amb)
 end
 function T.Tick(s, log)
 	local t = s.trip
@@ -148,5 +255,103 @@ function T.Car(s, a, k)
 		return true, "Car sold"
 	end
 	return false, "No car"
+end
+-- buy/upgrade government transport and private jets/boats
+function T.GovAct(s, a, k)
+	T.GovSt(s)
+	local function pay(c, what)
+		if s.cash < c then
+			return false, what .. " costs " .. money(c)
+		end
+		s.cash -= c
+		return true
+	end
+	if a == "luxbuy" or a == "luxsell" then
+		local x = T.LK[k]
+		if not x then
+			return false, "Pick one"
+		end
+		local at = table.find(s.luxv, k)
+		if a == "luxsell" then
+			if not at then
+				return false, "You don't own that"
+			end
+			table.remove(s.luxv, at)
+			s.cash += x.cost * 0.8
+			return true, x.n .. " sold for " .. money(x.cost * 0.8)
+		end
+		if at then
+			return false, "You already own one"
+		end
+		local ok, e = pay(x.cost, x.n)
+		if not ok then
+			return false, e
+		end
+		table.insert(s.luxv, k)
+		return true, "The " .. string.lower(x.n) .. " is yours"
+	end
+	if not T.Gov(s) then
+		return false, "Government transport is for office holders: win an office first"
+	end
+	if a == "a1buy" then
+		if s.a1.own then
+			return false, "You already own Air One"
+		end
+		local ok, e = pay(T.AIR.cost, "Air One")
+		if not ok then
+			return false, e
+		end
+		s.a1.own, s.a1.tl = true, 1
+		return true, "✈ Air One is yours"
+	elseif a == "a1up" then
+		local L = T.AIR.lv[(s.a1.tl or 1) + 1]
+		if not s.a1.own then
+			return false, "You need Air One first"
+		elseif not L then
+			return false, "Air One travel is fully upgraded"
+		end
+		local ok, e = pay(L.cost, L.n)
+		if not ok then
+			return false, e
+		end
+		s.a1.tl += 1
+		return true, "✈ Air One upgraded: " .. L.n
+	elseif a == "g1" or a == "s1" then
+		local C, st = a == "g1" and T.G1 or T.S1, s[a]
+		local L = C.lv[st.lv + 1]
+		if not L then
+			return false, "Already at max level"
+		end
+		local ok, e = pay(L.cost, L.n)
+		if not ok then
+			return false, e
+		end
+		st.lv += 1
+		return true, ("%s %s: %s · %d escorts"):format(a == "g1" and "🚙 Ground One" or "🛥 Sea One", st.lv == 1 and "is yours" or "upgraded", L.n, L.esc)
+	end
+	return false, "Unknown action"
+end
+-- every real hour (one game day): upkeep; out of office the motorcade/yacht drop to level 1
+function T.Day(s, log)
+	T.GovSt(s)
+	local cost = 0
+	for _, pair in ipairs({ { "g1", T.G1, "Ground One" }, { "s1", T.S1, "Sea One" } }) do
+		local st = s[pair[1]]
+		if st.lv > 0 then
+			if not T.Gov(s) then
+				if st.lv > 1 then
+					st.lv = 1
+					table.insert(log, pair[3] .. " lost its upgrades: you're out of office")
+				end
+			else
+				cost += pair[2].lv[st.lv].up
+			end
+		end
+	end
+	for _, k in ipairs(s.luxv) do
+		cost += T.LK[k] and T.LK[k].up or 0
+	end
+	s.cash -= cost
+	return cost
 end
 return T
