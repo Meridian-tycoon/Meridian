@@ -1734,12 +1734,13 @@ local function buildStreetMeshes(i)
 	end
 	local O = CityWorld.Origin(i)
 	local meshes = {}
-	local function flush(kind)
-		local m = meshes[kind]
+	local function flush(key)
+		local m = meshes[key]
+		meshes[key] = nil
 		if not m or m.tris == 0 then
 			return
 		end
-		meshes[kind] = nil
+		local kind = m.kind
 		local ok, part = pcall(AssetService.CreateMeshPartAsync, AssetService, Content.fromObject(m.em))
 		if not ok then
 			warn("Meridia street mesh: " .. tostring(part))
@@ -1751,18 +1752,26 @@ local function buildStreetMeshes(i)
 		part.TextureContent = Content.fromObject(winImage(kind))
 		part.Parent = folder
 	end
-	local function mesh(kind, centre)
-		local m = meshes[kind]
+	-- One mesh per window style per 1000-stud cell (Roblox meshes must fit in 2048 studs).
+	local CELL = 1000
+	local function mesh(kind, p)
+		local gx, gz = math.floor(p.X / CELL), math.floor(p.Y / CELL)
+		local key = kind .. ":" .. gx .. ":" .. gz
+		local m = meshes[key]
 		if m and m.tris > 9000 then
-			flush(kind)
+			flush(key)
 			m = nil
 		end
 		if not m then
-			m = { em = AssetService:CreateEditableMesh(), tris = 0, c = centre }
-			meshes[kind] = m
+			m = { em = AssetService:CreateEditableMesh(), tris = 0, kind = kind, c = O + Vector3.new((gx + 0.5) * CELL, 0, (gz + 0.5) * CELL) }
+			meshes[key] = m
 		end
 		return m
 	end
+	-- Nearest buildings first, shown in batches as they are built.
+	table.sort(all, function(a, b)
+		return a[1][1] * a[1][1] + a[1][2] * a[1][2] < b[1][1] * b[1][1] + b[1][2] * b[1][2]
+	end)
 	local roofUV
 	for k, b in ipairs(all) do
 		local flat, mh, h = b[1], b[2], b[3]
@@ -1778,7 +1787,7 @@ local function buildStreetMeshes(i)
 			table.remove(pts)
 		end
 		if #pts >= 3 then
-			local m = mesh(kind, O + Vector3.new(pts[1].X, 0, pts[1].Y))
+			local m = mesh(kind, pts[1])
 			local em, c = m.em, m.c
 			local cx, cz = 0, 0
 			for _, p in ipairs(pts) do
@@ -1841,9 +1850,14 @@ local function buildStreetMeshes(i)
 		if k % 200 == 0 then
 			task.wait()
 		end
+		if k % 800 == 0 then
+			for key in pairs(meshes) do
+				flush(key)
+			end
+		end
 	end
-	for kind in pairs(meshes) do
-		flush(kind)
+	for key in pairs(meshes) do
+		flush(key)
 	end
 end
 local function nearestFacingCity()

@@ -217,11 +217,28 @@ function MapTiles.Build(city, origin, parent)
 	end
 	local count, n = 0, 0
 	local blds = {}
+	-- Download all tiles at once instead of one after another.
+	local fetched, pending = {}, 0
 	for dy = -RADIUS, RADIUS do
 		for dx = -RADIUS, RADIUS do
 			local tx, ty = tx0 + dx, ty0 + dy
 			local tileUrl = url:gsub("{z}", tostring(Z)):gsub("{x}", tostring(tx)):gsub("{y}", tostring(ty))
-			local ok, body = pcall(HttpService.GetAsync, HttpService, tileUrl, false)
+			pending += 1
+			task.spawn(function()
+				fetched[tileUrl] = { pcall(HttpService.GetAsync, HttpService, tileUrl, false) }
+				pending -= 1
+			end)
+		end
+	end
+	local t0 = os.clock()
+	while pending > 0 and os.clock() - t0 < 30 do
+		task.wait(0.1)
+	end
+	for dy = -RADIUS, RADIUS do
+		for dx = -RADIUS, RADIUS do
+			local tx, ty = tx0 + dx, ty0 + dy
+			local tileUrl = url:gsub("{z}", tostring(Z)):gsub("{x}", tostring(tx)):gsub("{y}", tostring(ty))
+			local ok, body = table.unpack(fetched[tileUrl] or { false, "timed out" })
 			if ok and body and #body > 0 then
 				body = unLatin1(body)
 				local okD, layers = pcall(decodeTile, body)
