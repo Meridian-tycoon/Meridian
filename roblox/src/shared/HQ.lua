@@ -6,6 +6,7 @@ local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
+local Retail = require(Shared:WaitForChild("Retail"))
 
 local HQ = {}
 HQ.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
@@ -107,6 +108,31 @@ function HQ.Mult(s, cityIndex)
 	return (1 + HQ.NetBonus(s, c)) * ((s.bonus or {})[tostring(cityIndex)] and (1 + HQ.BONUS) or 1)
 end
 
+-- One shop's profit per real hour, and all shops together.
+function HQ.ShopProfit(s, x)
+	return Retail.Profit(x, s, HQ.Mult(s, x.city))
+end
+function HQ.ShopsHr(s)
+	local v = 0
+	for _, x in ipairs(s.shops or {}) do
+		v += HQ.ShopProfit(s, x)
+	end
+	return v
+end
+function HQ.AssetValue(s, b)
+	if b.k then
+		return Retail.Value(Retail.ByKey[b.k], Data.Cities[b.city], b.level or 1) / 0.75
+	end
+	return Economy.Value(b)
+end
+function HQ.AssetName(b)
+	if b.k then
+		return Retail.ByKey[b.k].name
+	end
+	local op = Economy.OpByKey[b.op]
+	return op and op.name or b.op
+end
+
 -- Hourly upkeep of all HQs and links.
 function HQ.TotalUpkeep(s)
 	local u = 0
@@ -124,18 +150,26 @@ end
 
 -- Registration -----------------------------------------------------------------
 function HQ.RegFee(s, b)
-	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
-	if not (op and c) then
+	local c = Data.Cities[b.city]
+	if not c then
+		return 0
+	end
+	if b.k then
+		return math.floor(Retail.Cost(Retail.ByKey[b.k], c) * 0.07 * HQ.Perk(s, c) + 0.5)
+	end
+	if not Economy.OpByKey[b.op] then
 		return 0
 	end
 	return math.floor(Economy.Value(b) * (b.size and 0.05 or 0.07) * HQ.Perk(s, c) + 0.5)
 end
 function HQ.Unreg(s, country)
 	local out = {}
-	for _, b in ipairs(s.biz or {}) do
-		local c = Data.Cities[b.city]
-		if c and c.country == country and not b.reg then
-			table.insert(out, b)
+	for _, list in ipairs({ s.biz or {}, s.shops or {} }) do
+		for _, b in ipairs(list) do
+			local c = Data.Cities[b.city]
+			if c and c.country == country and not b.reg then
+				table.insert(out, b)
+			end
 		end
 	end
 	table.sort(out, function(x, y)
@@ -151,6 +185,14 @@ function HQ.Taxable(s)
 	for _, b in ipairs(s.biz or {}) do
 		local p = math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
 		if b.reg and HQ.Has(s, Data.Cities[b.city]) then
+			reg += p
+		else
+			un += p
+		end
+	end
+	for _, x in ipairs(s.shops or {}) do
+		local p = math.max(0, HQ.ShopProfit(s, x))
+		if x.reg and HQ.Has(s, Data.Cities[x.city]) then
 			reg += p
 		else
 			un += p
@@ -186,6 +228,14 @@ function HQ.Hour(s, incHr, nw)
 				e.v += Economy.Value(b)
 				per[b.city] = e
 			end
+		end
+	end
+	for _, x in ipairs(s.shops or {}) do
+		if not x.reg then
+			local e = per[x.city] or { n = 0, v = 0 }
+			e.n += 1
+			e.v += Retail.Cost(Retail.ByKey[x.k], Data.Cities[x.city])
+			per[x.city] = e
 		end
 	end
 	for ci, e in pairs(per) do

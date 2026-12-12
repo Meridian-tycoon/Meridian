@@ -15,6 +15,7 @@ local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
 local Bank = require(Shared:WaitForChild("Bank"))
 local HQ = require(Shared:WaitForChild("HQ"))
+local Retail = require(Shared:WaitForChild("Retail"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -221,6 +222,9 @@ local function netWorth()
 	end
 	for _, pl in ipairs(state.plots or {}) do
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
+	end
+	for _, x in ipairs(state.shops or {}) do
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1)
 	end
 	for _, b in ipairs(state.biz) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -626,38 +630,6 @@ for _, a in ipairs(APPS) do
 end
 
 -- Shared page builders (used by the city sheet, the Empire sheet and phone apps) -------------------------------------------
-local buildCat = "Farm"
-local function buildList(parent, cityIndex)
-	local c = Data.Cities[cityIndex]
-	local chips = buttonRow(parent, 1)
-	for i, cat in ipairs({ "Farm", "Ranch", "Mine", "Factory" }) do
-		pill(chips, cat, cat == buildCat and "chipOn" or "chip", function()
-			buildCat = cat
-			render()
-		end, i)
-	end
-	section(parent, "Build a " .. string.lower(buildCat) .. " in " .. c.name, 2)
-	local n = 2
-	for _, op in ipairs(Data.Ops) do
-		if op.cat == buildCat then
-			n += 1
-			local r = row(parent, n)
-			local cost = Economy.BuildCost(op, c)
-			local rate = Economy.OutputRate(op, c)
-			text(r, op.name, 15, T.ink, BOLD, 1)
-			text(r, recipe(op), 12, T.muted, SANS, 2)
-			text(r, ("Upkeep %s a day%s"):format(money(Economy.Upkeep(op, c)), rate < 1 and ' · <font color="#fb923c">no deposit here, half output</font>' or ""), 12, T.muted, SANS, 3)
-			local br = buttonRow(r, 4)
-			local b = pill(br, "Build " .. money(cost), state.cash >= cost and "solid" or "chip", function()
-				act("build", op.key, cityIndex)
-			end)
-			if state.cash < cost then
-				b.TextColor3 = T.muted
-			end
-		end
-	end
-end
-
 local function bizList(parent, filterCity)
 	local any = false
 	for i, b in ipairs(state.biz) do
@@ -690,10 +662,57 @@ local function bizList(parent, filterCity)
 		end
 	end
 	if not any then
-		text(parent, "No businesses yet. Tap a city on the planet and build one.", 13, T.muted, SANS, 10)
+		text(parent, "No land sites yet. Buy land in a city's Land tab and build on it.", 13, T.muted, SANS, 10)
 	end
 end
 
+-- City sheet Business tab: retail shops (the web game's BIZ list).
+local function shopRows(parent, filterCity, order)
+	local n = 0
+	for _, x in ipairs(state.shops or {}) do
+		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+		if b and c and (not filterCity or x.city == filterCity) then
+			n += 1
+			local p = HQ.ShopProfit(state, x)
+			local r = row(parent, order + n)
+			text(r, ("%s · Lv %d"):format(b.name, x.level), 15, T.own, BOLD, 1)
+			text(r, ('%s · <font color="#%s">%s%s/hr</font>'):format(c.name, p >= 0 and "4ade80" or "f87171", p >= 0 and "+" or "", money(p)), 12, T.muted, SANS, 2)
+			local br = buttonRow(r, 3)
+			if x.level < Retail.MAXLV then
+				local u = Retail.UpCost(b, c, x.level)
+				pill(br, "Upgrade " .. money(u), state.cash >= u and "solid" or "ghost", function()
+					act("upshop", x.id)
+				end)
+			end
+			pill(br, "Sell " .. money(Retail.Value(b, c, x.level)), "ghost", function()
+				act("sellshop", x.id)
+			end)
+		end
+	end
+	return n
+end
+local function shopPage(parent, ci)
+	local c = Data.Cities[ci]
+	if shopRows(parent, ci, 1) > 0 then
+		section(parent, "Open another", 200)
+	else
+		section(parent, "Open a business in " .. c.name, 200)
+	end
+	for i, b in ipairs(Data.Biz) do
+		local why = Retail.Block(b, c, ci, state)
+		local p = Retail.Cost(b, c)
+		local est = Retail.Profit({ k = b.key, city = ci, level = 1 }, state, HQ.Mult(state, ci))
+		local r = row(parent, 200 + i)
+		text(r, b.name, 15, why ~= "" and T.muted or T.ink, BOLD, 1)
+		text(r, b.desc, 12, T.muted, SANS, 2)
+		text(r, ('<font color="#%s">%s%s/hr</font> at level 1 · payback %s%s'):format(est >= 0 and "4ade80" or "f87171", est >= 0 and "+" or "", money(est), est > 0 and (math.ceil(p / est) .. " h") or "never", why ~= "" and (" · " .. why) or ""), 12, T.muted, MONO, 3)
+		if why == "" then
+			pill(buttonRow(r, 4), "Buy " .. money(p), state.cash >= p and "solid" or "ghost", function()
+				act("buyshop", b.key, ci)
+			end)
+		end
+	end
+end
 -- City sheet Land tab: buy zoned plots, build on them (LAND / ZONE / plotPrice).
 local landZone = "farm"
 local function landPage(parent, ci)
@@ -743,7 +762,7 @@ local function landPage(parent, ci)
 	end
 	local mine = false
 	for _, b in ipairs(state.biz) do
-		if b.city == ci and b.size then
+		if b.city == ci then
 			mine = true
 		end
 	end
@@ -888,13 +907,19 @@ local function hqPage(parent, ci)
 		end
 		section(parent, "Businesses in " .. c.country, 5)
 		local n = 0
+		local all = {}
 		for _, b in ipairs(s.biz) do
+			table.insert(all, b)
+		end
+		for _, b in ipairs(s.shops or {}) do
+			table.insert(all, b)
+		end
+		for _, b in ipairs(all) do
 			local bc = Data.Cities[b.city]
 			if bc and bc.country == c.country then
 				n += 1
-				local op = Economy.OpByKey[b.op]
 				local r = row(parent, 5 + n)
-				text(r, ('%s · %s  <font color="#%s">%s</font>'):format(op and op.name or b.op, bc.name, b.reg and "4ade80" or "f87171", b.reg and "Registered" or "Unregistered"), 14, T.ink, BOLD, 1)
+				text(r, ('%s · %s  <font color="#%s">%s</font>'):format(HQ.AssetName(b), bc.name, b.reg and "4ade80" or "f87171", b.reg and "Registered" or "Unregistered"), 14, T.ink, BOLD, 1)
 				text(r, b.reg and "Taxed at 20%." or "Taxed at 40% and at risk of audit.", 12, T.muted, SANS, 2)
 				if not b.reg then
 					local f = HQ.RegFee(s, b)
@@ -943,14 +968,20 @@ local function hqPage(parent, ci)
 				table.insert(list, { b, p })
 			end
 		end
+		for _, x in ipairs(s.shops or {}) do
+			if x.reg then
+				local p = HQ.ShopProfit(s, x)
+				sum += p
+				table.insert(list, { x, p })
+			end
+		end
 		table.sort(list, function(x, y)
 			return x[2] > y[2]
 		end)
 		text(parent, ("Registered %d · earning %s/hr · tax rate 20%%"):format(#list, money(sum)), 13, T.ink, MONO, 4)
 		for i, x in ipairs(list) do
-			local op = Economy.OpByKey[x[1].op]
 			local r = row(parent, 4 + i)
-			text(r, ("%s · %s"):format(op and op.name or x[1].op, Data.Cities[x[1].city].name), 14, T.ink, BOLD, 1)
+			text(r, ("%s · %s"):format(HQ.AssetName(x[1]), Data.Cities[x[1].city].name), 14, T.ink, BOLD, 1)
 			text(r, ("Lv %d · %s/hr"):format(x[1].level or 1, money(x[2])), 12, x[2] < 0 and T.bad or T.good, MONO, 2)
 		end
 		if #list == 0 then
@@ -1267,19 +1298,7 @@ local function renderSheet()
 			end, i)
 		end
 		if cityTab == "Business" then
-			local mine = 0
-			for _, b in ipairs(state.biz) do
-				if b.city == selectedCity then
-					mine += 1
-				end
-			end
-			if mine > 0 then
-				section(sheetBody, "Your businesses here", 0)
-				bizList(sheetBody, selectedCity)
-			end
-			local holder = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 500 }, sheetBody)
-			vlist(holder, 8)
-			buildList(holder, selectedCity)
+			shopPage(sheetBody, selectedCity)
 		elseif cityTab == "Depot" then
 			depotList(sheetBody, selectedCity)
 		elseif cityTab == "Life" then
@@ -1297,7 +1316,8 @@ local function renderSheet()
 		for _, b in ipairs(state.biz) do
 			total += bizProfit(b)
 		end
-		text(sheetHead, ("%d businesses · %s%s a day"):format(#state.biz, total >= 0 and "+" or "", money(total)), 13, T.muted, SANS, 2)
+		text(sheetHead, ("%d sites · %d shops · %s/hr"):format(#state.biz, #(state.shops or {}), money(total * 3600 / Config.DaySeconds + HQ.ShopsHr(state))), 13, T.muted, SANS, 2)
+		shopRows(sheetBody, nil, 0)
 		bizList(sheetBody)
 	elseif sheetMode == "research" then
 		text(sheetHead, "Research", 28, T.ink, BOLD, 1)
@@ -1496,7 +1516,7 @@ render = function()
 		total += bizProfit(b)
 	end
 	-- Per real hour, like the web HUD: business days (one per Config.DaySeconds) plus job and rent.
-	local hourly = total * 3600 / Config.DaySeconds + Life.Income(state)
+	local hourly = total * 3600 / Config.DaySeconds + Life.Income(state) + HQ.ShopsHr(state)
 	incomeLabel.Text = (hourly >= 0 and "+" or "-") .. money(math.abs(hourly))
 	incomeLabel.TextColor3 = hourly >= 0 and T.good or T.bad
 	worthLabel.Text = money(netWorth())

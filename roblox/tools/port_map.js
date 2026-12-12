@@ -19,7 +19,7 @@ const SYSTEMS = [
   ["Research / tech tree", ["TIERS", "TECH"], "-", "todo"],
   ["Vehicles, depots, logistics", ["BASEVEH", "VEH", "FUELFIX"], "phone Depot app (partial)", "partial"],
   ["Land and zoning", ["LAND", "ZONE", "plotPrice", "siteEst"], "Shared/Economy.lua (land), city Land tab", "partial"],
-  ["Retail", ["RETAIL"], "-", "todo"],
+  ["Retail (BIZ shops)", ["BIZ", "cost", "upCost", "profit", "bizWage"], "Shared/Retail.lua, city Business tab", "partial"],
   ["Laws and government", ["LAWS", "GOVCFG"], "-", "todo"],
   ["Credit score, loans, credit card", ["LOANT", "creditScore", "bankHour"], "Shared/Bank.lua, phone Bank app", "done"],
   ["Own bank (player-run bank)", ["BANKCFG", "obFix"], "-", "todo"],
