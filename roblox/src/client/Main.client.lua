@@ -1614,6 +1614,9 @@ local function enterStreets(i)
 	end
 	bgGui.Enabled = false
 	planet.Parent = nil
+	-- Brighter night light in the streets so buildings read clearly.
+	local L = game:GetService("Lighting")
+	L.Ambient, L.OutdoorAmbient, L.Brightness = Color3.fromRGB(150, 160, 175), Color3.fromRGB(150, 160, 175), 2
 end
 local function leaveStreets()
 	if not street then
@@ -1623,6 +1626,8 @@ local function leaveStreets()
 	street = nil
 	planet.Parent = workspace
 	bgGui.Enabled = true
+	local L = game:GetService("Lighting")
+	L.Ambient, L.OutdoorAmbient, L.Brightness = Color3.fromRGB(120, 130, 140), Color3.fromRGB(130, 140, 150), 1
 	if backPill then
 		backPill.Visible = false
 	end
