@@ -14,6 +14,7 @@ local Bank = require(Shared:WaitForChild("Bank"))
 local HQ = require(Shared:WaitForChild("HQ"))
 local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
+local Companies = require(Shared:WaitForChild("Companies"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -93,6 +94,7 @@ local function netWorth(s)
 			w += Economy.Value(b) * 0.5
 		end
 	end
+	w += Companies.Total(s)
 	for _, x in ipairs(s.shops or {}) do
 		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1)
 	end
@@ -302,6 +304,84 @@ function handlers.ownland(player, s, id)
 		end
 	end
 	return false, "Not rented land"
+end
+
+-- Companies (coNew / coWithdraw / coMove / coClose / rename).
+local TextService = game:GetService("TextService")
+local function filterName(player, n)
+	local ok, res = pcall(function()
+		return TextService:FilterStringAsync(n, player.UserId):GetNonChatStringForBroadcastAsync()
+	end)
+	return ok and res or nil
+end
+function handlers.conew(player, s, name)
+	local c = Companies.State(s)
+	local n = Companies.Clean(name)
+	if #n < 2 then
+		return false, "Give the company a name (2+ letters)"
+	end
+	n = filterName(player, n)
+	if not n or n:find("#") then
+		return false, "That name isn't allowed"
+	end
+	for _, x in ipairs(c.l) do
+		if x.n:lower() == n:lower() then
+			return false, "You already have a company with that name"
+		end
+	end
+	if #c.l >= Companies.CFG.max then
+		return false, ("You can run up to %d companies"):format(Companies.CFG.max)
+	end
+	local fee = Economy.IsDev(player) and 0 or Companies.CFG.fee
+	if s.cash < fee then
+		return false, ("Registering a company costs $%d"):format(fee)
+	end
+	s.cash -= fee
+	local id = "c" .. c.nx
+	c.nx += 1
+	table.insert(c.l, { id = id, n = n, bal = 0, rev = 0, pr = 0, wd = 0 })
+	return true, ("🏢 %s registered"):format(n)
+end
+function handlers.cowd(player, s, id, amt)
+	local x = Companies.Get(s, id)
+	if not x then
+		return false, "No such company"
+	end
+	amt = math.min(math.max(0, math.floor(tonumber(amt) or x.bal)), math.floor(x.bal))
+	if amt <= 0 then
+		return false, "Nothing to withdraw"
+	end
+	x.bal -= amt
+	x.wd += amt
+	s.cash += amt
+	return true, ("💸 $%d withdrawn from %s"):format(amt, x.n)
+end
+function handlers.comove(player, s, shopId, id)
+	local c = Companies.State(s)
+	if not Companies.Get(s, id) then
+		return false, "No such company"
+	end
+	c.b[tostring(shopId)] = id ~= c.l[1].id and id or nil
+	return true, "Moved to " .. Companies.Get(s, id).n
+end
+function handlers.coclose(player, s, id)
+	local c = Companies.State(s)
+	local x = Companies.Get(s, id)
+	if not x or x == c.l[1] then
+		return false, "Can't close the main company"
+	end
+	s.cash += math.max(0, x.bal)
+	for k, v in pairs(c.b) do
+		if v == id then
+			c.b[k] = nil
+		end
+	end
+	for i, y in ipairs(c.l) do
+		if y == x then
+			table.remove(c.l, i)
+		end
+	end
+	return true, ("%s closed: businesses moved to %s, balance paid to you"):format(x.n, c.l[1].n)
 end
 
 -- Menus, city managers, crews, tax evasion.
@@ -782,7 +862,8 @@ task.spawn(function()
 			local changed = false
 			Retail.Rivals(s)
 			Retail.Step(s, hours)
-			s.cash += (Life.Income(s) + HQ.ShopsHr(s) - Economy.LandRent(s)) * hours
+			s.cash += (Life.Income(s) - Economy.LandRent(s)) * hours
+			Companies.Acc(s, hours)
 			if s.job then
 				s.exp = (s.exp or 0) + hours
 			end
