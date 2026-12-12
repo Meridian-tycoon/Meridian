@@ -1,0 +1,279 @@
+-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
+-- Hired carriers: rival companies move goods between your depots (even overseas) for a fee; lost loads are refunded.
+-- Contracts: with a Trucking company in a city (a hub), rivals post haulage jobs; your contract trucks deliver them for pay.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Retail = require(Shared:WaitForChild("Retail"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+local Research = require(Shared:WaitForChild("Research"))
+
+local L = {}
+L.LEGSPD = { truck = 250, ship = 120 } -- km per game day (one real hour)
+L.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
+L.TGOODS = { "electronics", "steel", "bread", "beef", "fuel", "medicine" }
+L.LU = {
+	{ k = "trucks", n = "Buy a truck", d = "+1 truck in your contract fleet.", base = 40000, g = 1.35, max = 40 },
+	{ k = "trailer", n = "Bigger trailers", d = "+25% cargo per truck, so every contract pays 25% more.", base = 120000, g = 2.2, max = 4 },
+	{ k = "engine", n = "Engine tuning", d = "Trucks deliver 15% faster per level.", base = 90000, g = 2, max = 4 },
+	{ k = "depot", n = "Depot network", d = "+2 contract offers on every hub's board.", base = 150000, g = 2, max = 4 },
+	{ k = "dispatch", n = "Dispatch software", d = "Hubs accept the best-paying offers on their own when trucks are free.", base = 250000, g = 1, max = 1 },
+	{ k = "gps", n = "GPS tracking", d = "Fewer late deliveries: -1.5% late chance per level.", base = 110000, g = 2, max = 3 },
+	{ k = "broker", n = "Freight broker", d = "Rivals post new contracts 20% more often and offers stay up 25% longer, per level.", base = 140000, g = 2.1, max = 3 },
+	{ k = "reefer", n = "Refrigerated trailers", d = "+30% pay on food and medicine contracts per level.", base = 100000, g = 2, max = 3 },
+	{ k = "insure", n = "Cargo insurance", d = "When a contract runs late, insurance pays out an extra 25% of its value per level.", base = 80000, g = 1.9, max = 2 },
+}
+L.LUK = {}
+for _, u in ipairs(L.LU) do
+	L.LUK[u.k] = u
+end
+
+local function hashS(str)
+	local a = 7
+	for i = 1, #str do
+		a = (a * 31 + string.byte(str, i)) % 4294967296
+	end
+	return a
+end
+
+function L.LG(s)
+	local l = s.logi
+	if type(l) ~= "table" then
+		l = { trucks = 2, up = {}, offers = {}, jobs = {}, rep = {}, last = {}, done = 0, earned = 0, nid = 1, auto = true }
+		s.logi = l
+	end
+	return l
+end
+local function lvl(s, k)
+	return L.LG(s).up[k] or 0
+end
+L.Lvl = lvl
+
+-- carrier traits by rival (rate per tonne-km, speed, reliability)
+function L.Carr(i)
+	local h = hashS(Retail.RIVALS[i].n)
+	return { rate = 0.0093 * (0.8 + (h % 50) / 100), spd = 0.8 + (bit32.rshift(h, 4) % 60) / 100, rel = 0.92 + (bit32.rshift(h, 9) % 8) / 100 }
+end
+function L.Quote(s, i, from, to, q, g)
+	local w = q * math.max(0.25, Fleet.Tpu(g))
+	local C = L.Carr(i)
+	local c, d = Data.Cities[from], Data.Cities[to]
+	local km = Fleet.Km(c, d)
+	local sea = Fleet.Landmass(from) ~= Fleet.Landmass(to)
+	local base = sea and L.LEGSPD.ship * 1.3 * Research.VehSpd(s, "ship") or L.LEGSPD.truck * Research.VehSpd(s, "truck")
+	local price = math.max(300, math.floor(km * w * C.rate * (sea and 0.7 or 1) * (1 - math.min(0.2, (L.LG(s).rep[tostring(i)] or 0) * 0.004)) + 0.5))
+	return { km = km, sea = sea, price = price, sec = math.max(300, km / (base * C.spd) * 3600), rel = C.rel }
+end
+function L.Hire(s, i, from, to, g, q)
+	if not Retail.RIVALS[i] then
+		return false, "Unknown carrier"
+	end
+	if from == to or not Fleet.HasWh(s, to) then
+		return false, "Pick another city with a depot"
+	end
+	local inv = Fleet.Inv(s, from)
+	q = math.min(q, inv[g] or 0)
+	if not (q >= 1) then
+		return false, "Nothing to ship"
+	end
+	local Q = L.Quote(s, i, from, to, q, g)
+	if s.cash < Q.price then
+		return false, "Not enough cash"
+	end
+	s.cash -= Q.price
+	inv[g] -= q
+	if inv[g] < 1e-6 then
+		inv[g] = nil
+	end
+	s.hired = s.hired or {}
+	table.insert(s.hired, { ri = i, from = from, to = to, g = g, q = q, price = Q.price, arr = os.time() + Q.sec, lost = math.random() > Q.rel })
+	return true, ("%s is shipping it: arrives in %d min"):format(Retail.RIVALS[i].n, math.ceil(Q.sec / 60))
+end
+
+-- contracts
+function L.Hubs(s)
+	local h, seen = {}, {}
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "trucking" and not seen[x.city] then
+			seen[x.city] = true
+			table.insert(h, x.city)
+		end
+	end
+	return h
+end
+local function hubLv(s, ci)
+	local lv = 0
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "trucking" and x.city == ci then
+			lv = math.max(lv, x.level or 1)
+		end
+	end
+	return lv
+end
+function L.Slots(s)
+	return 4 + 2 * lvl(s, "depot")
+end
+function L.UpCost(s, k)
+	local u = L.LUK[k]
+	if k == "trucks" then
+		local n = L.LG(s).trucks - 2
+		if #L.Hubs(s) > 0 then
+			return math.floor(u.base * (1 + n * 0.03) + 0.5)
+		end
+		return math.floor(u.base * u.g ^ math.min(n, u.max) * (1 + math.max(0, n - u.max) * 0.05) + 0.5)
+	end
+	return math.floor(u.base * u.g ^ lvl(s, k) + 0.5)
+end
+function L.Upgrade(s, k)
+	local u = L.LUK[k]
+	if not u then
+		return false, "Unknown upgrade"
+	end
+	local l = L.LG(s)
+	if k ~= "trucks" and lvl(s, k) >= u.max then
+		return false, "Maxed out"
+	end
+	if k == "trucks" and #L.Hubs(s) == 0 and l.trucks - 2 >= u.max then
+		return false, "Own a trucking company for a bigger fleet"
+	end
+	local p = L.UpCost(s, k)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	if k == "trucks" then
+		l.trucks += 1
+	else
+		l.up[k] = lvl(s, k) + 1
+	end
+	return true, u.n .. " bought"
+end
+local function makeOffer(s, from)
+	local l = L.LG(s)
+	local c = Data.Cities[from]
+	local near = {}
+	for ci, d in ipairs(Data.Cities) do
+		local km = ci ~= from and Fleet.Km(c, d) or 0
+		if km > 150 and km < 3500 then
+			table.insert(near, ci)
+		end
+	end
+	if #near == 0 then
+		return nil
+	end
+	local to = near[math.random(#near)]
+	local ri = math.random(#Retail.RIVALS)
+	local km = Fleet.Km(c, Data.Cities[to])
+	local tons = math.floor(20 + math.random() * 40 + 0.5)
+	local g = L.TGOODS[math.random(#L.TGOODS)]
+	local pay = km * tons * 0.05 * (1 + 0.25 * lvl(s, "trailer")) * (1 + (l.rep[tostring(ri)] or 0) * 0.02) * (1 + 0.1 * (hubLv(s, from) - 1)) * (0.8 + math.random() * 0.5) * L.PRICE[c.size or 3]
+	if g == "bread" or g == "beef" or g == "medicine" then
+		pay *= 1 + 0.3 * lvl(s, "reefer")
+	end
+	local id = l.nid
+	l.nid += 1
+	return { id = id, ri = ri, from = from, to = to, km = km, tons = tons, g = g, pay = math.floor(pay + 0.5), exp = os.time() + (20 + math.random() * 40) * 60 * (1 + 0.25 * lvl(s, "broker")) }
+end
+function L.JobSec(s, o)
+	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine"))
+end
+function L.Accept(s, id)
+	local l = L.LG(s)
+	if #l.jobs >= l.trucks then
+		return false, "All your contract trucks are busy"
+	end
+	for i, o in ipairs(l.offers) do
+		if o.id == id then
+			table.remove(l.offers, i)
+			local late = math.random() < math.max(0.01, 0.08 - 0.015 * lvl(s, "gps"))
+			o.dep = os.time()
+			o.arr = o.dep + L.JobSec(s, o) * (late and 1.4 or 1)
+			o.late = late or nil
+			table.insert(l.jobs, o)
+			return true, ("Contract accepted: %s → %s"):format(Data.Cities[o.from].name, Data.Cities[o.to].name)
+		end
+	end
+	return false, "That offer is gone"
+end
+
+-- run hired shipments and contracts; returns log lines
+function L.Run(s)
+	local log, now = {}, os.time()
+	local keep = {}
+	for _, h in ipairs(s.hired or {}) do
+		if now >= h.arr then
+			local rv = Retail.RIVALS[h.ri].n
+			if h.lost then
+				s.cash += h.price
+				table.insert(log, ("%s lost your %s shipment. Refunded $%d"):format(rv, Data.Goods[h.g] and Data.Goods[h.g].name or h.g, h.price))
+			else
+				Fleet.EnsureWh(s, h.to)
+				local inv = Fleet.Inv(s, h.to)
+				inv[h.g] = (inv[h.g] or 0) + h.q
+				table.insert(log, ("%s delivered %d %s to %s"):format(rv, math.floor(h.q), Data.Goods[h.g] and Data.Goods[h.g].name or h.g, Data.Cities[h.to].name))
+			end
+		else
+			table.insert(keep, h)
+		end
+	end
+	s.hired = keep
+	local hubs = L.Hubs(s)
+	if not s.logi and #hubs == 0 then
+		return log
+	end
+	local l = L.LG(s)
+	local jobs = {}
+	for _, j in ipairs(l.jobs) do
+		if now >= j.arr then
+			if j.late and lvl(s, "insure") > 0 then
+				j.pay = math.floor(j.pay * (1 + 0.25 * lvl(s, "insure")) + 0.5)
+			end
+			s.cash += j.pay
+			l.earned += j.pay
+			l.done += 1
+			local rk = tostring(j.ri)
+			l.rep[rk] = math.min(50, (l.rep[rk] or 0) + 1)
+			table.insert(log, ("Trucking: delivered %d t of %s for %s, +$%d"):format(j.tons, j.g, Retail.RIVALS[j.ri].n, j.pay))
+		else
+			table.insert(jobs, j)
+		end
+	end
+	l.jobs = jobs
+	local isHub = {}
+	for _, ci in ipairs(hubs) do
+		isHub[ci] = true
+	end
+	local offers = {}
+	for _, o in ipairs(l.offers) do
+		if o.exp > now and isHub[o.from] then
+			table.insert(offers, o)
+		end
+	end
+	l.offers = offers
+	for _, ci in ipairs(hubs) do
+		local k = tostring(ci)
+		local n = 0
+		for _, o in ipairs(l.offers) do
+			if o.from == ci then
+				n += 1
+			end
+		end
+		if now - (l.last[k] or 0) > 90 / (1 + 0.2 * lvl(s, "broker")) and n < L.Slots(s) then
+			l.last[k] = now
+			local o = makeOffer(s, ci)
+			if o then
+				table.insert(l.offers, o)
+			end
+		end
+	end
+	if lvl(s, "dispatch") > 0 and l.auto then
+		table.sort(l.offers, function(a, b)
+			return a.pay > b.pay
+		end)
+		while #l.jobs < l.trucks and l.offers[1] do
+			L.Accept(s, l.offers[1].id)
+		end
+	end
+	return log
+end
+
+return L
