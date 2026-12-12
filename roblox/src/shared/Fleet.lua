@@ -173,9 +173,12 @@ function Fleet.Run(s)
 		if v.arr and now >= v.arr then
 			local d = v.dest
 			if v.cargo then
-				Fleet.EnsureWh(s, d)
-				local inv = Fleet.Inv(s, d)
-				inv[v.cargo.g] = (inv[v.cargo.g] or 0) + v.cargo.q
+				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, d, v.cargo.g, v.cargo.q) or v.cargo.q
+				if left > 0 then
+					Fleet.EnsureWh(s, d)
+					local inv = Fleet.Inv(s, d)
+					inv[v.cargo.g] = (inv[v.cargo.g] or 0) + left
+				end
 				table.insert(log, ("%s #%d delivered %d %s to %s"):format(Fleet.ByKey[v.type].name, v.id, math.floor(v.cargo.q), string.lower(Data.Goods[v.cargo.g] and Data.Goods[v.cargo.g].name or v.cargo.g), Data.Cities[d].name))
 			end
 			v.city, v.dest, v.cargo, v.dep, v.arr, v.from = d, nil, nil, nil, nil, nil

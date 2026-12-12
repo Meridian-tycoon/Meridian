@@ -22,6 +22,7 @@ local Fleet = require(Shared:WaitForChild("Fleet"))
 local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
+local LC = require(Shared:WaitForChild("LogiCenter"))
 local hireG, hireTo
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
@@ -1042,7 +1043,7 @@ local function depotList(parent, cityIndex)
 		return
 	end
 	local chips = buttonRow(parent, 1)
-	for _, m in ipairs({ { "Stock", "My stock" }, { "Buy", "Buy inputs" }, { "Fleet", "Vehicles" }, { "Hire", "Hire a carrier" } }) do
+	for _, m in ipairs({ { "Stock", "My stock" }, { "Buy", "Buy inputs" }, { "Fleet", "Vehicles" }, { "Hire", "Hire a carrier" }, { "Center", "Logistics center" } }) do
 		pill(chips, m[2], depotMode == m[1] and "chipOn" or "chip", function()
 			depotMode = m[1]
 			render()
@@ -1075,6 +1076,63 @@ local function depotList(parent, cityIndex)
 	end
 	if depotMode == "Fleet" then
 		fleetSection(parent, cityIndex, 2)
+	elseif depotMode == "Center" then
+		local L = LC.Get(state, cityIndex)
+		if not L then
+			section(parent, "Logistics center", 3)
+			text(parent, "A second, much bigger store: 2,000 t per level, no level cap. Trucks, ships, planes and carriers unload into it first, and you can sell straight from it. Perishables spoil without cold storage, and thieves strike now and then.", 12, T.muted, SANS, 4)
+			pill(buttonRow(parent, 5), "Open logistics center · " .. money(LC.Cost(cityIndex)), "solid", function()
+				act("lcbuy", cityIndex)
+			end)
+		else
+			local cap, used = LC.Cap(state, cityIndex), LC.Used(state, cityIndex)
+			local r = row(parent, 3)
+			text(r, ("Logistics center Lv %d · %d t / %d t"):format(L.lv, math.floor(used), math.floor(cap)), 14, T.ink, BOLD, 1)
+			local br = buttonRow(r, 2)
+			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()
+				act("lcup", cityIndex)
+			end)
+			pill(br, L.rx == false and "Receiving off" or "Receiving on", L.rx == false and "chip" or "chipOn", function()
+				act("lcflag", cityIndex, "rx")
+			end)
+			pill(br, L.ax and "Auto-expand on" or "Auto-expand off", L.ax and "chipOn" or "chip", function()
+				act("lcflag", cityIndex, "ax")
+			end)
+			local ur = buttonRow(parent, 4)
+			for _, u in ipairs(LC.UPG) do
+				local t = L.upg[u.k] or 0
+				if t < u.max then
+					pill(ur, ("%s · %s"):format(u.n, money(LC.UpgCost(cityIndex, u.k, t))), "chip", function()
+						act("lcupg", cityIndex, u.k)
+					end)
+				else
+					pill(ur, "✓ " .. u.n, "chipOn", function() end)
+				end
+			end
+			local n = 5
+			for g, q in pairs(L.inv) do
+				n += 1
+				local rr = row(parent, n)
+				text(rr, ("%s · %s in center"):format(Data.Goods[g] and Data.Goods[g].name or g, qty(q)), 14, T.ink, BOLD, 1)
+				local b2 = buttonRow(rr, 2)
+				pill(b2, "To depot", "chip", function()
+					act("lcmove", cityIndex, g, "out")
+				end)
+				pill(b2, "Sell all · " .. money(Economy.SellPrice(g, city) * q), "solid", function()
+					act("lcmove", cityIndex, g, "sell")
+				end)
+			end
+			for g, q in pairs(inv) do
+				if q >= 1 and Data.Goods[g] then
+					n += 1
+					local rr = row(parent, n)
+					text(rr, ("%s · %s in depot"):format(Data.Goods[g].name, qty(q)), 13, T.muted, SANS, 1)
+					pill(buttonRow(rr, 2), "Move into center", "chip", function()
+						act("lcmove", cityIndex, g, "in")
+					end)
+				end
+			end
+		end
 	elseif depotMode == "Hire" then
 		section(parent, "Hire a logistics company", 3)
 		text(parent, "Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded.", 12, T.muted, SANS, 4)
@@ -1906,6 +1964,24 @@ local function renderPhone()
 			if #(l.offers or {}) == 0 then
 				n += 1
 				text(body, "No offers right now. Rivals post new ones every minute or two.", 12, T.muted, SANS, n)
+			end
+		end
+		for _, ci in ipairs(hubs) do
+			n += 1
+			section(body, "Hub: " .. Data.Cities[ci].name, n)
+			local h = ((l.hub or {})[tostring(ci)]) or {}
+			n += 1
+			local hr = buttonRow(body, n)
+			for _, u in ipairs(Logistics.HU) do
+				local lv = h[u.k] or 0
+				if lv < u.max then
+					local p = math.floor(u.base * u.g ^ lv + 0.5)
+					pill(hr, ("%s %d/%d · %s"):format(u.n, lv, u.max, money(p)), state.cash >= p and "chip" or "ghost", function()
+						act("hubup", ci, u.k)
+					end)
+				else
+					pill(hr, "✓ " .. u.n, "chipOn", function() end)
+				end
 			end
 		end
 		n += 1

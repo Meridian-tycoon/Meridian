@@ -18,6 +18,8 @@ local Companies = require(Shared:WaitForChild("Companies"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
 local Research = require(Shared:WaitForChild("Research"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
+local LC = require(Shared:WaitForChild("LogiCenter"))
+Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
 local MKT = { px = {}, hist = {} }
@@ -136,7 +138,7 @@ local function netWorth(s)
 			w += Economy.SellPrice(good, Data.Cities[tonumber(ci)]) * n
 		end
 	end
-	w += Fleet.Value(s)
+	w += Fleet.Value(s) + LC.Value(s)
 	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
@@ -731,11 +733,105 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
+function handlers.lcbuy(player, s, ci)
+	if not Data.Cities[ci] or LC.Get(s, ci) then
+		return false, "Already open"
+	end
+	local p = LC.Cost(ci)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	s.lc = s.lc or {}
+	s.lc[tostring(ci)] = { lv = 1, inv = {}, rx = true, upg = {} }
+	Fleet.EnsureWh(s, ci, true)
+	return true, "Logistics center open in " .. Data.Cities[ci].name
+end
+function handlers.lcup(player, s, ci)
+	local L = LC.Get(s, ci)
+	if not L then
+		return false, "No logistics center here"
+	end
+	local p = LC.UpCost(ci, L.lv)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	L.lv += 1
+	return true, ("Expanded to level %d"):format(L.lv)
+end
+function handlers.lcupg(player, s, ci, k)
+	local L, u = LC.Get(s, ci), LC.UPGK[k]
+	if not (L and u) then
+		return false, "Unknown upgrade"
+	end
+	local t = L.upg[k] or 0
+	if t >= u.max then
+		return false, "Fully upgraded"
+	end
+	local p = LC.UpgCost(ci, k, t)
+	if s.cash < p then
+		return false, "Not enough cash"
+	end
+	s.cash -= p
+	L.upg[k] = t + 1
+	return true, "Installed " .. string.lower(u.n)
+end
+function handlers.lcflag(player, s, ci, f)
+	local L = LC.Get(s, ci)
+	if not L or (f ~= "rx" and f ~= "ax") then
+		return false, "No logistics center here"
+	end
+	if f == "rx" then
+		L.rx = L.rx == false
+	else
+		L.ax = not L.ax or nil
+	end
+	return true, "Updated"
+end
+-- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell from the center
+function handlers.lcmove(player, s, ci, g, dir)
+	local L = LC.Get(s, ci)
+	if not L or not Data.Goods[g] then
+		return false, "No logistics center here"
+	end
+	local inv = Fleet.Inv(s, ci)
+	if dir == "in" then
+		local q = math.min(inv[g] or 0, math.floor(LC.Room(s, ci) / Fleet.Tpu(g)))
+		if not (q >= 1) then
+			return false, "The logistics center is full"
+		end
+		inv[g] -= q
+		if inv[g] < 1e-6 then
+			inv[g] = nil
+		end
+		L.inv[g] = (L.inv[g] or 0) + q
+		return true, ("Moved %d into the logistics center"):format(q)
+	elseif dir == "out" then
+		local q = math.min(L.inv[g] or 0, math.floor(Fleet.Room(s, ci) / Fleet.Tpu(g)))
+		if not (q >= 1) then
+			return false, "The depot is full"
+		end
+		LC.Sub(L, g, q)
+		inv[g] = (inv[g] or 0) + q
+		return true, ("Moved %d to the depot"):format(q)
+	elseif dir == "sell" then
+		local q = L.inv[g] or 0
+		local v = Economy.SellPrice(g, Data.Cities[ci]) * q
+		L.inv[g] = nil
+		s.cash += v
+		return true, ("Sold for $%d"):format(math.floor(v))
+	end
+	return false, "Bad move"
+end
 function handlers.hire(player, s, i, from, to, g, q)
 	if type(q) ~= "number" or q ~= q or not Data.Cities[from] or not Data.Cities[to] or not Data.Goods[g] then
 		return false, "Bad order"
 	end
 	return Logistics.Hire(s, i, from, to, g, q)
+end
+function handlers.hubup(player, s, ci, k)
+	return Logistics.HubUp(s, ci, k)
 end
 function handlers.logiup(player, s, k)
 	return Logistics.Upgrade(s, k)
@@ -1368,6 +1464,14 @@ task.spawn(function()
 				end
 			end
 			s.cash -= upkeep
+			do
+				local lcLog = {}
+				LC.Day(s, lcLog)
+				for _, line in ipairs(lcLog) do
+					logLine(s, line)
+					notice(player, line)
+				end
+			end
 			s.rp = (s.rp or 0) + Research.Rate(s, Economy.EffHa, function(b)
 				return Economy.CrewF(b, s)
 			end)
