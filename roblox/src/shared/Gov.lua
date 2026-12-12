@@ -188,7 +188,9 @@ function Gov.Election(s, n, log)
 	end
 	g.favor = backed == win and math.min(0.25, math.log10(1 + bv / u) * 0.15) or 0
 	local was = g.ctrl
-	g.ctrl = backed == win and bv >= Gov.CtrlNeed(n)
+	local ld = s.pol and s.pol.r == 3 and s.pol.c == n
+	g.ctrl = (backed == win and bv >= Gov.CtrlNeed(n)) or ld or false
+	g.polCtrl = (not (backed == win and bv >= Gov.CtrlNeed(n)) and ld) or nil
 	if not g.ctrl then
 		g.contract = false
 	end

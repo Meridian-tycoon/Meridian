@@ -24,6 +24,7 @@ local Research = require(Shared:WaitForChild("Research"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
 local War = require(Shared:WaitForChild("War"))
+local Office = require(Shared:WaitForChild("Office"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -1344,6 +1345,81 @@ end
 
 -- City sheet HQ tab (renderHQ): open, register, staff bonus, network, tax year.
 local hqTab = "reg"
+local function officeBox(parent, n0, here)
+	local p = state.pol or { r = -1, appr = 60 }
+	local r = (p.r or -1) < 1 and 1 or p.r + 1
+	n0 += 1
+	section(parent, "Your office", n0)
+	n0 += 1
+	local rw = row(parent, n0)
+	if (p.r or -1) >= 1 then
+		text(rw, ("%s of %s"):format(Office.O[p.r].n, p.c), 15, T.ink, BOLD, 1)
+		text(rw, ("Approval %d%% · salary %s/hr · removed below %d%%"):format(math.floor(p.appr + 0.5), money(Office.Pay(state)), Office.C.apprOut), 12, T.muted, SANS, 2)
+		local br = buttonRow(rw, 3)
+		local g, c = Office.PRq(p)
+		if g > 0 then
+			pill(br, ("PR campaign · %s (+%d%%)"):format(money(c), math.floor(g + 0.5)), "solid", function()
+				act("office", "pr")
+			end)
+		end
+		pill(br, "Resign", "ghost", function()
+			act("office", "resign")
+		end)
+	else
+		text(rw, "Private citizen", 15, T.ink, BOLD, 1)
+	end
+	local n = (p.r or -1) >= 1 and p.c or here
+	local O = Office.O[r]
+	if O and n then
+		n0 += 1
+		local r2 = row(parent, n0)
+		text(r2, ("Run for %s of %s"):format(O.n, n), 14, T.ink, BOLD, 1)
+		text(r2, ("Needs net worth %s · campaign %s · salary %s/hr. Approval and controlling the government raise your odds."):format(money(O.nw), money(Office.Cost(r, n)), money(O.pay * Gov.SCALE[n])), 12, T.muted, SANS, 2)
+		pill(buttonRow(r2, 3), "Campaign · " .. money(Office.Cost(r, n)), "solid", function()
+			act("office", "run", n)
+		end)
+	end
+	if Office.Leader(state) then
+		n0 += 1
+		local r3 = row(parent, n0)
+		text(r3, "Set corporate tax", 14, T.ink, BOLD, 1)
+		text(r3, "Lower taxes raise your approval; higher taxes cost it. One change an hour.", 12, T.muted, SANS, 2)
+		local br = buttonRow(r3, 3)
+		for t = 0, 4 do
+			pill(br, Gov.LAWS.tax.v[t + 1], "chip", function()
+				act("office", "tax", t)
+			end)
+		end
+		n0 += 1
+		section(parent, "Military base", n0)
+		local m = state.mbase
+		if not m then
+			n0 += 1
+			local r4 = row(parent, n0)
+			text(r4, "Found a military base in " .. p.c, 14, T.ink, BOLD, 1)
+			text(r4, "Barracks, airfield, silo, radar, Patriot site, depot and a research lab. Effects work only while you govern its country.", 12, T.muted, SANS, 2)
+			pill(buttonRow(r4, 3), "Found · " .. money(Office.MB.fee), "solid", function()
+				act("office", "mbase")
+			end)
+		else
+			for _, k in ipairs(Office.MB.order) do
+				local B, cur = Office.MB.b[k], m.b[k]
+				local lv = cur and cur.lv or 0
+				n0 += 1
+				local r5 = row(parent, n0)
+				text(r5, ("%s %s · L%d%s"):format(B.i, B.n, lv, cur and cur.to and (" · building, %d min left"):format(math.ceil((cur.to - os.time()) / 60)) or ""), 14, T.ink, BOLD, 1)
+				text(r5, B.fx:format(B.k * math.max(1, lv)), 12, T.muted, SANS, 2)
+				if lv < Office.MB.lvMax and not (cur and cur.to) then
+					pill(buttonRow(r5, 3), (lv == 0 and "Build · " or "Upgrade · ") .. money(Office.BCost(k, lv)), "solid", function()
+						act("office", "mbuild", k)
+					end)
+				end
+			end
+		end
+	end
+	return n0
+end
+
 local function warList(parent, filter, n0)
 	local any = false
 	for _, w in ipairs(state.wars or {}) do
@@ -1409,6 +1485,7 @@ local function govPage(parent, ci)
 			act("gov", "contract", n)
 		end)
 	end
+	n0 = officeBox(parent, n0, n)
 	n0 = warList(parent, n, n0)
 	n0 += 1
 	section(parent, "Research licence", n0)
@@ -2435,6 +2512,9 @@ local function renderPhone()
 		end
 		if n == 1 then
 			text(body, "Open a business somewhere first.", 12, T.muted, SANS, 2)
+		end
+		if state.pol and (state.pol.r or -1) >= 1 then
+			n = officeBox(body, n, state.pol.c)
 		end
 		n = warList(body, nil, n + 1)
 		if not (state.wars and #state.wars > 0) then
