@@ -788,6 +788,9 @@ function handlers.buy(player, s, good, qty, ci)
 	if not Data.Cities[ci] then
 		return false, "Pick a city"
 	end
+	if qty > 10 and not HQ.Has(s, Data.Cities[ci]) then
+		return false, "Bulk buying needs an HQ here"
+	end
 	if not Fleet.HasWh(s, ci) then
 		return false, "Buy a depot in this city first"
 	end

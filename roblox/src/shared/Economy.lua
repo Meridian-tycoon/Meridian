@@ -167,6 +167,17 @@ function Economy.RunDay(biz, stock, mult, room)
 	end
 	local made = {}
 	local rate = Economy.OutputRate(op, city) * share * Economy.OutMul(biz) * (mult or 1)
+	-- fertilizer in the depot: crop farms +20%, using 0.5 per hectare (web, Mark 2026-11-15)
+	if op.cat == "Farm" then
+		local need = 0.5 * Economy.EffHa(biz)
+		if (stock.fert or 0) >= need then
+			stock.fert -= need
+			rate *= 1.2
+			biz.fz = true
+		else
+			biz.fz = nil
+		end
+	end
 	-- warehouse full: output shrinks to the free tonnes (web: why = "Warehouse full")
 	if room then
 		local Tpu = (Data.Tpu or {})
