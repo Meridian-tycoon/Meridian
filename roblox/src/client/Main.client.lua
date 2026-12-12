@@ -17,6 +17,7 @@ local Bank = require(Shared:WaitForChild("Bank"))
 local HQ = require(Shared:WaitForChild("HQ"))
 local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
+local Companies = require(Shared:WaitForChild("Companies"))
 local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
@@ -703,6 +704,22 @@ local function shopRows(parent, filterCity, order)
 			pill(br, "Sell " .. money(Retail.Value(b, c, x.level)), "ghost", function()
 				act("sellshop", x.id)
 			end)
+			do
+				local cs = (state.cos and state.cos.l) or {}
+				if #cs > 1 then
+					local cur = Companies.Of(state, x.id)
+					local nxt = cs[1].id
+					for i, co in ipairs(cs) do
+						if co.id == cur then
+							nxt = cs[i % #cs + 1].id
+							text(r, "Company: " .. co.n, 12, T.own, SANS, 9)
+						end
+					end
+					pill(br, "Move company", "chip", function()
+						act("comove", x.id, nxt)
+					end)
+				end
+			end
 			pill(br, x.nostaff and "Hire staff" or "Let staff go", x.nostaff and "solid" or "chip", function()
 				act("staff", x.id)
 			end)
@@ -1545,7 +1562,45 @@ local function renderPhone()
 		text(body, ("Net worth %s"):format(money(netWorth())), 13, T.ink, MONO, 3)
 		text(body, ("Businesses earn about %s%s a day"):format(total >= 0 and "+" or "", money(total)), 13, T.muted, SANS, 4)
 	elseif phoneApp == "hq" then
-		bizList(body)
+		section(body, "My companies", 1)
+		text(body, "Each company has its own businesses and profits account. Shop profits are paid into it; withdraw to your personal account.", 12, T.muted, SANS, 2)
+		local h = Companies.Hr(state)
+		for i, co in ipairs(Companies.State(state).l) do
+			local r = row(body, 2 + i)
+			local hr = h[co.id] or { n = 0, pr = 0, rev = 0 }
+			text(r, ("%s%s · <b>%s</b>"):format(co.n, i == 1 and " (main)" or "", money(co.bal)), 14, T.ink, BOLD, 1).RichText = true
+			text(r, ("%d business%s · profit %s/hr · revenue %s/hr · withdrawn %s"):format(hr.n, hr.n == 1 and "" or "es", money(hr.pr), money(hr.rev), money(co.wd or 0)), 12, T.muted, SANS, 2)
+			local br = buttonRow(r, 3)
+			pill(br, "Withdraw all", co.bal >= 1 and "solid" or "ghost", function()
+				act("cowd", co.id)
+			end)
+			if i > 1 then
+				pill(br, "Close", "ghost", function()
+					act("coclose", co.id)
+				end)
+			end
+		end
+		local nr = row(body, 40)
+		text(nr, ("Register a new company (%s, up to %d)"):format(money(Companies.CFG.fee), Companies.CFG.max), 14, T.ink, BOLD, 1)
+		local box = corner(make("TextBox", {
+			Text = "",
+			PlaceholderText = "Company name",
+			ClearTextOnFocus = false,
+			TextColor3 = T.ink,
+			PlaceholderColor3 = T.muted,
+			BackgroundColor3 = T.space,
+			Font = SANS,
+			TextSize = 14,
+			Size = UDim2.new(1, 0, 0, 34),
+			LayoutOrder = 2,
+		}, nr), 8)
+		pill(buttonRow(nr, 3), "Register", "solid", function()
+			act("conew", box.Text)
+		end)
+		section(body, "Land sites", 50)
+		local holder = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 51 }, body)
+		vlist(holder, 8)
+		bizList(holder)
 	elseif phoneApp == "market" then
 		depotList(body, nil)
 	elseif phoneApp == "news" then
