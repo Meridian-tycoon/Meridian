@@ -29,6 +29,7 @@ const SYSTEMS = [
   ["Space program (satellites, launches, registry)", ["SPC", "SPT", "spLaunch", "spAcc", "spAiAt"], "Shared/Space.lua, phone Space", "partial"],
   ["Moon colonies + asteroid mining", ["COLCFG", "COLT", "colSend", "colArrive", "colProd", "colAi", "ASTCFG", "astLaunch"], "Shared/Colony.lua, phone Space", "partial"],
   ["Army, wars of conquest, occupation, weapons", ["MILCFG", "milHour", "milDeclare", "milEndWar", "WPNCFG", "wpnBuild", "wpnFire", "wpnRetal", "wpnLand"], "Shared/Army.lua, phone Army", "partial"],
+  ["Diplomacy: GDP, allies, peace deals, embargoes", ["DIPCFG", "dipGrow", "ALLYCFG", "allyDay", "warJoin", "PEACE", "peaceOffer", "EMBCFG"], "Shared/Diplomacy.lua, phone Army", "partial"],
   ["Research / tech tree", ["TIERS", "TECH"], "Shared/Research.lua, phone Research app", "partial"],
   ["Vehicles, depots, logistics", ["VEH", "TPU", "FUELFIX", "depart", "runFleet"], "Shared/Fleet.lua, city Depot tab", "partial"],
   ["Land and zoning", ["LAND", "ZONE", "plotPrice", "siteEst"], "Shared/Economy.lua (land), city Land tab", "partial"],
