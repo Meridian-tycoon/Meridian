@@ -90,6 +90,16 @@ local function load(player)
 	end
 	s.stock = {}
 	s.inv = s.inv or {}
+	s.auto = s.auto or {}
+	if next(s.autoSell) then
+		for ci in pairs(s.inv) do
+			s.auto[ci] = s.auto[ci] or {}
+			for g in pairs(s.autoSell) do
+				s.auto[ci][g] = true
+			end
+		end
+		s.autoSell = {}
+	end
 	-- older saves: cities that already hold stock keep a free depot
 	if not s.wh then
 		s.wh = {}
@@ -790,11 +800,21 @@ function handlers.buy(player, s, good, qty, ci)
 	return true, ("Bought %d %s"):format(qty, g.name)
 end
 
-function handlers.autosell(player, s, good, on)
+function handlers.autosell(player, s, good, on, ci)
 	if not Data.Goods[good] then
 		return false, "Unknown good"
 	end
-	s.autoSell[good] = on and true or nil
+	local c = Data.Cities[ci]
+	if not c then
+		return false, "Pick a city"
+	end
+	if on and not HQ.Has(s, c) then
+		return false, "Auto-sell needs an HQ in this country"
+	end
+	s.auto = s.auto or {}
+	local k = tostring(ci)
+	s.auto[k] = s.auto[k] or {}
+	s.auto[k][good] = on and true or nil
 	return true, on and ("Auto-selling " .. Data.Goods[good].name) or "Auto-sell off"
 end
 
@@ -1294,9 +1314,21 @@ task.spawn(function()
 				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s), Fleet.Room(s, b.city))
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
-			for good in pairs(s.autoSell) do
-				for ci, inv in pairs(s.inv) do
-					earned += sellGood(s, good, inv[good] or 0, tonumber(ci))
+			-- auto-sell is per city depot and needs an HQ in that country; 3% handling cut (web S.auto)
+			for ci, gs in pairs(s.auto or {}) do
+				local c = Data.Cities[tonumber(ci)]
+				local inv = s.inv[ci]
+				if c and inv and HQ.Has(s, c) then
+					for good in pairs(gs) do
+						local n = inv[good] or 0
+						if n > 0 then
+							local before = s.cash
+							sellGood(s, good, n, tonumber(ci))
+							local got = s.cash - before
+							s.cash -= got * 0.03
+							earned += got * 0.97
+						end
+					end
 				end
 			end
 			s.cash -= upkeep
