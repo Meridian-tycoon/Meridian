@@ -29,6 +29,7 @@ local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
+local Mars = require(Shared:WaitForChild("Mars"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 Fleet.OnDeliver = LC.Take
@@ -922,6 +923,10 @@ end
 function handlers.army(player, s, a, x, y, city)
 	return Army.Act(s, a, x, y, tonumber(city), Research.Has(s, "rocketry"), Economy.IsDev(player))
 end
+function handlers.mars(player, s, a, x, from)
+	local ci = tonumber(from)
+	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
+end
 function handlers.colony(player, s, a, i, t, from, u, b)
 	if a == "send" then
 		local ci = tonumber(from)
@@ -1386,6 +1391,7 @@ task.spawn(function()
 				Colony.Tick(s, cl, function(ci)
 					return Fleet.Inv(s, ci)
 				end)
+				Mars.Tick(s, cl)
 				for _, line in ipairs(cl) do
 					logLine(s, line)
 					notice(player, line)

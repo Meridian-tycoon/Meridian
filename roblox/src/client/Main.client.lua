@@ -29,6 +29,7 @@ local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
+local Mars = require(Shared:WaitForChild("Mars"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
@@ -2908,6 +2909,55 @@ local function renderPhone()
 						pill(buttonRow(r, 2), "Sell to government 85%", "ghost", function()
 							act("colony", "sell", g, nil, tonumber(ci))
 						end)
+					end
+				end
+			end
+			do
+				local mb = Mars.S(table.clone(state))
+				n += 1
+				section(body, "🔴 Mars base", n)
+				if not mb.crew then
+					n += 1
+					local r = row(body, n)
+					text(r, mb.ship and ("👩‍🚀 Crew ship on its way · lands in %d min"):format(math.max(0, math.ceil((mb.ship.eta - os.time()) / 60)))
+						or ("Research Mars Civilization, hold an office, then send the crew ship: %d orbital launches, %d fuel, %s. It lands after %d hours."):format(Mars.C.ship.ln, Mars.C.ship.fuel, money(Mars.C.ship.cash), Mars.C.ship.days), 12, T.ink, SANS, 1)
+					if not mb.ship then
+						pill(buttonRow(r, 2), "Launch crew ship", "solid", function()
+							for ci, inv in pairs(state.inv or {}) do
+								if (inv.launches or 0) >= Mars.C.ship.ln and (inv.fuel or 0) >= Mars.C.ship.fuel then
+									act("mars", "ship", nil, tonumber(ci))
+									return
+								end
+							end
+							act("mars", "ship", nil, nil)
+						end)
+					end
+				else
+					local e, L = Mars.Eco(state), Mars.Life(state)
+					n += 1
+					text(body, ("💰 %s/day · 🔆 power %d/%d%s · 👥 %d colonists · life support for %d of %d habitats · +%d%% bonus%s"):format(money(e.day), e.pw, e.need, e.pr < 1 and (" (income at " .. math.floor(e.pr * 100) .. "%)") or "", L.pop, L.ok, L.hab, math.floor(e.bonus * 100), mb.earned and (" · earned " .. money(mb.earned)) or ""), 12, T.good, SANS, n)
+					local cnt = {}
+					for _, b in ipairs(mb.b) do
+						cnt[b.k] = (cnt[b.k] or 0) + 1
+					end
+					for _, k in ipairs(Mars.ORDER) do
+						local K = Mars.K[k]
+						n += 1
+						local r = row(body, n)
+						text(r, ("%s %s × %d · %s · %s"):format(K[2], K[1], cnt[k] or 0, money(K[3]), K[4]), 12, T.ink, SANS, 1)
+						local br = buttonRow(r, 2)
+						pill(br, "Build", "solid", function() act("mars", "build", k) end)
+						if (cnt[k] or 0) > 0 then
+							pill(br, "Upgrade", "ghost", function() act("mars", "up", k) end)
+							pill(br, "Demolish (50%)", "ghost", function() act("mars", "demo", k) end)
+						end
+					end
+					n += 1
+					local rt = row(body, n)
+					text(rt, ("🌍 Terraforming %.2f%% · funded %s of %s%s"):format(Mars.Pct(state), money(mb.tf), money(Mars.TF.goal), e.lab > 0 and (" · " .. math.floor(e.lab * 100) .. "% lab discount") or ""), 12, T.ink, SANS, 1)
+					local bt = buttonRow(rt, 2)
+					for _, v in ipairs({ 1e10, 1e11, 1e12, 1e13 }) do
+						pill(bt, "Fund " .. money(v), "solid", function() act("mars", "tf", v) end)
 					end
 				end
 			end

@@ -5115,6 +5115,239 @@ return Market
       </Item>
       <Item class="ModuleScript" referent="20">
         <Properties>
+          <string name="Name">Mars</string>
+          <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
+-- Needs the "marsciv" tech and an office. A crew ship (4 orbital launches, 2,000 fuel, $2B) lands after 7 game days (7 real hours);
+-- then you build domes, factories and solar arrays. Colonists pay tax every game day (1 real hour), scaled by power.
+-- s.mb = {ship={eta,from}, crew={at}, b={{k,lv}}, earned, tf}
+local Data = require(script.Parent:WaitForChild("Data"))
+local M = {}
+local H = 3600
+M.C = { max = 500, refund = 0.5, ship = { cash = 2e9, ln = 4, fuel = 2000, days = 7 }, ls = 2, pop = 50, tax = 1.5e7, sun = 4, lander = 0.1, landerMax = 5, mast = 0.1, mastMax = 3, rover = 2e8, lab = 0.05, labMax = 5, away = 7 }
+M.UP = { max = 12, mul = 3, eff = 0.5 }
+M.ORDER = { "hab", "oxy", "food", "green", "ice", "solar", "lander", "mast", "rover", "lab" }
+M.K = {
+	hab = { "Habitat dome", "🫧", 2e11, "Pressurised glass dome where colonists live" },
+	lander = { "Lander pad", "🚀", 1.5e11, "+10% colony income each (up to 5)" },
+	green = { "Greenhouse dome", "🌱", 3e11, "Feeds 2 habitats" },
+	solar = { "Solar array", "🔆", 1e11, "Powers 4 factories, drills, greenhouses, labs or rover garages" },
+	ice = { "Ice drill", "🧊", 2.5e11, "Water for 2 habitats" },
+	lab = { "Research station", "🔬", 4e11, "Terraforming funding costs 5% less each (up to 25%)" },
+	mast = { "Comms mast", "📡", 1.2e11, "+10% colony income each (up to 3)" },
+	oxy = { "Oxygen factory", "🫁", 3e11, "Air for 2 habitats" },
+	food = { "Food factory", "🥫", 2.5e11, "Feeds 2 habitats" },
+	rover = { "Rover garage", "🛞", 1.8e11, "+$200M a day each (needs power)" },
+}
+M.TF = { goal = 5e14, min = 1e10, ms = { 25, 50, 75, 100 } }
+local function money(n)
+	n = math.floor(n or 0)
+	for _, u in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" } }) do
+		if math.abs(n) >= u[1] then
+			return ("$%.2f%s"):format(n / u[1], u[2])
+		end
+	end
+	return "$" .. n
+end
+function M.S(s)
+	local m = s.mb
+	if type(m) ~= "table" then
+		m = {}
+		s.mb = m
+	end
+	m.b = m.b or {}
+	m.tf = m.tf or 0
+	return m
+end
+function M.W(b)
+	return 1 + M.UP.eff * (math.clamp(b.lv or 1, 1, M.UP.max) - 1)
+end
+function M.UpCost(b)
+	local lv = b.lv or 1
+	return lv >= M.UP.max and 0 or math.floor(M.K[b.k][3] * M.UP.mul ^ lv)
+end
+function M.Cnt(s)
+	local c, top = {}, {}
+	for _, b in ipairs(M.S(s).b) do
+		c[b.k] = (c[b.k] or 0) + M.W(b)
+		top[b.k] = top[b.k] or {}
+		table.insert(top[b.k], M.W(b))
+	end
+	local function capd(k, n)
+		local t = top[k] or {}
+		table.sort(t, function(a, b)
+			return a > b
+		end)
+		local v = 0
+		for i = 1, math.min(n, #t) do
+			v += t[i]
+		end
+		return v
+	end
+	c.landerC, c.mastC, c.labC = capd("lander", M.C.landerMax), capd("mast", M.C.mastMax), capd("lab", M.C.labMax)
+	return c
+end
+function M.Life(s)
+	local c = M.Cnt(s)
+	local hab = c.hab or 0
+	local cap = { air = (c.oxy or 0) * M.C.ls, food = ((c.food or 0) + (c.green or 0)) * M.C.ls, water = (c.ice or 0) * M.C.ls }
+	local ok = math.min(hab, cap.air, cap.food, cap.water)
+	return { hab = hab, cap = cap, ok = ok, pop = ok * M.C.pop }
+end
+function M.Eco(s)
+	local c = M.Cnt(s)
+	local L = M.Life(s)
+	local need = (c.oxy or 0) + (c.food or 0) + (c.ice or 0) + (c.green or 0) + (c.lab or 0) + (c.rover or 0)
+	local pw = (c.solar or 0) * M.C.sun
+	local pr = need > 0 and math.min(1, pw / need) or 1
+	local bonus = c.landerC * M.C.lander + c.mastC * M.C.mast
+	local tax = L.pop * M.C.tax
+	local rov = (c.rover or 0) * M.C.rover
+	return { pw = pw, need = need, pr = pr, bonus = bonus, tax = tax, rov = rov, day = math.floor((tax * (1 + bonus) + rov) * pr), lab = math.min(0.9, c.labC * M.C.lab) }
+end
+function M.Pct(s)
+	return math.min(100, M.S(s).tf / M.TF.goal * 100)
+end
+function M.ShipWhy(s, hasMars, gov, inv)
+	local m = M.S(s)
+	if not hasMars then
+		return "Research Mars Civilization first"
+	elseif not gov then
+		return "Only a player government can send a crew to Mars"
+	elseif m.crew then
+		return "Your crew is already on Mars"
+	elseif m.ship then
+		return "Your crew ship is on its way"
+	elseif not inv or (inv.launches or 0) < M.C.ship.ln or (inv.fuel or 0) < M.C.ship.fuel then
+		return ("That spaceport depot needs %d orbital launches and %d fuel"):format(M.C.ship.ln, M.C.ship.fuel)
+	elseif s.cash < M.C.ship.cash then
+		return "The crew ship costs " .. money(M.C.ship.cash)
+	end
+	return nil
+end
+function M.Act(s, a, x, inv, hasMars, gov, from)
+	local m = M.S(s)
+	if a == "ship" then
+		local why = M.ShipWhy(s, hasMars, gov, inv)
+		if why then
+			return false, why
+		end
+		inv.launches -= M.C.ship.ln
+		inv.fuel -= M.C.ship.fuel
+		s.cash -= M.C.ship.cash
+		m.ship = { at = os.time(), eta = os.time() + M.C.ship.days * H, from = from }
+		return true, ("👩‍🚀 Crew ship launched to Mars from %s: lands in %d hours"):format(Data.Cities[from] and Data.Cities[from].name or "?", M.C.ship.days)
+	end
+	if not m.crew then
+		return false, "Mars is locked until your crew ship lands there"
+	end
+	if not gov then
+		return false, "Only a player government can build on Mars"
+	end
+	if a == "build" then
+		local K = M.K[x]
+		if not K then
+			return false, "Pick a building"
+		elseif #m.b >= M.C.max then
+			return false, "Mars base is full"
+		elseif s.cash < K[3] then
+			return false, K[1] .. " costs " .. money(K[3])
+		end
+		s.cash -= K[3]
+		table.insert(m.b, { k = x, lv = 1 })
+		return true, K[2] .. " " .. K[1] .. " built on Mars"
+	elseif a == "up" or a == "demo" then
+		local b
+		for i = #m.b, 1, -1 do
+			if m.b[i].k == x and (not b or (m.b[i].lv or 1) < (b.lv or 1)) then
+				b = m.b[i]
+			end
+		end
+		if not b then
+			return false, "You have none of those"
+		end
+		if a == "demo" then
+			table.remove(m.b, table.find(m.b, b))
+			s.cash += M.K[x][3] * M.C.refund
+			return true, ("%s demolished · %s refunded"):format(M.K[x][1], money(M.K[x][3] * M.C.refund))
+		end
+		local c = M.UpCost(b)
+		if c <= 0 then
+			return false, "Already at max level"
+		elseif s.cash < c then
+			return false, ("Level %d needs %s"):format((b.lv or 1) + 1, money(c))
+		end
+		s.cash -= c
+		b.lv = (b.lv or 1) + 1
+		return true, ("%s %s upgraded to level %d"):format(M.K[x][2], M.K[x][1], b.lv)
+	elseif a == "tf" then
+		local amt = tonumber(x) or 0
+		if amt < M.TF.min then
+			return false, "Minimum funding is " .. money(M.TF.min)
+		end
+		local pay = math.floor(amt * (1 - M.Eco(s).lab))
+		if s.cash < pay then
+			return false, "You need " .. money(pay)
+		end
+		local before = M.Pct(s)
+		s.cash -= pay
+		m.tf += amt
+		local after = M.Pct(s)
+		local ms = ""
+		for _, v in ipairs(M.TF.ms) do
+			if before < v and after >= v then
+				ms = (" · Mars reaches %d%% terraformed!"):format(v)
+			end
+		end
+		return true, ("🌍 Funded %s of terraforming (paid %s) · %.2f%%%s"):format(money(amt), money(pay), after, ms)
+	end
+	return false, "Unknown action"
+end
+-- every 5 s: land the crew ship, pay colony income
+function M.Tick(s, log)
+	local m = s.mb
+	if type(m) ~= "table" then
+		return
+	end
+	local now = os.time()
+	if m.ship and now >= m.ship.eta then
+		m.crew = { at = now }
+		m.ship = nil
+		table.insert(log, "👩‍🚀 Your crew has landed on Mars. Your government can now build on the planet")
+	end
+	if not m.crew then
+		return
+	end
+	if not m.inT then
+		m.inT = now
+		return
+	end
+	local dt = math.min(M.C.away * H, now - m.inT)
+	if dt < 60 then
+		return
+	end
+	m.inT = now
+	local amt = math.floor(M.Eco(s).day * dt / H)
+	if amt > 0 then
+		s.cash += amt
+		m.earned = (m.earned or 0) + amt
+	end
+end
+-- terraforming milestones cut supply use on Mars (25/50/75/100%)
+function M.Ms(s)
+	local n, p = 0, M.Pct(s)
+	for _, v in ipairs(M.TF.ms) do
+		if p >= v then
+			n += 1
+		end
+	end
+	return n
+end
+return M
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="21">
+        <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
 -- profit account, obMgr). One bank month = 15 real minutes. s.ob = owned bank, s.econ = economy cycle.
@@ -5796,7 +6029,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -6058,7 +6291,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
@@ -6296,7 +6529,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -6460,7 +6693,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -6814,7 +7047,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -6976,7 +7209,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="26">
+      <Item class="ModuleScript" referent="27">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -7339,7 +7572,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="27">
+      <Item class="ModuleScript" referent="28">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -7702,7 +7935,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -7978,7 +8211,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -8243,7 +8476,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -8353,7 +8586,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -8870,7 +9103,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -9062,11 +9295,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="33">
+  <Item class="ServerScriptService" referent="34">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="34">
+    <Item class="Script" referent="35">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -9101,6 +9334,7 @@ local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
+local Mars = require(Shared:WaitForChild("Mars"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 Fleet.OnDeliver = LC.Take
@@ -9994,6 +10228,10 @@ end
 function handlers.army(player, s, a, x, y, city)
 	return Army.Act(s, a, x, y, tonumber(city), Research.Has(s, "rocketry"), Economy.IsDev(player))
 end
+function handlers.mars(player, s, a, x, from)
+	local ci = tonumber(from)
+	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
+end
 function handlers.colony(player, s, a, i, t, from, u, b)
 	if a == "send" then
 		local ci = tonumber(from)
@@ -10458,6 +10696,7 @@ task.spawn(function()
 				Colony.Tick(s, cl, function(ci)
 					return Fleet.Inv(s, ci)
 				end)
+				Mars.Tick(s, cl)
 				for _, line in ipairs(cl) do
 					logLine(s, line)
 					notice(player, line)
@@ -11001,7 +11240,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="35">
+    <Item class="ModuleScript" referent="36">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -11352,15 +11591,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="36">
+  <Item class="StarterPlayer" referent="37">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="37">
+    <Item class="StarterPlayerScripts" referent="38">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="38">
+      <Item class="LocalScript" referent="39">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -11394,6 +11633,7 @@ local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
+local Mars = require(Shared:WaitForChild("Mars"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
@@ -14276,6 +14516,55 @@ local function renderPhone()
 					end
 				end
 			end
+			do
+				local mb = Mars.S(table.clone(state))
+				n += 1
+				section(body, "🔴 Mars base", n)
+				if not mb.crew then
+					n += 1
+					local r = row(body, n)
+					text(r, mb.ship and ("👩‍🚀 Crew ship on its way · lands in %d min"):format(math.max(0, math.ceil((mb.ship.eta - os.time()) / 60)))
+						or ("Research Mars Civilization, hold an office, then send the crew ship: %d orbital launches, %d fuel, %s. It lands after %d hours."):format(Mars.C.ship.ln, Mars.C.ship.fuel, money(Mars.C.ship.cash), Mars.C.ship.days), 12, T.ink, SANS, 1)
+					if not mb.ship then
+						pill(buttonRow(r, 2), "Launch crew ship", "solid", function()
+							for ci, inv in pairs(state.inv or {}) do
+								if (inv.launches or 0) >= Mars.C.ship.ln and (inv.fuel or 0) >= Mars.C.ship.fuel then
+									act("mars", "ship", nil, tonumber(ci))
+									return
+								end
+							end
+							act("mars", "ship", nil, nil)
+						end)
+					end
+				else
+					local e, L = Mars.Eco(state), Mars.Life(state)
+					n += 1
+					text(body, ("💰 %s/day · 🔆 power %d/%d%s · 👥 %d colonists · life support for %d of %d habitats · +%d%% bonus%s"):format(money(e.day), e.pw, e.need, e.pr < 1 and (" (income at " .. math.floor(e.pr * 100) .. "%)") or "", L.pop, L.ok, L.hab, math.floor(e.bonus * 100), mb.earned and (" · earned " .. money(mb.earned)) or ""), 12, T.good, SANS, n)
+					local cnt = {}
+					for _, b in ipairs(mb.b) do
+						cnt[b.k] = (cnt[b.k] or 0) + 1
+					end
+					for _, k in ipairs(Mars.ORDER) do
+						local K = Mars.K[k]
+						n += 1
+						local r = row(body, n)
+						text(r, ("%s %s × %d · %s · %s"):format(K[2], K[1], cnt[k] or 0, money(K[3]), K[4]), 12, T.ink, SANS, 1)
+						local br = buttonRow(r, 2)
+						pill(br, "Build", "solid", function() act("mars", "build", k) end)
+						if (cnt[k] or 0) > 0 then
+							pill(br, "Upgrade", "ghost", function() act("mars", "up", k) end)
+							pill(br, "Demolish (50%)", "ghost", function() act("mars", "demo", k) end)
+						end
+					end
+					n += 1
+					local rt = row(body, n)
+					text(rt, ("🌍 Terraforming %.2f%% · funded %s of %s%s"):format(Mars.Pct(state), money(mb.tf), money(Mars.TF.goal), e.lab > 0 and (" · " .. math.floor(e.lab * 100) .. "% lab discount") or ""), 12, T.ink, SANS, 1)
+					local bt = buttonRow(rt, 2)
+					for _, v in ipairs({ 1e10, 1e11, 1e12, 1e13 }) do
+						pill(bt, "Fund " .. money(v), "solid", function() act("mars", "tf", v) end)
+					end
+				end
+			end
 		end
 	elseif phoneApp == "army" then
 		local p = state.pol or {}
@@ -15570,12 +15859,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="39">
+  <Item class="Workspace" referent="40">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="40">
+    <Item class="Part" referent="41">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -15602,7 +15891,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="41">
+    <Item class="SpawnLocation" referent="42">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
