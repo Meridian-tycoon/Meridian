@@ -1311,7 +1311,9 @@ function Gov.Election(s, n, log)
 	end
 	g.favor = backed == win and math.min(0.25, math.log10(1 + bv / u) * 0.15) or 0
 	local was = g.ctrl
-	g.ctrl = backed == win and bv >= Gov.CtrlNeed(n)
+	local ld = s.pol and s.pol.r == 3 and s.pol.c == n
+	g.ctrl = (backed == win and bv >= Gov.CtrlNeed(n)) or ld or false
+	g.polCtrl = (not (backed == win and bv >= Gov.CtrlNeed(n)) and ld) or nil
 	if not g.ctrl then
 		g.contract = false
 	end
@@ -3564,6 +3566,268 @@ return Market
       </Item>
       <Item class="ModuleScript" referent="17">
         <Properties>
+          <string name="Name">Office</string>
+          <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
+-- polIncome salary part; MBACFG, mbase, mbaCost, mbaTime, buildings). Roblox has no cabinet of other players, so seats are never full.
+-- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd}; s.mbase = {cty, sz, b = {[k] = {lv, to}}, rp}.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+
+local Off = {}
+Off.O = {
+	{ n = "Councillor", nw = 1e6, cost = 25e3, win = 0.6, pay = 150 },
+	{ n = "Minister", nw = 15e6, cost = 250e3, win = 0.45, pay = 1200 },
+	{ n = "👑 Leader", nw = 75e6, cost = 1.5e6, win = 0.35, pay = 6000 },
+}
+Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600 }
+Off.MB = {
+	fee = 500e6, lvMax = 10, lvG = 1.6,
+	order = { "bar", "air", "sil", "rad", "pat", "dep", "lab" },
+	b = {
+		bar = { n = "Barracks", i = "🪖", c = 400e6, h = 2, fx = "+%d%% army strength (stored until the army is ported)", k = 3 },
+		air = { n = "Airfield & Hangar", i = "✈", c = 900e6, h = 4, fx = "−%d%% weapon production time (stored)", k = 4 },
+		sil = { n = "Missile Silo", i = "🚀", c = 1.2e9, h = 6, fx = "%d missile bays (stored)", k = 2 },
+		rad = { n = "Radar", i = "📡", c = 600e6, h = 3, fx = "+%ds warning on incoming strikes (stored)", k = 3 },
+		pat = { n = "Patriot Site", i = "🛡", c = 1.5e9, h = 5, fx = "+%d%% Patriot intercept at home (stored)", k = 3 },
+		dep = { n = "Depot", i = "⛽", c = 300e6, h = 2, fx = "%d fuel & ammo stock (stored)", k = 500 },
+		lab = { n = "Research Lab", i = "🔬", c = 2e9, h = 8, fx = "%d research points a day", k = 1 },
+	},
+	cap = 8,
+}
+local function money(n)
+	n = math.floor(n + 0.5)
+	local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return (n < 0 and "-$" or "$") .. s
+end
+local function G()
+	return require(Shared:WaitForChild("Gov"))
+end
+
+function Off.P(s)
+	s.pol = s.pol or {}
+	local p = s.pol
+	p.r = p.r or -1
+	p.appr = p.appr or Off.C.apprStart
+	p.since, p.cd, p.taxCd = p.since or 0, p.cd or 0, p.taxCd or 0
+	return p
+end
+function Off.Leader(s)
+	return s.pol and s.pol.r == #Off.O
+end
+function Off.Cost(r, n)
+	return math.floor(Off.O[r].cost * G().SCALE[n] + 0.5)
+end
+function Off.Chance(s, r, n, nw)
+	local p, O = Off.P(s), Off.O[r]
+	local g = (s.gov or {})[n]
+	return math.clamp(O.win + ((g and g.ctrl and not g.polCtrl) and Off.C.ctrlWin or 0) + math.min(0.15, math.log10(math.max(1, nw / O.nw)) * 0.08) + (p.r >= 1 and (p.appr - 50) / 250 or 0), 0.05, 0.9)
+end
+function Off.Pay(s)
+	local p = s.pol
+	if not p or p.r < 1 or not p.c then
+		return 0
+	end
+	return Off.O[p.r].pay * G().SCALE[p.c]
+end
+function Off.PRq(p)
+	local gb = math.max(0, math.min(Off.C.prGain, 95 - p.appr))
+	return gb, math.floor(Off.Cost(p.r, p.c) * Off.C.prCost * gb / Off.C.prGain + 0.5)
+end
+function Off.Fall(s)
+	local p = Off.P(s)
+	local g = p.c and (s.gov or {})[p.c]
+	if g and g.polCtrl then
+		g.ctrl, g.contract, g.polCtrl = false, false, nil
+	end
+	p.r, p.tax = -1, nil
+	p.cd = os.time() + Off.C.loseCd
+end
+-- One real hour: salary, approval drift, removal, Leaders run their government and keep their tax rate.
+function Off.Hour(s, log)
+	local p = s.pol
+	if not p or p.r < 1 then
+		return
+	end
+	s.cash += Off.Pay(s)
+	p.appr = math.clamp(p.appr + Off.C.apprDrift + (math.random() - 0.5) * Off.C.apprNoise, 0, 95)
+	if p.appr < Off.C.apprOut then
+		local o = Off.O[p.r].n
+		Off.Fall(s)
+		table.insert(log, "Politics: approval collapsed, you were removed as " .. o)
+	elseif Off.Leader(s) then
+		local g = G().G(s, p.c)
+		if not g.ctrl then
+			g.ctrl, g.polCtrl = true, true
+			table.insert(log, "Politics: as Leader you now run the government of " .. p.c)
+		end
+		if p.tax ~= nil then
+			g.laws.tax = p.tax
+		end
+	end
+	Off.BaseTick(s, log)
+end
+
+-- Military base ------------------------------------------------------------------
+function Off.BCost(k, lv)
+	return math.floor(Off.MB.b[k].c * Off.MB.lvG ^ lv + 0.5)
+end
+function Off.BTime(k, lv)
+	return math.floor(Off.MB.b[k].h * (1 + 0.5 * lv) * 3600)
+end
+function Off.BLv(s, k)
+	local m, p = s.mbase, s.pol
+	if not (m and m.b and m.b[k] and p and p.r >= 1 and p.c == m.cty) then
+		return 0
+	end
+	return math.clamp(m.b[k].lv or 0, 0, 10)
+end
+function Off.BaseTick(s, log)
+	local m = s.mbase
+	if not m then
+		return
+	end
+	local now = os.time()
+	for k, b in pairs(m.b) do
+		if b.to and now >= b.to then
+			b.lv, b.to = (b.lv or 0) + 1, nil
+			table.insert(log, ("Base: %s reached level %d"):format(Off.MB.b[k].n, b.lv))
+		end
+	end
+end
+-- research points a day from the base lab (added by the server's day loop)
+function Off.BaseRP(s)
+	return Off.BLv(s, "lab") * Off.MB.b.lab.k
+end
+
+function Off.Act(s, a, x, nw, isDev)
+	local p = Off.P(s)
+	local Gov = G()
+	local now = os.time()
+	if a == "run" then
+		local r = p.r < 1 and 1 or p.r + 1
+		local O = Off.O[r]
+		if not O then
+			return false, "You already hold the top office"
+		end
+		local n = p.r >= 1 and p.c or x
+		if not Gov.SCALE[n or ""] then
+			return false, "Pick a country"
+		end
+		if not isDev and now < p.cd then
+			return false, ("Campaign cooldown: %d min"):format(math.ceil((p.cd - now) / 60))
+		end
+		if nw < O.nw then
+			return false, "Need net worth " .. money(O.nw)
+		end
+		local cost = Off.Cost(r, n)
+		if s.cash < cost then
+			return false, "Campaign costs " .. money(cost)
+		end
+		local ch = isDev and 1 or Off.Chance(s, r, n, nw)
+		s.cash -= cost
+		if math.random() < ch then
+			p.r, p.c, p.since = r, n, now
+			p.appr = math.max(r > 1 and p.appr or 0, Off.C.apprStart)
+			return true, ("You won! You are now %s of %s"):format(O.n, n)
+		end
+		if p.r < 1 then
+			p.cd = now + Off.C.loseCd
+		else
+			p.appr = math.max(0, p.appr - 5)
+		end
+		return false, ("You lost the race for %s of %s (%d%% chance)"):format(O.n, n, math.floor(ch * 100 + 0.5))
+	elseif a == "pr" then
+		if p.r < 1 then
+			return false, "You hold no office"
+		end
+		if p.appr >= 95 then
+			return false, "Approval is already maxed"
+		end
+		local g, c = Off.PRq(p)
+		if s.cash < c then
+			return false, "PR campaign costs " .. money(c)
+		end
+		s.cash -= c
+		p.appr = math.min(95, p.appr + g)
+		return true, ("Approval +%d"):format(math.floor(g + 0.5))
+	elseif a == "resign" then
+		if p.r < 1 then
+			return false, "You hold no office"
+		end
+		local o = Off.O[p.r].n
+		Off.Fall(s)
+		return true, ("You stepped down as %s of %s"):format(o, p.c)
+	elseif a == "tax" then
+		local t = tonumber(x)
+		if not Off.Leader(s) or not t then
+			return false, "Only a Leader sets the tax rate"
+		end
+		if not isDev and now < p.taxCd then
+			return false, ("Tax change cooldown: %d min"):format(math.ceil((p.taxCd - now) / 60))
+		end
+		t = math.clamp(math.floor(t), 0, 4)
+		local g = Gov.G(s, p.c)
+		if g.laws.tax == t then
+			return false, "Already " .. Gov.LAWS.tax.v[t + 1]
+		end
+		g.laws.tax, p.tax = t, t
+		p.taxCd = isDev and 0 or now + Off.C.taxCd
+		p.appr = math.clamp(p.appr + Off.C.taxAppr[t], 0, 95)
+		return true, ("%s corporate tax set to %s"):format(p.c, Gov.LAWS.tax.v[t + 1])
+	elseif a == "mbase" then
+		if not Off.Leader(s) then
+			return false, "Only a Leader can build a military base"
+		end
+		if s.mbase then
+			return false, "You already have a base"
+		end
+		if s.cash < Off.MB.fee then
+			return false, "Need " .. money(Off.MB.fee)
+		end
+		s.cash -= Off.MB.fee
+		s.mbase = { cty = p.c, b = {} }
+		return true, "Military base founded in " .. p.c
+	elseif a == "mbuild" then
+		local m, B = s.mbase, Off.MB.b[x]
+		if not (m and B) then
+			return false, "No base"
+		end
+		if not Off.Leader(s) or p.c ~= m.cty then
+			return false, "Only the Leader of " .. m.cty .. " can build here"
+		end
+		local cur = m.b[x]
+		if not cur then
+			local used = 0
+			for _ in pairs(m.b) do
+				used += 1
+			end
+			if used >= Off.MB.cap then
+				return false, "No free plots"
+			end
+		end
+		local lv = cur and cur.lv or 0
+		if cur and cur.to then
+			return false, "Already building"
+		end
+		if lv >= Off.MB.lvMax then
+			return false, "Max level"
+		end
+		local c = Off.BCost(x, lv)
+		if s.cash < c then
+			return false, "Need " .. money(c)
+		end
+		s.cash -= c
+		m.b[x] = { lv = lv, to = now + (isDev and 5 or Off.BTime(x, lv)) }
+		return true, ("%s level %d under construction"):format(B.n, lv + 1)
+	end
+	return false, "Unknown action"
+end
+return Off
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="18">
+        <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
 -- s.sky = {acc (game hours to run), l = {{id, city, k, s (stage), p (0..1), f (stage funded), paid, sk (strike game-hours left), u, up, done}}}.
@@ -3800,7 +4064,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -3964,7 +4228,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -4318,7 +4582,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -4681,7 +4945,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -4945,7 +5209,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -5055,7 +5319,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -5572,7 +5836,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -5764,11 +6028,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="25">
+  <Item class="ServerScriptService" referent="26">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="26">
+    <Item class="Script" referent="27">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -5798,6 +6062,7 @@ local RealEstate = require(Shared:WaitForChild("RealEstate"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
 local War = require(Shared:WaitForChild("War"))
+local Office = require(Shared:WaitForChild("Office"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -6648,6 +6913,9 @@ function handlers.logiauto(player, s)
 	l.auto = not l.auto
 	return true, l.auto and "Auto-dispatch on" or "Auto-dispatch off"
 end
+function handlers.office(player, s, a, x)
+	return Office.Act(s, a, x, netWorth(s), Economy.IsDev(player))
+end
 function handlers.war(player, s, a, id, side)
 	return War.Act(s, a, id, side, Economy.IsDev(player))
 end
@@ -7115,6 +7383,7 @@ task.spawn(function()
 					RealEstate.Day(s, smLog)
 					Gov.Hour(s, smLog)
 					War.Hour(s, smLog)
+					Office.Hour(s, smLog)
 					for _, line in ipairs(smLog) do
 						logLine(s, line)
 						notice(player, line)
@@ -7313,7 +7582,7 @@ task.spawn(function()
 			end
 			s.rp = (s.rp or 0) + Research.Rate(s, Economy.EffHa, function(b)
 				return Economy.CrewF(b, s)
-			end)
+			end) + Office.BaseRP(s) / 24
 			s.days = (s.days or 0) + 1
 			push(player)
 			if #s.biz > 0 then
@@ -7469,7 +7738,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="27">
+    <Item class="ModuleScript" referent="28">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -7820,15 +8089,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="28">
+  <Item class="StarterPlayer" referent="29">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="29">
+    <Item class="StarterPlayerScripts" referent="30">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="30">
+      <Item class="LocalScript" referent="31">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -7857,6 +8126,7 @@ local Research = require(Shared:WaitForChild("Research"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
 local War = require(Shared:WaitForChild("War"))
+local Office = require(Shared:WaitForChild("Office"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -9177,6 +9447,81 @@ end
 
 -- City sheet HQ tab (renderHQ): open, register, staff bonus, network, tax year.
 local hqTab = "reg"
+local function officeBox(parent, n0, here)
+	local p = state.pol or { r = -1, appr = 60 }
+	local r = (p.r or -1) < 1 and 1 or p.r + 1
+	n0 += 1
+	section(parent, "Your office", n0)
+	n0 += 1
+	local rw = row(parent, n0)
+	if (p.r or -1) >= 1 then
+		text(rw, ("%s of %s"):format(Office.O[p.r].n, p.c), 15, T.ink, BOLD, 1)
+		text(rw, ("Approval %d%% · salary %s/hr · removed below %d%%"):format(math.floor(p.appr + 0.5), money(Office.Pay(state)), Office.C.apprOut), 12, T.muted, SANS, 2)
+		local br = buttonRow(rw, 3)
+		local g, c = Office.PRq(p)
+		if g > 0 then
+			pill(br, ("PR campaign · %s (+%d%%)"):format(money(c), math.floor(g + 0.5)), "solid", function()
+				act("office", "pr")
+			end)
+		end
+		pill(br, "Resign", "ghost", function()
+			act("office", "resign")
+		end)
+	else
+		text(rw, "Private citizen", 15, T.ink, BOLD, 1)
+	end
+	local n = (p.r or -1) >= 1 and p.c or here
+	local O = Office.O[r]
+	if O and n then
+		n0 += 1
+		local r2 = row(parent, n0)
+		text(r2, ("Run for %s of %s"):format(O.n, n), 14, T.ink, BOLD, 1)
+		text(r2, ("Needs net worth %s · campaign %s · salary %s/hr. Approval and controlling the government raise your odds."):format(money(O.nw), money(Office.Cost(r, n)), money(O.pay * Gov.SCALE[n])), 12, T.muted, SANS, 2)
+		pill(buttonRow(r2, 3), "Campaign · " .. money(Office.Cost(r, n)), "solid", function()
+			act("office", "run", n)
+		end)
+	end
+	if Office.Leader(state) then
+		n0 += 1
+		local r3 = row(parent, n0)
+		text(r3, "Set corporate tax", 14, T.ink, BOLD, 1)
+		text(r3, "Lower taxes raise your approval; higher taxes cost it. One change an hour.", 12, T.muted, SANS, 2)
+		local br = buttonRow(r3, 3)
+		for t = 0, 4 do
+			pill(br, Gov.LAWS.tax.v[t + 1], "chip", function()
+				act("office", "tax", t)
+			end)
+		end
+		n0 += 1
+		section(parent, "Military base", n0)
+		local m = state.mbase
+		if not m then
+			n0 += 1
+			local r4 = row(parent, n0)
+			text(r4, "Found a military base in " .. p.c, 14, T.ink, BOLD, 1)
+			text(r4, "Barracks, airfield, silo, radar, Patriot site, depot and a research lab. Effects work only while you govern its country.", 12, T.muted, SANS, 2)
+			pill(buttonRow(r4, 3), "Found · " .. money(Office.MB.fee), "solid", function()
+				act("office", "mbase")
+			end)
+		else
+			for _, k in ipairs(Office.MB.order) do
+				local B, cur = Office.MB.b[k], m.b[k]
+				local lv = cur and cur.lv or 0
+				n0 += 1
+				local r5 = row(parent, n0)
+				text(r5, ("%s %s · L%d%s"):format(B.i, B.n, lv, cur and cur.to and (" · building, %d min left"):format(math.ceil((cur.to - os.time()) / 60)) or ""), 14, T.ink, BOLD, 1)
+				text(r5, B.fx:format(B.k * math.max(1, lv)), 12, T.muted, SANS, 2)
+				if lv < Office.MB.lvMax and not (cur and cur.to) then
+					pill(buttonRow(r5, 3), (lv == 0 and "Build · " or "Upgrade · ") .. money(Office.BCost(k, lv)), "solid", function()
+						act("office", "mbuild", k)
+					end)
+				end
+			end
+		end
+	end
+	return n0
+end
+
 local function warList(parent, filter, n0)
 	local any = false
 	for _, w in ipairs(state.wars or {}) do
@@ -9242,6 +9587,7 @@ local function govPage(parent, ci)
 			act("gov", "contract", n)
 		end)
 	end
+	n0 = officeBox(parent, n0, n)
 	n0 = warList(parent, n, n0)
 	n0 += 1
 	section(parent, "Research licence", n0)
@@ -10269,6 +10615,9 @@ local function renderPhone()
 		if n == 1 then
 			text(body, "Open a business somewhere first.", 12, T.muted, SANS, 2)
 		end
+		if state.pol and (state.pol.r or -1) >= 1 then
+			n = officeBox(body, n, state.pol.c)
+		end
 		n = warList(body, nil, n + 1)
 		if not (state.wars and #state.wars > 0) then
 			text(body, "The world is calm: no conflicts right now.", 12, T.muted, SANS, n + 1)
@@ -11257,12 +11606,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="31">
+  <Item class="Workspace" referent="32">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="32">
+    <Item class="Part" referent="33">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -11289,7 +11638,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="33">
+    <Item class="SpawnLocation" referent="34">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

@@ -24,6 +24,7 @@ local RealEstate = require(Shared:WaitForChild("RealEstate"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
 local War = require(Shared:WaitForChild("War"))
+local Office = require(Shared:WaitForChild("Office"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -874,6 +875,9 @@ function handlers.logiauto(player, s)
 	l.auto = not l.auto
 	return true, l.auto and "Auto-dispatch on" or "Auto-dispatch off"
 end
+function handlers.office(player, s, a, x)
+	return Office.Act(s, a, x, netWorth(s), Economy.IsDev(player))
+end
 function handlers.war(player, s, a, id, side)
 	return War.Act(s, a, id, side, Economy.IsDev(player))
 end
@@ -1341,6 +1345,7 @@ task.spawn(function()
 					RealEstate.Day(s, smLog)
 					Gov.Hour(s, smLog)
 					War.Hour(s, smLog)
+					Office.Hour(s, smLog)
 					for _, line in ipairs(smLog) do
 						logLine(s, line)
 						notice(player, line)
@@ -1539,7 +1544,7 @@ task.spawn(function()
 			end
 			s.rp = (s.rp or 0) + Research.Rate(s, Economy.EffHa, function(b)
 				return Economy.CrewF(b, s)
-			end)
+			end) + Office.BaseRP(s) / 24
 			s.days = (s.days or 0) + 1
 			push(player)
 			if #s.biz > 0 then
