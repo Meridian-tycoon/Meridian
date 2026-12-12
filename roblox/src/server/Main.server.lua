@@ -9,7 +9,6 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
-local CityWorld = require(Shared:WaitForChild("CityWorld"))
 
 -- Remotes ---------------------------------------------------------------------
 local Remotes = Instance.new("Folder")
@@ -382,46 +381,6 @@ task.spawn(function()
 		end
 	end
 end)
-
--- Street view: build a city's 3D district the first time anyone zooms into it.
-local cityFolder = Instance.new("Folder")
-cityFolder.Name = "Streets"
-cityFolder.Parent = workspace
-local building = {}
-local MapTiles = require(game:GetService("ServerScriptService"):WaitForChild("MeridiaMap"))
-local streetBlds = {}
--- Building footprints for the client's lit 3D buildings, in pages of 1500.
-function handlers.streetsBld(player, s, cityIndex, page)
-	local all = streetBlds[cityIndex]
-	if not all or type(page) ~= "number" then
-		return nil
-	end
-	local out = {}
-	for k = (page - 1) * 1500 + 1, math.min(#all, page * 1500) do
-		table.insert(out, all[k])
-	end
-	return out, #all
-end
-
-function handlers.streets(player, s, cityIndex)
-	if type(cityIndex) ~= "number" or not Data.Cities[cityIndex] then
-		return false
-	end
-	if not cityFolder:FindFirstChild("City" .. cityIndex) and not building[cityIndex] then
-		building[cityIndex] = true
-		-- Real streets from OpenFreeMap (like the web game); a generated city if that fails.
-		local ok, res, blds = pcall(MapTiles.Build, Data.Cities[cityIndex], CityWorld.Origin(cityIndex), cityFolder)
-		if ok then
-			res.Name = "City" .. cityIndex
-			streetBlds[cityIndex] = blds
-		else
-			warn("Meridia: OpenFreeMap streets unavailable for " .. Data.Cities[cityIndex].name .. ": " .. tostring(res))
-			CityWorld.Build(cityIndex, cityFolder)
-		end
-		building[cityIndex] = nil
-	end
-	return true
-end
 
 function handlers.import(player, s, code)
 	if not Economy.IsDev(player) then

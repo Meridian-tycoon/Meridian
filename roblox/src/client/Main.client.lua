@@ -13,7 +13,6 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
-local CityWorld = require(Shared:WaitForChild("CityWorld"))
 local Remotes = RS:WaitForChild("Remotes")
 local Action = Remotes:WaitForChild("Action")
 
@@ -479,7 +478,7 @@ end)
 
 make("TextLabel", {
 	BackgroundTransparency = 1,
-	Text = "Drag to spin · scroll or pinch to zoom · tap a city · double-click a city to see its streets",
+	Text = "Drag to spin · scroll or pinch to zoom · tap a city",
 	Font = SANS,
 	TextSize = 14,
 	TextColor3 = Color3.fromRGB(190, 198, 205),
@@ -1581,356 +1580,7 @@ make("TextButton", { BackgroundTransparency = 1, Text = "", Size = UDim2.new(1, 
 	openCity(state.home and state.home.city or (state.job and state.job.city) or selectedCity or 1)
 end)
 
--- Street view: keep zooming into a city and the camera flies down to its 3D streets,
--- like the web game's planet-to-streets zoom. Zoom back out to return to the planet.
-local panStreet
-local street = nil -- { city, yaw, pitch, dist, fly = { from, t0 } }
-local STREET_MAX, STREET_MIN = 2200, 25
-local backPill
--- Lit 3D buildings for street view, built here from the server's OpenFreeMap footprints:
--- walls extruded from each footprint with the web game's night window textures (winTex),
--- flat roofs, all merged into a few meshes per city.
-local AssetService = game:GetService("AssetService")
-local streetMeshes = {} -- city index → Folder
-local winImgs = {}
-local function winImage(kind)
-	if winImgs[kind] then
-		return winImgs[kind]
-	end
-	local S = 256
-	local buf = buffer.create(S * S * 4)
-	local function rect(x, y, w, h, c)
-		for yy = y, math.min(S - 1, y + h - 1) do
-			for xx = x, math.min(S - 1, x + w - 1) do
-				local o = (yy * S + xx) * 4
-				buffer.writeu8(buf, o, c[1])
-				buffer.writeu8(buf, o + 1, c[2])
-				buffer.writeu8(buf, o + 2, c[3])
-				buffer.writeu8(buf, o + 3, 255)
-			end
-		end
-	end
-	local LW = { { 255, 217, 138 }, { 255, 207, 120 }, { 255, 230, 176 }, { 255, 194, 102 }, { 255, 241, 210 }, { 255, 217, 138 }, { 207, 224, 255 } }
-	local rng = Random.new(#kind * 97)
-	local function win(x, y, w, h)
-		rect(x, y, w, h, rng:NextNumber() < 0.42 and LW[rng:NextInteger(1, #LW)] or { 42, 50, 61 })
-	end
-	local dark, line = { 29, 36, 45 }, { 18, 23, 29 }
-	rect(0, 0, S, S, kind == "glass" and { 38, 50, 63 } or dark)
-	for i = 0, 3 do
-		for j = 0, 3 do
-			local x, y = i * 64, j * 64
-			if kind == "glass" then
-				win(x + 8, y + 8, 48, 40)
-				rect(x, y, 2, 64, line)
-				rect(x, y + 60, 64, 4, line)
-			elseif kind == "concrete" then
-				win(x + 3, y + 14, 28, 22)
-				win(x + 34, y + 14, 27, 22)
-				rect(x, y + 36, 64, 3, line)
-				rect(x + 30, y + 14, 3, 22, line)
-			elseif kind == "apt" then
-				win(x + 12, y + 8, 40, 26)
-				rect(x + 6, y + 40, 52, 16, { 22, 27, 34 })
-				rect(x + 6, y + 40, 52, 2, { 14, 18, 23 })
-			else
-				win(x + 14, y + 10, 36, 34)
-				rect(x, y + 60, 64, 4, line)
-			end
-		end
-	end
-	local img = AssetService:CreateEditableImage({ Size = Vector2.new(S, S) })
-	img:WritePixelsBuffer(Vector2.zero, Vector2.new(S, S), buf)
-	winImgs[kind] = img
-	return img
-end
-local function bldKind(h, k)
-	if h >= 40 then
-		return "glass"
-	elseif h >= 14 then
-		return k % 2 == 0 and "concrete" or "apt"
-	end
-	return "home"
-end
--- Ear-clipping triangulation of a simple polygon (list of Vector2), for roofs.
-local function triangulate(P)
-	local n = #P
-	local idx = {}
-	local area = 0
-	for i = 1, n do
-		local a, b = P[i], P[i % n + 1]
-		area += a.X * b.Y - b.X * a.Y
-	end
-	for i = 1, n do
-		idx[i] = area > 0 and i or n + 1 - i
-	end
-	local out = {}
-	local function cross(o, a, b)
-		return (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X)
-	end
-	local guard = 0
-	while #idx > 3 and guard < n * n do
-		guard += 1
-		local m = #idx
-		local clipped = false
-		for i = 1, m do
-			local i0, i1, i2 = idx[(i - 2) % m + 1], idx[i], idx[i % m + 1]
-			local a, b, c = P[i0], P[i1], P[i2]
-			if cross(a, b, c) > 0 then
-				local inside = false
-				for _, j in ipairs(idx) do
-					if j ~= i0 and j ~= i1 and j ~= i2 then
-						local p = P[j]
-						if cross(a, b, p) >= 0 and cross(b, c, p) >= 0 and cross(c, a, p) >= 0 then
-							inside = true
-							break
-						end
-					end
-				end
-				if not inside then
-					table.insert(out, { i0, i1, i2 })
-					table.remove(idx, i)
-					clipped = true
-					break
-				end
-			end
-		end
-		if not clipped then
-			break
-		end
-	end
-	if #idx == 3 then
-		table.insert(out, { idx[1], idx[2], idx[3] })
-	end
-	return out
-end
-local function buildStreetMeshes(i)
-	if streetMeshes[i] then
-		streetMeshes[i].Parent = workspace
-		return
-	end
-	local folder = Instance.new("Folder")
-	folder.Name = "StreetBuildings"
-	streetMeshes[i] = folder
-	folder.Parent = workspace
-	local all, page, total = {}, 1, nil
-	for _ = 1, 40 do -- the server may still be loading tiles
-		local list, n = Action:InvokeServer("streetsBld", i, page)
-		if list then
-			total = n
-			for _, b in ipairs(list) do
-				table.insert(all, b)
-			end
-			if #all >= total then
-				break
-			end
-			page += 1
-		else
-			task.wait(1.5)
-		end
-	end
-	if #all == 0 then
-		return
-	end
-	local O = CityWorld.Origin(i)
-	local meshes = {}
-	local function flush(kind)
-		local m = meshes[kind]
-		if not m or m.tris == 0 then
-			return
-		end
-		meshes[kind] = nil
-		local ok, part = pcall(AssetService.CreateMeshPartAsync, AssetService, Content.fromObject(m.em))
-		if not ok then
-			warn("Meridia street mesh: " .. tostring(part))
-			return
-		end
-		part.Anchored, part.CanCollide, part.CastShadow, part.CanQuery = true, false, false, false
-		part.Material = Enum.Material.SmoothPlastic
-		part.CFrame = CFrame.new(m.c)
-		part.TextureContent = Content.fromObject(winImage(kind))
-		part.Parent = folder
-	end
-	local function mesh(kind, centre)
-		local m = meshes[kind]
-		if m and m.tris > 9000 then
-			flush(kind)
-			m = nil
-		end
-		if not m then
-			m = { em = AssetService:CreateEditableMesh(), tris = 0, c = centre }
-			meshes[kind] = m
-		end
-		return m
-	end
-	local roofUV
-	for k, b in ipairs(all) do
-		local flat, mh, h = b[1], b[2], b[3]
-		local kind = bldKind(h, k)
-		local pts = {}
-		for q = 1, #flat - 1, 2 do
-			local p = Vector2.new(flat[q], flat[q + 1])
-			if #pts == 0 or (p - pts[#pts]).Magnitude > 0.2 then
-				table.insert(pts, p)
-			end
-		end
-		if #pts > 2 and (pts[1] - pts[#pts]).Magnitude < 0.2 then
-			table.remove(pts)
-		end
-		if #pts >= 3 then
-			local m = mesh(kind, O + Vector3.new(pts[1].X, 0, pts[1].Y))
-			local em, c = m.em, m.c
-			local cx, cz = 0, 0
-			for _, p in ipairs(pts) do
-				cx += p.X
-				cz += p.Y
-			end
-			local mid = Vector2.new(cx / #pts, cz / #pts)
-			local fl = math.max(1, math.floor((h - mh) / 3.2 + 0.5)) / 4
-			local u = (k * 0.37) % 1
-			for q = 1, #pts do
-				local a, bb = pts[q], pts[q % #pts + 1]
-				local len = (bb - a).Magnitude
-				if len > 0.3 then
-					local bays = math.max(1, math.floor(len / 3.6 + 0.5)) / 4
-					local function V(p, y)
-						return em:AddVertex(Vector3.new(O.X + p.X, y, O.Z + p.Y) - c)
-					end
-					local v1, v2, v3, v4 = V(a, mh), V(bb, mh), V(bb, h), V(a, h)
-					local t1, t2, t3, t4 = em:AddUV(Vector2.new(u, fl)), em:AddUV(Vector2.new(u + bays, fl)), em:AddUV(Vector2.new(u + bays, 0)), em:AddUV(Vector2.new(u, 0))
-					u += bays
-					local e = bb - a
-					local nrm = Vector3.new(e.Y, 0, -e.X).Unit
-					if Vector2.new(nrm.X, nrm.Z):Dot((a + bb) / 2 - mid) < 0 then
-						nrm = -nrm
-					end
-					local nid = em:AddNormal(nrm)
-					local function tri(x, y, z, ux, uy, uz)
-						local pa, pb, pc = em:GetPosition(x), em:GetPosition(y), em:GetPosition(z)
-						if (pb - pa):Cross(pc - pa):Dot(nrm) < 0 then
-							y, z, uy, uz = z, y, uz, uy
-						end
-						local f = em:AddTriangle(x, y, z)
-						em:SetFaceUVs(f, { ux, uy, uz })
-						em:SetFaceNormals(f, { nid, nid, nid })
-					end
-					tri(v1, v2, v3, t1, t2, t3)
-					tri(v1, v3, v4, t1, t3, t4)
-					m.tris += 2
-				end
-			end
-			-- Roof: flat, dark (a texel of the wall's frame colour).
-			local up = em:AddNormal(Vector3.yAxis)
-			roofUV = em:AddUV(Vector2.new(0.01, 0.99))
-			local rv = {}
-			for q, p in ipairs(pts) do
-				rv[q] = em:AddVertex(Vector3.new(O.X + p.X, h, O.Z + p.Y) - c)
-			end
-			for _, t in ipairs(triangulate(pts)) do
-				local x, y, z = rv[t[1]], rv[t[2]], rv[t[3]]
-				local pa, pb, pc = em:GetPosition(x), em:GetPosition(y), em:GetPosition(z)
-				if (pb - pa):Cross(pc - pa).Y < 0 then
-					y, z = z, y
-				end
-				local f = em:AddTriangle(x, y, z)
-				em:SetFaceUVs(f, { roofUV, roofUV, roofUV })
-				em:SetFaceNormals(f, { up, up, up })
-				m.tris += 1
-			end
-		end
-		if k % 200 == 0 then
-			task.wait()
-		end
-	end
-	for kind in pairs(meshes) do
-		flush(kind)
-	end
-end
-local function nearestFacingCity()
-	local camDir = (camera.CFrame.Position - Config.GlobeCenter).Unit
-	local best, bestDot = nil, -1
-	for i, c in ipairs(Data.Cities) do
-		local la, lo = math.rad(c.lat), math.rad(c.lon)
-		local d = Vector3.new(math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo))
-		local dot = d:Dot(camDir)
-		if dot > bestDot then
-			best, bestDot = i, dot
-		end
-	end
-	return best
-end
-local function enterStreets(i)
-	if street then
-		return
-	end
-	task.spawn(function()
-		Action:InvokeServer("streets", i)
-	end)
-	task.spawn(buildStreetMeshes, i)
-	street = { pan = Vector3.zero, city = i, yaw = math.rad(35), pitch = math.rad(55), dist = 900, fly = { from = camera.CFrame, t0 = os.clock() } }
-	sheet.Visible = false
-	if backPill then
-		backPill.Visible = true
-		backPill.Text = "🌍  Back to planet · " .. Data.Cities[i].name
-	end
-	bgGui.Enabled = false
-	planet.Parent = nil
-	-- Brighter night light in the streets so buildings read clearly.
-	local L = game:GetService("Lighting")
-	L.Ambient, L.OutdoorAmbient, L.Brightness = Color3.fromRGB(150, 160, 175), Color3.fromRGB(150, 160, 175), 2
-end
-local function leaveStreets()
-	if not street then
-		return
-	end
-	local i = street.city
-	street = nil
-	if streetMeshes[i] then
-		streetMeshes[i].Parent = nil
-	end
-	planet.Parent = workspace
-	bgGui.Enabled = true
-	local L = game:GetService("Lighting")
-	L.Ambient, L.OutdoorAmbient, L.Brightness = Color3.fromRGB(120, 130, 140), Color3.fromRGB(130, 140, 150), 1
-	if backPill then
-		backPill.Visible = false
-	end
-	dist = Config.GlobeRadius * 1.5
-	focusCity(i)
-end
-backPill = corner(make("TextButton", {
-	Text = "",
-	Font = BOLD,
-	TextSize = 14,
-	TextColor3 = T.ink,
-	BackgroundColor3 = T.panel,
-	AutomaticSize = Enum.AutomaticSize.X,
-	Size = UDim2.new(0, 0, 0, 38),
-	AnchorPoint = Vector2.new(0.5, 0),
-	Position = UDim2.new(0.5, 0, 0, inset + 72),
-	Visible = false,
-}, gui), 19)
-stroke(backPill)
-pad(backPill, 16, 0)
-backPill.Activated:Connect(leaveStreets)
-
 RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 1, function()
-	if street then
-		camera.CameraType = Enum.CameraType.Scriptable
-		local target = CityWorld.Origin(street.city) + street.pan + Vector3.new(0, 4, 0)
-		local dir = Vector3.new(math.cos(street.pitch) * math.sin(street.yaw), math.sin(street.pitch), math.cos(street.pitch) * math.cos(street.yaw))
-		local goal = CFrame.lookAt(target + dir * street.dist, target)
-		if street.fly then
-			local a = math.clamp((os.clock() - street.fly.t0) / 0.9, 0, 1)
-			camera.CFrame = street.fly.from:Lerp(goal, TweenService:GetValue(a, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut))
-			if a >= 1 then
-				street.fly = nil
-			end
-		else
-			camera.CFrame = goal
-		end
-		return
-	end
 	camera.CameraType = Enum.CameraType.Scriptable
 	local center = Config.GlobeCenter
 	local dir = Vector3.new(math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
@@ -1985,15 +1635,11 @@ local function isPress(t)
 	return t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch
 end
 
--- One zoom path for wheel and pinch: planet → (at the closest zoom) city streets → back out.
-local lastTap = nil
+-- One zoom path for wheel and pinch.
 local pickCity
 -- The city on screen nearest the pointer (within 22 px), on the planet's near side.
 pickCity = function(pos)
 	pos = Vector2.new(pos.X, pos.Y)
-	if street then
-		return nil
-	end
 	local best, bestD = nil, 22
 	local camPos = camera.CFrame.Position
 	for _, p in ipairs(cityParts:GetChildren()) do
@@ -2012,24 +1658,9 @@ pickCity = function(pos)
 end
 local function zoomBy(f)
 	local minD, maxD = Config.GlobeRadius * 1.25, Config.GlobeRadius * 5
-	if street then
-		if street.fly then
-			return
-		end
-		street.dist = math.clamp(street.dist / f, STREET_MIN, STREET_MAX)
-		return
-	end
 	dist = math.clamp(dist / f, minD, maxD)
 end
 UIS.InputBegan:Connect(function(input)
-	if isPress(input.UserInputType) and lastTap and os.clock() - lastTap.t < 0.45 then
-		local ci = pickCity(Vector2.new(input.Position.X, input.Position.Y))
-		if ci == lastTap.city then
-			lastTap = nil
-			enterStreets(ci)
-			return
-		end
-	end
 	if isPress(input.UserInputType) and not overUi(input.Position) then
 		dragging, dragMoved = true, 0
 	end
@@ -2044,47 +1675,12 @@ UIS.InputEnded:Connect(function(input)
 	end
 	local ci = pickCity(Vector2.new(input.Position.X, input.Position.Y))
 	if ci then
-		lastTap = { city = ci, t = os.clock() }
 		openCity(ci)
 	end
 end)
 -- Mouse drags are read every frame from the pointer position, which works even
 -- when Roblox's own scripts swallow the movement events.
 local lastMouse = nil
--- Street view like the web map: drag to move around, right-drag to turn and tilt.
-panStreet = function(d)
-	local k = street.dist / 700
-	local fwd = Vector3.new(math.sin(street.yaw), 0, math.cos(street.yaw))
-	local right = Vector3.new(fwd.Z, 0, -fwd.X)
-	street.pan -= (right * d.X + fwd * d.Y) * k
-	if street.pan.Magnitude > 2600 then
-		street.pan = street.pan.Unit * 2600
-	end
-end
-local rdrag, lastR = false, nil
-UIS.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton2 and not overUi(input.Position) then
-		rdrag = true
-	end
-end)
-UIS.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton2 then
-		rdrag, lastR = false, nil
-	end
-end)
-RunService.RenderStepped:Connect(function()
-	if rdrag and street and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
-		local m = UIS:GetMouseLocation()
-		if lastR then
-			local d = m - lastR
-			street.yaw -= d.X * 0.006
-			street.pitch = math.clamp(street.pitch + d.Y * 0.006, 0.08, 1.45)
-		end
-		lastR = m
-	else
-		lastR = nil
-	end
-end)
 RunService.RenderStepped:Connect(function()
 	if dragging and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
 		local m = UIS:GetMouseLocation()
@@ -2092,13 +1688,9 @@ RunService.RenderStepped:Connect(function()
 			local d = m - lastMouse
 			if d.Magnitude > 0 then
 				dragMoved += d.Magnitude
-				if street then
-					panStreet(d)
-				else
-					local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
-					yaw -= d.X * k
-					pitch = math.clamp(pitch + d.Y * k, -1.4, 1.4)
-				end
+				local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
+				yaw -= d.X * k
+				pitch = math.clamp(pitch + d.Y * k, -1.4, 1.4)
 			end
 		end
 		lastMouse = m
@@ -2110,10 +1702,6 @@ UIS.InputChanged:Connect(function(input)
 	local t = input.UserInputType
 	if dragging and t == Enum.UserInputType.Touch then
 		dragMoved += input.Delta.Magnitude
-		if street then
-			panStreet(Vector2.new(input.Delta.X, input.Delta.Y))
-			return
-		end
 		local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
 		yaw -= input.Delta.X * k
 		pitch = math.clamp(pitch + input.Delta.Y * k, -1.4, 1.4)
