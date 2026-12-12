@@ -1742,6 +1742,10 @@ local function buildStreetMeshes(i)
 		end
 		local kind = m.kind
 		local ok, part = pcall(AssetService.CreateMeshPartAsync, AssetService, Content.fromObject(m.em))
+		-- The MeshPart keeps its own copy; free the editable mesh so we stay under Roblox's memory budget.
+		pcall(function()
+			m.em:Destroy()
+		end)
 		if not ok then
 			warn("Meridia street mesh: " .. tostring(part))
 			return
@@ -1757,17 +1761,28 @@ local function buildStreetMeshes(i)
 		part.Parent = folder
 	end
 	-- One mesh per window style per 1000-stud cell (Roblox meshes must fit in 2048 studs).
-	local CELL = 1000
+	local CELL = 1800
 	local function mesh(kind, p)
 		local gx, gz = math.floor(p.X / CELL), math.floor(p.Y / CELL)
 		local key = kind .. ":" .. gx .. ":" .. gz
 		local m = meshes[key]
-		if m and m.tris > 9000 then
+		if m and m.tris > 18000 then
 			flush(key)
 			m = nil
 		end
 		if not m then
-			m = { em = AssetService:CreateEditableMesh(), tris = 0, kind = kind, c = O + Vector3.new((gx + 0.5) * CELL, 0, (gz + 0.5) * CELL) }
+			local em = AssetService:CreateEditableMesh()
+			for _ = 1, 25 do -- over the memory budget: wait for finished meshes to be freed
+				if em then
+					break
+				end
+				task.wait(0.2)
+				em = AssetService:CreateEditableMesh()
+			end
+			if not em then
+				error("out of mesh memory")
+			end
+			m = { em = em, tris = 0, kind = kind, c = O + Vector3.new((gx + 0.5) * CELL, 0, (gz + 0.5) * CELL) }
 			meshes[key] = m
 		end
 		return m
