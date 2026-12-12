@@ -3145,6 +3145,40 @@ local function renderPhone()
 				end)
 			end
 		end
+		local gs = Travel.GovSt(table.clone(state))
+		n += 1
+		section(body, "🏛 Government transport" .. (Travel.Gov(gs) and "" or " · win an office to use it"), n)
+		n += 1
+		local ra = row(body, n)
+		local aL = Travel.AIR.lv[gs.a1.tl or 1]
+		local aN = Travel.AIR.lv[(gs.a1.tl or 1) + 1]
+		text(ra, gs.a1.own and ("✈ Air One · %s · %d km/min%s"):format(aL.n, aL.kpm, aL.war and " · war zones" or "") or ("✈ Air One · your official plane · " .. money(Travel.AIR.cost)), 12, gs.a1.own and T.good or T.ink, SANS, 1)
+		if not gs.a1.own then
+			pill(buttonRow(ra, 2), "Buy", "solid", function() act("travel", "a1buy") end)
+		elseif aN then
+			pill(buttonRow(ra, 2), "Upgrade: " .. aN.n .. " " .. money(aN.cost), "solid", function() act("travel", "a1up") end)
+		end
+		for _, g in ipairs({ { "g1", Travel.G1, "🚙 Ground One" }, { "s1", Travel.S1, "🛥 Sea One" } }) do
+			n += 1
+			local rg = row(body, n)
+			local lv = gs[g[1]].lv
+			local cur, nx = g[2].lv[lv], g[2].lv[lv + 1]
+			text(rg, cur and ("%s · L%d %s · %d escorts · %s/day upkeep%s"):format(g[3], lv, cur.n, cur.esc, money(cur.up), cur.war and " · war zones" or "") or (g[3] .. " · not owned"), 12, cur and T.good or T.ink, SANS, 1)
+			if nx then
+				local key = g[1]
+				pill(buttonRow(rg, 2), (lv == 0 and "Buy: " or "Upgrade: ") .. nx.n .. " " .. money(nx.cost), "solid", function() act("travel", key) end)
+			end
+		end
+		n += 1
+		section(body, "🛩 Private jets and boats", n)
+		for _, x in ipairs(Travel.LUX) do
+			n += 1
+			local rl = row(body, n)
+			local mine = table.find(gs.luxv, x.k) ~= nil
+			text(rl, ("%s · %s · %s/day%s%s"):format(x.n, money(x.cost), money(x.up), x.spd and (" · flights free, " .. math.floor((1 - x.spd) * 100) .. "% faster") or (" · sail " .. x.sea .. " km/min" .. (x.max and (" up to " .. x.max .. " km") or "")), mine and " · yours" or ""), 12, mine and T.good or T.ink, SANS, 1)
+			local k = x.k
+			pill(buttonRow(rl, 2), mine and "Sell (80%)" or "Buy", mine and "ghost" or "solid", function() act("travel", mine and "luxsell" or "luxbuy", k) end)
+		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}

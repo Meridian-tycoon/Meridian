@@ -31,6 +31,7 @@ const SYSTEMS = [
   ["Army, wars of conquest, occupation, weapons", ["MILCFG", "milHour", "milDeclare", "milEndWar", "WPNCFG", "wpnBuild", "wpnFire", "wpnRetal", "wpnLand"], "Shared/Army.lua, phone Army", "partial"],
   ["Diplomacy: GDP, allies, peace deals, embargoes", ["DIPCFG", "dipGrow", "ALLYCFG", "allyDay", "warJoin", "PEACE", "peaceOffer", "EMBCFG"], "Shared/Diplomacy.lua, phone Army", "partial"],
   ["Travel: location, flights, trains, coaches, cars", ["hasAirport", "CARS", "cityOptions", "startTrip", "runTrip", "landmass"], "Shared/Travel.lua, phone Travel", "partial"],
+  ["Government transport (Air One, Ground One, Sea One), private jets and boats", ["AIRCFG", "G1CFG", "S1CFG", "LUX", "airBuy", "g1Buy", "s1Buy", "luxJetSpd", "luxBoatOpt"], "Shared/Travel.lua, phone Travel", "partial"],
   ["Research / tech tree", ["TIERS", "TECH"], "Shared/Research.lua, phone Research app", "partial"],
   ["Vehicles, depots, logistics", ["VEH", "TPU", "FUELFIX", "depart", "runFleet"], "Shared/Fleet.lua, city Depot tab", "partial"],
   ["Land and zoning", ["LAND", "ZONE", "plotPrice", "siteEst"], "Shared/Economy.lua (land), city Land tab", "partial"],
