@@ -319,6 +319,18 @@ local logo = make("TextLabel", {
 	Size = UDim2.new(0, 160, 0, 28),
 	Position = UDim2.new(0, 0, 0, 6),
 }, hudInner)
+-- Keep the logo and clock clear of Roblox's own top-left buttons (logo, menu, chat).
+local GuiService = game:GetService("GuiService")
+local function placeLogo()
+	local x = 150
+	pcall(function()
+		local r = GuiService.TopbarInset
+		if r.Min.X > 0 then
+			x = r.Min.X + 4
+		end
+	end)
+	logo.Position = UDim2.new(0, x, 0, 6)
+end
 local clockLabel = make("TextLabel", {
 	BackgroundTransparency = 1,
 	Text = "6:00 AM",
@@ -329,6 +341,17 @@ local clockLabel = make("TextLabel", {
 	Size = UDim2.new(0, 160, 0, 16),
 	Position = UDim2.new(0, 0, 0, 34),
 }, hudInner)
+local function placeClock()
+	clockLabel.Position = UDim2.new(0, logo.Position.X.Offset, 0, 34)
+end
+placeLogo()
+placeClock()
+pcall(function()
+	GuiService:GetPropertyChangedSignal("TopbarInset"):Connect(function()
+		placeLogo()
+		placeClock()
+	end)
+end)
 -- Cash and per-day
 local function stat(xScale, xOff, big, small, color)
 	local f = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0, 130, 0, 50), Position = UDim2.new(xScale, xOff, 0, 6) }, hudInner)
@@ -1099,6 +1122,7 @@ local yaw, pitch, dist = math.rad(-73), math.rad(30), Config.GlobeRadius * 2.6
 local dragging, dragMoved = false, 0
 
 -- Floating city names like the web map.
+local cityLabels = {}
 for _, p in ipairs(cityParts:GetChildren()) do
 	local bb = make("BillboardGui", {
 		Size = UDim2.new(0, 140, 0, 20),
@@ -1119,6 +1143,7 @@ for _, p in ipairs(cityParts:GetChildren()) do
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Size = UDim2.new(1, 0, 1, 0),
 	}, bb)
+	cityLabels[p] = bb
 end
 
 local function focusCity(i)
@@ -1152,9 +1177,20 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 	local center = Config.GlobeCenter
 	local dir = Vector3.new(math.cos(pitch) * math.sin(yaw), math.sin(pitch), math.cos(pitch) * math.cos(yaw))
 	camera.CFrame = CFrame.lookAt(center + dir * dist, center)
+	-- Only label cities on the near side, and small towns only when zoomed in,
+	-- so names don't pile up at the planet's edge.
+	local zoom = dist / Config.GlobeRadius
 	for _, p in ipairs(cityParts:GetChildren()) do
-		local sel = tonumber(p.Name) == selectedCity and sheet.Visible
+		local i = tonumber(p.Name)
+		local sel = i == selectedCity and sheet.Visible
 		p.Color = sel and T.accent or Color3.fromRGB(250, 236, 200)
+		local bb = cityLabels[p]
+		if bb then
+			local facing = (p.Position - center).Unit:Dot(dir)
+			local size = Data.Cities[i] and Data.Cities[i].size or 3
+			local minSize = zoom > 2.2 and 4 or (zoom > 1.7 and 3 or 1)
+			bb.Enabled = sel or (facing > 0.35 and size >= minSize)
+		end
 	end
 end)
 

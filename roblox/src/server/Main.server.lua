@@ -387,15 +387,32 @@ local function buildGlobe()
 	globe.Anchored = true
 	globe.CanCollide = false
 	globe.Material = Enum.Material.SmoothPlastic
-	globe.Color = Color3.fromRGB(38, 92, 160)
+	globe.CastShadow = false
+	globe.Color = Color3.fromRGB(32, 74, 120)
 	globe.Parent = folder
-	if Config.EarthTexture ~= "" then
-		-- A sphere mesh lets an equirectangular texture wrap the ball.
-		local mesh = Instance.new("SpecialMesh")
-		mesh.MeshType = Enum.MeshType.Sphere
-		mesh.TextureId = Config.EarthTexture
-		mesh.Parent = globe
-	end
+	-- A sphere mesh renders much smoother than a big Ball part, and lets an
+	-- equirectangular Earth texture wrap it.
+	local mesh = Instance.new("SpecialMesh")
+	mesh.MeshType = Enum.MeshType.Sphere
+	mesh.TextureId = Config.EarthTexture
+	mesh.Parent = globe
+	-- A faint atmosphere shell like the web globe's glow.
+	local air = Instance.new("Part")
+	air.Name = "Atmosphere"
+	air.Shape = Enum.PartType.Ball
+	air.Size = Vector3.one * (Config.GlobeRadius * 2 + 3)
+	air.Position = Config.GlobeCenter
+	air.Anchored = true
+	air.CanCollide = false
+	air.CanQuery = false
+	air.CastShadow = false
+	air.Material = Enum.Material.ForceField
+	air.Color = Color3.fromRGB(120, 200, 255)
+	air.Transparency = 0.3
+	local airMesh = Instance.new("SpecialMesh")
+	airMesh.MeshType = Enum.MeshType.Sphere
+	airMesh.Parent = air
+	air.Parent = folder
 	local cities = Instance.new("Folder")
 	cities.Name = "Cities"
 	cities.Parent = folder
@@ -403,8 +420,10 @@ local function buildGlobe()
 		local p = Instance.new("Part")
 		p.Name = tostring(i)
 		p.Shape = Enum.PartType.Ball
-		p.Size = Vector3.one * (0.8 + c.size * 0.35)
-		p.Position = Config.GlobeCenter + latLonToVector(c.lat, c.lon, Config.GlobeRadius + 0.2)
+		p.Size = Vector3.one * (0.5 + c.size * 0.18)
+		-- half sunk into the surface so the dot sits flush on the planet
+		p.Position = Config.GlobeCenter + latLonToVector(c.lat, c.lon, Config.GlobeRadius)
+		p.CastShadow = false
 		p.Anchored = true
 		p.CanCollide = false
 		p.Material = Enum.Material.Neon
