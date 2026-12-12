@@ -201,6 +201,7 @@ end
 local ROAD_W = { motorway = 18, trunk = 16, primary = 14, secondary = 12, tertiary = 10, minor = 8 } -- service lanes and paths are skipped (too many parts)
 
 -- Builds the city into `parent` around `origin`. Returns the model (errors if tiles can't be fetched).
+MapTiles.Buildings = setmetatable({}, { __mode = "k" })
 function MapTiles.Build(city, origin, parent)
 	local url = templateUrl()
 	local cx, cy = lonLatToTile(city.lon, city.lat, Z)
@@ -215,6 +216,7 @@ function MapTiles.Build(city, origin, parent)
 		return origin + Vector3.new((tx + u - cx) * metres, 0, (ty + v - cy) * metres)
 	end
 	local count, n = 0, 0
+	local blds = {}
 	for dy = -RADIUS, RADIUS do
 		for dx = -RADIUS, RADIUS do
 			local tx, ty = tx0 + dx, ty0 + dy
@@ -253,7 +255,7 @@ function MapTiles.Build(city, origin, parent)
 								local b = toWorld(tx, ty, ring[k + 2], ring[k + 3])
 								local len = (b - a).Magnitude
 								if len > 2 then
-									part({ Size = Vector3.new(w, 0.3, len + w * 0.5), CFrame = CFrame.lookAt((a + b) / 2 + Vector3.new(0, 0.2, 0), b + Vector3.new(0, 0.2, 0)), Color = Color3.fromRGB(70, 78, 88), Material = Enum.Material.SmoothPlastic, CanCollide = false }, model)
+									part({ Size = Vector3.new(w, 0.3, len + w * 0.5), CFrame = CFrame.lookAt((a + b) / 2 + Vector3.new(0, 0.2, 0), b + Vector3.new(0, 0.2, 0)), Color = Color3.fromRGB(62, 56, 48), Material = Enum.Material.SmoothPlastic, CanCollide = false }, model)
 								end
 							end
 						end
@@ -279,46 +281,14 @@ function MapTiles.Build(city, origin, parent)
 						for k = 1, #ring, 2 do
 							table.insert(pts, toWorld(tx, ty, ring[k], ring[k + 1]))
 						end
-						local best, axis = 0, Vector3.xAxis
-						for k = 1, #pts - 1 do
-							local e = pts[k + 1] - pts[k]
-							if e.Magnitude > best then
-								best, axis = e.Magnitude, e.Unit
-							end
-						end
-						local side = Vector3.yAxis:Cross(axis)
-						local a0, a1, s0, s1 = math.huge, -math.huge, math.huge, -math.huge
+						-- Footprint is sent to the client, which extrudes it with lit window textures (web style).
+						local flat = table.create(#pts * 2)
 						for _, p in ipairs(pts) do
-							local pa, ps = p:Dot(axis), p:Dot(side)
-							a0, a1 = math.min(a0, pa), math.max(a1, pa)
-							s0, s1 = math.min(s0, ps), math.max(s1, ps)
+							table.insert(flat, math.floor((p.X - origin.X) * 10 + 0.5) / 10)
+							table.insert(flat, math.floor((p.Z - origin.Z) * 10 + 0.5) / 10)
 						end
-						local L, W = a1 - a0, s1 - s0
-						if L * W >= 12 and L < 600 and W < 600 then
-							local c = axis * (a0 + a1) / 2 + side * (s0 + s1) / 2
-							local base = Vector3.new(c.X, mh + (h - mh) / 2, c.Z)
-							local tall = h >= 40
-							-- Dark street-view colours like the web game's dark 3D style.
-							local shade = math.clamp(1 - h / 260, 0.35, 1)
-							local b = part({
-								Name = "Building",
-								Size = Vector3.new(L, h - mh, W),
-								CFrame = CFrame.fromMatrix(base, axis, Vector3.yAxis),
-								Color = tall and Color3.fromRGB(40 * shade + 20, 52 * shade + 22, 66 * shade + 26) or Color3.fromRGB(70 * shade + 18, 76 * shade + 18, 86 * shade + 20),
-								Material = tall and Enum.Material.Glass or Enum.Material.SmoothPlastic,
-							}, model)
-							if h >= 20 then
-								for fl = 1, math.min(6, math.floor((h - mh) / 12)) do
-									if (count + fl) % 3 ~= 0 then
-										part({ Size = Vector3.new(L + 0.15, 0.8, W + 0.15), CFrame = CFrame.fromMatrix(Vector3.new(c.X, mh + fl * 11, c.Z), axis, Vector3.yAxis), Color = Color3.fromRGB(255, 210, 140), Material = Enum.Material.Neon, Transparency = 0.45, CanCollide = false }, b)
-									end
-								end
-							end
-							count += 1
-							if count % 150 == 0 then
-								task.wait()
-							end
-						end
+						table.insert(blds, { flat, mh, h })
+						count += 1
 					end
 					end
 					n += 1
@@ -335,6 +305,7 @@ function MapTiles.Build(city, origin, parent)
 		model:Destroy()
 		error("no buildings loaded")
 	end
-	return model
+	MapTiles.Buildings[model] = blds
+	return model, blds
 end
 return MapTiles
