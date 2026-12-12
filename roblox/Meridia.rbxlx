@@ -1764,6 +1764,7 @@ return {
 	DevUserIds = {},
 	-- Usernames work too; the server looks up their user id when it starts.
 	DevUsernames = { "Vanzmtl" },
+	ImportURL = "https://us-central1-meridian-world-players.cloudfunctions.net/rbxImport",
 	-- Globe
 	GlobeRadius = 160,
 	GlobeCenter = Vector3.new(0, 260, 0),
@@ -10298,6 +10299,63 @@ function handlers.streets(player, s, cityIndex)
 	return true
 end
 
+local applyImport
+-- Players link their web cloud save: we show a code, they type it in the web Saves tab, and the rbxImport Cloud Function
+-- hands us their save. The secret key is in Roblox Secrets ("meridia_import"); it never reaches the client.
+local LINK_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+local linking = {}
+function handlers.rbxlink(player, s)
+	if linking[player] then
+		return false, "Already waiting for your code"
+	end
+	local okKey, key = pcall(function()
+		return HttpService:GetSecret("meridia_import")
+	end)
+	if not okKey then
+		return false, "Save linking isn't set up on this server yet"
+	end
+	local code = ""
+	for _ = 1, 8 do
+		local i = math.random(1, #LINK_ABC)
+		code ..= LINK_ABC:sub(i, i)
+	end
+	linking[player] = true
+	s.rbxLink = { code = code, till = os.time() + 600 }
+	task.spawn(function()
+		while player.Parent and states[player] and os.time() < s.rbxLink.till do
+			task.wait(5)
+			local ok, r = pcall(function()
+				return HttpService:RequestAsync({
+					Url = Config.ImportURL,
+					Method = "POST",
+					Headers = { ["Content-Type"] = "application/json", ["x-key"] = key },
+					Body = HttpService:JSONEncode({ code = code, rbx = tostring(player.UserId) }),
+				})
+			end)
+			if ok and r.StatusCode ~= 202 then
+				local okj, body = pcall(HttpService.JSONDecode, HttpService, r.Body)
+				local st = states[player]
+				if st then
+					st.rbxLink = nil
+					if r.StatusCode == 200 and okj and type(body) == "table" then
+						local _, msg = applyImport(player, st, body)
+						notice(player, "🎮 " .. msg)
+					else
+						notice(player, "Link failed: " .. tostring(okj and type(body) == "table" and body.err or r.StatusCode))
+					end
+					push(player)
+				end
+				break
+			end
+		end
+		if states[player] and states[player].rbxLink then
+			states[player].rbxLink = nil
+			push(player)
+		end
+		linking[player] = nil
+	end)
+	return true, "Your code is " .. code .. ". Type it in the web game's Saves tab."
+end
 function handlers.import(player, s, code)
 	if not Economy.IsDev(player) then
 		return false, "Import is for the developer account only"
@@ -10311,6 +10369,10 @@ function handlers.import(player, s, code)
 	if not ok or type(w) ~= "table" then
 		return false, "Couldn't read the code"
 	end
+	return applyImport(player, s, w)
+end
+-- w = {cash, sites = {{c = city name or web city id, o, l}}, stock}
+applyImport = function(player, s, w)
 	local cityByName = {}
 	for i, c in ipairs(Data.Cities) do
 		cityByName[c.name] = i
@@ -10319,7 +10381,7 @@ function handlers.import(player, s, code)
 	fresh.cash = tonumber(w.cash) or Config.StartCash
 	local skipped = 0
 	for _, site in ipairs(w.sites or {}) do
-		local ci = cityByName[site.c]
+		local ci = type(site.c) == "number" and Data.Cities[site.c + 1] and site.c + 1 or cityByName[site.c]
 		if ci and Economy.OpByKey[site.o] then
 			table.insert(fresh.biz, { id = fresh.nextId, op = site.o, city = ci, level = math.clamp(tonumber(site.l) or 1, 1, 10) })
 			fresh.nextId += 1
@@ -12756,8 +12818,27 @@ local function comingSoon(parent, name)
 end
 
 local function importBox(parent)
-	section(parent, "Import your web save", 20)
-	text(parent, "In the web game open Dev, press Copy save for Roblox, then paste the code here. This replaces your Roblox save.", 12, T.muted, SANS, 21)
+	section(parent, "Bring your web save", 20)
+	local lk = state.rbxLink
+	if lk and lk.till > os.time() then
+		text(parent, ("Your code: %s"):format(lk.code), 22, T.good, MONO, 21)
+		text(parent, ("In the web game open Saves, sign in, type this code under Play on Roblox and press Link. Waiting… (%d min left)"):format(math.ceil((lk.till - os.time()) / 60)), 12, T.muted, SANS, 22)
+	else
+		text(parent, "Copy your web game progress (cash, businesses, stock) here. Press Link web save to get a code, then type it in the web game's Saves tab. This replaces your Roblox save.", 12, T.muted, SANS, 21)
+		pill(buttonRow(parent, 22), "Link web save", "solid", function()
+			act("rbxlink")
+		end)
+	end
+	local dev = false
+	for _, n in ipairs(Config.DevUsernames) do
+		if n == Players.LocalPlayer.Name then
+			dev = true
+		end
+	end
+	if not dev then
+		return
+	end
+	text(parent, "Developer: or paste an MRB1 code from the web Dev tab.", 12, T.muted, SANS, 23)
 	local box = corner(make("TextBox", {
 		Text = "",
 		PlaceholderText = "MRB1:…",
@@ -12771,10 +12852,10 @@ local function importBox(parent)
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,
 		Size = UDim2.new(1, 0, 0, 80),
-		LayoutOrder = 22,
+		LayoutOrder = 24,
 	}, parent), 8)
 	pad(box, 8, 6)
-	pill(buttonRow(parent, 23), "Import", "solid", function()
+	pill(buttonRow(parent, 25), "Import", "solid", function()
 		act("import", box.Text)
 	end)
 end

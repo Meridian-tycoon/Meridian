@@ -1805,8 +1805,27 @@ local function comingSoon(parent, name)
 end
 
 local function importBox(parent)
-	section(parent, "Import your web save", 20)
-	text(parent, "In the web game open Dev, press Copy save for Roblox, then paste the code here. This replaces your Roblox save.", 12, T.muted, SANS, 21)
+	section(parent, "Bring your web save", 20)
+	local lk = state.rbxLink
+	if lk and lk.till > os.time() then
+		text(parent, ("Your code: %s"):format(lk.code), 22, T.good, MONO, 21)
+		text(parent, ("In the web game open Saves, sign in, type this code under Play on Roblox and press Link. Waiting… (%d min left)"):format(math.ceil((lk.till - os.time()) / 60)), 12, T.muted, SANS, 22)
+	else
+		text(parent, "Copy your web game progress (cash, businesses, stock) here. Press Link web save to get a code, then type it in the web game's Saves tab. This replaces your Roblox save.", 12, T.muted, SANS, 21)
+		pill(buttonRow(parent, 22), "Link web save", "solid", function()
+			act("rbxlink")
+		end)
+	end
+	local dev = false
+	for _, n in ipairs(Config.DevUsernames) do
+		if n == Players.LocalPlayer.Name then
+			dev = true
+		end
+	end
+	if not dev then
+		return
+	end
+	text(parent, "Developer: or paste an MRB1 code from the web Dev tab.", 12, T.muted, SANS, 23)
 	local box = corner(make("TextBox", {
 		Text = "",
 		PlaceholderText = "MRB1:…",
@@ -1820,10 +1839,10 @@ local function importBox(parent)
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,
 		Size = UDim2.new(1, 0, 0, 80),
-		LayoutOrder = 22,
+		LayoutOrder = 24,
 	}, parent), 8)
 	pad(box, 8, 6)
-	pill(buttonRow(parent, 23), "Import", "solid", function()
+	pill(buttonRow(parent, 25), "Import", "solid", function()
 		act("import", box.Text)
 	end)
 end

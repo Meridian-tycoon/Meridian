@@ -1520,6 +1520,63 @@ function handlers.streets(player, s, cityIndex)
 	return true
 end
 
+local applyImport
+-- Players link their web cloud save: we show a code, they type it in the web Saves tab, and the rbxImport Cloud Function
+-- hands us their save. The secret key is in Roblox Secrets ("meridia_import"); it never reaches the client.
+local LINK_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+local linking = {}
+function handlers.rbxlink(player, s)
+	if linking[player] then
+		return false, "Already waiting for your code"
+	end
+	local okKey, key = pcall(function()
+		return HttpService:GetSecret("meridia_import")
+	end)
+	if not okKey then
+		return false, "Save linking isn't set up on this server yet"
+	end
+	local code = ""
+	for _ = 1, 8 do
+		local i = math.random(1, #LINK_ABC)
+		code ..= LINK_ABC:sub(i, i)
+	end
+	linking[player] = true
+	s.rbxLink = { code = code, till = os.time() + 600 }
+	task.spawn(function()
+		while player.Parent and states[player] and os.time() < s.rbxLink.till do
+			task.wait(5)
+			local ok, r = pcall(function()
+				return HttpService:RequestAsync({
+					Url = Config.ImportURL,
+					Method = "POST",
+					Headers = { ["Content-Type"] = "application/json", ["x-key"] = key },
+					Body = HttpService:JSONEncode({ code = code, rbx = tostring(player.UserId) }),
+				})
+			end)
+			if ok and r.StatusCode ~= 202 then
+				local okj, body = pcall(HttpService.JSONDecode, HttpService, r.Body)
+				local st = states[player]
+				if st then
+					st.rbxLink = nil
+					if r.StatusCode == 200 and okj and type(body) == "table" then
+						local _, msg = applyImport(player, st, body)
+						notice(player, "🎮 " .. msg)
+					else
+						notice(player, "Link failed: " .. tostring(okj and type(body) == "table" and body.err or r.StatusCode))
+					end
+					push(player)
+				end
+				break
+			end
+		end
+		if states[player] and states[player].rbxLink then
+			states[player].rbxLink = nil
+			push(player)
+		end
+		linking[player] = nil
+	end)
+	return true, "Your code is " .. code .. ". Type it in the web game's Saves tab."
+end
 function handlers.import(player, s, code)
 	if not Economy.IsDev(player) then
 		return false, "Import is for the developer account only"
@@ -1533,6 +1590,10 @@ function handlers.import(player, s, code)
 	if not ok or type(w) ~= "table" then
 		return false, "Couldn't read the code"
 	end
+	return applyImport(player, s, w)
+end
+-- w = {cash, sites = {{c = city name or web city id, o, l}}, stock}
+applyImport = function(player, s, w)
 	local cityByName = {}
 	for i, c in ipairs(Data.Cities) do
 		cityByName[c.name] = i
@@ -1541,7 +1602,7 @@ function handlers.import(player, s, code)
 	fresh.cash = tonumber(w.cash) or Config.StartCash
 	local skipped = 0
 	for _, site in ipairs(w.sites or {}) do
-		local ci = cityByName[site.c]
+		local ci = type(site.c) == "number" and Data.Cities[site.c + 1] and site.c + 1 or cityByName[site.c]
 		if ci and Economy.OpByKey[site.o] then
 			table.insert(fresh.biz, { id = fresh.nextId, op = site.o, city = ci, level = math.clamp(tonumber(site.l) or 1, 1, 10) })
 			fresh.nextId += 1
