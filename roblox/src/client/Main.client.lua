@@ -1749,7 +1749,11 @@ local function buildStreetMeshes(i)
 		part.Anchored, part.CanCollide, part.CastShadow, part.CanQuery = true, false, false, false
 		part.Material = Enum.Material.SmoothPlastic
 		part.CFrame = CFrame.new(m.c)
-		part.TextureContent = Content.fromObject(winImage(kind))
+		if kind == "road" then
+			part.Color = Color3.fromRGB(62, 56, 48)
+		else
+			part.TextureContent = Content.fromObject(winImage(kind))
+		end
 		part.Parent = folder
 	end
 	-- One mesh per window style per 1000-stud cell (Roblox meshes must fit in 2048 studs).
@@ -1767,6 +1771,39 @@ local function buildStreetMeshes(i)
 			meshes[key] = m
 		end
 		return m
+	end
+	-- Roads first: flat quads merged per area.
+	local roads = Action:InvokeServer("streetsRoads", i) or {}
+	for k, r in ipairs(roads) do
+		local a, b, w = Vector2.new(r[1], r[2]), Vector2.new(r[3], r[4]), r[5]
+		local d = b - a
+		if d.Magnitude > 0.5 then
+			local u = d.Unit
+			a -= u * w * 0.25
+			b += u * w * 0.25
+			local n = Vector2.new(-u.Y, u.X) * w / 2
+			local m = mesh("road", a)
+			local em, c = m.em, m.c
+			local function V(p)
+				return em:AddVertex(Vector3.new(O.X + p.X, 0.2, O.Z + p.Y) - c)
+			end
+			local v1, v2, v3, v4 = V(a - n), V(b - n), V(b + n), V(a + n)
+			for _, t in ipairs({ { v1, v2, v3 }, { v1, v3, v4 } }) do
+				local x, y, z = t[1], t[2], t[3]
+				local pa, pb, pc = em:GetPosition(x), em:GetPosition(y), em:GetPosition(z)
+				if (pb - pa):Cross(pc - pa).Y < 0 then
+					y, z = z, y
+				end
+				em:AddTriangle(x, y, z)
+			end
+			m.tris += 2
+		end
+		if k % 500 == 0 then
+			task.wait()
+		end
+	end
+	for key in pairs(meshes) do
+		flush(key)
 	end
 	-- Nearest buildings first, shown in batches as they are built.
 	table.sort(all, function(a, b)
@@ -2059,6 +2096,10 @@ UIS.InputEnded:Connect(function(input)
 	local ci = pickCity(Vector2.new(input.Position.X, input.Position.Y))
 	if ci then
 		lastTap = { city = ci, t = os.clock(), pos = Vector2.new(input.Position.X, input.Position.Y) }
+		-- Start building this city's streets on the server now, so a double-click finds them ready.
+		task.spawn(function()
+			Action:InvokeServer("streets", ci)
+		end)
 		openCity(ci)
 	end
 end)

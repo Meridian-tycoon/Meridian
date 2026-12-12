@@ -389,7 +389,10 @@ cityFolder.Name = "Streets"
 cityFolder.Parent = workspace
 local building = {}
 local MapTiles = require(game:GetService("ServerScriptService"):WaitForChild("MeridiaMap"))
-local streetBlds = {}
+local streetBlds, streetRoads = {}, {}
+function handlers.streetsRoads(player, s, cityIndex)
+	return streetRoads[cityIndex]
+end
 -- Building footprints for the client's lit 3D buildings, in pages of 1500.
 function handlers.streetsBld(player, s, cityIndex, page)
 	local all = streetBlds[cityIndex]
@@ -410,10 +413,11 @@ function handlers.streets(player, s, cityIndex)
 	if not cityFolder:FindFirstChild("City" .. cityIndex) and not building[cityIndex] then
 		building[cityIndex] = true
 		-- Real streets from OpenFreeMap (like the web game); a generated city if that fails.
-		local ok, res, blds = pcall(MapTiles.Build, Data.Cities[cityIndex], CityWorld.Origin(cityIndex), cityFolder)
+		local ok, res, blds, roads = pcall(MapTiles.Build, Data.Cities[cityIndex], CityWorld.Origin(cityIndex), cityFolder)
 		if ok then
 			res.Name = "City" .. cityIndex
 			streetBlds[cityIndex] = blds
+			streetRoads[cityIndex] = roads
 		else
 			warn("Meridia: OpenFreeMap streets unavailable for " .. Data.Cities[cityIndex].name .. ": " .. tostring(res))
 			CityWorld.Build(cityIndex, cityFolder)
