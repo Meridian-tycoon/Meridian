@@ -1138,9 +1138,9 @@ task.spawn(function()
 		local AssetService = game:GetService("AssetService")
 		local Map = require(Shared:WaitForChild("MapImage"))
 		local PAL = {
-			[0] = { 10, 22, 30 }, -- ocean
-			{ 30, 44, 46 }, -- land
-			{ 120, 160, 158 }, -- borders and coasts
+			[0] = { 12, 22, 32 }, -- ocean
+			{ 34, 40, 44 }, -- land
+			{ 84, 104, 110 }, -- borders and coasts
 		}
 		local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 		local dec = {}
@@ -1182,14 +1182,14 @@ task.spawn(function()
 			local lon0 = h == 1 and -180 or 0
 			local em = AssetService:CreateEditableMesh()
 			local vid, uid, nid = {}, {}, {}
-			local mn, mx = Vector3.one * 1e9, -Vector3.one * 1e9
+			-- Vertices are kept around the hemisphere's own centre, so the part sits at C + ctr.
+			local ctr = Vector3.new(h == 1 and -R / 2 or R / 2, 0, 0)
 			for i = 0, LAT do
 				local lat = 90 - 180 * i / LAT
 				for j = 0, LON do
 					local lon = lon0 + 180 * j / LON
 					local n = dir(lat, lon)
-					local p = n * R
-					mn, mx = mn:Min(p), mx:Max(p)
+					local p = n * R - ctr
 					local k = i * (LON + 1) + j
 					vid[k] = em:AddVertex(p)
 					nid[k] = em:AddNormal(n)
@@ -1201,7 +1201,7 @@ task.spawn(function()
 				if (pb - pa):Cross(pc - pa).Magnitude < 1e-6 then
 					return
 				end
-				if (pb - pa):Cross(pc - pa):Dot(pa + pb + pc) < 0 then
+				if (pb - pa):Cross(pc - pa):Dot(pa + pb + pc + ctr * 3) < 0 then
 					b, c = c, b
 				end
 				local f = em:AddTriangle(vid[a], vid[b], vid[c])
@@ -1224,8 +1224,7 @@ task.spawn(function()
 			part.CanCollide = false
 			part.CastShadow = false
 			part.Material = Enum.Material.SmoothPlastic
-			part.Size = mx - mn
-			part.CFrame = CFrame.new(C + (mn + mx) / 2)
+			part.CFrame = CFrame.new(C + ctr)
 			part.TextureContent = Content.fromObject(img)
 			part.Parent = planetFolder
 		end
