@@ -22,6 +22,7 @@ local Fleet = require(Shared:WaitForChild("Fleet"))
 local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
+local Gov = require(Shared:WaitForChild("Gov"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -1342,6 +1343,90 @@ end
 
 -- City sheet HQ tab (renderHQ): open, register, staff bonus, network, tax year.
 local hqTab = "reg"
+local function govPage(parent, ci)
+	local c = Data.Cities[ci]
+	local n = c.country
+	local gs = (state.gov or {})[n]
+	if not gs then
+		-- the server creates each government on its first hourly tick; show the starting one meanwhile
+		gs = Gov.G({}, n)
+	end
+	local P = Gov.PARTIES[gs.party]
+	section(parent, "Government of " .. n, 1)
+	local r = row(parent, 2)
+	text(r, ('<font color="#%s">■</font> %s'):format(P.col, P.n), 15, T.ink, BOLD, 1)
+	local left = math.max(0, (gs.next or 0) - os.time())
+	text(r, ("%s Approval %d%% · next election in %dd %dh%s"):format(P.d, math.floor(gs.appr + 0.5), left // 86400, (left % 86400) // 3600, (gs.favor or 0) > 0 and (" · you have their ear (+%d%% lobbying)"):format(math.floor(gs.favor * 100 + 0.5)) or ""), 12, T.muted, SANS, 2)
+	local n0 = 2
+	if (gs.strike or 0) > os.time() then
+		n0 += 1
+		text(parent, ("⚠ General strike: businesses earn 30%% less for %d h."):format(math.ceil((gs.strike - os.time()) / 3600)), 13, T.bad, BOLD, n0)
+	end
+	if gs.ctrl then
+		n0 += 1
+		section(parent, "You control this government", n0)
+		n0 += 1
+		local r2 = row(parent, n0)
+		text(r2, "State contract" .. (gs.contract and " · ACTIVE" or ""), 14, T.ink, BOLD, 1)
+		text(r2, ("Set any law for %s with no vote. The state contract pays you %s an hour but more than doubles the exposure risk."):format(money(Gov.DonUnit(n)), money(Gov.ContractPay(n))), 12, T.muted, SANS, 2)
+		pill(buttonRow(r2, 3), gs.contract and "Cancel contract" or "Award to yourself", "solid", function()
+			act("gov", "contract", n)
+		end)
+	end
+	n0 += 1
+	section(parent, "Research licence", n0)
+	n0 += 1
+	local r3 = row(parent, n0)
+	text(r3, "Advanced research licence" .. (gs.rPermit and " · ACTIVE" or ""), 14, T.ink, BOLD, 1)
+	text(r3, ("Tier 3 and 4 research needs a government's approval. Fee %s, only charged if approved (%d%% chance here)."):format(money(Gov.RSQ), math.floor(Gov.AiOdds({ gov = { [n] = gs } }, n) * 100 + 0.5)), 12, T.muted, SANS, 2)
+	pill(buttonRow(r3, 3), gs.rPermit and "Give up licence" or ("Apply · " .. money(Gov.RSQ)), gs.rPermit and "ghost" or "solid", function()
+		act("gov", "rpermit", n)
+	end)
+	n0 += 1
+	section(parent, "Laws", n0)
+	local lc = Gov.LobbyCost(state, n)
+	for _, k in ipairs(Gov.LORDER) do
+		local L, v, want = Gov.LAWS[k], gs.laws[k] or 0, P.pl[k]
+		n0 += 1
+		local lr = row(parent, n0)
+		text(lr, ("%s · %s%s"):format(L.n, L.v[v + 1], v ~= want and ("  (gov wants " .. L.v[want + 1] .. ")") or ""), 14, T.ink, BOLD, 1)
+		text(lr, L.e[v + 1], 12, T.muted, SANS, 2)
+		local br = buttonRow(lr, 3)
+		for _, d in ipairs({ -1, 1 }) do
+			if L.v[v + d + 1] then
+				pill(br, (gs.ctrl and "Set " or (d < 0 and "↓ " or "↑ ")) .. L.v[v + d + 1], "solid", function()
+					act("gov", gs.ctrl and "set" or "lobby", n, k, d)
+				end)
+			end
+		end
+	end
+	n0 += 1
+	text(parent, ("Lobbying costs %s per attempt. Bills that match the ruling party's platform pass more often. There's a scandal risk, higher without an HQ in %s. Each lobby raises the price of the next one."):format(money(lc), n), 12, T.muted, SANS, n0)
+	n0 += 1
+	section(parent, "Fund a party", n0)
+	local u = Gov.DonUnit(n)
+	local top, tv = nil, 0
+	for _, k in ipairs(Gov.PORDER) do
+		local p, d = Gov.PARTIES[k], (gs.don or {})[k] or 0
+		if d > tv then
+			top, tv = k, d
+		end
+		n0 += 1
+		local pr = row(parent, n0)
+		text(pr, ('<font color="#%s">■</font> %s%s'):format(p.col, p.n, k == gs.party and "  · IN POWER" or ""), 14, T.ink, BOLD, 1)
+		text(pr, p.d .. (d > 0 and (" You've given %s this cycle."):format(money(d)) or ""), 12, T.muted, SANS, 2)
+		local br = buttonRow(pr, 3)
+		pill(br, money(u), "solid", function()
+			act("gov", "don", n, k, 1)
+		end)
+		pill(br, money(u * 10), "ghost", function()
+			act("gov", "don", n, k, 10)
+		end)
+	end
+	n0 += 1
+	text(parent, ("Control the next government: %s. Donations raise a party's odds at the next election; if the party you funded most wins, lobbying gets easier for their term."):format(top and ("%s %s / %s"):format(Gov.PARTIES[top].n, money(tv), money(Gov.CtrlNeed(n))) or ("give " .. money(Gov.CtrlNeed(n)) .. " to one party")), 12, T.muted, SANS, n0)
+end
+
 local function hqPage(parent, ci)
 	local s, c = state, Data.Cities[ci]
 	local t = s.tax or { start = os.time(), reg = 0, unreg = 0, paid = 0 }
@@ -1805,6 +1890,8 @@ local function renderSheet()
 			landPage(sheetBody, selectedCity)
 		elseif cityTab == "HQ" then
 			hqPage(sheetBody, selectedCity)
+		elseif cityTab == "Gov" then
+			govPage(sheetBody, selectedCity)
 		else
 			comingSoon(sheetBody, cityTab)
 		end
@@ -2120,7 +2207,7 @@ local function renderPhone()
 			return Economy.CrewF(b, state)
 		end)
 		text(body, ("%d RP · earning %.1f RP/day · %d / %d researched"):format(math.floor(state.rp or 0), rate, done, #Research.TECH), 13, T.ink, MONO, 1)
-		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need a government research permit, and government techs need a government (both coming to Roblox).", 12, T.muted, SANS, 2)
+		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need an advanced research licence (any city's Gov tab). Government techs need you to hold office (coming to Roblox).", 12, T.muted, SANS, 2)
 		local n = 2
 		for ti, tn in ipairs(Research.TIERS) do
 			n += 1
@@ -2295,6 +2382,22 @@ local function renderPhone()
 		if #cities == 0 then
 			n += 1
 			text(body, "Own a business first.", 12, T.muted, SANS, n)
+		end
+	elseif phoneApp == "govt" then
+		text(body, "Governments where you do business. Open a city's Gov tab to lobby, fund parties or apply for licences.", 12, T.muted, SANS, 1)
+		local n = 1
+		for _, cn in ipairs(Gov.COUNTRIES) do
+			local gs = (state.gov or {})[cn]
+			if gs and Gov.OwnsIn(state, cn) then
+				local P = Gov.PARTIES[gs.party]
+				n += 1
+				local r = row(body, n)
+				text(r, ('<font color="#%s">■</font> %s · %s'):format(P.col, cn, P.n), 14, T.ink, BOLD, 1)
+				text(r, ("Approval %d%% · tax %s · wage %s%s%s"):format(math.floor(gs.appr + 0.5), Gov.LAWS.tax.v[gs.laws.tax + 1], Gov.LAWS.wage.v[gs.laws.wage + 1], gs.ctrl and " · you control it" or "", (gs.strike or 0) > os.time() and " · ⚠ strike" or ""), 12, T.muted, SANS, 2)
+			end
+		end
+		if n == 1 then
+			text(body, "Open a business somewhere first.", 12, T.muted, SANS, 2)
 		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")

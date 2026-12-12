@@ -108,7 +108,7 @@ end
 function Life.Income(s)
 	local v = 0
 	if s.job then
-		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s)
+		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then
 		v -= Life.Rent(Life.HomeByKey[s.home.k], Data.Cities[s.home.city])

@@ -1120,6 +1120,385 @@ return {
       </Item>
       <Item class="ModuleScript" referent="10">
         <Properties>
+          <string name="Name">Gov</string>
+          <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
+-- donations, puppet control, state contracts, exposure, general strikes, advanced research licence).
+-- s.gov[country] = {party, appr, next (os.time), laws, don, favor, ctrl, contract, strike, rPermit, rDen}.
+-- One web DAYMS is one real hour, so elections run every 90 real hours. No cannabis law on Roblox.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+
+local Gov = {}
+Gov.PARTIES = {
+	lab = { n = "Workers' Party", col = "d64545", d = "Higher taxes and wages, tenant protections, wary of gambling.", pl = { tax = 3, wage = 2, rent = 1, casino = 1, tariff = 1, grant = 1, police = 0 } },
+	lib = { n = "Liberal Alliance", col = "e0a526", d = "Centrist. Moderate taxes, small-business grants.", pl = { tax = 2, wage = 1, rent = 0, casino = 0, tariff = 0, grant = 1, police = 1 } },
+	con = { n = "Conservatives", col = "3a6fd8", d = "Low taxes, light regulation, free trade.", pl = { tax = 0, wage = 0, rent = 0, casino = 0, tariff = 0, grant = 0, police = 2 } },
+	pop = { n = "National Front", col = "7b4bc4", d = "Populist. High tariffs, cheap labour, bans casinos.", pl = { tax = 1, wage = 0, rent = 1, casino = 1, tariff = 2, grant = 0, police = 2 } },
+}
+Gov.PORDER = { "lab", "lib", "con", "pop" }
+Gov.LAWS = {
+	tax = { n = "Corporate tax", v = { "10%", "15%", "20%", "25%", "30%" }, e = { "Registered assets taxed 10%", "Registered assets taxed 15%", "Registered assets taxed 20%", "Registered assets taxed 25%", "Registered assets taxed 30%" } },
+	wage = { n = "Minimum wage", v = { "Low", "Standard", "High" }, e = { "Business profit +6%, job pay −10%", "No effect", "Business profit −10%, job pay +15%" } },
+	rent = { n = "Rent control", v = { "Off", "On" }, e = { "Landlords set any rent", "Rental income −15%" } },
+	casino = { n = "Gambling", v = { "Legal", "Banned" }, e = { "Casinos operate normally", "Casinos are shut: no income, can't open new ones" } },
+	tariff = { n = "Import tariffs", v = { "None", "Low", "High" }, e = { "Free trade", "Retail profit −3%, land output value +4%", "Retail profit −7%, land output value +9%" } },
+	police = { n = "Policing", v = { "Lenient", "Standard", "Strict" }, e = { "Private prisons earn −30%", "Normal", "Private prisons earn +40%" } },
+	grant = { n = "Small-business grants", v = { "Off", "On" }, e = { "No support", "Carts, kiosks, corner shops and gas stations earn +10%" } },
+}
+Gov.LORDER = { "tax", "wage", "rent", "casino", "tariff", "police", "grant" }
+local RETAIL, SMALL = {}, {}
+for _, k in ipairs({ "cart", "coffeecart", "icecream", "taco", "pretzel", "noodle", "smoothie", "kiosk", "shop", "gasstation", "rest" }) do
+	RETAIL[k] = true
+	if k ~= "rest" then
+		SMALL[k] = true
+	end
+end
+Gov.ELECT = 90 * 3600
+Gov.RSQ, Gov.CD = 5e6, 6 * 3600
+
+Gov.COUNTRIES, Gov.SCALE = {}, {}
+for _, c in ipairs(Data.Cities) do
+	if not Gov.SCALE[c.country] then
+		Gov.SCALE[c.country] = 0
+		table.insert(Gov.COUNTRIES, c.country)
+	end
+	Gov.SCALE[c.country] += c.size or 1
+end
+local function hashS(str)
+	local a = 7
+	for i = 1, #str do
+		a = (a * 31 + string.byte(str, i)) % 4294967296
+	end
+	return a
+end
+local function money(n)
+	n = math.floor(n + 0.5)
+	local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return (n < 0 and "-$" or "$") .. s
+end
+Gov.Money = money
+
+function Gov.G(s, n)
+	s.gov = s.gov or {}
+	local g = s.gov[n]
+	if g then
+		for k in pairs(Gov.LAWS) do
+			if g.laws[k] == nil then
+				g.laws[k] = Gov.PARTIES[g.party].pl[k]
+			end
+		end
+		g.don = g.don or {}
+		return g
+	end
+	local h = hashS(n)
+	local pk = Gov.PORDER[h % 4 + 1]
+	local laws = {}
+	for k in pairs(Gov.LAWS) do
+		laws[k] = Gov.PARTIES[pk].pl[k]
+	end
+	g = { party = pk, appr = 45 + h % 25, next = os.time() + math.floor(Gov.ELECT * (0.25 + ((h // 8) % 75) / 100)), laws = laws, don = {}, favor = 0 }
+	s.gov[n] = g
+	return g
+end
+function Gov.Law(s, c, k)
+	return Gov.G(s, c.country).laws[k]
+end
+function Gov.LobbyCost(s, n)
+	return math.floor(8000 * Gov.SCALE[n] * (1 + (s.lobbied or 0) * 0.15) + 0.5)
+end
+function Gov.DonUnit(n)
+	return math.floor(2800 * Gov.SCALE[n] + 0.5)
+end
+function Gov.CtrlNeed(n)
+	return Gov.DonUnit(n) * 30
+end
+function Gov.ContractPay(n)
+	return math.floor(1200 * Gov.SCALE[n] + 0.5)
+end
+
+-- Hooks used by the rest of the game.
+function Gov.Ban(s, c, key)
+	return key == "casino" and s and c and Gov.Law(s, c, "casino") == 1
+end
+function Gov.Mult(s, c, key)
+	if not (s and c) then
+		return 1
+	end
+	local g = Gov.G(s, c.country)
+	if key == "casino" and g.laws.casino == 1 then
+		return 0
+	end
+	local m = ({ 1.06, 1, 0.9 })[g.laws.wage + 1]
+	if key and RETAIL[key] then
+		m *= ({ 1, 0.97, 0.93 })[g.laws.tariff + 1]
+	end
+	if key and SMALL[key] and g.laws.grant == 1 then
+		m *= 1.1
+	end
+	if key == "prison" then
+		m *= ({ 0.7, 1, 1.4 })[g.laws.police + 1]
+	end
+	if (g.strike or 0) > os.time() then
+		m *= 0.7
+	end
+	return m
+end
+function Gov.TaxRate(s, c)
+	return ({ 0.1, 0.15, 0.2, 0.25, 0.3 })[Gov.Law(s, c, "tax") + 1]
+end
+function Gov.RentLaw(s, c)
+	return Gov.Law(s, c, "rent") == 1 and 0.85 or 1
+end
+function Gov.JobLaw(s, c)
+	return ({ 0.9, 1, 1.15 })[Gov.Law(s, c, "wage") + 1]
+end
+function Gov.SiteLaw(s, c)
+	return ({ 1, 1.04, 1.09 })[Gov.Law(s, c, "tariff") + 1]
+end
+function Gov.OwnsIn(s, n)
+	for _, b in ipairs(s.biz or {}) do
+		local c = Data.Cities[b.city]
+		if c and c.country == n then
+			return true
+		end
+	end
+	for _, x in ipairs(s.shops or {}) do
+		local c = Data.Cities[x.city]
+		if c and c.country == n then
+			return true
+		end
+	end
+	for ci in pairs(s.hq or {}) do
+		local c = Data.Cities[tonumber(ci) or 0]
+		if c and c.country == n then
+			return true
+		end
+	end
+	return false
+end
+local function hasHqIn(s, n)
+	for ci in pairs(s.hq or {}) do
+		local c = Data.Cities[tonumber(ci) or 0]
+		if c and c.country == n then
+			return true
+		end
+	end
+	return false
+end
+
+function Gov.Election(s, n, log)
+	local g = Gov.G(s, n)
+	local u = Gov.DonUnit(n)
+	local w, tot = {}, 0
+	for i, k in ipairs(Gov.PORDER) do
+		w[i] = (k == g.party and g.appr or (100 - g.appr) / 3) * (1 + math.log10(1 + (g.don[k] or 0) / u) * 0.6)
+		tot += w[i]
+	end
+	local r, win, wi = math.random() * tot, Gov.PORDER[1], 1
+	for i, k in ipairs(Gov.PORDER) do
+		r -= w[i]
+		if r <= 0 then
+			win, wi = k, i
+			break
+		end
+	end
+	local pct = math.floor(w[wi] / tot * 100 + 0.5)
+	local backed, bv = nil, 0
+	for k, v in pairs(g.don) do
+		if v > bv then
+			backed, bv = k, v
+		end
+	end
+	g.favor = backed == win and math.min(0.25, math.log10(1 + bv / u) * 0.15) or 0
+	local was = g.ctrl
+	g.ctrl = backed == win and bv >= Gov.CtrlNeed(n)
+	if not g.ctrl then
+		g.contract = false
+	end
+	if g.ctrl and not was then
+		table.insert(log, "Politics: you now control the government of " .. n)
+	elseif was and not g.ctrl then
+		table.insert(log, "Politics: you lost control of " .. n)
+	end
+	local changed = win ~= g.party
+	g.party = win
+	g.appr = changed and 55 + math.random() * 15 or math.min(90, g.appr + 5)
+	g.don = {}
+	g.next = g.next + Gov.ELECT > os.time() and g.next + Gov.ELECT or os.time() + Gov.ELECT
+	if changed then
+		local pl = Gov.PARTIES[win].pl
+		for _, k in ipairs(Gov.LORDER) do
+			if g.laws[k] ~= pl[k] then
+				g.laws[k] = pl[k]
+				break
+			end
+		end
+	end
+	if Gov.OwnsIn(s, n) or backed then
+		table.insert(log, ("Politics: %s %s %s%s with %d%%"):format(Gov.PARTIES[win].n, changed and "wins" or "re-elected in", n, changed and " election" or "", pct))
+	end
+end
+function Gov.Exposed(s, n, log)
+	local g = Gov.G(s, n)
+	local fine = Gov.DonUnit(n) * 30
+	s.cash -= fine
+	g.ctrl, g.contract = false, false
+	g.appr = math.max(5, g.appr - 25)
+	table.insert(log, ("Politics: a journalist exposes your puppet government in %s. Fined %s"):format(n, money(fine)))
+end
+-- One real hour (web govHour).
+function Gov.Hour(s, log)
+	local now = os.time()
+	for _, n in ipairs(Gov.COUNTRIES) do
+		local g = Gov.G(s, n)
+		local pl = Gov.PARTIES[g.party].pl
+		g.appr = math.clamp(g.appr + (math.random() - 0.52) * 4, 5, 95)
+		if math.random() < 0.06 then
+			local diff = {}
+			for _, k in ipairs(Gov.LORDER) do
+				if g.laws[k] ~= pl[k] then
+					table.insert(diff, k)
+				end
+			end
+			if #diff > 0 then
+				local k = diff[math.random(#diff)]
+				g.laws[k] += pl[k] > g.laws[k] and 1 or -1
+				if Gov.OwnsIn(s, n) then
+					table.insert(log, ("Politics: %s changes %s to %s"):format(n, string.lower(Gov.LAWS[k].n), Gov.LAWS[k].v[g.laws[k] + 1]))
+				end
+			end
+		end
+		if g.laws.wage == 0 and g.appr < 40 and not ((g.strike or 0) > now) and math.random() < 0.04 then
+			g.strike = now + math.floor((6 + math.random() * 6) * 3600)
+			if Gov.OwnsIn(s, n) then
+				table.insert(log, ("Politics: general strike in %s: businesses earn 30%% less for a while"):format(n))
+			end
+		end
+		if g.ctrl then
+			if g.contract then
+				s.cash += Gov.ContractPay(n)
+			end
+			if math.random() < 0.004 + (g.contract and 0.006 or 0) then
+				Gov.Exposed(s, n, log)
+			end
+		end
+		if now >= g.next then
+			Gov.Election(s, n, log)
+		end
+	end
+end
+function Gov.AiOdds(s, n)
+	local g = Gov.G(s, n)
+	local x = 0.5 + (g.ctrl and 0.4 or 0) + (g.favor or 0)
+	if g.party == "lab" then
+		x -= 0.1
+	elseif g.party == "con" then
+		x += 0.1
+	end
+	return math.clamp(x, 0.1, 0.95)
+end
+
+-- Player actions. Returns ok, message.
+function Gov.Act(s, a, n, x, y, isDev)
+	if not Gov.SCALE[n or ""] then
+		return false, "Unknown country"
+	end
+	local g = Gov.G(s, n)
+	if a == "lobby" or a == "set" then
+		local L, dir = Gov.LAWS[x], tonumber(y)
+		if not L or (dir ~= 1 and dir ~= -1) then
+			return false, "Unknown law"
+		end
+		local nv = g.laws[x] + dir
+		if nv < 0 or nv >= #L.v then
+			return false, "Can't go further"
+		end
+		if a == "set" then
+			local u = Gov.DonUnit(n)
+			if not g.ctrl then
+				return false, "You don't control this government"
+			end
+			if s.cash < u then
+				return false, "Need " .. money(u)
+			end
+			s.cash -= u
+			g.laws[x] = nv
+			return true, ("%s now %s in %s"):format(L.n, L.v[nv + 1], n)
+		end
+		local cost = Gov.LobbyCost(s, n)
+		if s.cash < cost then
+			return false, ("Need %s to lobby"):format(money(cost))
+		end
+		s.cash -= cost
+		s.lobbied = (s.lobbied or 0) + 1
+		local pl = Gov.PARTIES[g.party].pl[x]
+		local toward = (pl - g.laws[x] > 0 and 1 or pl - g.laws[x] < 0 and -1 or 0) == dir
+		local ch = (toward and 0.65 or 0.3) + (g.favor or 0) + (hasHqIn(s, n) and 0.05 or 0)
+		if not isDev and math.random() < 0.08 + (hasHqIn(s, n) and 0 or 0.07) then
+			local fine = cost * 2
+			s.cash -= fine
+			g.appr = math.max(5, g.appr - 6)
+			return false, ("Lobbying scandal in %s: fined %s"):format(n, money(fine))
+		end
+		if math.random() < ch then
+			g.laws[x] = nv
+			return true, ("Bill passed: %s now %s"):format(string.lower(L.n), L.v[nv + 1])
+		end
+		return false, "Bill failed to pass"
+	elseif a == "don" then
+		local m = tonumber(y) == 10 and 10 or 1
+		if not Gov.PARTIES[x] then
+			return false, "Unknown party"
+		end
+		local v = Gov.DonUnit(n) * m
+		if s.cash < v then
+			return false, "Need " .. money(v)
+		end
+		s.cash -= v
+		g.don[x] = (g.don[x] or 0) + v
+		return true, ("Gave %s to the %s"):format(money(v), Gov.PARTIES[x].n)
+	elseif a == "contract" then
+		if not g.ctrl then
+			return false, "You don't control this government"
+		end
+		g.contract = not g.contract
+		return true, g.contract and "State contract awarded to yourself" or "State contract cancelled"
+	elseif a == "rpermit" then
+		if g.rPermit then
+			g.rPermit = nil
+			return true, "Research licence given up"
+		end
+		if not isDev and (g.rDen or 0) > os.time() then
+			return false, ("The %s government refused you recently. Try again in %d min."):format(n, math.ceil((g.rDen - os.time()) / 60))
+		end
+		if s.cash < Gov.RSQ then
+			return false, "Need " .. money(Gov.RSQ) .. " for the licence"
+		end
+		if isDev or math.random() < Gov.AiOdds(s, n) then
+			s.cash -= Gov.RSQ
+			g.rPermit = true
+			return true, n .. " government approved your research licence"
+		end
+		g.rDen = os.time() + Gov.CD
+		return false, n .. " government refused your research licence. Try again in 6 h."
+	end
+	return false, "Unknown action"
+end
+-- Any advanced research licence (Roblox has no player location, so any country's licence counts).
+function Gov.RPermit(s)
+	for _, g in pairs(s.gov or {}) do
+		if g.rPermit then
+			return true
+		end
+	end
+	return false
+end
+return Gov
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="11">
+        <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
 -- and the HQ network. A Luau copy of index.html (hqCost, hqUpkeep, hqCity, HQNET, regFeeBiz,
@@ -1130,6 +1509,7 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
 local Retail = require(Shared:WaitForChild("Retail"))
+local Gov = require(Shared:WaitForChild("Gov"))
 
 local HQ = {}
 HQ.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
@@ -1330,7 +1710,7 @@ function HQ.Taxable(s)
 	for _, b in ipairs(s.biz or {}) do
 		local p = math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
 		if b.reg and HQ.Has(s, Data.Cities[b.city]) then
-			reg += p
+			reg += p * Gov.TaxRate(s, Data.Cities[b.city]) / HQ.TAX_REG
 		else
 			un += p
 		end
@@ -1338,7 +1718,7 @@ function HQ.Taxable(s)
 	for _, x in ipairs(s.shops or {}) do
 		local p = math.max(0, HQ.ShopProfit(s, x))
 		if x.reg and HQ.Has(s, Data.Cities[x.city]) then
-			reg += p
+			reg += p * Gov.TaxRate(s, Data.Cities[x.city]) / HQ.TAX_REG
 		else
 			un += p
 		end
@@ -1428,7 +1808,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -1541,7 +1921,7 @@ end
 function Life.Income(s)
 	local v = 0
 	if s.job then
-		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s)
+		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then
 		v -= Life.Rent(Life.HomeByKey[s.home.k], Data.Cities[s.home.city])
@@ -1583,7 +1963,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -1712,7 +2092,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -2038,7 +2418,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 2048x1024 equirectangular map, 3 colours
@@ -3072,7 +3452,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -3182,7 +3562,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
@@ -3269,8 +3649,9 @@ function RE.Rent(pj)
 end
 function RE.Income(s)
 	local t = 0
+	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, pj in ipairs((s.sky or {}).l or {}) do
-		t += RE.Rent(pj)
+		t += RE.Rent(pj) * Gov.RentLaw(s, city(pj))
 	end
 	return t
 end
@@ -3419,7 +3800,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -3468,7 +3849,7 @@ function Research.State(s, t)
 	if t.gov or t.need then
 		return "gov"
 	end
-	if (t.tier == 3 or t.tier == 4) and not s.rpermit then
+	if (t.tier == 3 or t.tier == 4) and not (s.rpermit or require(script.Parent:WaitForChild("Gov")).RPermit(s)) then
 		return "lic"
 	end
 	return "open"
@@ -3583,7 +3964,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -3593,6 +3974,7 @@ local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local World = require(Shared:WaitForChild("World"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
+local Gov = require(Shared:WaitForChild("Gov"))
 local Research = require(Shared:WaitForChild("Research"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
 
@@ -3908,13 +4290,16 @@ function Retail.Profit(x, s, hqMult)
 	end
 	local lv = x.level or 1
 	local mgr = ((s and s.mgr or {})[tostring(x.city)] and 1.2 or 1) * (x.opf or 1) * Retail.CompMult(s, x.city)
-	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (x.k == "smkt" and s and Supermarket.Mult(s, x.city) or 1) * (s and WX.Mult(s, x.city, x.k) or 1) * (hqMult or 1)
+	local m = b.gross * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (x.k == "smkt" and s and Supermarket.Mult(s, x.city) or 1) * (s and WX.Mult(s, x.city, x.k) * Gov.Mult(s, c, x.k) or 1) * (hqMult or 1)
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) - (x.k == "smkt" and s and Supermarket.Wage(s, x.city) or 0) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).
 function Retail.Block(b, c, ci, s)
 	if Retail.HIDDEN[b.key] then
 		return "Needs a licence (coming to Roblox)"
+	end
+	if s and Gov.Ban(s, c, b.key) then
+		return "Gambling is banned in " .. c.country
 	end
 	if Retail.ONE_PER_CITY[b.key] then
 		for _, x in ipairs(s.shops or {}) do
@@ -3933,7 +4318,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -4296,7 +4681,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -4406,7 +4791,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -4923,7 +5308,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -5115,11 +5500,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="23">
+  <Item class="ServerScriptService" referent="24">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="24">
+    <Item class="Script" referent="25">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -5147,6 +5532,7 @@ local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
 local RealEstate = require(Shared:WaitForChild("RealEstate"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
+local Gov = require(Shared:WaitForChild("Gov"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -5997,6 +6383,9 @@ function handlers.logiauto(player, s)
 	l.auto = not l.auto
 	return true, l.auto and "Auto-dispatch on" or "Auto-dispatch off"
 end
+function handlers.gov(player, s, a, n, x, y)
+	return Gov.Act(s, a, n, x, y, Economy.IsDev(player))
+end
 function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
 end
@@ -6456,6 +6845,7 @@ task.spawn(function()
 					local smLog = {}
 					Supermarket.Hour(s, smLog)
 					RealEstate.Day(s, smLog)
+					Gov.Hour(s, smLog)
 					for _, line in ipairs(smLog) do
 						logLine(s, line)
 						notice(player, line)
@@ -6620,7 +7010,7 @@ task.spawn(function()
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city))
 				up *= opd and Research.Up(s, opd) or 1
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
@@ -6810,7 +7200,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="25">
+    <Item class="ModuleScript" referent="26">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -7161,15 +7551,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="26">
+  <Item class="StarterPlayer" referent="27">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="27">
+    <Item class="StarterPlayerScripts" referent="28">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="28">
+      <Item class="LocalScript" referent="29">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -7196,6 +7586,7 @@ local Fleet = require(Shared:WaitForChild("Fleet"))
 local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
+local Gov = require(Shared:WaitForChild("Gov"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
 local LC = require(Shared:WaitForChild("LogiCenter"))
 local Supermarket = require(Shared:WaitForChild("Supermarket"))
@@ -8516,6 +8907,90 @@ end
 
 -- City sheet HQ tab (renderHQ): open, register, staff bonus, network, tax year.
 local hqTab = "reg"
+local function govPage(parent, ci)
+	local c = Data.Cities[ci]
+	local n = c.country
+	local gs = (state.gov or {})[n]
+	if not gs then
+		-- the server creates each government on its first hourly tick; show the starting one meanwhile
+		gs = Gov.G({}, n)
+	end
+	local P = Gov.PARTIES[gs.party]
+	section(parent, "Government of " .. n, 1)
+	local r = row(parent, 2)
+	text(r, ('<font color="#%s">■</font> %s'):format(P.col, P.n), 15, T.ink, BOLD, 1)
+	local left = math.max(0, (gs.next or 0) - os.time())
+	text(r, ("%s Approval %d%% · next election in %dd %dh%s"):format(P.d, math.floor(gs.appr + 0.5), left // 86400, (left % 86400) // 3600, (gs.favor or 0) > 0 and (" · you have their ear (+%d%% lobbying)"):format(math.floor(gs.favor * 100 + 0.5)) or ""), 12, T.muted, SANS, 2)
+	local n0 = 2
+	if (gs.strike or 0) > os.time() then
+		n0 += 1
+		text(parent, ("⚠ General strike: businesses earn 30%% less for %d h."):format(math.ceil((gs.strike - os.time()) / 3600)), 13, T.bad, BOLD, n0)
+	end
+	if gs.ctrl then
+		n0 += 1
+		section(parent, "You control this government", n0)
+		n0 += 1
+		local r2 = row(parent, n0)
+		text(r2, "State contract" .. (gs.contract and " · ACTIVE" or ""), 14, T.ink, BOLD, 1)
+		text(r2, ("Set any law for %s with no vote. The state contract pays you %s an hour but more than doubles the exposure risk."):format(money(Gov.DonUnit(n)), money(Gov.ContractPay(n))), 12, T.muted, SANS, 2)
+		pill(buttonRow(r2, 3), gs.contract and "Cancel contract" or "Award to yourself", "solid", function()
+			act("gov", "contract", n)
+		end)
+	end
+	n0 += 1
+	section(parent, "Research licence", n0)
+	n0 += 1
+	local r3 = row(parent, n0)
+	text(r3, "Advanced research licence" .. (gs.rPermit and " · ACTIVE" or ""), 14, T.ink, BOLD, 1)
+	text(r3, ("Tier 3 and 4 research needs a government's approval. Fee %s, only charged if approved (%d%% chance here)."):format(money(Gov.RSQ), math.floor(Gov.AiOdds({ gov = { [n] = gs } }, n) * 100 + 0.5)), 12, T.muted, SANS, 2)
+	pill(buttonRow(r3, 3), gs.rPermit and "Give up licence" or ("Apply · " .. money(Gov.RSQ)), gs.rPermit and "ghost" or "solid", function()
+		act("gov", "rpermit", n)
+	end)
+	n0 += 1
+	section(parent, "Laws", n0)
+	local lc = Gov.LobbyCost(state, n)
+	for _, k in ipairs(Gov.LORDER) do
+		local L, v, want = Gov.LAWS[k], gs.laws[k] or 0, P.pl[k]
+		n0 += 1
+		local lr = row(parent, n0)
+		text(lr, ("%s · %s%s"):format(L.n, L.v[v + 1], v ~= want and ("  (gov wants " .. L.v[want + 1] .. ")") or ""), 14, T.ink, BOLD, 1)
+		text(lr, L.e[v + 1], 12, T.muted, SANS, 2)
+		local br = buttonRow(lr, 3)
+		for _, d in ipairs({ -1, 1 }) do
+			if L.v[v + d + 1] then
+				pill(br, (gs.ctrl and "Set " or (d < 0 and "↓ " or "↑ ")) .. L.v[v + d + 1], "solid", function()
+					act("gov", gs.ctrl and "set" or "lobby", n, k, d)
+				end)
+			end
+		end
+	end
+	n0 += 1
+	text(parent, ("Lobbying costs %s per attempt. Bills that match the ruling party's platform pass more often. There's a scandal risk, higher without an HQ in %s. Each lobby raises the price of the next one."):format(money(lc), n), 12, T.muted, SANS, n0)
+	n0 += 1
+	section(parent, "Fund a party", n0)
+	local u = Gov.DonUnit(n)
+	local top, tv = nil, 0
+	for _, k in ipairs(Gov.PORDER) do
+		local p, d = Gov.PARTIES[k], (gs.don or {})[k] or 0
+		if d > tv then
+			top, tv = k, d
+		end
+		n0 += 1
+		local pr = row(parent, n0)
+		text(pr, ('<font color="#%s">■</font> %s%s'):format(p.col, p.n, k == gs.party and "  · IN POWER" or ""), 14, T.ink, BOLD, 1)
+		text(pr, p.d .. (d > 0 and (" You've given %s this cycle."):format(money(d)) or ""), 12, T.muted, SANS, 2)
+		local br = buttonRow(pr, 3)
+		pill(br, money(u), "solid", function()
+			act("gov", "don", n, k, 1)
+		end)
+		pill(br, money(u * 10), "ghost", function()
+			act("gov", "don", n, k, 10)
+		end)
+	end
+	n0 += 1
+	text(parent, ("Control the next government: %s. Donations raise a party's odds at the next election; if the party you funded most wins, lobbying gets easier for their term."):format(top and ("%s %s / %s"):format(Gov.PARTIES[top].n, money(tv), money(Gov.CtrlNeed(n))) or ("give " .. money(Gov.CtrlNeed(n)) .. " to one party")), 12, T.muted, SANS, n0)
+end
+
 local function hqPage(parent, ci)
 	local s, c = state, Data.Cities[ci]
 	local t = s.tax or { start = os.time(), reg = 0, unreg = 0, paid = 0 }
@@ -8979,6 +9454,8 @@ local function renderSheet()
 			landPage(sheetBody, selectedCity)
 		elseif cityTab == "HQ" then
 			hqPage(sheetBody, selectedCity)
+		elseif cityTab == "Gov" then
+			govPage(sheetBody, selectedCity)
 		else
 			comingSoon(sheetBody, cityTab)
 		end
@@ -9294,7 +9771,7 @@ local function renderPhone()
 			return Economy.CrewF(b, state)
 		end)
 		text(body, ("%d RP · earning %.1f RP/day · %d / %d researched"):format(math.floor(state.rp or 0), rate, done, #Research.TECH), 13, T.ink, MONO, 1)
-		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need a government research permit, and government techs need a government (both coming to Roblox).", 12, T.muted, SANS, 2)
+		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need an advanced research licence (any city's Gov tab). Government techs need you to hold office (coming to Roblox).", 12, T.muted, SANS, 2)
 		local n = 2
 		for ti, tn in ipairs(Research.TIERS) do
 			n += 1
@@ -9469,6 +9946,22 @@ local function renderPhone()
 		if #cities == 0 then
 			n += 1
 			text(body, "Own a business first.", 12, T.muted, SANS, n)
+		end
+	elseif phoneApp == "govt" then
+		text(body, "Governments where you do business. Open a city's Gov tab to lobby, fund parties or apply for licences.", 12, T.muted, SANS, 1)
+		local n = 1
+		for _, cn in ipairs(Gov.COUNTRIES) do
+			local gs = (state.gov or {})[cn]
+			if gs and Gov.OwnsIn(state, cn) then
+				local P = Gov.PARTIES[gs.party]
+				n += 1
+				local r = row(body, n)
+				text(r, ('<font color="#%s">■</font> %s · %s'):format(P.col, cn, P.n), 14, T.ink, BOLD, 1)
+				text(r, ("Approval %d%% · tax %s · wage %s%s%s"):format(math.floor(gs.appr + 0.5), Gov.LAWS.tax.v[gs.laws.tax + 1], Gov.LAWS.wage.v[gs.laws.wage + 1], gs.ctrl and " · you control it" or "", (gs.strike or 0) > os.time() and " · ⚠ strike" or ""), 12, T.muted, SANS, 2)
+			end
+		end
+		if n == 1 then
+			text(body, "Open a business somewhere first.", 12, T.muted, SANS, 2)
 		end
 	elseif phoneApp == "stocks" then
 		local mf = RS:FindFirstChild("Market")
@@ -10454,12 +10947,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="29">
+  <Item class="Workspace" referent="30">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="30">
+    <Item class="Part" referent="31">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -10486,7 +10979,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="31">
+    <Item class="SpawnLocation" referent="32">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
