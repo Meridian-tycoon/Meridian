@@ -2095,6 +2095,15 @@ local function renderPhone()
 		local hv = Market.HoldVal(state, px)
 		text(body, ("Portfolio %s · realized %s · fee 1%% per trade"):format(money(hv), money((state.mkt and state.mkt.realized) or 0)), 13, T.ink, MONO, 1)
 		text(body, "Prices move all the time and every trade pays a small fee, so quick back-and-forth trading usually loses money.", 12, T.muted, SANS, 2)
+		if isDev then
+			local dr = buttonRow(body, 2)
+			pill(dr, "Dev: crash the market", "ghost", function()
+				act("mktdev", "crash")
+			end)
+			pill(dr, "Dev: end crash", "ghost", function()
+				act("mktdev", "end")
+			end)
+		end
 		for i, a in ipairs(Market.ASSETS) do
 			local v = mf and mf:FindFirstChild(a.s)
 			local open = v and v:GetAttribute("Open") or a.p0
@@ -2102,6 +2111,31 @@ local function renderPhone()
 			local ch = (p / open - 1) * 100
 			local h = ((state.mkt and state.mkt.hold) or {})[a.s]
 			local r = row(body, 2 + i)
+			do
+				local hs = v and v:GetAttribute("Hist") or ""
+				local pts = {}
+				for x in string.gmatch(hs, "[^,]+") do
+					table.insert(pts, tonumber(x))
+				end
+				if #pts >= 2 then
+					local lo, hi = math.huge, -math.huge
+					for _, y in ipairs(pts) do
+						lo, hi = math.min(lo, y), math.max(hi, y)
+					end
+					local chart = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 0 }, r)
+					local up = pts[#pts] >= pts[1]
+					for k, y in ipairs(pts) do
+						local hgt = hi > lo and (y - lo) / (hi - lo) or 0.5
+						make("Frame", {
+							BackgroundColor3 = up and T.good or T.bad,
+							BorderSizePixel = 0,
+							AnchorPoint = Vector2.new(0, 1),
+							Position = UDim2.new((k - 1) / #pts, 0, 1, 0),
+							Size = UDim2.new(1 / #pts, -1, 0.15 + 0.85 * hgt, 0),
+						}, chart)
+					end
+				end
+			end
 			text(r, ('%s <font color="#94a3a0">%s</font>  %s  <font color="#%s">%+.1f%%</font>'):format(a.s, a.n, money(p < 10 and math.floor(p * 1000) / 1000 or p), ch >= 0 and "4ade80" or "f87171", ch), 14, T.ink, BOLD, 1)
 			if h then
 				local pl = (p - h.avg) * h.q

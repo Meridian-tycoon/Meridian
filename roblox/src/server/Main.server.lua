@@ -371,7 +371,7 @@ function handlers.trade(player, s, sym, amt)
 	end
 	s.mkt = s.mkt or { hold = {}, realized = 0 }
 	local m = s.mkt
-	local p = MKT.px[sym]
+	local p = MKT.px[sym] and MKT.px[sym] * (MKT.cf or 1)
 	local h = m.hold[sym] or { q = 0, avg = 0 }
 	local dev = Economy.IsDev(player)
 	if amt > 0 then -- amt = dollars to spend
@@ -734,6 +734,22 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
+function handlers.mktdev(player, s, kind)
+	if not Economy.IsDev(player) then
+		return false, "Dev only"
+	end
+	if kind == "crash" then
+		MKT.crash = os.clock()
+		for _, st in pairs(states) do
+			logLine(st, "Markets: a crash wipes out most of the value of stocks and crypto")
+		end
+		return true, "Dev: market crash started (recovers over 10 min)"
+	elseif kind == "end" then
+		MKT.crash = nil
+		return true, "Dev: crash ended"
+	end
+	return false, "Unknown"
+end
 function handlers.sm(player, s, ci, a, x, y)
 	if not Data.Cities[ci] then
 		return false, "Pick a city"
@@ -1614,10 +1630,30 @@ task.spawn(function()
 	while true do
 		task.wait(10)
 		local news = Market.Step(MKT.px, MKT.hist)
+		-- dev market crash (web mktCrashF, MKTC): prices dip to 14% and recover over 10 minutes
+		local cf = 1
+		if MKT.crash then
+			local t = (os.clock() - MKT.crash) / 600
+			if t >= 1 then
+				MKT.crash = nil
+			elseif t > 0 then
+				local function ease(x)
+					return x * x * (3 - 2 * x)
+				end
+				cf = 1 - (1 - 0.14) * (t < 0.1 and ease(t * 10) or t < 0.5 and 1 or ease((1 - t) / 0.5))
+			end
+		end
+		MKT.cf = cf
 		for _, a in ipairs(Market.ASSETS) do
 			local v = MarketFolder:FindFirstChild(a.s)
 			if v then
-				v.Value = MKT.px[a.s]
+				v.Value = MKT.px[a.s] * cf
+				local h = MKT.hist[a.s] or {}
+				local parts = {}
+				for i = math.max(1, #h - 29), #h do
+					table.insert(parts, ("%.4g"):format(h[i]))
+				end
+				v:SetAttribute("Hist", table.concat(parts, ","))
 			end
 		end
 		for _, line in ipairs(news) do
