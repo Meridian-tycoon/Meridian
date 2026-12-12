@@ -1194,44 +1194,80 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 	end
 end)
 
-UIS.InputBegan:Connect(function(input, processed)
-	if processed then
-		return
+-- Roblox's default camera and movement scripts mark mouse input as "processed",
+-- so we decide ourselves whether the pointer is over our UI.
+pcall(function()
+	local pm = require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule"))
+	pm:GetControls():Disable()
+end)
+local function overUi(pos)
+	for _, o in ipairs(player.PlayerGui:GetGuiObjectsAtPosition(pos.X, pos.Y)) do
+		if o:IsDescendantOf(gui) and o.Visible and (o:IsA("GuiButton") or o:IsA("TextBox") or o:IsA("ScrollingFrame") or o.BackgroundTransparency < 1) then
+			return true
+		end
 	end
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+	return false
+end
+local function isPress(t)
+	return t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch
+end
+
+UIS.InputBegan:Connect(function(input)
+	if isPress(input.UserInputType) and not overUi(input.Position) then
 		dragging, dragMoved = true, 0
 	end
 end)
-UIS.InputEnded:Connect(function(input, processed)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		local wasDrag = dragMoved > 6
-		dragging = false
-		if processed or wasDrag then
-			return
-		end
-		local pos = input.Position
-		local ray = camera:ViewportPointToRay(pos.X, pos.Y)
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Include
-		params.FilterDescendantsInstances = { cityParts }
-		local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
-		if hit and hit.Instance:GetAttribute("CityIndex") then
-			openCity(hit.Instance:GetAttribute("CityIndex"))
-		end
+UIS.InputEnded:Connect(function(input)
+	if not (isPress(input.UserInputType) and dragging) then
+		return
+	end
+	dragging = false
+	if dragMoved > 6 then
+		return
+	end
+	local pos = input.Position
+	local ray = camera:ViewportPointToRay(pos.X, pos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = { cityParts }
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+	if hit and hit.Instance:GetAttribute("CityIndex") then
+		openCity(hit.Instance:GetAttribute("CityIndex"))
 	end
 end)
-UIS.InputChanged:Connect(function(input, processed)
-	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+-- Mouse drags are read every frame from the pointer position, which works even
+-- when Roblox's own scripts swallow the movement events.
+local lastMouse = nil
+RunService.RenderStepped:Connect(function()
+	if dragging and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+		local m = UIS:GetMouseLocation()
+		if lastMouse then
+			local d = m - lastMouse
+			if d.Magnitude > 0 then
+				dragMoved += d.Magnitude
+				local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
+				yaw -= d.X * k
+				pitch = math.clamp(pitch + d.Y * k, -1.4, 1.4)
+			end
+		end
+		lastMouse = m
+	else
+		lastMouse = nil
+	end
+end)
+UIS.InputChanged:Connect(function(input)
+	local t = input.UserInputType
+	if dragging and t == Enum.UserInputType.Touch then
 		dragMoved += input.Delta.Magnitude
 		local k = 0.005 * (dist / (Config.GlobeRadius * 2.6))
 		yaw -= input.Delta.X * k
 		pitch = math.clamp(pitch + input.Delta.Y * k, -1.4, 1.4)
-	elseif input.UserInputType == Enum.UserInputType.MouseWheel and not processed then
-		dist = math.clamp(dist - input.Position.Z * 8, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
+	elseif t == Enum.UserInputType.MouseWheel and not overUi(UIS:GetMouseLocation() - Vector2.new(0, 0)) then
+		dist = math.clamp(dist - input.Position.Z * Config.GlobeRadius * 0.12, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
 	end
 end)
-UIS.TouchPinch:Connect(function(_, scale, _, st, processed)
-	if not processed and st == Enum.UserInputState.Change then
+UIS.TouchPinch:Connect(function(_, scale, _, st)
+	if st == Enum.UserInputState.Change then
 		dist = math.clamp(dist / scale, Config.GlobeRadius * 1.25, Config.GlobeRadius * 5)
 	end
 end)
