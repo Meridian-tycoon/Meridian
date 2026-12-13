@@ -3352,7 +3352,11 @@ end
 render = function()
 	cityIncome = {}
 	for _, b in ipairs(state.biz) do
-		cityIncome[b.city] = (cityIncome[b.city] or 0) + bizProfit(b)
+		cityIncome[b.city] = (cityIncome[b.city] or 0) + bizProfit(b) * 3600 / Config.DaySeconds
+	end
+	-- Per real hour like the web map labels: land businesses plus shops in that city.
+	for _, x in ipairs(state.shops or {}) do
+		cityIncome[x.city] = (cityIncome[x.city] or 0) + HQ.ShopProfit(state, x)
 	end
 	cashLabel.Text = money(state.cash)
 	local total = 0
@@ -4115,7 +4119,7 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 			local l = bb:FindFirstChild("L")
 			if l then
 				if inc then
-					l.Text = ("%s  %s/day"):format(Data.Cities[i].name, money(inc))
+					l.Text = ("%s  %s/hr"):format(Data.Cities[i].name, money(inc))
 					l.TextColor3 = T.own
 				else
 					l.Text = Data.Cities[i].name
