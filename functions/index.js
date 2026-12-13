@@ -103,7 +103,7 @@ async function rbxSave(uid) {
   // Galaxy outposts (web stores each one's daily pay in o.v) and rebuild royalties (1% of amt per game day).
   const gop = Object.values(((S.gal || {}).op) || {}).map(o => +(o && o.v) || 0).filter(v => v > 0);
   const roy = Object.values(S.roy || {}).map(r => +(r && r.amt) || 0).filter(v => v > 0);
-  return { code: 200, body: { cash: Math.floor(S.cash || 0), sites, stock, shops, tech, mb, col, gop, roy } };
+  return { code: 200, body: { cash: Math.floor((S.cash || 0) + Math.max(0, +((S.bunk || {}).vault) || 0)), sites, stock, shops, tech, mb, col, gop, roy } };
 }
 // modes: "code" (first link, body.code), "pull" (linked: web save → Roblox), "push" (linked: body.data from Roblox → rbxsync/{uid})
 exports.rbxImport = onRequest({ region: "us-central1", secrets: [RBX_KEY] }, async (req, res) => {
