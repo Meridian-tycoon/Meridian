@@ -3353,7 +3353,7 @@ end
 render = function()
 	cityIncome = {}
 	for _, b in ipairs(state.biz) do
-		cityIncome[b.city] = (cityIncome[b.city] or 0) + bizProfit(b) * 3600 / Config.DaySeconds
+		cityIncome[b.city] = (cityIncome[b.city] or 0) + bizProfit(b)
 	end
 	-- Per real hour like the web map labels: land businesses plus shops in that city.
 	for _, x in ipairs(state.shops or {}) do
@@ -3365,7 +3365,7 @@ render = function()
 		total += bizProfit(b)
 	end
 	-- Per real hour, like the web HUD: business days (one per Config.DaySeconds) plus job and rent.
-	local hourly = total * 3600 / Config.DaySeconds + Life.Income(state) + HQ.ShopsHr(state) + Mars.Eco(state).day + Galaxy.Hr(state)
+	local hourly = total + Life.Income(state) + HQ.ShopsHr(state) + Mars.Eco(state).day + Galaxy.Hr(state)
 	incomeLabel.Text = (hourly >= 0 and "+" or "-") .. money(math.abs(hourly))
 	incomeLabel.TextColor3 = hourly >= 0 and T.good or T.bad
 	worthLabel.Text = money(netWorth())
