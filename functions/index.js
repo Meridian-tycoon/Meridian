@@ -87,7 +87,7 @@ async function rbxSave(uid) {
   try { S = JSON.parse(str); } catch (e) { return { code: 500, err: "Cloud save unreadable" }; }
   const stock = {};
   for (const id in S.inv || {}) { const v = S.inv[id] || {}; for (const g in v) if (v[g] > 0) stock[g] = (stock[g] || 0) + v[g]; }
-  const sites = (S.sites || []).filter(x => x && x.op && Number.isInteger(x.city)).map(x => ({ c: x.city, o: x.op, l: x.lv || 1 }));
+  const sites = (S.sites || []).filter(x => x && x.op && Number.isInteger(x.city)).map(x => ({ c: x.city, o: x.op, l: x.lv || 1, sz: x.size || null, r: !!x.reg, cr: !!x.crew, ls: !!x.lease, z: x.type || null }));
   // Retail (shops, hotels, casinos...): S.own[cityId][key] = level of unit #1, S.xu[cityId][key] = levels of extra units.
   const shops = [];
   for (const id in S.own || {}) for (const k in S.own[id] || {}) {

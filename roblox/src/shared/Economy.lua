@@ -38,8 +38,9 @@ function Economy.BuildCost(op, city)
 	return math.floor(op.cost * SIZE_PRICE[city.size or 3])
 end
 
+-- Web siteEst: upkeep is o.up per hectare, the same in every city.
 function Economy.Upkeep(op, city)
-	return op.upkeep * SIZE_PRICE[city.size or 3]
+	return op.upkeep
 end
 
 function Economy.SellPrice(good, city)
@@ -47,7 +48,29 @@ function Economy.SellPrice(good, city)
 	if not g then
 		return 0
 	end
-	return g.price * Config.SellSpread * SIZE_PRICE[(city and city.size) or 3]
+	return g.price * Config.SellSpread * Economy.CityF(good, city)
+end
+-- Web cityF0: raw goods sell for 0.75 where the city has the deposit, crops 0.85 in small cities and 1.1 in big ones,
+-- other raw 1.2; mid goods 1; finished goods 0.8 + 0.1 × city size.
+function Economy.CityF(good, city)
+	local g = Data.Goods[good]
+	if not g or g.gov then
+		return 1
+	end
+	local size = (city and city.size) or 3
+	if g.tier == "raw" then
+		if city and Economy.HasDeposit(city, good) then
+			return 0.75
+		end
+		if good == "wheat" or good == "corn" or good == "cattle" then
+			return size <= 2 and 0.85 or 1.1
+		end
+		return 1.2
+	end
+	if g.tier == "mid" then
+		return 1
+	end
+	return 0.8 + 0.1 * size
 end
 
 function Economy.BuyPrice(good)
