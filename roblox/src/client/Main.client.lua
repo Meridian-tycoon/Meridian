@@ -617,6 +617,7 @@ corner(make("Frame", {
 	Position = UDim2.new(0.5, 0, 1, -6),
 }, phone), 2)
 local phoneApp = nil -- nil = home screen
+local hqTab = "dash" -- HQ app tab, like the web: Dashboard, Staff & tax, Depots, Logistics, Network
 phoneMin.Activated:Connect(function()
 	phone.Visible = false
 	render()
@@ -676,7 +677,7 @@ local function bizList(parent, filterCity)
 			local r = row(parent, 10 + i)
 			text(r, ("%s · Lv %d%s"):format(op.name, b.level or 1, b.size and (" · %s %d ha%s"):format(Economy.LAND[b.size][1], Economy.LAND[b.size][2], (not b.reg and Economy.LAND[b.size][2] > 2) and " (2 ha worked until registered)" or "") or ""), 15, T.ink, BOLD, 1)
 			local p = bizProfit(b)
-			text(r, ('%s · <font color="#%s">%s%s a day</font>'):format(c.name, p >= 0 and "4ade80" or "f87171", p >= 0 and "+" or "", money(p)), 12, T.muted, SANS, 2)
+			text(r, ('%s · <font color="#%s">%s%s an hour</font>'):format(c.name, p >= 0 and "4ade80" or "f87171", p >= 0 and "+" or "", money(p)), 12, T.muted, SANS, 2)
 			text(r, recipe(op) .. " per level", 12, T.muted, SANS, 3)
 			local br = buttonRow(r, 4)
 			if (b.level or 1) < (b.size and Economy.SITE_MAXLV or 10) then
@@ -2183,6 +2184,33 @@ local function renderPhone()
 		text(body, ("Net worth %s"):format(money(netWorth())), 13, T.ink, MONO, 3)
 		text(body, ("Businesses earn about %s%s a day"):format(total >= 0 and "+" or "", money(total)), 13, T.muted, SANS, 4)
 	elseif phoneApp == "hq" then
+		-- Web HQ app tabs (Staff, Depots, Dashboard, Logistics, Network)
+		local tabs = buttonRow(body, 0)
+		for _, t in ipairs({ { "dash", "📊 Dashboard" }, { "staff", "👷 Staff & tax" }, { "depots", "📦 Depots" }, { "logi", "🚚 Logistics" }, { "net", "🌐 Network" } }) do
+			pill(tabs, t[2], hqTab == t[1] and "solid" or "ghost", function()
+				hqTab = t[1]
+				render()
+			end)
+		end
+		local homeCi = (state.home and state.home.city) or (state.biz[1] and state.biz[1].city) or 1
+		if hqTab == "staff" then
+			hqPage(body, homeCi)
+			return
+		elseif hqTab == "depots" then
+			depotList(body, nil)
+			return
+		elseif hqTab == "logi" then
+			fleetSection(body, homeCi, 1)
+			return
+		elseif hqTab == "net" then
+			section(body, "HQ network", 1)
+			local cs = HQ.Countries(state)
+			text(body, ("Country HQs: %d · links %d · upkeep %s/hr"):format(#cs, #HQ.Links(state), money(HQ.TotalUpkeep(state))), 13, T.ink, MONO, 2)
+			for i, l in ipairs(HQ.Links(state)) do
+				text(body, ("%s ↔ %s · +%d%%"):format(tostring(l.a or l[1]), tostring(l.b or l[2]), math.floor((l.bonus or 0.03) * 100 + 0.5)), 13, T.good, SANS, 2 + i)
+			end
+			return
+		end
 		section(body, "My companies", 1)
 		text(body, "Each company has its own businesses and profits account. Shop profits are paid into it; withdraw to your personal account.", 12, T.muted, SANS, 2)
 		local h = Companies.Hr(state)
