@@ -1675,6 +1675,21 @@ applyImport = function(player, s, w)
 			skipped += 1
 		end
 	end
+	-- Retail (shops, hotels, casinos...) and research, so imported cities earn like on the web.
+	fresh.shops = {}
+	for _, x in ipairs(w.shops or {}) do
+		local ci = type(x.c) == "number" and Data.Cities[x.c + 1] and x.c + 1 or cityByName[x.c]
+		if ci and Retail.ByKey[x.k] then
+			table.insert(fresh.shops, { id = fresh.nextId, k = x.k, city = ci, level = math.clamp(tonumber(x.l) or 1, 1, Retail.MAXLV) })
+			fresh.nextId += 1
+		else
+			skipped += 1
+		end
+	end
+	fresh.tech = {}
+	for _, k in ipairs(w.tech or {}) do
+		fresh.tech[k] = true
+	end
 	local home = fresh.biz[1] and fresh.biz[1].city or 1
 	fresh.inv = { [tostring(home)] = {} }
 	for good, n in pairs(w.stock or {}) do
@@ -1689,7 +1704,7 @@ applyImport = function(player, s, w)
 		s[k] = v
 	end
 	task.spawn(save, player)
-	return true, ("Imported %d businesses%s"):format(#s.biz, skipped > 0 and (" (" .. skipped .. " not on Roblox yet)") or "")
+	return true, ("Imported %d businesses and %d shops%s"):format(#s.biz, #s.shops, skipped > 0 and (" (" .. skipped .. " not on Roblox yet)") or "")
 end
 
 Action.OnServerInvoke = function(player, kind, ...)
