@@ -15285,21 +15285,36 @@ local function placeBackdrop()
 end
 local planet = workspace:WaitForChild("Planet")
 local cityParts = planet:WaitForChild("Cities")
--- Warm city lights like the web globe: a soft glow disc around every city.
+-- City markers drawn like the web planet view (index.html drawCities/drawCityLights):
+-- a small flat dot in screen pixels (r = 2.5 + size*0.9, ink, teal when owned) with a
+-- thin dark outline, fading toward the horizon, plus a soft warm glow only on the night side.
+-- The server's Part stays as an invisible anchor for picking and labels.
+local cityDots = {}
 for _, p in ipairs(cityParts:GetChildren()) do
+	p.Transparency = 1
 	local c = Data.Cities[p:GetAttribute("CityIndex")]
-	local studs = (4 + c.size * 3.2) * Config.GlobeRadius / 60
-	local bb = make("BillboardGui", { Name = "Light", Size = UDim2.fromScale(studs, studs), LightInfluence = 0, AlwaysOnTop = false, ResetOnSpawn = false }, p)
-	for i = 8, 1, -1 do
-		corner(make("Frame", {
-			BackgroundColor3 = Color3.fromRGB(255, 214, 150),
-			BackgroundTransparency = 1 - 0.07 * (1 - (i - 1) / 8),
-			BorderSizePixel = 0,
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromScale(i / 8, i / 8),
-		}, bb), 999)
-	end
+	local r = 2.5 + (c and c.size or 3) * 0.9
+	local glow = make("BillboardGui", { Name = "Glow", Size = UDim2.fromOffset(1, 1), LightInfluence = 0, AlwaysOnTop = false, ResetOnSpawn = false, Adornee = p }, gui)
+	local gr = make("Frame", { BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(255, 214, 140), Size = UDim2.fromScale(1, 1) }, glow)
+	corner(gr, 999)
+	make("UIGradient", { Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.45), NumberSequenceKeypoint.new(0.5, 0.75), NumberSequenceKeypoint.new(1, 1) }) }, gr)
+	local bb = make("BillboardGui", { Name = "Dot", Size = UDim2.fromOffset(1, 1), LightInfluence = 0, AlwaysOnTop = false, ResetOnSpawn = false, Adornee = p }, gui)
+	local dot = make("Frame", { BorderSizePixel = 0, BackgroundColor3 = T.ink, Size = UDim2.fromScale(1, 1) }, bb)
+	corner(dot, 999)
+	local st = make("UIStroke", { Color = T.panel, Thickness = 1.2, Transparency = 0.2 }, dot)
+	local ring = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, 18, 1, 18), Visible = false }, dot)
+	corner(ring, 999)
+	make("UIStroke", { Color = T.accent, Thickness = 2.5 }, ring)
+	cityDots[p] = { r = r, bb = bb, dot = dot, st = st, ring = ring, glow = glow, gr = gr, c = c }
+end
+-- Sun's subsolar point from UTC time, like the web sunPoint(): night = more than 90° away.
+local function sunDir()
+	local t = DateTime.now():ToUniversalTime()
+	local hours = t.Hour + t.Minute / 60
+	local doy = os.date("!*t").yday
+	local lon = math.rad(-(hours - 12) * 15)
+	local lat = math.rad(23.44 * math.sin(2 * math.pi * (doy - 81) / 365))
+	return Vector3.new(math.cos(lat) * math.sin(lon), math.sin(lat), math.cos(lat) * math.cos(lon))
 end
 local yaw, pitch, dist = math.rad(-73), math.rad(30), Config.GlobeRadius * 2.6
 local dragging, dragMoved = false, 0
@@ -15676,10 +15691,36 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 	-- Only label cities on the near side, and small towns only when zoomed in,
 	-- so names don't pile up at the planet's edge.
 	local zoom = dist / Config.GlobeRadius
+	local sun = sunDir()
 	for _, p in ipairs(cityParts:GetChildren()) do
 		local i = tonumber(p.Name)
 		local sel = i == selectedCity and sheet.Visible
-		p.Color = sel and T.accent or Color3.fromRGB(250, 236, 200)
+		local d = cityDots[p]
+		if d then
+			local up = (p.Position - center).Unit
+			local facing0 = up:Dot(dir)
+			if facing0 < 0.05 then
+				d.bb.Enabled, d.glow.Enabled = false, false
+			else
+				local k = math.min(1.6, 0.85 + 0.08 * (2.6 / zoom) * 3)
+				local px = d.r * k * 2
+				local fade = math.max(0.35, 1 - (1 - facing0) * 0.6)
+				local owned = cityIncome[i] ~= nil
+				d.bb.Enabled = true
+				d.bb.Size = UDim2.fromOffset(px, px)
+				d.dot.BackgroundColor3 = owned and T.own or T.ink
+				d.dot.BackgroundTransparency = 1 - fade
+				d.st.Transparency = 1 - fade * 0.8
+				d.ring.Visible = sel
+				local night = up:Dot(sun) < -0.02
+				d.glow.Enabled = night
+				if night then
+					local tw = 0.75 + 0.25 * math.sin(os.clock() * 1.7 + i)
+					d.glow.Size = UDim2.fromOffset(px * 2.4 * 2 / 2, px * 2.4 * 2 / 2)
+					d.gr.BackgroundTransparency = 1 - tw * fade
+				end
+			end
+		end
 		local bb = cityLabels[p]
 		if bb then
 			local facing = (p.Position - center).Unit:Dot(dir)
