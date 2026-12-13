@@ -30,6 +30,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Mars = require(Shared:WaitForChild("Mars"))
+local Galaxy = require(Shared:WaitForChild("Galaxy"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 Fleet.OnDeliver = LC.Take
@@ -1392,6 +1393,7 @@ task.spawn(function()
 					return Fleet.Inv(s, ci)
 				end)
 				Mars.Tick(s, cl)
+				Galaxy.Tick(s)
 				for _, line in ipairs(cl) do
 					logLine(s, line)
 					notice(player, line)
@@ -1715,6 +1717,20 @@ applyImport = function(player, s, w)
 			end
 		end
 		fresh.col = { ms = {}, list = list, seq = 0, tourists = 0 }
+	end
+	if type(w.gop) == "table" or type(w.roy) == "table" then
+		local op, roy = {}, {}
+		for _, v in ipairs(w.gop or {}) do
+			if tonumber(v) then
+				table.insert(op, tonumber(v))
+			end
+		end
+		for _, v in ipairs(w.roy or {}) do
+			if tonumber(v) then
+				table.insert(roy, tonumber(v))
+			end
+		end
+		fresh.gal = { op = op, roy = roy, t = os.time() }
 	end
 	local home = fresh.biz[1] and fresh.biz[1].city or 1
 	fresh.inv = { [tostring(home)] = {} }

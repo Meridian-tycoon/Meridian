@@ -15,6 +15,7 @@ local Economy = require(Shared:WaitForChild("Economy"))
 local Life = require(Shared:WaitForChild("Life"))
 local Bank = require(Shared:WaitForChild("Bank"))
 local HQ = require(Shared:WaitForChild("HQ"))
+local Galaxy = require(Shared:WaitForChild("Galaxy"))
 local Retail = require(Shared:WaitForChild("Retail"))
 local World = require(Shared:WaitForChild("World"))
 local Companies = require(Shared:WaitForChild("Companies"))
@@ -3364,7 +3365,7 @@ render = function()
 		total += bizProfit(b)
 	end
 	-- Per real hour, like the web HUD: business days (one per Config.DaySeconds) plus job and rent.
-	local hourly = total * 3600 / Config.DaySeconds + Life.Income(state) + HQ.ShopsHr(state)
+	local hourly = total * 3600 / Config.DaySeconds + Life.Income(state) + HQ.ShopsHr(state) + Mars.Eco(state).day + Galaxy.Hr(state)
 	incomeLabel.Text = (hourly >= 0 and "+" or "-") .. money(math.abs(hourly))
 	incomeLabel.TextColor3 = hourly >= 0 and T.good or T.bad
 	worthLabel.Text = money(netWorth())

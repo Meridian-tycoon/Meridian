@@ -100,7 +100,10 @@ async function rbxSave(uid) {
   const m = S.mb || {};
   const mb = { b: (Array.isArray(m.b) ? m.b : []).filter(x => x && x.k).map(x => ({ k: x.k, lv: x.lv || 1 })), crew: !!m.crew, tf: +m.tf || 0, earned: +m.earned || 0 };
   const col = ((S.col || {}).list || []).filter(x => x && x.uid === uid && (!x.p || x.p === "moon")).map(x => ({ s: x.s, c: x.c, lv: x.lv || 1 }));
-  return { code: 200, body: { cash: Math.floor(S.cash || 0), sites, stock, shops, tech, mb, col } };
+  // Galaxy outposts (web stores each one's daily pay in o.v) and rebuild royalties (1% of amt per game day).
+  const gop = Object.values(((S.gal || {}).op) || {}).map(o => +(o && o.v) || 0).filter(v => v > 0);
+  const roy = Object.values(S.roy || {}).map(r => +(r && r.amt) || 0).filter(v => v > 0);
+  return { code: 200, body: { cash: Math.floor(S.cash || 0), sites, stock, shops, tech, mb, col, gop, roy } };
 }
 // modes: "code" (first link, body.code), "pull" (linked: web save → Roblox), "push" (linked: body.data from Roblox → rbxsync/{uid})
 exports.rbxImport = onRequest({ region: "us-central1", secrets: [RBX_KEY] }, async (req, res) => {
