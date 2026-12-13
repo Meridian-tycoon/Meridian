@@ -88,7 +88,15 @@ async function rbxSave(uid) {
   const stock = {};
   for (const id in S.inv || {}) { const v = S.inv[id] || {}; for (const g in v) if (v[g] > 0) stock[g] = (stock[g] || 0) + v[g]; }
   const sites = (S.sites || []).filter(x => x && x.op && Number.isInteger(x.city)).map(x => ({ c: x.city, o: x.op, l: x.lv || 1 }));
-  return { code: 200, body: { cash: Math.floor(S.cash || 0), sites, stock } };
+  // Retail (shops, hotels, casinos...): S.own[cityId][key] = level of unit #1, S.xu[cityId][key] = levels of extra units.
+  const shops = [];
+  for (const id in S.own || {}) for (const k in S.own[id] || {}) {
+    const lv = S.own[id][k]; if (!(lv > 0)) continue; const c = +id;
+    shops.push({ c, k, l: lv });
+    for (const x of ((S.xu || {})[id] || {})[k] || []) if (x > 0) shops.push({ c, k, l: x });
+  }
+  const tech = Object.keys(S.tech || {}).filter(k => S.tech[k]);
+  return { code: 200, body: { cash: Math.floor(S.cash || 0), sites, stock, shops, tech } };
 }
 // modes: "code" (first link, body.code), "pull" (linked: web save → Roblox), "push" (linked: body.data from Roblox → rbxsync/{uid})
 exports.rbxImport = onRequest({ region: "us-central1", secrets: [RBX_KEY] }, async (req, res) => {
