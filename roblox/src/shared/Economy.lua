@@ -177,22 +177,24 @@ function Economy.RunDay(biz, stock, mult, room)
 		return {}, 0
 	end
 	local level = biz.level or 1
+	-- One production cycle is Config.DaySeconds; the web pays its rates per real hour, so scale each cycle down.
+	local f = Config.DaySeconds / 3600
 	-- how much of the recipe we can afford with the inputs on hand
 	local share = 1
 	for good, qty in pairs(op.inputs) do
-		local need = qty * Economy.OutMul(biz)
+		local need = qty * Economy.OutMul(biz) * f
 		if need > 0 then
 			share = math.min(share, (stock[good] or 0) / need)
 		end
 	end
 	for good, qty in pairs(op.inputs) do
-		stock[good] = (stock[good] or 0) - qty * Economy.OutMul(biz) * share
+		stock[good] = (stock[good] or 0) - qty * Economy.OutMul(biz) * f * share
 	end
 	local made = {}
-	local rate = Economy.OutputRate(op, city) * share * Economy.OutMul(biz) * (mult or 1)
+	local rate = Economy.OutputRate(op, city) * share * Economy.OutMul(biz) * (mult or 1) * f
 	-- fertilizer in the depot: crop farms +20%, using 0.5 per hectare (web, Mark 2026-11-15)
 	if op.cat == "Farm" then
-		local need = 0.5 * Economy.EffHa(biz)
+		local need = 0.5 * Economy.EffHa(biz) * f
 		if (stock.fert or 0) >= need then
 			stock.fert -= need
 			rate *= 1.2
@@ -217,10 +219,10 @@ function Economy.RunDay(biz, stock, mult, room)
 		stock[good] = (stock[good] or 0) + n
 		made[good] = n
 	end
-	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1)
+	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1) * f
 end
 
--- Profit of one business per production day (sales minus inputs and upkeep).
+-- Profit of one business per real hour (web siteEst) (sales minus inputs and upkeep).
 -- s (optional) applies HQ network and staff bonus.
 function Economy.Profit(b, s)
 	local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
