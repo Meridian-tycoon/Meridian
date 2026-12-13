@@ -74,7 +74,11 @@ local function money(n)
 	n = math.floor(n or 0)
 	local a = math.abs(n)
 	local s
-	if a >= 1e9 then
+	if a >= 1e15 then
+		s = string.format("%.2fQ", a / 1e15)
+	elseif a >= 1e12 then
+		s = string.format("%.2fT", a / 1e12)
+	elseif a >= 1e9 then
 		s = string.format("%.2fB", a / 1e9)
 	elseif a >= 1e6 then
 		s = string.format("%.2fM", a / 1e6)
