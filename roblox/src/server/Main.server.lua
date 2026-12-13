@@ -1669,7 +1669,14 @@ applyImport = function(player, s, w)
 	for _, site in ipairs(w.sites or {}) do
 		local ci = type(site.c) == "number" and Data.Cities[site.c + 1] and site.c + 1 or cityByName[site.c]
 		if ci and Economy.OpByKey[site.o] then
-			table.insert(fresh.biz, { id = fresh.nextId, op = site.o, city = ci, level = math.clamp(tonumber(site.l) or 1, 1, 10) })
+			-- plot size, registration, crew and lease decide output like on the web (effHa, crewF)
+			local sz = Economy.LAND[site.sz] and site.sz or nil
+			table.insert(fresh.biz, {
+				id = fresh.nextId, op = site.o, city = ci, level = math.clamp(tonumber(site.l) or 1, 1, 10),
+				size = sz, reg = sz and site.r or nil, lease = sz and site.ls or nil,
+				nocrew = (sz and site.cr == false) or nil,
+				zone = sz and (site.z or Economy.ZoneOf(Economy.OpByKey[site.o])) or nil,
+			})
 			fresh.nextId += 1
 		else
 			skipped += 1
