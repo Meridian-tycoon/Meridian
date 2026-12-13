@@ -96,7 +96,11 @@ async function rbxSave(uid) {
     for (const x of ((S.xu || {})[id] || {})[k] || []) if (x > 0) shops.push({ c, k, l: x });
   }
   const tech = Object.keys(S.tech || {}).filter(k => S.tech[k]);
-  return { code: 200, body: { cash: Math.floor(S.cash || 0), sites, stock, shops, tech } };
+  // Mars base (S.mb) and the player's own Moon colonies (S.col.list, shared list: keep only this uid's).
+  const m = S.mb || {};
+  const mb = { b: (Array.isArray(m.b) ? m.b : []).filter(x => x && x.k).map(x => ({ k: x.k, lv: x.lv || 1 })), crew: !!m.crew, tf: +m.tf || 0, earned: +m.earned || 0 };
+  const col = ((S.col || {}).list || []).filter(x => x && x.uid === uid && (!x.p || x.p === "moon")).map(x => ({ s: x.s, c: x.c, lv: x.lv || 1 }));
+  return { code: 200, body: { cash: Math.floor(S.cash || 0), sites, stock, shops, tech, mb, col } };
 }
 // modes: "code" (first link, body.code), "pull" (linked: web save → Roblox), "push" (linked: body.data from Roblox → rbxsync/{uid})
 exports.rbxImport = onRequest({ region: "us-central1", secrets: [RBX_KEY] }, async (req, res) => {
