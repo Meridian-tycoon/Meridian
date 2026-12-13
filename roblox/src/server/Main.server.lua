@@ -1697,6 +1697,25 @@ applyImport = function(player, s, w)
 	for _, k in ipairs(w.tech or {}) do
 		fresh.tech[k] = true
 	end
+	-- Mars base and Moon colonies from the web save.
+	if type(w.mb) == "table" then
+		local b = {}
+		for _, x in ipairs(w.mb.b or {}) do
+			if Mars.K[x.k] then
+				table.insert(b, { k = x.k, lv = math.clamp(tonumber(x.lv) or 1, 1, Mars.UP.max) })
+			end
+		end
+		fresh.mb = { b = b, tf = tonumber(w.mb.tf) or 0, earned = tonumber(w.mb.earned) or 0, crew = w.mb.crew and { at = os.time() } or nil }
+	end
+	if type(w.col) == "table" and #w.col > 0 then
+		local now, list = os.time(), {}
+		for _, x in ipairs(w.col) do
+			if tonumber(x.s) then
+				table.insert(list, { s = tonumber(x.s), c = x.c, lv = math.max(1, tonumber(x.lv) or 1), sup = Colony.C.sup0, supAt = now, ore = 0, gar = { armored = 0, drones = 0 }, up = { dome = 0, driver = 0, lab = 0, turret = 0 }, tour = 0, crewTo = 0 })
+			end
+		end
+		fresh.col = { ms = {}, list = list, seq = 0, tourists = 0 }
+	end
 	local home = fresh.biz[1] and fresh.biz[1].city or 1
 	fresh.inv = { [tostring(home)] = {} }
 	for good, n in pairs(w.stock or {}) do
