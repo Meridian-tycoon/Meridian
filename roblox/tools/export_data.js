@@ -17,7 +17,7 @@ const lua=v=>{if(Array.isArray(v))return'{'+v.map(lua).join(',')+'}';if(v&&typeo
 // ornamental-flower chain (same keys and numbers, no drug names or content).
 const NO_RBX=new Set();
 const RBX_GOOD={cannabis:'Flowers',prerolls:'Bouquets',edibles:'Candied flowers',thcoil:'Flower perfume'};
-const RBX_OP={weedfarm:'Flower farm',rollery:'Bouquet workshop',edibles:'Candied flower kitchen',thcext:'Perfume distillery'};
+const RBX_OP={weedfarm:'Recreational Flower farm',rollery:'Recreational Flower workshop',edibles:'Recreational Flower kitchen',thcext:'Recreational Flower distillery'};
 const goods={};for(const[k,[n,p,t]]of Object.entries(G)){if(k==='tools'||(t==='gov'&&!['launches','lice','ilm','kreep','anor','rglass','he3','dice'].includes(k))||NO_RBX.has(k))continue;goods[k]={name:RBX_GOOD[k]||n,price:p,tier:t==='gov'?99:t};if(t==='gov')goods[k].gov=true}
 const ops=OPS.filter(o=>!o.gone&&Object.keys(o.out||{}).every(g=>goods[g])&&Object.keys(o.in||{}).every(g=>goods[g]))
   .map(o=>({key:o.k,name:RBX_OP[o.k]||o.n,cat:o.cat,inputs:o.in||{},outputs:o.out,upkeep:o.up,cost:o.build,deposit:o.dep||null,tech:o.req||null,rp:o.rp||0}));
@@ -42,7 +42,7 @@ const items=lctx.ITEMS.map(i=>({key:i.k,name:i.n,price:i.p,cat:i.cat,h:i.h||0,f:
 const bl=lines.findIndex(l=>l.startsWith('const BIZ=['));
 const be=lines.findIndex((l,i)=>i>bl&&l.startsWith('];'));
 const bctx={};vm.createContext(bctx);vm.runInContext(lines.slice(bl,be+1).join('\n')+'\nthis.BIZ=BIZ;',bctx);
-const RBX_BIZ={dispensary:['Flower boutique','Sells bouquets, candied flowers and flower perfume.']};
+const RBX_BIZ={dispensary:['Recreational Flower','Sells recreational flowers, bouquets, candied flowers and flower perfume.']};
 const biz=bctx.BIZ.map(b=>({key:b.k,name:RBX_BIZ[b.k]?RBX_BIZ[b.k][0]:b.n,desc:RBX_BIZ[b.k]?RBX_BIZ[b.k][1]:b.d,cost:b.cost,gross:b.gross,up:b.up}));
 // Freight: tonnes per unit (TPU) and vehicles (VEH).
 const tl=lines.findIndex(l=>l.startsWith('const TPU='));const vl=lines.findIndex(l=>l.startsWith('const VEH='));
