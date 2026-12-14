@@ -1700,6 +1700,14 @@ applyImport = function(player, s, w)
 			skipped += 1
 		end
 	end
+	fresh.ofMkt = math.clamp(tonumber(w.ofm) or 1, 1, 3)
+	-- Interstellar ship bonuses (web ishE): {biz, ret, farm, mine, fac} fractions
+	if type(w.ish) == "table" then
+		fresh.ish = {}
+		for _, k in ipairs({ "biz", "ret", "farm", "mine", "fac" }) do
+			fresh.ish[k] = tonumber(w.ish[k]) or 0
+		end
+	end
 	fresh.tech = {}
 	for _, k in ipairs(w.tech or {}) do
 		fresh.tech[k] = true

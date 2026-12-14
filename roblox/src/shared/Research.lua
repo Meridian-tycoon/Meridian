@@ -66,6 +66,8 @@ function Research.Out(s, op)
 	if lab then
 		m *= (has(s, "quantum") and 1.25 or 1) * Research.Fx(s, "rp")
 	end
+	local e = s.ish or {}
+	m *= 1 + ((c == "Farm" or c == "Ranch") and (e.farm or 0) or c == "Mine" and (e.mine or 0) or fac and (e.fac or 0) or 0)
 	return m * (has(s, "marsciv") and 1.25 or 1)
 end
 
@@ -88,7 +90,7 @@ end
 local SHOPS = { cart = 1, coffeecart = 1, icecream = 1, taco = 1, pretzel = 1, noodle = 1, smoothie = 1, kiosk = 1, shop = 1, gasstation = 1, rest = 1 }
 local BLD = { apt = 1, office = 1, hotel = 1 }
 function Research.Biz(s, k)
-	return (has(s, "retail") and SHOPS[k] and 1.05 or 1) * (has(s, "smartbld") and BLD[k] and 1.06 or 1) * (has(s, "aimgmt") and 1.08 or 1) * Research.Fx(s, "biz") * (SHOPS[k] and Research.Fx(s, "shop") or 1) * (BLD[k] and Research.Fx(s, "bld") or 1)
+	return (has(s, "retail") and SHOPS[k] and 1.05 or 1) * (has(s, "smartbld") and BLD[k] and 1.06 or 1) * (has(s, "aimgmt") and 1.08 or 1) * Research.Fx(s, "biz") * (SHOPS[k] and Research.Fx(s, "shop") or 1) * (BLD[k] and Research.Fx(s, "bld") or 1) * (1 + ((s.ish or {}).biz or 0) + (SHOPS[k] and (s.ish or {}).ret or 0)) * (s.ofMkt or 1)
 end
 function Research.Wage(s)
 	return (has(s, "payroll") and 0.95 or 1) * Research.Fx(s, "wage")
