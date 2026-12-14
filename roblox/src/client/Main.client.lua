@@ -3854,7 +3854,7 @@ for _, p in ipairs(cityParts:GetChildren()) do
 		Size = UDim2.new(0, 140, 0, 20),
 		StudsOffsetWorldSpace = Vector3.new(0, 0, 0),
 		SizeOffset = Vector2.new(0.55, 0),
-		AlwaysOnTop = false,
+		AlwaysOnTop = true,
 		MaxDistance = Config.GlobeRadius * 3.2,
 		LightInfluence = 0,
 		Adornee = p,
@@ -4218,6 +4218,7 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 	-- so names don't pile up at the planet's edge.
 	local zoom = dist / Config.GlobeRadius
 	local sun = sunDir()
+	local labelCands = {}
 	for _, p in ipairs(cityParts:GetChildren()) do
 		local i = tonumber(p.Name)
 		local sel = i == selectedCity and sheet.Visible
@@ -4267,6 +4268,32 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 					l.TextColor3 = Color3.fromRGB(200, 205, 210)
 				end
 			end
+			if bb.Enabled then
+				table.insert(labelCands, { bb = bb, p = p, pri = (sel and 1e9 or 0) + (inc and 1e6 + inc / 1e6 or 0) + size * 10 + facing })
+			end
+		end
+	end
+	-- No overlapping names: keep the most important (selected, owned, biggest) and hide
+	-- any label whose box on screen would hit one already placed.
+	table.sort(labelCands, function(a, b)
+		return a.pri > b.pri
+	end)
+	local placed = {}
+	for _, c in ipairs(labelCands) do
+		local v = camera:WorldToViewportPoint(c.p.Position)
+		local l = c.bb:FindFirstChild("L")
+		local w = (l and l.TextBounds.X or 80) + 10
+		local x0, y0 = v.X + 6, v.Y - 10
+		local ok = true
+		for _, r in ipairs(placed) do
+			if x0 < r[3] and x0 + w > r[1] and y0 < r[4] and y0 + 20 > r[2] then
+				ok = false
+				break
+			end
+		end
+		c.bb.Enabled = ok
+		if ok then
+			table.insert(placed, { x0, y0, x0 + w, y0 + 20 })
 		end
 	end
 end)
