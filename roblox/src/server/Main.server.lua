@@ -1607,6 +1607,30 @@ function handlers.rbxlink(player, s)
 	return true, "Your code is " .. code .. ". Type it in the web game's Saves tab."
 end
 -- linked accounts: copy the web save here any time
+-- Dev only (Mark 2026-12-14): wipe this save and start over with $500B, Leader of Canada,
+-- World Council Leader and sole owner of the stock exchange. Council and exchange are stored
+-- as s.wcl / s.exch until those systems are ported to Roblox.
+function handlers.devstart(player, s)
+	if not Economy.IsDev(player) then
+		return false, "Developer only"
+	end
+	for k in pairs(s) do
+		s[k] = nil
+	end
+	for k, v in pairs(newState()) do
+		s[k] = v
+	end
+	s.cash = 500e9
+	local p = Office.P(s)
+	p.r, p.c, p.since, p.appr = #Office.O, "Canada", os.time(), 80
+	local g = Gov.G(s, "Canada")
+	g.ctrl, g.polCtrl = true, true
+	s.wcl = { at = os.time() }
+	s.exch = { own = 1, at = os.time() }
+	s.devp = true -- web dev powers: government immunity, 100% approval
+	task.spawn(save, player)
+	return true, "Fresh start: $500B, Leader of Canada, World Council Leader, stock exchange owner"
+end
 function handlers.rbxpull(player, s)
 	local key = importKey()
 	if not key then

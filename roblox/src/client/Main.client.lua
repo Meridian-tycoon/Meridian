@@ -324,6 +324,7 @@ end)
 
 local render -- forward
 local cityIncome = {}
+local devWipeArm
 local function act(kind, ...)
 	local ok, msg = Action:InvokeServer(kind, ...)
 	if msg then
@@ -1840,6 +1841,16 @@ local function importBox(parent)
 	if not dev then
 		return
 	end
+	local dr = buttonRow(parent, 23)
+	pill(dr, "🧨 Wipe and dev start ($500B, Canada leader)", "ghost", function()
+		if devWipeArm and os.clock() - devWipeArm < 5 then
+			devWipeArm = nil
+			act("devstart")
+		else
+			devWipeArm = os.clock()
+			showToast("Tap again within 5 s to wipe this Roblox save")
+		end
+	end)
 	text(parent, "Developer: or paste an MRB1 code from the web Dev tab.", 12, T.muted, SANS, 23)
 	local box = corner(make("TextBox", {
 		Text = "",

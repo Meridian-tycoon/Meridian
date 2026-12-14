@@ -65,6 +65,9 @@ function Off.PRq(p)
 	return gb, math.floor(Off.Cost(p.r, p.c) * Off.C.prCost * gb / Off.C.prGain + 0.5)
 end
 function Off.Fall(s)
+	if s.devp then
+		return
+	end
 	local p = Off.P(s)
 	local g = p.c and (s.gov or {})[p.c]
 	if g and g.polCtrl then
@@ -81,6 +84,10 @@ function Off.Hour(s, log)
 	end
 	s.cash += Off.Pay(s)
 	p.appr = math.clamp(p.appr + Off.C.apprDrift + (math.random() - 0.5) * Off.C.apprNoise, 0, 95)
+	if s.devp then -- dev account: always 100% approval (web dev immunity)
+		p.appr = 100
+		G().G(s, p.c).appr = 100
+	end
 	if p.appr < Off.C.apprOut then
 		local o = Off.O[p.r].n
 		Off.Fall(s)
