@@ -663,10 +663,11 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 				return false, ("At most %d nukes/ICBMs in production"):format(A.WC.queue)
 			end
 		end
-		if s.cash < W.cost then
-			return false, ("%s costs %s"):format(W.n, money(W.cost))
+		local wcost = math.floor(W.cost * require(Shared:WaitForChild("Council")).Arms(s) + 0.5)
+		if s.cash < wcost then
+			return false, ("%s costs %s%s"):format(W.n, money(wcost), wcost > W.cost and " (World Council arms embargo)" or "")
 		end
-		s.cash -= W.cost
+		s.cash -= wcost
 		if isDev then
 			m.wpn[x] += 1
 			return true, W.n .. " ready in your arsenal (developer: instant build)"
@@ -721,6 +722,10 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		end
 		if not ld then
 			return false, "Only a Leader can order strikes"
+		end
+		local WC = require(Shared:WaitForChild("Council"))
+		if WC.NUKES[x] and WC.On(s, "nuke") then
+			return false, "☢ The World Council's nuclear ban is in force this season"
 		end
 		local w = m.wars[c.country]
 		if not w then

@@ -23,6 +23,8 @@ local Supermarket = require(Shared:WaitForChild("Supermarket"))
 local RealEstate = require(Shared:WaitForChild("RealEstate"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
+local Council = require(Shared:WaitForChild("Council"))
+local Exchange = require(Shared:WaitForChild("Exchange"))
 local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
@@ -70,6 +72,35 @@ local okStore = pcall(function()
 end)
 if not okStore then
 	warn("Meridia: DataStores unavailable (turn on Studio API access in Game Settings > Security). Progress won't save.")
+end
+
+-- One stock exchange per server (web world/nyse): owner's user id in the DataStore, mirrored to ReplicatedStorage.NyseOwner.
+local NYSE = { owner = nil }
+local function nyseSet(uid)
+	NYSE.owner = uid
+	RS:SetAttribute("NyseOwner", uid or 0)
+	if store then
+		task.spawn(pcall, function()
+			store:SetAsync("world_nyse", uid or 0)
+		end)
+	end
+end
+if store then
+	task.spawn(function()
+		local ok, v = pcall(store.GetAsync, store, "world_nyse")
+		if ok and tonumber(v) and tonumber(v) > 0 then
+			NYSE.owner = tonumber(v)
+			RS:SetAttribute("NyseOwner", NYSE.owner)
+		end
+	end)
+end
+local function exAct()
+	local px, open = {}, {}
+	for _, v in ipairs(MarketFolder:GetChildren()) do
+		px[v.Name] = v.Value
+		open[v.Name] = v:GetAttribute("Open") or v.Value
+	end
+	return Exchange.Act(Market.ASSETS, px, open)
 end
 
 local states = {} -- [player] = { cash, stock, biz, day, autoSell }
@@ -1394,6 +1425,18 @@ task.spawn(function()
 				end)
 				Mars.Tick(s, cl)
 				Galaxy.Tick(s)
+				if Exchange.Own(s) then
+					if NYSE.owner and NYSE.owner ~= player.UserId then
+						table.insert(cl, "🏛 " .. s.exch.name .. " now belongs to another player")
+						s.cash += math.max(0, s.exch.cap or 0)
+						s.exch = nil
+					else
+						Exchange.Tick(s, hours, exAct())
+						if not NYSE.owner then
+							nyseSet(player.UserId)
+						end
+					end
+				end
 				for _, line in ipairs(cl) do
 					logLine(s, line)
 					notice(player, line)
@@ -1626,10 +1669,22 @@ function handlers.devstart(player, s)
 	local g = Gov.G(s, "Canada")
 	g.ctrl, g.polCtrl = true, true
 	s.wcl = { at = os.time() }
-	s.exch = { own = 1, at = os.time() }
+	s.exch = { name = "Meridia Stock Exchange", at = os.time(), mgr = 1, cap = 0, tot = 0 }
+	nyseSet(player.UserId)
 	s.devp = true -- web dev powers: government immunity, 100% approval
 	task.spawn(save, player)
 	return true, "Fresh start: $500B, Leader of Canada, World Council Leader, stock exchange owner"
+end
+function handlers.council(player, s, a, k, v)
+	return Council.Act(s, a, k, v)
+end
+function handlers.exch(player, s, a, v)
+	local here = s.loc and Data.Cities[s.loc.city] and Data.Cities[s.loc.city].name
+	local ok, msg = Exchange.Act2(s, a, v, NYSE.owner, player.UserId, Economy.IsDev(player) and Exchange.C.city or here)
+	if ok and a == "buy" then
+		nyseSet(player.UserId)
+	end
+	return ok, msg
 end
 function handlers.rbxpull(player, s)
 	local key = importKey()
@@ -1839,7 +1894,7 @@ task.spawn(function()
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s)
 				up *= opd and Research.Up(s, opd) or 1
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
