@@ -42,7 +42,8 @@ const items=lctx.ITEMS.map(i=>({key:i.k,name:i.n,price:i.p,cat:i.cat,h:i.h||0,f:
 const bl=lines.findIndex(l=>l.startsWith('const BIZ=['));
 const be=lines.findIndex((l,i)=>i>bl&&l.startsWith('];'));
 const bctx={};vm.createContext(bctx);vm.runInContext(lines.slice(bl,be+1).join('\n')+'\nthis.BIZ=BIZ;',bctx);
-const biz=bctx.BIZ.filter(b=>b.k!=='dispensary').map(b=>({key:b.k,name:b.n,desc:b.d,cost:b.cost,gross:b.gross,up:b.up}));
+const RBX_BIZ={dispensary:['Flower boutique','Sells bouquets, candied flowers and flower perfume.']};
+const biz=bctx.BIZ.map(b=>({key:b.k,name:RBX_BIZ[b.k]?RBX_BIZ[b.k][0]:b.n,desc:RBX_BIZ[b.k]?RBX_BIZ[b.k][1]:b.d,cost:b.cost,gross:b.gross,up:b.up}));
 // Freight: tonnes per unit (TPU) and vehicles (VEH).
 const tl=lines.findIndex(l=>l.startsWith('const TPU='));const vl=lines.findIndex(l=>l.startsWith('const VEH='));
 const fctx={};vm.createContext(fctx);vm.runInContext(lines[tl]+'\n'+lines.slice(vl,vl+3).join('\n')+'\nthis.TPU=TPU;this.VEH=VEH;',fctx);
