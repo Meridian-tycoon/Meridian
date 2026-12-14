@@ -24,6 +24,17 @@ local Market = require(Shared:WaitForChild("Market"))
 local Research = require(Shared:WaitForChild("Research"))
 local WX = require(Shared:WaitForChild("WorldExtras"))
 local Gov = require(Shared:WaitForChild("Gov"))
+local Council = require(Shared:WaitForChild("Council"))
+local Exchange = require(Shared:WaitForChild("Exchange"))
+local function exActC()
+	local mf = RS:FindFirstChild("Market")
+	local px, open = {}, {}
+	for _, v in ipairs(mf and mf:GetChildren() or {}) do
+		px[v.Name] = v.Value
+		open[v.Name] = v:GetAttribute("Open") or v.Value
+	end
+	return Exchange.Act(Market.ASSETS, px, open)
+end
 local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
 local OB = require(Shared:WaitForChild("OBank"))
@@ -652,6 +663,8 @@ local APPS = {
 	{ "shop", "Shop", "db2777", "🛍" },
 	{ "govt", "Government", "7c2d12", "🏛" },
 	{ "army", "Army", "7f1d1d", "🪖" },
+	{ "council", "World Council", "1e40af", "🌐" },
+	{ "exch", "Exchange", "0f766e", "🏛" },
 	{ "rig", "Oil Rigs", "0f172a", "🛢" },
 	{ "props", "Properties", "166534", "🏠" },
 	{ "pop", "Population", "0369a1", "👥" },
@@ -3006,6 +3019,90 @@ local function renderPhone()
 				end
 			end
 		end
+	elseif phoneApp == "council" then
+		local w = Council.W(state)
+		local act = Council.Active(state)
+		local p = state.pol or {}
+		local left = Council.End(state) - os.time()
+		text(body, ("🌐 World Council · season %d · ends in %dd %dh"):format(w, left // 86400, (left % 86400) // 3600), 13, T.ink, MONO, 1)
+		text(body, Council.Mine(state) and "You are the World Council Leader: your decree overrides the vote for next season." or "Office holders (Government app) vote once per rule. Rules with more yes than no are in force next season.", 12, T.muted, SANS, 2)
+		local n = 2
+		local mine = (state.wc and state.wc.v and state.wc.v[tostring(w)]) or {}
+		local dec = state.wcl and state.wcl.dec
+		local tally = Council.Tally(state, w)
+		for _, k in ipairs(Council.K) do
+			local R = Council.R[k]
+			n += 1
+			section(body, ("%s %s · %s now"):format(R.i, R.n, act[k] and "IN FORCE" or "not in force"), n)
+			n += 1
+			local r = row(body, n)
+			text(r, R.fx, 12, T.muted, SANS, 1)
+			text(r, ("This season: %d yes · %d no%s"):format(tally[k][1], tally[k][2], mine[k] and (" · you voted " .. (mine[k] == 1 and "yes" or "no")) or ""), 12, T.ink, MONO, 2)
+			local br = buttonRow(r, 3)
+			if p.r and p.r >= 1 then
+				pill(br, "Vote yes", mine[k] == 1 and "solid" or "ghost", function()
+					act("council", "vote", k, true)
+				end)
+				pill(br, "Vote no", mine[k] == 0 and "solid" or "ghost", function()
+					act("council", "vote", k, false)
+				end)
+			end
+			if Council.Mine(state) then
+				local cur = dec and dec.w == w and dec.v and dec.v[k]
+				pill(br, "Decree: pass", cur == 1 and "solid" or "ghost", function()
+					act("council", "dec", k, 1)
+				end)
+				pill(br, "Decree: block", cur == 0 and "solid" or "ghost", function()
+					act("council", "dec", k, 0)
+				end)
+				pill(br, "Let them vote", cur == nil and "solid" or "ghost", function()
+					act("council", "dec", k, nil)
+				end)
+			end
+		end
+		n += 1
+		local br = buttonRow(body, n)
+		if Council.Mine(state) then
+			pill(br, "⏭ End this season now", "solid", function()
+				act("council", "cut")
+			end)
+		else
+			pill(br, ("🌐 Take the Leader seat · %s"):format(money(Council.PRICE)), "solid", function()
+				act("council", "buy")
+			end)
+		end
+	elseif phoneApp == "exch" then
+		local x = state.exch
+		local ow = RS:GetAttribute("NyseOwner") or 0
+		if not Exchange.Own(state) then
+			text(body, ow ~= 0 and ow ~= player.UserId and "🏛 The stock exchange already belongs to another player on this server." or ("🏛 One stock exchange per server, in New York. It costs %s and earns fees from every trade on the market."):format(money(Exchange.C.cost)), 13, T.ink, SANS, 1)
+			if ow == 0 or ow == player.UserId then
+				pill(buttonRow(body, 2), "Open the exchange · " .. money(Exchange.C.cost), "solid", function()
+					act("exch", "buy", "Meridia Stock Exchange")
+				end)
+			end
+		else
+			local a = exActC()
+			text(body, ("🏛 %s · sole owner"):format(x.name), 14, T.ink, BOLD, 1)
+			text(body, ("Market activity %d%% · fees %s/hr · manager %s"):format(math.floor(a * 100), money(Exchange.Hr(state, a)), x.mgr == 1 and "on duty (+25%)" or "none"), 13, T.ink, MONO, 2)
+			text(body, ("Exchange account %s · earned so far %s"):format(money(x.cap or 0), money(x.tot or 0)), 13, T.ink, MONO, 3)
+			local br = buttonRow(body, 4)
+			pill(br, "Withdraw all", "solid", function()
+				act("exch", "out", math.floor(x.cap or 0))
+			end)
+			pill(br, "Deposit $1B", "ghost", function()
+				act("exch", "in", 1e9)
+			end)
+			if x.mgr == 1 then
+				pill(br, "Let manager go", "ghost", function()
+					act("exch", "fire")
+				end)
+			else
+				pill(br, "Hire manager · " .. money(Exchange.C.mgrHire), "ghost", function()
+					act("exch", "mgr")
+				end)
+			end
+		end
 	elseif phoneApp == "army" then
 		local p = state.pol or {}
 		local m = p.mil or {}
@@ -3408,7 +3505,7 @@ render = function()
 		total += bizProfit(b)
 	end
 	-- Per real hour, like the web HUD: business days (one per Config.DaySeconds) plus job and rent.
-	local hourly = total + Life.Income(state) + HQ.ShopsHr(state) + Mars.Eco(state).day + Galaxy.Hr(state)
+	local hourly = total + Life.Income(state) + HQ.ShopsHr(state) + Mars.Eco(state).day + Galaxy.Hr(state) + Exchange.Hr(state, exActC())
 	incomeLabel.Text = (hourly >= 0 and "+" or "-") .. money(math.abs(hourly))
 	incomeLabel.TextColor3 = hourly >= 0 and T.good or T.bad
 	worthLabel.Text = money(netWorth())

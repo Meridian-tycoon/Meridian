@@ -170,7 +170,7 @@ function Economy.Value(b)
 end
 
 -- mult scales output (HQ network and staff bonus).
-function Economy.RunDay(biz, stock, mult, room)
+function Economy.RunDay(biz, stock, mult, room, s)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
 	if not op or not city then
@@ -219,7 +219,7 @@ function Economy.RunDay(biz, stock, mult, room)
 		stock[good] = (stock[good] or 0) + n
 		made[good] = n
 	end
-	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1) * f
+	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1) * f * (s and require(Shared:WaitForChild("Council")).Up(s, biz.op) or 1)
 end
 
 -- Profit of one business per real hour (web siteEst) (sales minus inputs and upkeep).
@@ -241,7 +241,7 @@ function Economy.Profit(b, s)
 	for g, n in pairs(op.inputs) do
 		v -= Economy.SellPrice(g, c) * n * Economy.OutMul(b)
 	end
-	return v - Economy.Upkeep(op, c) * Economy.UpMul(b) * (b.nocrew and 0.2 or 1)
+	return v - Economy.Upkeep(op, c) * Economy.UpMul(b) * (b.nocrew and 0.2 or 1) * (s and require(Shared:WaitForChild("Council")).Up(s, b.op) or 1)
 end
 
 function Economy.UpgradeCost(biz)
