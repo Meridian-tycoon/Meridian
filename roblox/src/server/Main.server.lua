@@ -1688,11 +1688,24 @@ applyImport = function(player, s, w)
 	fresh.shops = {}
 	for _, x in ipairs(w.shops or {}) do
 		local ci = type(x.c) == "number" and Data.Cities[x.c + 1] and x.c + 1 or cityByName[x.c]
-		if ci and Retail.ByKey[x.k] then
+		local cbd = (w.cb or {})[x.k]
+		if ci and cbd and Retail.ByKey[cbd.t] then
+			-- custom brand: runs like its template with the web's size/style multipliers
+			table.insert(fresh.shops, { id = fresh.nextId, k = cbd.t, city = ci, level = math.clamp(tonumber(x.l) or 1, 1, Retail.MAXLV), gm = tonumber(cbd.g) or 1, um = tonumber(cbd.u) or 1, brand = cbd.n })
+			fresh.nextId += 1
+		elseif ci and Retail.ByKey[x.k] then
 			table.insert(fresh.shops, { id = fresh.nextId, k = x.k, city = ci, level = math.clamp(tonumber(x.l) or 1, 1, Retail.MAXLV) })
 			fresh.nextId += 1
 		else
 			skipped += 1
+		end
+	end
+	fresh.ofMkt = math.clamp(tonumber(w.ofm) or 1, 1, 3)
+	-- Interstellar ship bonuses (web ishE): {biz, ret, farm, mine, fac} fractions
+	if type(w.ish) == "table" then
+		fresh.ish = {}
+		for _, k in ipairs({ "biz", "ret", "farm", "mine", "fac" }) do
+			fresh.ish[k] = tonumber(w.ish[k]) or 0
 		end
 	end
 	fresh.tech = {}

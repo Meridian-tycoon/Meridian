@@ -232,7 +232,7 @@ function Economy.Profit(b, s)
 	local lv = b.level or 1
 	local m = 1
 	if s then
-		m = require(Shared:WaitForChild("HQ")).Mult(s, b.city) * Economy.SiteMult(b, s)
+		m = require(Shared:WaitForChild("HQ")).Mult(s, b.city) * Economy.SiteMult(b, s) * require(Shared:WaitForChild("Research")).Out(s, op)
 	end
 	local v = 0
 	for g, n in pairs(op.outputs) do

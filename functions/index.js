@@ -95,6 +95,10 @@ async function rbxSave(uid) {
     shops.push({ c, k, l: lv });
     for (const x of ((S.xu || {})[id] || {})[k] || []) if (x > 0) shops.push({ c, k, l: x });
   }
+  // Custom brands (BIZ keys "cx…", S.cbiz): send template key + gross/upkeep multipliers (web cbEcon: size m × style g/u).
+  const CBS = { xs: .35, s: .6, m: 1, l: 1.8, xl: 3, fl: 5 }, CBY = { bud: [.9, 1], std: [1, 1], disc: [.8, .85], exp: [1.05, .9], fam: [1.05, 1.05], eco: [1.1, 1.05], art: [1.35, 1.3], lux: [1.6, 1.5] };
+  const cb = {};
+  for (const d of Array.isArray(S.cbiz) ? S.cbiz : []) if (d && d.k && d.t) { const m = CBS[d.sz] || 1, y = CBY[d.st] || [1, 1]; cb[d.k] = { t: d.t, g: m * y[0], u: m * y[1], n: String(d.n || "").slice(0, 30) }; }
   const tech = Object.keys(S.tech || {}).filter(k => S.tech[k]);
   // Mars base (S.mb) and the player's own Moon colonies (S.col.list, shared list: keep only this uid's).
   const m = S.mb || {};
@@ -103,7 +107,7 @@ async function rbxSave(uid) {
   // Galaxy outposts (web stores each one's daily pay in o.v) and rebuild royalties (1% of amt per game day).
   const gop = Object.values(((S.gal || {}).op) || {}).map(o => +(o && o.v) || 0).filter(v => v > 0);
   const roy = Object.values(S.roy || {}).map(r => +(r && r.amt) || 0).filter(v => v > 0);
-  return { code: 200, body: { cash: Math.floor((S.cash || 0) + Math.max(0, +((S.bunk || {}).vault) || 0)), sites, stock, shops, tech, mb, col, gop, roy } };
+  return { code: 200, body: { cash: Math.floor((S.cash || 0) + Math.max(0, +((S.bunk || {}).vault) || 0)), sites, stock, shops, tech, mb, col, gop, roy, cb, ish: S.ishSnap || null, ofm: +S.ofMktSnap || 1 } };
 }
 // modes: "code" (first link, body.code), "pull" (linked: web save → Roblox), "push" (linked: body.data from Roblox → rbxsync/{uid})
 exports.rbxImport = onRequest({ region: "us-central1", secrets: [RBX_KEY] }, async (req, res) => {
