@@ -1747,6 +1747,7 @@ applyImport = function(player, s, w)
 	local fresh = newState()
 	fresh.cash = tonumber(w.cash) or Config.StartCash
 	local skipped = 0
+	local skipK = {}
 	for _, site in ipairs(w.sites or {}) do
 		local ci = type(site.c) == "number" and Data.Cities[site.c + 1] and site.c + 1 or cityByName[site.c]
 		if ci and Economy.OpByKey[site.o] then
@@ -1761,6 +1762,7 @@ applyImport = function(player, s, w)
 			fresh.nextId += 1
 		else
 			skipped += 1
+			skipK["site " .. tostring(site.o)] = (skipK["site " .. tostring(site.o)] or 0) + 1
 		end
 	end
 	-- Retail (shops, hotels, casinos...) and research, so imported cities earn like on the web.
@@ -1777,6 +1779,8 @@ applyImport = function(player, s, w)
 			fresh.nextId += 1
 		else
 			skipped += 1
+			local kk = "shop " .. tostring(cbd and ("brand of " .. tostring(cbd.t)) or x.k) .. (ci and "" or (" in unknown city " .. tostring(x.c)))
+			skipK[kk] = (skipK[kk] or 0) + 1
 		end
 	end
 	fresh.ofMkt = math.clamp(tonumber(w.ofm) or 1, 1, 3)
@@ -1838,7 +1842,15 @@ applyImport = function(player, s, w)
 		s[k] = v
 	end
 	task.spawn(save, player)
-	return true, ("Imported %d businesses and %d shops%s"):format(#s.biz, #s.shops, skipped > 0 and (" (" .. skipped .. " not on Roblox yet)") or "")
+	local det = {}
+	for k, n in pairs(skipK) do
+		table.insert(det, k .. " ×" .. n)
+	end
+	table.sort(det)
+	if #det > 0 then
+		logLine(s, "Import skipped: " .. table.concat(det, ", "))
+	end
+	return true, ("Imported %d businesses and %d shops%s"):format(#s.biz, #s.shops, skipped > 0 and (" (" .. skipped .. " not on Roblox yet: " .. table.concat(det, ", ") .. ")") or "")
 end
 
 Action.OnServerInvoke = function(player, kind, ...)
