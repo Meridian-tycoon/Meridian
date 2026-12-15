@@ -3500,6 +3500,9 @@ end
 -- Render everything -------------------------------------------------------------------------------------------------------------------
 
 local openCity -- forward (defined with the map code)
+local desk, finData, renderDesk, openDesk -- the Desk lives in a do-block (main chunk has a 200-local limit)
+local deskLedger, deskLastCash, deskHist = {}, nil, {}
+do
 -- Windowed dashboards: Roblox copy of the web Company Dashboard (mdx-win, DXCSS): top bar with logo, segment and theme,
 -- page tabs, greeting, KPI cards, charts and tables. Colours are the web --dx* variables (light and dark theme).
 local DXL = { bg = "f4f6fb", card = "ffffff", ink = "0f172a", ink2 = "334155", muted = "64748b", line = "e6eaf2", card2 = "f1f5f9", hov = "dbe7ff" }
@@ -3538,8 +3541,6 @@ local DESK = {
 }
 local deskGroup, deskPage = 1, "fin"
 local deskSort, deskSortDesc, deskChart = "net", true, "rev"
-local deskHist = {}
-local deskLedger, deskLastCash = {}, nil
 local function dk(class, props, parent)
 	return make(class, props, parent)
 end
@@ -3568,7 +3569,7 @@ local function hoverable(btn, base, over)
 		btn.BackgroundColor3 = base
 	end)
 end
-local desk = corner(dk("Frame", {
+desk = corner(dk("Frame", {
 	BackgroundColor3 = D.bg,
 	Size = UDim2.new(0.9, 0, 0.84, 0),
 	AnchorPoint = Vector2.new(0.5, 0.5),
@@ -3779,7 +3780,7 @@ local function kpiCard(parent, order, icon, iconBg, label, value, foot, key, col
 	end
 	return c
 end
-local function finData()
+function finData()
 	local rows, cats = {}, { wages = 0, hq = HQ.TotalUpkeep(state), loan = Bank.PayHr(state) }
 	local byCity = {}
 	local function add(ci, name, rev, wage, kind, status)
@@ -4032,7 +4033,7 @@ local function bizPage(body, d)
 		lbl(c, "No businesses yet.", 13, D.muted, SANS, { LayoutOrder = 2 })
 	end
 end
-local function renderDesk()
+function renderDesk()
 	if not desk.Visible then
 		return
 	end
@@ -4122,13 +4123,14 @@ local function renderDesk()
 	end
 	deskBody.CanvasPosition = y
 end
-local function openDesk(group)
+function openDesk(group)
 	desk.Visible = true
 	if group then
 		deskGroup = group
 		deskPage = DESK[group][3][1][1]
 	end
 	render()
+end
 end
 render = function()
 	cityIncome = {}
