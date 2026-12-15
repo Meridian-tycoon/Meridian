@@ -553,7 +553,7 @@ make("UIListLayout", {
 }, navInner)
 local navTab = "Map"
 local navButtons = {}
-local NAV = { { "Map", "🗺" }, { "Empire", "🏛" }, { "Research", "⚗" }, { "Saves", "💾" }, { "Phone", "📱" } }
+local NAV = { { "Map", "🗺" }, { "Empire", "🏛" }, { "Research", "⚗" }, { "Desk", "🖥" }, { "Saves", "💾" }, { "Phone", "📱" } }
 
 -- City sheet (bottom-left panel) -------------------------------------------------------------------------------
 local sheet = corner(make("Frame", {
@@ -2107,9 +2107,12 @@ local function renderSheet()
 end
 
 -- Phone pages -------------------------------------------------------------------------------------------------------------------
-local function renderPhone()
-	clear(screen)
-	if not phoneApp then
+local function renderPhone(target, appKey)
+	if not target then
+		clear(screen)
+	end
+	local app = appKey or phoneApp
+	if not target and not app then
 		local clock = make("TextLabel", {
 			Name = "Clock",
 			BackgroundTransparency = 1,
@@ -2175,7 +2178,11 @@ local function renderPhone()
 		end
 		return
 	end
-	local a = APP_BY_KEY[phoneApp]
+	local body
+	if target then
+		body = target
+	else
+	local a = APP_BY_KEY[app]
 	local bar = make("Frame", { BackgroundColor3 = Color3.fromHex(a[3]), BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52) }, screen)
 	local back = make("TextButton", {
 		Text = "‹ Home",
@@ -2201,8 +2208,9 @@ local function renderPhone()
 		Position = UDim2.new(0, 84, 0, 0),
 		TextXAlignment = Enum.TextXAlignment.Left,
 	}, bar)
-	local body = scroller(screen, UDim2.new(1, -24, 1, -64), UDim2.new(0, 12, 0, 60))
-	if phoneApp == "wallet" then
+	body = scroller(screen, UDim2.new(1, -24, 1, -64), UDim2.new(0, 12, 0, 60))
+	end
+	if app == "wallet" then
 		section(body, "Balance", 1)
 		text(body, money(state.cash), 30, T.good, MONO, 2)
 		local total = 0
@@ -2211,7 +2219,7 @@ local function renderPhone()
 		end
 		text(body, ("Net worth %s"):format(money(netWorth())), 13, T.ink, MONO, 3)
 		text(body, ("Businesses earn about %s%s a day"):format(total >= 0 and "+" or "", money(total)), 13, T.muted, SANS, 4)
-	elseif phoneApp == "hq" then
+	elseif app == "hq" then
 		-- Web HQ app tabs (Staff, Depots, Dashboard, Logistics, Network)
 		local tabs = buttonRow(body, 0)
 		for _, t in ipairs({ { "dash", "📊 Dashboard" }, { "staff", "👷 Staff & tax" }, { "depots", "📦 Depots" }, { "logi", "🚚 Logistics" }, { "net", "🌐 Network" } }) do
@@ -2278,13 +2286,13 @@ local function renderPhone()
 		local holder = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 51 }, body)
 		vlist(holder, 8)
 		bizList(holder)
-	elseif phoneApp == "market" then
+	elseif app == "market" then
 		depotList(body, nil)
-	elseif phoneApp == "news" then
+	elseif app == "news" then
 		for i, n in ipairs(newsLog) do
 			text(body, n, 13, i == 1 and T.ink or T.muted, SANS, i)
 		end
-	elseif phoneApp == "calc" then
+	elseif app == "calc" then
 		local out = text(body, "0", 30, T.ink, MONO, 1)
 		local input = corner(make("TextBox", {
 			Text = "",
@@ -2333,7 +2341,7 @@ local function renderPhone()
 				out.Text = ok and v and tostring(v) or "…"
 			end
 		end)
-	elseif phoneApp == "freight" then
+	elseif app == "freight" then
 		local l = state.logi or { trucks = 2, up = {}, offers = {}, jobs = {}, done = 0, earned = 0 }
 		local hubs = Logistics.Hubs(state)
 		text(body, ("%d contract trucks · %d busy · %d delivered · %s earned"):format(l.trucks, #(l.jobs or {}), l.done or 0, money(l.earned or 0)), 13, T.ink, MONO, 1)
@@ -2413,7 +2421,7 @@ local function renderPhone()
 				end)
 			end
 		end
-	elseif phoneApp == "research" then
+	elseif app == "research" then
 		local done = 0
 		for _ in pairs(state.tech or {}) do
 			done += 1
@@ -2445,7 +2453,7 @@ local function renderPhone()
 				end
 			end
 		end
-	elseif phoneApp == "weather" then
+	elseif app == "weather" then
 		local sI = WX.SsnIdx(nil)
 		local sn = WX.SSN[sI]
 		text(body, ("%s %s in the north · %d days left"):format(sn[3], sn[2], WX.SsnLeft()), 13, T.ink, MONO, 1)
@@ -2504,7 +2512,7 @@ local function renderPhone()
 				end
 			end
 		end
-	elseif phoneApp == "lotto" then
+	elseif app == "lotto" then
 		local inc = WX.Inc(state)
 		local t = state.lto or {}
 		local tk = t.tk or {}
@@ -2541,7 +2549,7 @@ local function renderPhone()
 				text(body, ("Day %d · %s · %s"):format(h.day, table.concat(h.nums, "-"), h.n > 0 and (h.won > 0 and ("won " .. money(h.won)) or "no win") or "no tickets"), 12, T.muted, SANS, n)
 			end
 		end
-	elseif phoneApp == "club" then
+	elseif app == "club" then
 		local cl = (state.spt or {}).cl or {}
 		text(body, ("Season ends in %d days · %d trophies"):format(WX.SpLeft(state), (state.spt or {}).tr or 0), 13, T.ink, MONO, 1)
 		text(body, "Own a club in a city where you have a business. Win the league and your businesses there earn more next season; reach the playoffs for half that.", 12, T.muted, SANS, 2)
@@ -2598,7 +2606,7 @@ local function renderPhone()
 			n += 1
 			text(body, "Own a business first.", 12, T.muted, SANS, n)
 		end
-	elseif phoneApp == "govt" then
+	elseif app == "govt" then
 		text(body, "Governments where you do business. Open a city's Gov tab to lobby, fund parties or apply for licences.", 12, T.muted, SANS, 1)
 		local n = 1
 		for _, cn in ipairs(Gov.COUNTRIES) do
@@ -2621,7 +2629,7 @@ local function renderPhone()
 		if not (state.wars and #state.wars > 0) then
 			text(body, "The world is calm: no conflicts right now.", 12, T.muted, SANS, n + 1)
 		end
-	elseif phoneApp == "obank" then
+	elseif app == "obank" then
 		local o = state.ob
 		local E = state.econ or { base = OB.C.baseRate, ph = 2 }
 		local P = OB.C.econ[E.ph] or OB.C.econ[2]
@@ -2770,7 +2778,7 @@ local function renderPhone()
 				text(body, ("%s · %s left · %.2f%%%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
 			end
 		end
-	elseif phoneApp == "ug" then
+	elseif app == "ug" then
 		local u = state.ug or { heat = 0, rep = 0, cd = {}, turf = {}, earned = 0 }
 		local c, ci = UG.City(state)
 		local heat = math.max(0, u.heat - (os.time() - (u.t or os.time())) / 3600 * 50)
@@ -2840,7 +2848,7 @@ local function renderPhone()
 		end
 		n += 1
 		text(body, "Turf pays protection money every hour but slowly adds heat. Every arrest goes on your record and can mean prison time (real hours).", 12, T.muted, SANS, n)
-	elseif phoneApp == "space" then
+	elseif app == "space" then
 		if not Research.Has(state, "spaceport") then
 			text(body, "🔒 Space program", 15, T.ink, BOLD, 1)
 			text(body, "Run your own orbital launches and satellite fleet. Unlocks with the Launch complex research (after Rocketry and Satellites), then build a Spaceport on industrial land.", 12, T.muted, SANS, 2)
@@ -3019,7 +3027,7 @@ local function renderPhone()
 				end
 			end
 		end
-	elseif phoneApp == "council" then
+	elseif app == "council" then
 		local w = Council.W(state)
 		local act = Council.Active(state)
 		local p = state.pol or {}
@@ -3071,7 +3079,7 @@ local function renderPhone()
 				act("council", "buy")
 			end)
 		end
-	elseif phoneApp == "exch" then
+	elseif app == "exch" then
 		local x = state.exch
 		local ow = RS:GetAttribute("NyseOwner") or 0
 		if not Exchange.Own(state) then
@@ -3103,7 +3111,7 @@ local function renderPhone()
 				end)
 			end
 		end
-	elseif phoneApp == "army" then
+	elseif app == "army" then
 		local p = state.pol or {}
 		local m = p.mil or {}
 		local u = m.units or {}
@@ -3226,7 +3234,7 @@ local function renderPhone()
 				if c.country == p.c or (p.ctrl or {})[c.country] or (am.ad or {})[tostring(i)] then
 					pill(brp, c.name, ci == i and "chipOn" or "chip", function()
 						adCity = i
-						renderPhone()
+						render()
 					end)
 				end
 			end
@@ -3321,7 +3329,7 @@ local function renderPhone()
 			n += 1
 			text(body, l, 11, T.muted, SANS, n)
 		end
-	elseif phoneApp == "travel" then
+	elseif app == "travel" then
 		local here = state.loc and state.loc.city or Travel.Loc(table.clone(state))
 		local tr = state.trip
 		if tr then
@@ -3357,7 +3365,7 @@ local function renderPhone()
 			if i ~= here then
 				pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tvDest == i and "chipOn" or "chip", function()
 					tvDest = i
-					renderPhone()
+					render()
 				end)
 			end
 		end
@@ -3412,7 +3420,7 @@ local function renderPhone()
 			local k = x.k
 			pill(buttonRow(rl, 2), mine and "Sell (80%)" or "Buy", mine and "ghost" or "solid", function() act("travel", mine and "luxsell" or "luxbuy", k) end)
 		end
-	elseif phoneApp == "stocks" then
+	elseif app == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}
 		for _, a in ipairs(Market.ASSETS) do
@@ -3480,16 +3488,263 @@ local function renderPhone()
 				end)
 			end
 		end
-	elseif phoneApp == "bank" then
+	elseif app == "bank" then
 		bankPage(body)
-	elseif phoneApp == "settings" then
+	elseif app == "settings" then
 		importBox(body)
 	else
-		comingSoon(body, a[2])
+		comingSoon(body, (APP_BY_KEY[app] or { "", app })[2])
 	end
 end
 
 -- Render everything -------------------------------------------------------------------------------------------------------------------
+
+-- Windowed dashboards (web HQ computer / Company Dashboard / President's desk PCW windows) --------------------------------
+local DESK = {
+	{ "Business", {
+		{ "fin", "Finance" }, { "hq:dash", "My Companies" }, { "hq:staff", "Office & staff" }, { "hq:depots", "Depots" },
+		{ "hq:logi", "Logistics" }, { "freight", "Trucking" }, { "hq:net", "HQ network" }, { "bank", "Money" },
+		{ "market", "Market" }, { "props", "Properties" }, { "stocks", "Stocks" }, { "exch", "Exchange" }, { "rig", "Oil rigs" }, { "research", "Research" },
+	} },
+	{ "Government", {
+		{ "govt", "Government" }, { "army", "Army & wars" }, { "council", "World Council" }, { "pop", "Population" },
+		{ "spy", "Spy feed" }, { "space", "Space & Mars" }, { "ant", "Antarctica" }, { "events", "Events" },
+	} },
+	{ "Personal", {
+		{ "wallet", "Wallet" }, { "obank", "My Bank" }, { "travel", "Travel" }, { "ug", "Underground" }, { "trophy", "Trophies" }, { "news", "News" },
+	} },
+}
+local deskGroup, deskPage = 1, "fin"
+local desk = corner(make("Frame", {
+	BackgroundColor3 = Color3.fromHex("0f1a1c"),
+	Size = UDim2.new(0.86, 0, 0.8, 0),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+	Visible = false,
+	ZIndex = 5,
+}, gui), 14)
+stroke(desk, T.line)
+make("UISizeConstraint", { MaxSize = Vector2.new(1400, 860) }, desk)
+local deskTop = make("Frame", { BackgroundColor3 = T.panel, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 40) }, desk)
+corner(deskTop, 14)
+local deskTitle = text(deskTop, "", 16, T.ink, BOLD)
+deskTitle.Position = UDim2.new(0, 16, 0, 10)
+deskTitle.Size = UDim2.new(1, -120, 0, 20)
+local deskX = corner(make("TextButton", { Text = "✕", Font = BOLD, TextSize = 14, TextColor3 = T.ink, BackgroundColor3 = T.chip, Size = UDim2.new(0, 28, 0, 28), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6) }, deskTop), 14)
+deskX.Activated:Connect(function()
+	desk.Visible = false
+end)
+local deskTabs = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -24, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Position = UDim2.new(0, 12, 0, 46) }, desk)
+vlist(deskTabs, 6)
+local deskBody = scroller(desk, UDim2.new(1, -24, 1, -130), UDim2.new(0, 12, 0, 120))
+local function card(parent, order, w)
+	local c = corner(make("Frame", { BackgroundColor3 = T.card, Size = UDim2.new(w or 1, w and -8 or 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent), 12)
+	pad(c, 14, 12)
+	vlist(c, 6)
+	return c
+end
+local function cardRow(parent, order)
+	local f = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent)
+	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Wraps = true, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, f)
+	return f
+end
+local deskLedger, deskLastCash = {}, nil
+local function finData()
+	local rows, cats = {}, { wages = 0, hq = HQ.TotalUpkeep(state), loan = Bank.PayHr(state) }
+	local byCity = {}
+	local function add(ci, name, rev, wage)
+		local c = byCity[ci] or { rev = 0, exp = 0 }
+		c.rev += rev
+		c.exp += wage
+		byCity[ci] = c
+		cats.wages += wage
+		table.insert(rows, { ci = ci, n = name, rev = rev, wage = wage })
+	end
+	for _, x in ipairs(state.shops or {}) do
+		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+		if b and c then
+			local p = HQ.ShopProfit(state, x)
+			local w = Retail.Wage(b, c, x.level or 1, state, x.city, x) * (x.um or 1)
+			add(x.city, b.name or b.n or x.k, math.max(0, p + w), w)
+		end
+	end
+	for _, b in ipairs(state.biz or {}) do
+		local p = bizProfit(b)
+		add(b.city, b.name or b.type or "Business", math.max(0, p), math.max(0, -p))
+	end
+	local rev, exp = 0, cats.hq + cats.loan
+	for _, r in ipairs(rows) do
+		rev += r.rev
+		exp += r.wage
+	end
+	return { rows = rows, cats = cats, byCity = byCity, rev = rev, exp = exp, net = rev - exp }
+end
+local function kpi(parent, order, icon, label, val, foot, col)
+	local c = card(parent, order, 0.25)
+	text(c, icon .. "  " .. label, 13, T.muted, SANS, 1)
+	text(c, val, 26, col or T.ink, BOLD, 2)
+	text(c, foot, 12, T.muted, SANS, 3)
+end
+local function finPage(body)
+	local d = finData()
+	local hr = tonumber(os.date("%H")) or 12
+	text(body, ("%s, <font color=\"#fb923c\">%s</font> 👋"):format(hr < 12 and "Good morning" or hr < 18 and "Good afternoon" or "Good evening", Companies.State(state).l[1].n), 24, T.ink, BOLD, 1)
+	local k = cardRow(body, 2)
+	kpi(k, 1, "💵", "Revenue / hr", money(d.rev), #d.rows .. " businesses selling", T.good)
+	kpi(k, 2, "🧾", "Expenses / hr", money(d.exp), "incl. " .. money(d.cats.wages) .. " wages", T.bad)
+	local unst = 0
+	for _, x in ipairs(state.shops or {}) do
+		if x.nostaff then
+			unst += 1
+		end
+	end
+	kpi(k, 3, "🏢", "Businesses", tostring(#d.rows), (#d.rows - unst) .. " staffed · " .. unst .. " unstaffed")
+	kpi(k, 4, "📈", "Net profit / hr", money(d.net), d.rev > 0 and (math.floor(d.net / d.rev * 100) .. "% margin") or "—", d.net >= 0 and T.good or T.bad)
+	local mid = cardRow(body, 3)
+	local acc = card(mid, 1, 0.3)
+	text(acc, "Account overview", 15, T.ink, BOLD, 1)
+	text(acc, "🏦 Business account · cash", 12, T.muted, SANS, 2)
+	text(acc, money(state.cash), 28, T.own, BOLD, 3)
+	text(acc, ("Net worth  <b>%s</b>\nInflow / hr  <font color=\"#4ade80\">+%s</font>\nOutflow / hr  <font color=\"#f87171\">-%s</font>"):format(money(netWorth()), money(d.rev), money(d.exp)), 13, T.ink, MONO, 4)
+	local ch = card(mid, 2, 0.7)
+	text(ch, "Income vs expenses by city <font color=\"#60a5fa\">■ income</font> <font color=\"#facc15\">■ expenses</font>", 15, T.ink, BOLD, 1)
+	local cities = {}
+	for ci, v in pairs(d.byCity) do
+		table.insert(cities, { ci = ci, rev = v.rev, exp = v.exp })
+	end
+	table.sort(cities, function(a, b)
+		return a.rev > b.rev
+	end)
+	local mx = 1
+	for _, c in ipairs(cities) do
+		mx = math.max(mx, c.rev, c.exp)
+	end
+	local plot = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 190), LayoutOrder = 2 }, ch)
+	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 10), VerticalAlignment = Enum.VerticalAlignment.Bottom, SortOrder = Enum.SortOrder.LayoutOrder }, plot)
+	for i = 1, math.min(10, #cities) do
+		local c = cities[i]
+		local col = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0, 64, 1, 0), LayoutOrder = i }, plot)
+		local function bar(x, v, color)
+			local h = math.max(2, math.floor(150 * v / mx))
+			corner(make("Frame", { BackgroundColor3 = color, BorderSizePixel = 0, Size = UDim2.new(0, 22, 0, h), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, x, 1, -22) }, col), 4)
+		end
+		bar(6, c.rev, Color3.fromHex("60a5fa"))
+		bar(32, c.exp, Color3.fromHex("facc15"))
+		local lb = text(col, Data.Cities[c.ci] and Data.Cities[c.ci].name or "?", 11, T.muted, SANS)
+		lb.Position = UDim2.new(0, 0, 1, -18)
+		lb.TextXAlignment = Enum.TextXAlignment.Center
+		lb.TextWrapped = false
+		lb.TextTruncate = Enum.TextTruncate.AtEnd
+	end
+	if #cities == 0 then
+		text(ch, "No businesses yet. Open one from a city.", 13, T.muted, SANS, 3)
+	end
+	local low = cardRow(body, 4)
+	local ex = card(low, 1, 0.3)
+	text(ex, "Expense breakdown", 15, T.ink, BOLD, 1)
+	local tot = math.max(1, d.exp)
+	for i, kv in ipairs({ { "Wages", d.cats.wages, "60a5fa" }, { "Loan payments", d.cats.loan, "facc15" }, { "HQ upkeep", d.cats.hq, "f472b6" } }) do
+		local r = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 1 + i }, ex)
+		local l = text(r, ("%s · %s · %d%%"):format(kv[1], money(kv[2]), math.floor(kv[2] / tot * 100 + 0.5)), 12, T.ink, SANS)
+		l.Size = UDim2.new(1, 0, 0, 14)
+		local bg = corner(make("Frame", { BackgroundColor3 = T.chip, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 8), Position = UDim2.new(0, 0, 0, 18) }, r), 4)
+		corner(make("Frame", { BackgroundColor3 = Color3.fromHex(kv[3]), BorderSizePixel = 0, Size = UDim2.new(math.clamp(kv[2] / tot, 0, 1), 0, 1, 0) }, bg), 4)
+	end
+	local tx = card(low, 2, 0.4)
+	text(tx, "Recent transactions <font color=\"#60a5fa\">· live ledger</font>", 15, T.ink, BOLD, 1)
+	if #deskLedger == 0 then
+		text(tx, "Cash changes show up here as they happen.", 12, T.muted, SANS, 2)
+	end
+	for i, e in ipairs(deskLedger) do
+		if i > 10 then
+			break
+		end
+		text(tx, ("%s  <font color=\"%s\">%s%s</font>  %s"):format(os.date("%H:%M:%S", e.t), e.a >= 0 and "#4ade80" or "#f87171", e.a >= 0 and "+" or "", money(e.a), e.d), 12, T.ink, MONO, 1 + i)
+	end
+	local qa = card(low, 3, 0.3)
+	text(qa, "Quick actions", 15, T.ink, BOLD, 1)
+	local br = buttonRow(qa, 2)
+	pill(br, "🏦 Bank", "solid", function()
+		deskPage = "bank"
+		render()
+	end)
+	pill(br, "🏢 Companies", "solid", function()
+		deskPage = "hq:dash"
+		render()
+	end)
+	pill(br, "📦 Depots", "solid", function()
+		deskPage = "hq:depots"
+		render()
+	end)
+	pill(br, "👷 Staff", "solid", function()
+		deskPage = "hq:staff"
+		render()
+	end)
+	text(qa, "HQ network", 15, T.ink, BOLD, 3)
+	local cs = HQ.Countries(state)
+	text(qa, ("%d country HQs · %d links · upkeep %s/hr"):format(#cs, #HQ.Links(state), money(HQ.TotalUpkeep(state))), 12, T.muted, SANS, 4)
+	for i, l in ipairs(HQ.Links(state)) do
+		text(qa, ("%s ↔ %s  <font color=\"#4ade80\">+%d%%</font>"):format(tostring(l.a or l[1]), tostring(l.b or l[2]), math.floor((l.bonus or 0.03) * 100 + 0.5)), 12, T.ink, SANS, 4 + i)
+	end
+	local tb = card(body, 5)
+	text(tb, "Businesses", 15, T.ink, BOLD, 1)
+	table.sort(d.rows, function(a, b)
+		return a.rev - a.wage > b.rev - b.wage
+	end)
+	for i, r in ipairs(d.rows) do
+		if i > 60 then
+			break
+		end
+		text(tb, ("%-26s %-14s rev %-10s wages %-10s net <font color=\"%s\">%s</font>"):format(string.sub(r.n, 1, 26), string.sub(Data.Cities[r.ci] and Data.Cities[r.ci].name or "?", 1, 14), money(r.rev), money(r.wage), r.rev - r.wage >= 0 and "#4ade80" or "#f87171", money(r.rev - r.wage)), 12, T.ink, MONO, 1 + i)
+	end
+end
+local function renderDesk()
+	if not desk.Visible then
+		return
+	end
+	local y = deskBody.CanvasPosition
+	clear(deskTabs)
+	clear(deskBody)
+	local co = Companies.State(state).l[1]
+	deskTitle.Text = ("🖥  %s Holdings · %s"):format(co and co.n or "My Company", DESK[deskGroup][1])
+	local g = buttonRow(deskTabs, 1)
+	for i, grp in ipairs(DESK) do
+		pill(g, grp[1], i == deskGroup and "chipOn" or "chip", function()
+			deskGroup = i
+			deskPage = grp[2][1][1]
+			deskBody.CanvasPosition = Vector2.zero
+			render()
+		end)
+	end
+	local tr = buttonRow(deskTabs, 2)
+	for _, pg in ipairs(DESK[deskGroup][2]) do
+		pill(tr, pg[2], pg[1] == deskPage and "solid" or "ghost", function()
+			deskPage = pg[1]
+			deskBody.CanvasPosition = Vector2.zero
+			render()
+		end)
+	end
+	deskBody.Position = UDim2.new(0, 12, 0, 46 + deskTabs.AbsoluteSize.Y + 8)
+	deskBody.Size = UDim2.new(1, -24, 1, -(46 + deskTabs.AbsoluteSize.Y + 20))
+	if deskPage == "fin" then
+		finPage(deskBody)
+	else
+		local key, sub = string.match(deskPage, "^(%w+):?(%w*)$")
+		if key == "hq" and sub ~= "" then
+			hqTab = sub
+		end
+		renderPhone(deskBody, key)
+	end
+	deskBody.CanvasPosition = y
+end
+local function openDesk(group)
+	desk.Visible = true
+	if group then
+		deskGroup = group
+		deskPage = DESK[group][2][1][1]
+	end
+	render()
+end
 render = function()
 	cityIncome = {}
 	for _, b in ipairs(state.biz) do
@@ -3519,7 +3774,7 @@ render = function()
 	end
 	navButtons = {}
 	for i, n in ipairs(NAV) do
-		local on = (n[1] == "Phone" and phone.Visible) or (n[1] ~= "Phone" and n[1] == navTab)
+		local on = (n[1] == "Desk" and desk.Visible) or (n[1] == "Phone" and phone.Visible) or (n[1] ~= "Phone" and n[1] == navTab)
 		local b = make("TextButton", {
 			Text = "",
 			BackgroundTransparency = 1,
@@ -3547,6 +3802,14 @@ render = function()
 		b.Activated:Connect(function()
 			if n[1] == "Phone" then
 				phone.Visible = not phone.Visible
+			elseif n[1] == "Desk" then
+				if desk.Visible then
+					desk.Visible = false
+					render()
+				else
+					openDesk()
+				end
+				return
 			elseif n[1] == "Map" then
 				navTab = "Map"
 				sheet.Visible = false
@@ -3567,6 +3830,7 @@ render = function()
 	if phone.Visible then
 		renderPhone()
 	end
+	renderDesk()
 end
 
 local function updateNeeds()
@@ -3580,6 +3844,15 @@ local function updateNeeds()
 	end
 end
 Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
+	if s and s.cash and deskLastCash and math.abs(s.cash - deskLastCash) >= 1 then
+		table.insert(deskLedger, 1, { t = os.time(), a = s.cash - deskLastCash, d = (s.log and s.log[1]) and string.sub(tostring(s.log[1]), 1, 60) or "Cash change" })
+		if #deskLedger > 30 then
+			table.remove(deskLedger)
+		end
+	end
+	if s and s.cash then
+		deskLastCash = s.cash
+	end
 	state = s
 	isDev = dev
 	updateNeeds()
