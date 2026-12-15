@@ -7434,6 +7434,600 @@ return Retail
       </Item>
       <Item class="ModuleScript" referent="29">
         <Properties>
+          <string name="Name">Rigs</string>
+          <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
+-- FXCFG fxTick/fxDeliver export contracts, SCCFG scTick/scSign/scDevDone supply contracts).
+-- One web game day (DAYMS) = 1 real hour. Rigs drill crude and refine part of it into fuel on board; output stays on the rig
+-- (up to 7 days) until a tanker ships it to one of your depots, you sell it to the market, or a company contract takes it.
+-- Not ported: the online player fuel market (Firestore fuelsell/fuelord) and the map helicopter/supply-ship animation.
+-- s.rigs = {{id, lat, lon, lv, t, at, st={oil,fuel}, n, tk={{id,k,back}}, sh={{g,q,to,arr,tk}}}}
+-- s.rigPmt = {ok, next}; s.fx = {of, next, done, cid, so, sc, snext}
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+local Retail = require(Shared:WaitForChild("Retail"))
+local MapImage = require(Shared:WaitForChild("MapImage"))
+
+local R = {}
+local DAY = 3600
+R.C = {
+	max = 10,
+	fuelX = 2,
+	lv = {
+		{ n = "Exploration rig", cost = 400e6, val = 2e6, bbl = 20000, ref = 0.4 },
+		{ n = "Production platform", cost = 900e6, val = 6e6, bbl = 60000, ref = 0.55 },
+		{ n = "Deepwater platform", cost = 2e9, val = 16e6, bbl = 150000, ref = 0.7 },
+		{ n = "Mega platform", cost = 5e9, val = 40e6, bbl = 350000, ref = 0.85 },
+		{ n = "Floating refinery complex", cost = 12e9, val = 100e6, bbl = 800000, ref = 1 },
+	},
+	store = 7,
+	asset = 0.7,
+	tk = {
+		coastal = { n = "Coastal tanker", cap = 20000, cost = 15e6, spd = 1 },
+		aframax = { n = "Aframax tanker", cap = 100000, cost = 60e6, spd = 1.1 },
+		suezmax = { n = "Suezmax tanker", cap = 160000, cost = 95e6, spd = 1.2 },
+		vlcc = { n = "VLCC supertanker", cap = 300000, cost = 150e6, spd = 1.35 },
+		ulcc = { n = "ULCC supertanker", cap = 500000, cost = 250e6, spd = 1.5 },
+	},
+	sell = 0.9,
+	permit = { fee = 25e6, p = 0.51, wait = 6 },
+}
+R.TK = { "coastal", "aframax", "suezmax", "vlcc", "ulcc" }
+R.FXC = { max = 4, every = 6, expMin = 2, expMax = 4, premMin = 1.05, premMax = 1.35, qMin = 0.2, qMax = 0.8 }
+R.SC = {
+	offers = 2,
+	act = 3,
+	every = 8,
+	terms = { { 3, "Short term · 3 days", 1.2 }, { 7, "Weekly · 7 days", 1.15 }, { 30, "Monthly · 30 days", 1.1 } },
+	qMin = 0.5,
+	qMax = 1,
+	pen = 0.5,
+	strikes = 3,
+	breakDays = 3,
+}
+
+local function money(n)
+	n = math.floor(n or 0)
+	for _, u in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" } }) do
+		if math.abs(n) >= u[1] then
+			return ("$%.2f%s"):format(n / u[1], u[2])
+		end
+	end
+	return "$" .. n
+end
+local function num(n)
+	local out = tostring(math.floor(n + 0.5)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return out
+end
+local function rnd(a, b)
+	return a + math.random() * (b - a)
+end
+function R.Dur(sec)
+	sec = math.max(0, math.floor(sec))
+	if sec >= 3600 then
+		return ("%dh %dm"):format(sec // 3600, (sec % 3600) // 60)
+	elseif sec >= 60 then
+		return ("%dm %ds"):format(sec // 60, sec % 60)
+	end
+	return sec .. "s"
+end
+R.Money, R.Num = money, num
+
+-- Ocean test from the 2048x1024 globe map (0 ocean, 1 land, 2 border), like the web's wtLand(ll)===null.
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64I = {}
+for i = 1, 64 do
+	B64I[B64:byte(i)] = i - 1
+end
+function R.IsSea(lat, lon)
+	local y = math.clamp(math.floor((90 - lat) / 180 * 1024), 0, 1023)
+	local x = math.floor(((lon + 180) % 360) / 360 * 2048)
+	local line = MapImage[y + 1]
+	if not line then
+		return false
+	end
+	local pos = 0
+	for i = 1, #line - 1, 2 do
+		local v = B64I[line:byte(i)] * 64 + B64I[line:byte(i + 1)]
+		local col, len = v // 1024, v % 1024
+		if x < pos + len then
+			return col == 0
+		end
+		pos += len
+	end
+	return false
+end
+-- nearest open-ocean spot to a city: rings out up to ~8 degrees, the spot must have sea all around it
+function R.SpotNear(ci)
+	local c = Data.Cities[ci]
+	if not c then
+		return nil
+	end
+	for r = 0.6, 8, 0.4 do
+		for a = 0, 345, 15 do
+			local lat = c.lat + r * math.sin(math.rad(a))
+			local lon = c.lon + r * math.cos(math.rad(a)) / math.max(0.3, math.cos(math.rad(c.lat)))
+			if R.IsSea(lat, lon) and R.IsSea(lat + 0.3, lon) and R.IsSea(lat - 0.3, lon) and R.IsSea(lat, lon + 0.3) and R.IsSea(lat, lon - 0.3) then
+				return lat, lon
+			end
+		end
+	end
+	return nil
+end
+
+function R.List(s)
+	if type(s.rigs) ~= "table" then
+		s.rigs = {}
+	end
+	local out = {}
+	for _, r in ipairs(s.rigs) do
+		if type(r) == "table" and tonumber(r.lat) and tonumber(r.lon) and (r.lv or 0) >= 1 then
+			table.insert(out, r)
+		end
+	end
+	return out
+end
+function R.Find(s, id)
+	for _, r in ipairs(R.List(s)) do
+		if r.id == tonumber(id) then
+			return r
+		end
+	end
+	return nil
+end
+function R.Lv(r)
+	return R.C.lv[math.clamp(math.floor(r.lv or 1), 1, 5)]
+end
+function R.Px(g)
+	local G = Data.Goods[g]
+	return (G and G.price) or (g == "oil" and 25 or 45)
+end
+function R.Val(r)
+	return R.Lv(r).val * R.C.fuelX
+end
+-- units made per game day (1 real hour)
+function R.Day(r)
+	local L = R.Lv(r)
+	return { oil = L.val * (1 - L.ref) / R.Px("oil"), fuel = L.val * L.ref / R.Px("fuel") * R.C.fuelX }
+end
+function R.CapU(r)
+	local d = R.Day(r)
+	return { oil = d.oil * R.C.store, fuel = (d.fuel + d.oil * R.Px("oil") / R.Px("fuel") * R.C.fuelX) * R.C.store }
+end
+function R.Tk(r)
+	if type(r.tk) ~= "table" then
+		r.tk = {}
+	end
+	local keep = {}
+	for _, t in ipairs(r.tk) do
+		if type(t) == "table" and R.C.tk[t.k] then
+			table.insert(keep, t)
+		end
+	end
+	r.tk = keep
+	return keep
+end
+function R.TkFree(r, now)
+	local f = {}
+	for _, t in ipairs(R.Tk(r)) do
+		if not ((t.back or 0) > now) then
+			table.insert(f, t)
+		end
+	end
+	table.sort(f, function(a, b)
+		return R.C.tk[a.k].cap > R.C.tk[b.k].cap
+	end)
+	return f
+end
+function R.Hub(r)
+	local best, bd = nil, math.huge
+	for i, c in ipairs(Data.Cities) do
+		local d = Fleet.Km(r, c)
+		if d < bd then
+			best, bd = i, d
+		end
+	end
+	return best, bd
+end
+
+-- production and tanker arrivals (rigTick)
+function R.Tick(s, log, now)
+	now = now or os.time()
+	for _, r in ipairs(R.List(s)) do
+		r.st = r.st or { oil = 0, fuel = 0 }
+		if not ((r.at or 0) > 0) then
+			r.at = r.t or now
+		end
+		local dt = math.max(0, now - r.at) / DAY
+		r.at = now
+		local d, cp = R.Day(r), R.CapU(r)
+		local cv = R.Px("oil") / R.Px("fuel") * R.C.fuelX
+		local rate = math.max(d.oil, d.fuel / R.C.fuelX * R.Px("fuel") / R.Px("oil"))
+		local n = dt > 0 and math.min(2000, math.ceil(dt * 48)) or 0
+		local st = n > 0 and dt / n or 0
+		local oil, fuel = r.st.oil or 0, r.st.fuel or 0
+		for _ = 1, n do
+			oil += d.oil * st
+			fuel = math.min(cp.fuel, fuel + d.fuel * st)
+			local q = math.max(0, math.min(oil, rate * st, (cp.fuel - fuel) / cv))
+			oil -= q
+			fuel += q * cv
+			oil = math.min(cp.oil, oil)
+		end
+		r.st.oil, r.st.fuel = math.min(cp.oil, oil), math.min(cp.fuel, fuel)
+		if type(r.sh) == "table" and #r.sh > 0 then
+			local keep = {}
+			for _, x in ipairs(r.sh) do
+				if x.arr <= now then
+					local c = Data.Cities[x.to]
+					if c then
+						Fleet.EnsureWh(s, x.to)
+						local v = Fleet.Inv(s, x.to)
+						v[x.g] = (v[x.g] or 0) + x.q
+						if log then
+							table.insert(log, ("🚢 %s %s from %s arrived in %s"):format(num(x.q), string.lower(Data.Goods[x.g] and Data.Goods[x.g].name or x.g), r.n, c.name))
+						end
+					end
+				else
+					table.insert(keep, x)
+				end
+			end
+			r.sh = keep
+		end
+	end
+end
+function R.Assets(s)
+	local a = 0
+	for _, r in ipairs(R.List(s)) do
+		for l = 1, r.lv do
+			a += R.C.lv[l].cost * R.C.asset
+		end
+	end
+	return a
+end
+function R.Fuel(s)
+	local f = 0
+	for _, r in ipairs(R.List(s)) do
+		f += math.max(0, r.st and r.st.fuel or 0)
+	end
+	return f
+end
+function R.Take(s, q)
+	local left = q
+	for _, r in ipairs(R.List(s)) do
+		if r.st then
+			local t = math.min(left, r.st.fuel or 0)
+			r.st.fuel -= t
+			left -= t
+			if left <= 0 then
+				break
+			end
+		end
+	end
+	return q - left
+end
+function R.FuelDay(s)
+	local f = 0
+	for _, r in ipairs(R.List(s)) do
+		local d = R.Day(r)
+		f += d.fuel + d.oil * R.Px("oil") / R.Px("fuel") * R.C.fuelX
+	end
+	return f
+end
+-- value of a day's output while there is room on board (web income list "Oil rigs (stored on board until sold)")
+function R.StoreHr(s)
+	local v = 0
+	for _, r in ipairs(R.List(s)) do
+		local d, cp, st = R.Day(r), R.CapU(r), r.st or {}
+		if not ((st.fuel or 0) >= cp.fuel - 1e-6 and (st.oil or 0) >= cp.oil - 1e-6) then
+			v += d.oil * R.Px("oil") + d.fuel * R.Px("fuel") * R.C.sell
+		end
+	end
+	return v
+end
+
+function R.FX(s)
+	if type(s.fx) ~= "table" then
+		s.fx = {}
+	end
+	local f = s.fx
+	f.of = type(f.of) == "table" and f.of or {}
+	f.so = type(f.so) == "table" and f.so or {}
+	f.sc = type(f.sc) == "table" and f.sc or {}
+	f.next = f.next or 0
+	f.snext = f.snext or 0
+	f.done = f.done or 0
+	return f
+end
+local function rival()
+	return Retail.RIVALS[math.random(#Retail.RIVALS)].n
+end
+-- export offers and supply contracts (fxTick + scTick); dev = no penalties
+function R.Contracts(s, log, dev)
+	local f, now, rs = R.FX(s), os.time(), R.List(s)
+	local keep = {}
+	for _, o in ipairs(f.of) do
+		if o.exp > now then
+			table.insert(keep, o)
+		end
+	end
+	f.of = keep
+	if #rs > 0 and #f.of < R.FXC.max and now >= f.next then
+		local day = R.FuelDay(s)
+		f.cid = (f.cid or 0) + 1
+		table.insert(f.of, {
+			id = f.cid,
+			co = rival(),
+			q = math.max(50, math.floor(day * rnd(R.FXC.qMin, R.FXC.qMax) / 50 + 0.5) * 50),
+			px = math.floor(R.Px("fuel") * rnd(R.FXC.premMin, R.FXC.premMax) * 100 + 0.5) / 100,
+			exp = now + rnd(R.FXC.expMin, R.FXC.expMax) * DAY,
+		})
+		f.next = now + R.FXC.every * DAY / 24 * rnd(0.6, 1.4)
+	end
+	-- supply contracts
+	keep = {}
+	for _, o in ipairs(f.so) do
+		if o.exp > now then
+			table.insert(keep, o)
+		end
+	end
+	f.so = keep
+	for _, c in ipairs(f.sc) do
+		local n = 0
+		while c.next <= now and c.left > 0 and n < 60 do
+			n += 1
+			R.Tick(s, log, math.min(now, c.next))
+			local got = R.Take(s, math.min(c.q, R.Fuel(s)))
+			local pay = math.floor(got * c.px + 0.5)
+			s.cash += pay
+			c.paid += pay
+			c.left -= 1
+			c.next += DAY
+			if got < c.q - 1e-6 then
+				local pen = dev and 0 or math.floor((c.q - got) * c.px * R.SC.pen + 0.5)
+				s.cash -= pen
+				c.pen += pen
+				c.miss += 1
+				table.insert(log, ("⚠️ %s: short %s fuel today, penalty %s"):format(c.co, num(c.q - got), money(pen)))
+				if c.miss >= R.SC.strikes then
+					local b = dev and 0 or math.floor(c.q * c.px * R.SC.breakDays + 0.5)
+					s.cash -= b
+					c.pen += b
+					c.broken = true
+					c.left = 0
+					table.insert(log, ("❌ %s cancelled the supply contract: %s break penalty"):format(c.co, money(b)))
+				end
+			end
+		end
+		if c.left <= 0 and not c.broken and not c.ok then
+			c.ok = true
+			table.insert(log, ("✅ Supply contract with %s completed: %s earned"):format(c.co, money(c.paid)))
+		end
+	end
+	keep = {}
+	for _, c in ipairs(f.sc) do
+		if c.left > 0 or now - c.next < DAY then
+			table.insert(keep, c)
+		end
+	end
+	f.sc = keep
+	if #rs > 0 and #f.so < R.SC.offers and now >= f.snext then
+		local T = R.SC.terms[math.random(#R.SC.terms)]
+		f.cid = (f.cid or 0) + 1
+		table.insert(f.so, {
+			id = f.cid,
+			co = rival(),
+			d = T[1],
+			q = math.max(50, math.floor(R.FuelDay(s) * rnd(R.SC.qMin, R.SC.qMax) / 50 + 0.5) * 50),
+			px = math.floor(R.Px("fuel") * T[3] * rnd(0.97, 1.05) * 100 + 0.5) / 100,
+			exp = now + rnd(1, 2) * DAY,
+		})
+		f.snext = now + R.SC.every * DAY / 24 * rnd(0.6, 1.4)
+	end
+end
+local function active(f)
+	local n, used = 0, 0
+	for _, c in ipairs(f.sc) do
+		if c.left > 0 then
+			n += 1
+			used += c.q
+		end
+	end
+	return n, used
+end
+R.Active = active
+
+-- actions: permit, build (x = city index the rig goes off), up, tkbuy, tksell, ship, sell, fxdel, scsign, scdev
+function R.Act(s, a, x, y, dev)
+	local now = os.time()
+	R.Tick(s, nil, now)
+	local C = R.C
+	if a == "permit" then
+		local P, pm = C.permit, s.rigPmt or {}
+		if pm.ok then
+			return false, "You already hold a drilling permit"
+		elseif (pm.next or 0) > now then
+			return false, "You can apply again in " .. R.Dur(pm.next - now)
+		elseif s.cash < P.fee then
+			return false, "The application fee is " .. money(P.fee)
+		end
+		s.cash -= P.fee
+		if math.random() < P.p then
+			s.rigPmt = { ok = true, t = now }
+			return true, "📜 Offshore drilling permit approved: you can build oil rigs"
+		end
+		s.rigPmt = { ok = false, next = now + P.wait * DAY / 24 }
+		return false, "📜 Drilling permit refused. Apply again in " .. R.Dur(P.wait * DAY / 24)
+	elseif a == "build" then
+		local ci = tonumber(x)
+		local L = C.lv[1]
+		if not (s.rigPmt and s.rigPmt.ok) then
+			return false, "You need an offshore drilling permit first"
+		elseif #R.List(s) >= C.max then
+			return false, ("At most %d oil rigs"):format(C.max)
+		elseif s.cash < L.cost then
+			return false, "An oil rig costs " .. money(L.cost)
+		end
+		local lat, lon = R.SpotNear(ci)
+		if not lat then
+			return false, "No open ocean near that city: pick a coastal city"
+		end
+		local id = 0
+		for _, r in ipairs(s.rigs) do
+			id = math.max(id, r.id or 0)
+		end
+		id += 1
+		s.cash -= L.cost
+		local r = { id = id, lat = lat, lon = lon, lv = 1, t = now, at = now, st = { oil = 0, fuel = 0 } }
+		local hub = R.Hub(r)
+		r.n = ("Rig %d%s"):format(id, hub and (" · off " .. Data.Cities[hub].name) or "")
+		table.insert(s.rigs, r)
+		return true, ("🛢 %s built%s: %s of oil a day"):format(L.n, hub and (" off " .. Data.Cities[hub].name) or "", money(L.val))
+	end
+	if a == "fxdel" then
+		local f = R.FX(s)
+		for i, o in ipairs(f.of) do
+			if o.id == tonumber(x) then
+				local have = R.Fuel(s)
+				if have < o.q then
+					return false, ("%s wants %s fuel: you have %s on your rigs"):format(o.co, num(o.q), num(have))
+				end
+				R.Take(s, o.q)
+				local v = math.floor(o.q * o.px + 0.5)
+				s.cash += v
+				f.done += 1
+				table.remove(f.of, i)
+				return true, ("🛢 Contract delivered: %s fuel to %s for %s"):format(num(o.q), o.co, money(v))
+			end
+		end
+		return false, "That offer has expired"
+	elseif a == "scsign" then
+		local f = R.FX(s)
+		for i, o in ipairs(f.so) do
+			if o.id == tonumber(x) then
+				local n, used = active(f)
+				if n >= R.SC.act then
+					return false, ("At most %d supply contracts at once"):format(R.SC.act)
+				end
+				local bonus = o.d >= 30 and math.floor(o.q * o.px + 0.5) or 0
+				s.cash += bonus
+				table.insert(f.sc, { id = o.id, co = o.co, q = o.q, px = o.px, d = o.d, left = o.d, next = now + DAY, paid = bonus, pen = 0, miss = 0 })
+				table.remove(f.so, i)
+				return true, ("✍️ Signed: %s fuel a day to %s for %d days%s%s"):format(num(o.q), o.co, o.d, bonus > 0 and (" · signing bonus " .. money(bonus)) or "", used + o.q > R.FuelDay(s) and " · careful: your rigs make less than you've promised" or "")
+			end
+		end
+		return false, "That offer has expired"
+	elseif a == "scdev" then
+		if not dev then
+			return false, "Developer only"
+		end
+		local n, t = 0, 0
+		for _, c in ipairs(R.FX(s).sc) do
+			if c.left > 0 and not c.broken then
+				local pay = math.floor(c.q * c.px * c.left + 0.5)
+				s.cash += pay
+				c.paid += pay
+				t += pay
+				c.left = 0
+				c.next = now
+				c.ok = true
+				n += 1
+			end
+		end
+		if n == 0 then
+			return false, "No signed supply contracts to complete"
+		end
+		return true, ("✅ Dev: %d supply contract%s completed · %s paid"):format(n, n > 1 and "s" or "", money(t))
+	end
+	local r = R.Find(s, x)
+	if not r then
+		return false, "Pick a rig"
+	end
+	if a == "up" then
+		local L = C.lv[r.lv + 1]
+		if not L then
+			return false, "This rig is at max level"
+		elseif s.cash < L.cost then
+			return false, ("%s costs %s"):format(L.n, money(L.cost))
+		end
+		s.cash -= L.cost
+		r.lv += 1
+		return true, ("🛢 %s is now a %s: %s of oil a day"):format(r.n, L.n, money(L.val))
+	elseif a == "sell" then
+		local v = math.floor((r.st.fuel or 0) * R.Px("fuel") * C.sell + 0.5)
+		if v < 1 then
+			return false, "No refined fuel to sell: crude oil can't be exported"
+		end
+		r.st.fuel = 0
+		s.cash += v
+		return true, ("🛢 Sold the oil on %s for %s"):format(r.n, money(v))
+	elseif a == "tkbuy" then
+		local T = C.tk[y]
+		if not T then
+			return false, "Pick a tanker"
+		elseif s.cash < T.cost then
+			return false, ("A %s costs %s"):format(string.lower(T.n), money(T.cost))
+		end
+		local n = 0
+		for _, q in ipairs(R.List(s)) do
+			for _, t in ipairs(R.Tk(q)) do
+				n = math.max(n, t.id or 0)
+			end
+		end
+		n += 1
+		s.cash -= T.cost
+		table.insert(R.Tk(r), { id = n, k = y, back = 0 })
+		return true, ("🛳️ %s #%d joins %s"):format(T.n, n, r.n)
+	elseif a == "tksell" then
+		local tk = R.Tk(r)
+		for i, t in ipairs(tk) do
+			if t.id == tonumber(y) then
+				if (t.back or 0) > now then
+					return false, "That tanker is at sea"
+				end
+				local v = math.floor(C.tk[t.k].cost * 0.6 + 0.5)
+				table.remove(tk, i)
+				s.cash += v
+				return true, ("Sold %s #%d for %s"):format(C.tk[t.k].n, t.id, money(v))
+			end
+		end
+		return false, "Pick a tanker"
+	elseif a == "ship" then
+		local to = tonumber(y)
+		local c = to and Data.Cities[to]
+		if not c then
+			return false, "Pick a depot"
+		elseif not Fleet.HasWh(s, to) then
+			return false, "You have no depot in " .. c.name
+		elseif #R.Tk(r) == 0 then
+			return false, "Buy a tanker first: oil only leaves the rig by ship"
+		end
+		local t = R.TkFree(r, now)[1]
+		if not t then
+			return false, "All of this rig's tankers are at sea"
+		end
+		local T = C.tk[t.k]
+		local room = Fleet.Room(s, to)
+		local tpu = Fleet.Tpu("fuel")
+		local q = math.floor(math.min(r.st.fuel or 0, room / tpu, T.cap / tpu))
+		if q < 1 then
+			return false, room < 1 and ("The depot in %s is full"):format(c.name) or ((r.st.oil or 0) >= 1 and "No refined fuel yet: crude oil can't be exported, it stays on the rig until it is refined" or "Nothing on the rig to ship yet")
+		end
+		r.st.fuel -= q
+		local sec = math.max(30, math.min(600, Fleet.Km(r, c) / 25)) * T.spd
+		t.back = now + sec * 2
+		r.sh = r.sh or {}
+		table.insert(r.sh, { g = "fuel", q = q, to = to, t = now, arr = now + sec, tk = t.id })
+		return true, ("🛳️ %s #%d carries %s fuel to %s · arrives in %s"):format(T.n, t.id, num(q), c.name, R.Dur(sec))
+	end
+	return false, "Unknown action"
+end
+return R
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="30">
+        <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
 -- s.space = {fl = {{id, t, at}}, log, seq, inc}; s.sats = satellites in orbit (+0.5% demand each, up to +50%).
@@ -7594,7 +8188,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -7957,7 +8551,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -8320,7 +8914,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -8596,7 +9190,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -8861,7 +9455,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -8971,7 +9565,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="35">
+      <Item class="ModuleScript" referent="36">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -9488,7 +10082,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="36">
+      <Item class="ModuleScript" referent="37">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -9680,11 +10274,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="37">
+  <Item class="ServerScriptService" referent="38">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="38">
+    <Item class="Script" referent="39">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -9722,6 +10316,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Mars = require(Shared:WaitForChild("Mars"))
+local Rigs = require(Shared:WaitForChild("Rigs"))
 local Galaxy = require(Shared:WaitForChild("Galaxy"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
@@ -9873,7 +10468,7 @@ local function netWorth(s)
 			w += Economy.SellPrice(good, Data.Cities[tonumber(ci)]) * n
 		end
 	end
-	w += Fleet.Value(s) + LC.Value(s) + RealEstate.Assets(s)
+	w += Fleet.Value(s) + LC.Value(s) + RealEstate.Assets(s) + Rigs.Assets(s)
 	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
@@ -10649,6 +11244,9 @@ function handlers.mars(player, s, a, x, from)
 	local ci = tonumber(from)
 	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
 end
+function handlers.rig(player, s, a, x, y)
+	return Rigs.Act(s, a, x, y, Economy.IsDev(player))
+end
 function handlers.colony(player, s, a, i, t, from, u, b)
 	if a == "send" then
 		local ci = tonumber(from)
@@ -11114,6 +11712,8 @@ task.spawn(function()
 					return Fleet.Inv(s, ci)
 				end)
 				Mars.Tick(s, cl)
+				Rigs.Tick(s, cl)
+				Rigs.Contracts(s, cl, Economy.IsDev(player))
 				Galaxy.Tick(s)
 				if Exchange.Own(s) then
 					if NYSE.owner and NYSE.owner ~= player.UserId then
@@ -11786,7 +12386,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="39">
+    <Item class="ModuleScript" referent="40">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -12137,15 +12737,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="40">
+  <Item class="StarterPlayer" referent="41">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="41">
+    <Item class="StarterPlayerScripts" referent="42">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="42">
+      <Item class="LocalScript" referent="43">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -12192,6 +12792,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Mars = require(Shared:WaitForChild("Mars"))
+local Rigs = require(Shared:WaitForChild("Rigs"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
@@ -13963,6 +14564,178 @@ local function bankPage(body)
 		end
 	end
 end
+-- Oil rigs app (web rigApp + the oil rig dashboard's tankers, export and supply contracts). Hub city for a new rig: rigPage.hub
+local rigPage = setmetatable({ hub = nil, coast = nil }, {
+	__call = function(self, body)
+		local C, rs, now = Rigs.C, Rigs.List(state), os.time()
+		local M, N = Rigs.Money, Rigs.Num
+		local totV = 0
+		for _, r in ipairs(rs) do
+			totV += Rigs.Val(r)
+		end
+		text(body, "🛢 Offshore oil rigs", 15, T.ink, BOLD, 1)
+		text(body, ("Drill and refine at sea: crude comes up and part of it is refined into fuel on board. The rig keeps what it makes (up to %d days of output) until you ship it to one of your depots by tanker. Each rig makes its own power from its own gas, so there is no power bill. Build up to %d, in open ocean off a coastal city."):format(C.store, C.max), 12, T.muted, SANS, 2)
+		text(body, ('%d/%d rigs · <font color="#4ade80">%s of oil a day</font> · %s fuel on board'):format(#rs, C.max, M(totV), N(Rigs.Fuel(state))), 13, T.ink, MONO, 3)
+		-- permit
+		local pm = state.rigPmt or {}
+		local pr = row(body, 4)
+		text(pr, "📜 Offshore drilling permit", 14, T.ink, BOLD, 1)
+		if pm.ok then
+			text(pr, '<font color="#4ade80">Approved: you can build rigs</font>', 12, T.muted, SANS, 2)
+		else
+			text(pr, ("Required to build a rig. Fee %s per application, %d%% approval chance%s."):format(M(C.permit.fee), math.floor(C.permit.p * 100), (pm.next or 0) > now and (" · reapply in " .. Rigs.Dur(pm.next - now)) or ""), 12, T.muted, SANS, 2)
+			pill(buttonRow(pr, 3), "Apply · " .. M(C.permit.fee), "solid", function()
+				act("rig", "permit")
+			end)
+		end
+		-- build
+		if #rs < C.max then
+			if not self.coast then
+				self.coast = {}
+				for i in ipairs(Data.Cities) do
+					if Rigs.SpotNear(i) then
+						table.insert(self.coast, i)
+					end
+				end
+			end
+			local cs = self.coast
+			if not self.hub or not table.find(cs, self.hub) then
+				local here = state.loc and state.loc.city
+				self.hub = (here and table.find(cs, here)) and here or cs[1]
+			end
+			local br0 = row(body, 5)
+			text(br0, ("🏗 Build a rig · %s"):format(M(C.lv[1].cost)), 14, T.ink, BOLD, 1)
+			text(br0, "Placed in the nearest open ocean off this city. Crew and cargo fly in from there.", 12, T.muted, SANS, 2)
+			local bb = buttonRow(br0, 3)
+			local idx = table.find(cs, self.hub) or 1
+			pill(bb, "◀", "ghost", function()
+				self.hub = cs[(idx - 2) % #cs + 1]
+				render()
+			end)
+			pill(bb, "Off " .. (Data.Cities[self.hub] and Data.Cities[self.hub].name or "?"), "chip")
+			pill(bb, "▶", "ghost", function()
+				self.hub = cs[idx % #cs + 1]
+				render()
+			end)
+			pill(bb, "Build", "solid", function()
+				act("rig", "build", self.hub)
+			end)
+		end
+		-- each rig
+		local depots = {}
+		for k, v in pairs(state.wh or {}) do
+			if v ~= nil and Data.Cities[tonumber(k)] then
+				table.insert(depots, tonumber(k))
+			end
+		end
+		table.sort(depots)
+		for i, r in ipairs(rs) do
+			local L, NX, st = Rigs.Lv(r), C.lv[r.lv + 1], r.st or {}
+			local rr = row(body, 10 + i)
+			text(rr, ("%s · Level %d"):format(r.n or "Rig", r.lv), 15, T.ink, BOLD, 1)
+			text(rr, ("%s · %s bbl/day drilled · %s refined on board · self-powered"):format(L.n, N(L.bbl), N(L.bbl * L.ref)), 12, T.muted, SANS, 2)
+			local cp = Rigs.CapU(r)
+			text(rr, ('Output worth <font color="#4ade80">%s/day</font> · on board %s crude, %s fuel (≈%s) · %d%% full%s'):format(M(L.val), N(st.oil or 0), N(st.fuel or 0), M((st.oil or 0) * Rigs.Px("oil") + (st.fuel or 0) * Rigs.Px("fuel")), math.floor((st.fuel or 0) / math.max(1, cp.fuel) * 100), (r.sh and #r.sh > 0) and (" · 🚢 " .. #r.sh .. " at sea") or ""), 12, T.muted, SANS, 3)
+			local tk, free = Rigs.Tk(r), Rigs.TkFree(r, now)
+			text(rr, #tk > 0 and ("🛳️ Tankers: %d/%d in port"):format(#free, #tk) or "No tankers yet: oil only leaves the rig by ship", 12, T.muted, SANS, 4)
+			local b1 = buttonRow(rr, 5)
+			if #depots > 0 and #free > 0 then
+				for _, ci in ipairs(depots) do
+					pill(b1, "Ship to " .. Data.Cities[ci].name, "solid", function()
+						act("rig", "ship", r.id, ci)
+					end)
+				end
+			elseif #depots == 0 then
+				text(rr, '<font color="#fbbf24">Open a depot (warehouse) in a city to ship your oil there.</font>', 12, T.muted, SANS, 6)
+			end
+			local b2 = buttonRow(rr, 7)
+			pill(b2, "Sell surplus fuel · " .. M((st.fuel or 0) * Rigs.Px("fuel") * C.sell), "ghost", function()
+				act("rig", "sell", r.id)
+			end)
+			if NX then
+				pill(b2, ("Upgrade to %s · %s"):format(NX.n, M(NX.cost)), "solid", function()
+					act("rig", "up", r.id)
+				end)
+			else
+				text(rr, '<font color="#fbbf24">Max level</font>', 12, T.muted, SANS, 8)
+			end
+			local b3 = buttonRow(rr, 9)
+			for _, k in ipairs(Rigs.TK) do
+				local K = C.tk[k]
+				pill(b3, ("+ %s (%s t) · %s"):format(K.n, N(K.cap), M(K.cost)), "ghost", function()
+					act("rig", "tkbuy", r.id, k)
+				end)
+			end
+			for _, t in ipairs(tk) do
+				if not ((t.back or 0) > now) then
+					pill(b3, ("Sell %s #%d · %s"):format(C.tk[t.k].n, t.id, M(C.tk[t.k].cost * 0.6)), "ghost", function()
+						act("rig", "tksell", r.id, t.id)
+					end)
+				end
+			end
+		end
+		if #rs == 0 then
+			return
+		end
+		-- export contracts
+		local f = state.fx or {}
+		local have = Rigs.Fuel(state)
+		section(body, ("Export contracts · %d delivered"):format(f.done or 0), 100)
+		local n = 100
+		for _, o in ipairs(f.of or {}) do
+			if o.exp > now then
+				n += 1
+				local r = row(body, n)
+				text(r, ("🏢 %s wants %s fuel"):format(o.co, N(o.q)), 14, T.ink, BOLD, 1)
+				text(r, ("%s/unit (+%d%% over market) · expires in %s"):format(M(o.px), math.floor((o.px / Rigs.Px("fuel") - 1) * 100 + 0.5), Rigs.Dur(o.exp - now)), 12, T.muted, SANS, 2)
+				local b = pill(buttonRow(r, 3), "Deliver · " .. M(o.q * o.px), have >= o.q and "solid" or "ghost", function()
+					act("rig", "fxdel", o.id)
+				end)
+				b.AutoButtonColor = have >= o.q
+			end
+		end
+		if n == 100 then
+			text(body, "No offers right now. Companies send new ones every few hours.", 12, T.muted, SANS, 101)
+		end
+		-- supply contracts
+		local na, used = 0, 0
+		for _, c in ipairs(f.sc or {}) do
+			if c.left > 0 then
+				na += 1
+				used += c.q
+			end
+		end
+		section(body, ("Supply contracts · promised %s/day of %s/day"):format(N(used), N(Rigs.FuelDay(state))), 200)
+		n = 200
+		if isDev and na > 0 then
+			n += 1
+			pill(buttonRow(body, n), "⚡ Dev: complete signed contracts", "solid", function()
+				act("rig", "scdev")
+			end)
+		end
+		for _, c in ipairs(f.sc or {}) do
+			if c.left > 0 then
+				n += 1
+				local r = row(body, n)
+				text(r, ("📜 %s · %s fuel/day at %s"):format(c.co, N(c.q), M(c.px)), 14, T.ink, BOLD, 1)
+				text(r, ("%d of %d days left · next delivery in %s · earned %s%s"):format(c.left, c.d, Rigs.Dur(c.next - now), M(c.paid), c.miss > 0 and (' · <font color="#ef4444">%d/%d short days</font>'):format(c.miss, Rigs.SC.strikes) or ""), 12, T.muted, SANS, 2)
+			end
+		end
+		for _, o in ipairs(f.so or {}) do
+			if o.exp > now then
+				n += 1
+				local r = row(body, n)
+				text(r, ("🏢 %s offers %s: %s fuel/day for %d days"):format(o.co, o.d == 3 and "a short-term deal" or o.d == 7 and "a weekly deal" or "a monthly deal", N(o.q), o.d), 14, T.ink, BOLD, 1)
+				text(r, ("%s/unit · %s total%s · offer ends in %s"):format(M(o.px), M(o.q * o.px * o.d), o.d >= 30 and (" + signing bonus " .. M(o.q * o.px)) or "", Rigs.Dur(o.exp - now)), 12, T.muted, SANS, 2)
+				pill(buttonRow(r, 3), "Sign", "solid", function()
+					act("rig", "scsign", o.id)
+				end)
+			end
+		end
+		text(body, ("Fuel is taken from your rigs once a game day (1 hour). A short day costs a 50%% penalty on what's missing; %d short days break the deal (penalty = %d days of supply)."):format(Rigs.SC.strikes, Rigs.SC.breakDays), 12, T.muted, SANS, n + 1)
+	end,
+})
+
 local function comingSoon(parent, name)
 	local box = corner(make("Frame", {
 		BackgroundColor3 = T.card,
@@ -15638,6 +16411,8 @@ local function renderPhone(target, appKey)
 				end)
 			end
 		end
+	elseif app == "rig" then
+		rigPage(body)
 	elseif app == "bank" then
 		bankPage(body)
 	elseif app == "settings" then
@@ -17293,12 +18068,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="43">
+  <Item class="Workspace" referent="44">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="44">
+    <Item class="Part" referent="45">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -17325,7 +18100,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="45">
+    <Item class="SpawnLocation" referent="46">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
