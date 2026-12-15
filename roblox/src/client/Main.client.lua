@@ -3571,19 +3571,19 @@ local function hoverable(btn, base, over)
 end
 desk = corner(dk("Frame", {
 	BackgroundColor3 = D.bg,
-	Size = UDim2.new(0.9, 0, 0.84, 0),
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.47, 0),
+	Size = UDim2.new(0.9, 0, 1, -(inset + 72 + 70)),
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, inset + 60),
 	Visible = false,
 	ZIndex = 5,
 	ClipsDescendants = true,
 }, gui), 18)
-local deskStroke = stroke(desk, D.line)
+local deskStroke = dk("UIStroke", { Color = D.line, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, desk)
 dk("UISizeConstraint", { MaxSize = Vector2.new(1500, 900), MinSize = Vector2.new(760, 460) }, desk)
 -- top bar (.mdx-bar)
 local deskBar = dk("Frame", { BackgroundColor3 = D.card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52) }, desk)
 local deskBarLine = dk("Frame", { BackgroundColor3 = D.line, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1) }, deskBar)
-local logo = corner(lbl(deskBar, "⌂", 15, Color3.new(1, 1, 1), BOLD, { BackgroundTransparency = 0, BackgroundColor3 = D.blue, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(0, 16, 0, 12), Size = UDim2.new(0, 28, 0, 28) }), 9)
+local logo = corner(lbl(deskBar, "🏢", 14, Color3.new(1, 1, 1), BOLD, { BackgroundTransparency = 0, BackgroundColor3 = D.blue, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(0, 16, 0, 12), Size = UDim2.new(0, 28, 0, 28) }), 9)
 dk("UIGradient", { Rotation = 45, Color = ColorSequence.new(Color3.fromHex("2563eb"), Color3.fromHex("60a5fa")) }, logo)
 local brand = lbl(deskBar, "", 15, D.ink, BOLD, { Position = UDim2.new(0, 54, 0, 14), Size = UDim2.new(0.4, 0, 0, 24), TextTruncate = Enum.TextTruncate.AtEnd })
 local deskSeg = corner(dk("Frame", { BackgroundColor3 = D.card2, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -96, 0, 11), Size = UDim2.new(0, 0, 0, 30), AutomaticSize = Enum.AutomaticSize.X }, deskBar), 15)
@@ -3591,7 +3591,7 @@ pad(deskSeg, 3, 3)
 dk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, deskSeg)
 local deskMoon = corner(dk("TextButton", { Text = "☾", Font = BOLD, TextSize = 15, AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -56, 0, 10), Size = UDim2.new(0, 32, 0, 32) }, deskBar), 16)
 local deskX = corner(dk("TextButton", { Text = "X", Font = BOLD, TextSize = 13, AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 10), Size = UDim2.new(0, 32, 0, 32) }, deskBar), 16)
-local moonStroke, xStroke = stroke(deskMoon, D.line), stroke(deskX, D.line)
+local moonStroke, xStroke = dk("UIStroke", { Color = D.line, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, deskMoon), dk("UIStroke", { Color = D.line, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, deskX)
 deskX.Activated:Connect(function()
 	desk.Visible = false
 	render()
@@ -3626,7 +3626,7 @@ local deskDate = corner(lbl(deskHead, "", 12, D.ink, BOLD, {
 	Position = UDim2.new(1, -22, 0, 8),
 	Size = UDim2.new(0, 240, 0, 32),
 }), 16)
-local dateStroke = stroke(deskDate, D.line)
+local dateStroke = dk("UIStroke", { Color = D.line, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, deskDate)
 local deskBody = dk("ScrollingFrame", {
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
@@ -3765,7 +3765,7 @@ local function kpiCard(parent, order, icon, iconBg, label, value, foot, key, col
 	lbl(c, label, 12, D.muted, SANS, { Position = UDim2.new(0, 50, 0, 0), Size = UDim2.new(1, -110, 0, 18) })
 	local d = key and delta(key) or 0
 	local pillC = d > 0.05 and D.green or d < -0.05 and D.red or D.muted
-	corner(lbl(c, (d >= 0 and "▲ " or "▼ ") .. string.format("%.1f%%", math.abs(d)), 11, pillC, BOLD, {
+	local pl = corner(lbl(c, (d >= 0 and "▲ " or "▼ ") .. string.format("%.1f%%", math.abs(d)), 11, pillC, BOLD, {
 		BackgroundTransparency = 0.85,
 		BackgroundColor3 = pillC,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -3773,6 +3773,7 @@ local function kpiCard(parent, order, icon, iconBg, label, value, foot, key, col
 		Position = UDim2.new(1, 0, 0, 0),
 		Size = UDim2.new(0, 64, 0, 20),
 	}), 10)
+	pl.Visible = key ~= nil and #deskHist >= 3
 	lbl(c, value, 26, color or D.ink, BOLD, { Position = UDim2.new(0, 50, 0, 18), Size = UDim2.new(1, -50, 0, 32), TextScaled = false, TextTruncate = Enum.TextTruncate.AtEnd })
 	lbl(c, foot, 11, D.muted, SANS, { Position = UDim2.new(0, 0, 1, -16), Size = UDim2.new(1, -100, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd })
 	if key then
@@ -4051,7 +4052,7 @@ function renderDesk()
 		b.BackgroundColor3, b.TextColor3 = D.card, D.ink2
 	end
 	moonStroke.Color, xStroke.Color, dateStroke.Color = D.line, D.line, D.line
-	deskMoon.Text = deskDark and "☀" or "☾"
+	deskMoon.Text = deskDark and "☀️" or "🌙"
 	deskTitle.TextColor3, deskSub.TextColor3 = D.ink, D.muted
 	deskDate.BackgroundColor3, deskDate.TextColor3 = D.card, D.ink2
 	deskBody.ScrollBarImageColor3 = D.line
