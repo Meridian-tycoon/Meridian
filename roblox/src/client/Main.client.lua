@@ -3499,78 +3499,310 @@ end
 
 -- Render everything -------------------------------------------------------------------------------------------------------------------
 
--- Windowed dashboards (web HQ computer / Company Dashboard / President's desk PCW windows) --------------------------------
+local openCity -- forward (defined with the map code)
+-- Windowed dashboards: Roblox copy of the web Company Dashboard (mdx-win, DXCSS): top bar with logo, segment and theme,
+-- page tabs, greeting, KPI cards, charts and tables. Colours are the web --dx* variables (light and dark theme).
+local DXL = { bg = "f4f6fb", card = "ffffff", ink = "0f172a", ink2 = "334155", muted = "64748b", line = "e6eaf2", card2 = "f1f5f9", hov = "dbe7ff" }
+local DXD = { bg = "0b1220", card = "141d30", ink = "e6ebf5", ink2 = "cbd5e1", muted = "9aa8bd", line = "2a3750", card2 = "1c2840", hov = "27395f" }
+local D = {
+	blue = Color3.fromHex("2563eb"),
+	green = Color3.fromHex("16a34a"),
+	red = Color3.fromHex("dc2626"),
+	amber = Color3.fromHex("eab308"),
+	purple = Color3.fromHex("9333ea"),
+	pink = Color3.fromHex("ec4899"),
+	teal = Color3.fromHex("14b8a6"),
+}
+local deskDark = true
+local function deskTheme()
+	for k, v in pairs(deskDark and DXD or DXL) do
+		D[k] = Color3.fromHex(v)
+	end
+	D.side = D.card
+end
+deskTheme()
 local DESK = {
-	{ "Business", {
-		{ "fin", "Finance" }, { "hq:dash", "My Companies" }, { "hq:staff", "Office & staff" }, { "hq:depots", "Depots" },
-		{ "hq:logi", "Logistics" }, { "freight", "Trucking" }, { "hq:net", "HQ network" }, { "bank", "Money" },
-		{ "market", "Market" }, { "props", "Properties" }, { "stocks", "Stocks" }, { "exch", "Exchange" }, { "rig", "Oil rigs" }, { "research", "Research" },
+	{ "Business", "💼", {
+		{ "fin", "Finance", "📊" }, { "biz", "Businesses", "🏪" }, { "bank", "Money", "🏦" }, { "hq:staff", "Office", "👷" },
+		{ "hq:depots", "Depots", "📦" }, { "hq:logi", "Logistics", "🚚" }, { "freight", "Trucking", "🛻" }, { "hq:net", "HQ network", "🌐" },
+		{ "market", "Market", "🛒" }, { "props", "Properties", "🏠" }, { "stocks", "Stocks", "📈" },
+		{ "exch", "Exchange", "💱" }, { "rig", "Oil rigs", "🛢" }, { "research", "Research", "🔬" },
 	} },
-	{ "Government", {
-		{ "govt", "Government" }, { "army", "Army & wars" }, { "council", "World Council" }, { "pop", "Population" },
-		{ "spy", "Spy feed" }, { "space", "Space & Mars" }, { "ant", "Antarctica" }, { "events", "Events" },
+	{ "Government", "🏛", {
+		{ "govt", "Government", "🏛" }, { "army", "Army & wars", "🪖" }, { "council", "World Council", "🌐" }, { "pop", "Population", "👥" },
+		{ "spy", "Spy feed", "🛰" }, { "space", "Space & Mars", "🚀" }, { "ant", "Antarctica", "🧊" }, { "events", "Events", "📅" },
 	} },
-	{ "Personal", {
-		{ "wallet", "Wallet" }, { "obank", "My Bank" }, { "travel", "Travel" }, { "ug", "Underground" }, { "trophy", "Trophies" }, { "news", "News" },
+	{ "Personal", "👤", {
+		{ "wallet", "Wallet", "👛" }, { "obank", "My Bank", "🏦" }, { "travel", "Travel", "✈" }, { "ug", "Underground", "🕶" }, { "trophy", "Trophies", "🏆" }, { "news", "News", "📰" },
 	} },
 }
 local deskGroup, deskPage = 1, "fin"
-local desk = corner(make("Frame", {
-	BackgroundColor3 = Color3.fromHex("0f1a1c"),
-	Size = UDim2.new(0.86, 0, 0.8, 0),
+local deskSort, deskSortDesc, deskChart = "net", true, "rev"
+local deskHist = {}
+local deskLedger, deskLastCash = {}, nil
+local function dk(class, props, parent)
+	return make(class, props, parent)
+end
+local function lbl(parent, str, size, color, font, props)
+	local l = dk("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = str,
+		TextSize = size or 13,
+		TextColor3 = color or D.ink,
+		Font = font or SANS,
+		RichText = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		Size = UDim2.new(1, 0, 0, (size or 13) + 6),
+	}, parent)
+	for k, v in pairs(props or {}) do
+		l[k] = v
+	end
+	return l
+end
+local function hoverable(btn, base, over)
+	btn.MouseEnter:Connect(function()
+		btn.BackgroundColor3 = over
+	end)
+	btn.MouseLeave:Connect(function()
+		btn.BackgroundColor3 = base
+	end)
+end
+local desk = corner(dk("Frame", {
+	BackgroundColor3 = D.bg,
+	Size = UDim2.new(0.9, 0, 0.84, 0),
 	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.new(0.5, 0, 0.5, 0),
+	Position = UDim2.new(0.5, 0, 0.47, 0),
 	Visible = false,
 	ZIndex = 5,
-}, gui), 14)
-stroke(desk, T.line)
-make("UISizeConstraint", { MaxSize = Vector2.new(1400, 860) }, desk)
-local deskTop = make("Frame", { BackgroundColor3 = T.panel, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 40) }, desk)
-corner(deskTop, 14)
-local deskTitle = text(deskTop, "", 16, T.ink, BOLD)
-deskTitle.Position = UDim2.new(0, 16, 0, 10)
-deskTitle.Size = UDim2.new(1, -120, 0, 20)
-local deskX = corner(make("TextButton", { Text = "✕", Font = BOLD, TextSize = 14, TextColor3 = T.ink, BackgroundColor3 = T.chip, Size = UDim2.new(0, 28, 0, 28), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6) }, deskTop), 14)
+	ClipsDescendants = true,
+}, gui), 18)
+local deskStroke = stroke(desk, D.line)
+dk("UISizeConstraint", { MaxSize = Vector2.new(1500, 900), MinSize = Vector2.new(760, 460) }, desk)
+-- top bar (.mdx-bar)
+local deskBar = dk("Frame", { BackgroundColor3 = D.card, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52) }, desk)
+local deskBarLine = dk("Frame", { BackgroundColor3 = D.line, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1) }, deskBar)
+local logo = corner(lbl(deskBar, "⌂", 15, Color3.new(1, 1, 1), BOLD, { BackgroundTransparency = 0, BackgroundColor3 = D.blue, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(0, 16, 0, 12), Size = UDim2.new(0, 28, 0, 28) }), 9)
+dk("UIGradient", { Rotation = 45, Color = ColorSequence.new(Color3.fromHex("2563eb"), Color3.fromHex("60a5fa")) }, logo)
+local brand = lbl(deskBar, "", 15, D.ink, BOLD, { Position = UDim2.new(0, 54, 0, 14), Size = UDim2.new(0.4, 0, 0, 24), TextTruncate = Enum.TextTruncate.AtEnd })
+local deskSeg = corner(dk("Frame", { BackgroundColor3 = D.card2, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -96, 0, 11), Size = UDim2.new(0, 0, 0, 30), AutomaticSize = Enum.AutomaticSize.X }, deskBar), 15)
+pad(deskSeg, 3, 3)
+dk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, deskSeg)
+local deskMoon = corner(dk("TextButton", { Text = "☾", Font = BOLD, TextSize = 15, AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -56, 0, 10), Size = UDim2.new(0, 32, 0, 32) }, deskBar), 16)
+local deskX = corner(dk("TextButton", { Text = "X", Font = BOLD, TextSize = 13, AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 10), Size = UDim2.new(0, 32, 0, 32) }, deskBar), 16)
+local moonStroke, xStroke = stroke(deskMoon, D.line), stroke(deskX, D.line)
 deskX.Activated:Connect(function()
 	desk.Visible = false
+	render()
 end)
-local deskTabs = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -24, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Position = UDim2.new(0, 12, 0, 46) }, desk)
-vlist(deskTabs, 6)
-local deskBody = scroller(desk, UDim2.new(1, -24, 1, -130), UDim2.new(0, 12, 0, 120))
-local function card(parent, order, w)
-	local c = corner(make("Frame", { BackgroundColor3 = T.card, Size = UDim2.new(w or 1, w and -8 or 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent), 12)
-	pad(c, 14, 12)
-	vlist(c, 6)
+deskMoon.Activated:Connect(function()
+	deskDark = not deskDark
+	deskTheme()
+	render()
+end)
+-- page tabs row (.mdx-pages)
+local deskTabs = dk("ScrollingFrame", {
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Position = UDim2.new(0, 18, 0, 64),
+	Size = UDim2.new(1, -36, 0, 40),
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.X,
+	ScrollingDirection = Enum.ScrollingDirection.X,
+	ScrollBarThickness = 0,
+}, desk)
+dk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder }, deskTabs)
+local deskTabsBg = corner(dk("Frame", { BackgroundColor3 = D.card2, Position = UDim2.new(0, 12, 0, 62), Size = UDim2.new(1, -24, 0, 44), ZIndex = 0 }, desk), 22)
+-- greeting row
+local deskHead = dk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 112), Size = UDim2.new(1, 0, 0, 52) }, desk)
+local deskTitle = lbl(deskHead, "", 22, D.ink, BOLD, { Position = UDim2.new(0, 22, 0, 6), Size = UDim2.new(1, -320, 0, 28) })
+local deskSub = lbl(deskHead, "", 12, D.muted, SANS, { Position = UDim2.new(0, 22, 0, 32), Size = UDim2.new(1, -320, 0, 16) })
+local deskDate = corner(lbl(deskHead, "", 12, D.ink, BOLD, {
+	BackgroundTransparency = 0,
+	BackgroundColor3 = D.card,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -22, 0, 8),
+	Size = UDim2.new(0, 240, 0, 32),
+}), 16)
+local dateStroke = stroke(deskDate, D.line)
+local deskBody = dk("ScrollingFrame", {
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Position = UDim2.new(0, 18, 0, 170),
+	Size = UDim2.new(1, -30, 1, -180),
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollBarThickness = 4,
+	ScrollBarImageColor3 = D.line,
+}, desk)
+vlist(deskBody, 16)
+pad(deskBody, 4, 4)
+local deskNav = deskTabs
+-- tooltip
+local tip = corner(lbl(desk, "", 12, Color3.new(1, 1, 1), SANS, {
+	BackgroundTransparency = 0,
+	BackgroundColor3 = Color3.fromHex("0f172a"),
+	AutomaticSize = Enum.AutomaticSize.XY,
+	Size = UDim2.new(0, 0, 0, 0),
+	Visible = false,
+	ZIndex = 20,
+}), 8)
+pad(tip, 10, 8)
+local function tipOn(gobj, str)
+	gobj.MouseEnter:Connect(function()
+		tip.Text = str
+		tip.Visible = true
+		local p = gobj.AbsolutePosition - desk.AbsolutePosition
+		tip.Position = UDim2.new(0, p.X + gobj.AbsoluteSize.X / 2 - 50, 0, math.max(4, p.Y - 70))
+	end)
+	gobj.MouseLeave:Connect(function()
+		tip.Visible = false
+	end)
+end
+-- building blocks
+local function dcard(parent, order, wScale, wOff)
+	local c = corner(dk("Frame", {
+		BackgroundColor3 = D.card,
+		Size = UDim2.new(wScale or 1, wOff or 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = order or 0,
+	}, parent), 14)
+	stroke(c, D.line)
+	pad(c, 18, 16)
+	vlist(c, 10)
 	return c
 end
-local function cardRow(parent, order)
-	local f = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent)
-	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Wraps = true, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, f)
+local function cardHead(c, title, right)
+	local h = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 0 }, c)
+	lbl(h, title, 15, D.ink, BOLD, { Size = UDim2.new(1, 0, 1, 0) })
+	if right then
+		lbl(h, right, 12, D.muted, SANS, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+	end
+	return h
+end
+local function hrow(parent, order, gap)
+	local f = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent)
+	dk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, gap or 14), SortOrder = Enum.SortOrder.LayoutOrder }, f)
 	return f
 end
-local deskLedger, deskLastCash = {}, nil
+local function chipBtn(parent, str, on, order, cb)
+	local b = corner(dk("TextButton", {
+		Text = str,
+		Font = BOLD,
+		TextSize = 12,
+		TextColor3 = on and Color3.new(1, 1, 1) or D.muted,
+		BackgroundColor3 = on and D.blue or D.card2,
+		AutoButtonColor = false,
+		Size = UDim2.new(0, 0, 0, 26),
+		AutomaticSize = Enum.AutomaticSize.X,
+		LayoutOrder = order or 0,
+	}, parent), 13)
+	pad(b, 12, 0)
+	if not on then
+		hoverable(b, D.card2, D.line)
+	end
+	b.Activated:Connect(cb)
+	return b
+end
+local function sparkline(parent, vals, color)
+	local f = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0, 90, 0, 30), AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, 0, 1, 0) }, parent)
+	local n = #vals
+	if n < 2 then
+		return f
+	end
+	local lo, hi = math.huge, -math.huge
+	for _, v in ipairs(vals) do
+		lo, hi = math.min(lo, v), math.max(hi, v)
+	end
+	if hi - lo < 1e-9 then
+		hi = lo + 1
+	end
+	local w = 90 / n
+	for i, v in ipairs(vals) do
+		local h = math.max(2, (v - lo) / (hi - lo) * 28 + 2)
+		corner(dk("Frame", {
+			BackgroundColor3 = color,
+			BackgroundTransparency = i == n and 0 or 0.45,
+			BorderSizePixel = 0,
+			Size = UDim2.new(0, math.max(2, w - 2), 0, h),
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new(0, (i - 1) * w, 1, 0),
+		}, f), 2)
+	end
+	return f
+end
+local function series(key)
+	local t = {}
+	for i = math.max(1, #deskHist - 23), #deskHist do
+		table.insert(t, deskHist[i][key])
+	end
+	return t
+end
+local function delta(key)
+	local n = #deskHist
+	if n < 2 then
+		return 0
+	end
+	local a, b = deskHist[math.max(1, n - 10)][key], deskHist[n][key]
+	if math.abs(a) < 1 then
+		return 0
+	end
+	return (b - a) / math.abs(a) * 100
+end
+local function kpiCard(parent, order, icon, iconBg, label, value, foot, key, color)
+	local c = corner(dk("Frame", { BackgroundColor3 = D.card, Size = UDim2.new(0.25, -11, 0, 128), LayoutOrder = order }, parent), 14)
+	stroke(c, D.line)
+	pad(c, 16, 14)
+	local ic = corner(lbl(c, icon, 18, Color3.new(1, 1, 1), SANS, {
+		BackgroundTransparency = 0,
+		BackgroundColor3 = iconBg,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Size = UDim2.new(0, 38, 0, 38),
+	}), 10)
+	ic.Position = UDim2.new(0, 0, 0, 0)
+	lbl(c, label, 12, D.muted, SANS, { Position = UDim2.new(0, 50, 0, 0), Size = UDim2.new(1, -110, 0, 18) })
+	local d = key and delta(key) or 0
+	local pillC = d > 0.05 and D.green or d < -0.05 and D.red or D.muted
+	corner(lbl(c, (d >= 0 and "▲ " or "▼ ") .. string.format("%.1f%%", math.abs(d)), 11, pillC, BOLD, {
+		BackgroundTransparency = 0.85,
+		BackgroundColor3 = pillC,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.new(0, 64, 0, 20),
+	}), 10)
+	lbl(c, value, 26, color or D.ink, BOLD, { Position = UDim2.new(0, 50, 0, 18), Size = UDim2.new(1, -50, 0, 32), TextScaled = false, TextTruncate = Enum.TextTruncate.AtEnd })
+	lbl(c, foot, 11, D.muted, SANS, { Position = UDim2.new(0, 0, 1, -16), Size = UDim2.new(1, -100, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd })
+	if key then
+		sparkline(c, series(key), color or D.blue)
+	end
+	return c
+end
 local function finData()
 	local rows, cats = {}, { wages = 0, hq = HQ.TotalUpkeep(state), loan = Bank.PayHr(state) }
 	local byCity = {}
-	local function add(ci, name, rev, wage)
-		local c = byCity[ci] or { rev = 0, exp = 0 }
+	local function add(ci, name, rev, wage, kind, status)
+		local c = byCity[ci] or { rev = 0, exp = 0, n = 0 }
 		c.rev += rev
 		c.exp += wage
+		c.n += 1
 		byCity[ci] = c
 		cats.wages += wage
-		table.insert(rows, { ci = ci, n = name, rev = rev, wage = wage })
+		table.insert(rows, { ci = ci, n = name, rev = rev, wage = wage, net = rev - wage, kind = kind, status = status })
 	end
 	for _, x in ipairs(state.shops or {}) do
 		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
 		if b and c then
 			local p = HQ.ShopProfit(state, x)
 			local w = Retail.Wage(b, c, x.level or 1, state, x.city, x) * (x.um or 1)
-			add(x.city, b.name or b.n or x.k, math.max(0, p + w), w)
+			add(x.city, (b.name or b.n or x.k) .. " L" .. (x.level or 1), math.max(0, p + w), w, "Shop", x.nostaff and "Unstaffed" or "Running")
 		end
 	end
 	for _, b in ipairs(state.biz or {}) do
 		local p = bizProfit(b)
-		add(b.city, b.name or b.type or "Business", math.max(0, p), math.max(0, -p))
+		local op = Data.Ops and Data.Ops[b.op or b.type or ""]
+		add(b.city, op and op.name or tostring(b.op or b.type or "Site"), math.max(0, p), math.max(0, -p), "Land", "Running")
 	end
 	local rev, exp = 0, cats.hq + cats.loan
 	for _, r in ipairs(rows) do
@@ -3579,123 +3811,225 @@ local function finData()
 	end
 	return { rows = rows, cats = cats, byCity = byCity, rev = rev, exp = exp, net = rev - exp }
 end
-local function kpi(parent, order, icon, label, val, foot, col)
-	local c = card(parent, order, 0.25)
-	text(c, icon .. "  " .. label, 13, T.muted, SANS, 1)
-	text(c, val, 26, col or T.ink, BOLD, 2)
-	text(c, foot, 12, T.muted, SANS, 3)
+local function goPage(p)
+	deskPage = p
+	deskBody.CanvasPosition = Vector2.zero
+	render()
 end
-local function finPage(body)
-	local d = finData()
-	local hr = tonumber(os.date("%H")) or 12
-	text(body, ("%s, <font color=\"#fb923c\">%s</font> 👋"):format(hr < 12 and "Good morning" or hr < 18 and "Good afternoon" or "Good evening", Companies.State(state).l[1].n), 24, T.ink, BOLD, 1)
-	local k = cardRow(body, 2)
-	kpi(k, 1, "💵", "Revenue / hr", money(d.rev), #d.rows .. " businesses selling", T.good)
-	kpi(k, 2, "🧾", "Expenses / hr", money(d.exp), "incl. " .. money(d.cats.wages) .. " wages", T.bad)
+local function finPage(body, d)
+	-- KPIs
+	local k = hrow(body, 1)
 	local unst = 0
-	for _, x in ipairs(state.shops or {}) do
-		if x.nostaff then
+	for _, r in ipairs(d.rows) do
+		if r.status == "Unstaffed" then
 			unst += 1
 		end
 	end
-	kpi(k, 3, "🏢", "Businesses", tostring(#d.rows), (#d.rows - unst) .. " staffed · " .. unst .. " unstaffed")
-	kpi(k, 4, "📈", "Net profit / hr", money(d.net), d.rev > 0 and (math.floor(d.net / d.rev * 100) .. "% margin") or "—", d.net >= 0 and T.good or T.bad)
-	local mid = cardRow(body, 3)
-	local acc = card(mid, 1, 0.3)
-	text(acc, "Account overview", 15, T.ink, BOLD, 1)
-	text(acc, "🏦 Business account · cash", 12, T.muted, SANS, 2)
-	text(acc, money(state.cash), 28, T.own, BOLD, 3)
-	text(acc, ("Net worth  <b>%s</b>\nInflow / hr  <font color=\"#4ade80\">+%s</font>\nOutflow / hr  <font color=\"#f87171\">-%s</font>"):format(money(netWorth()), money(d.rev), money(d.exp)), 13, T.ink, MONO, 4)
-	local ch = card(mid, 2, 0.7)
-	text(ch, "Income vs expenses by city <font color=\"#60a5fa\">■ income</font> <font color=\"#facc15\">■ expenses</font>", 15, T.ink, BOLD, 1)
+	kpiCard(k, 1, "$", D.green, "Revenue / hr", money(d.rev), #d.rows .. " businesses selling", "rev", D.green)
+	kpiCard(k, 2, "🧾", D.red, "Expenses / hr", money(d.exp), "incl. " .. money(d.cats.wages) .. " wages", "exp", D.red)
+	kpiCard(k, 3, "🏢", D.blue, "Businesses", tostring(#d.rows), (#d.rows - unst) .. " staffed · " .. unst .. " unstaffed", nil, D.ink)
+	kpiCard(k, 4, "◔", D.amber, "Net profit / hr", money(d.net), d.rev > 0 and (math.floor(d.net / d.rev * 100) .. "% margin") or "No sales yet", "net", d.net >= 0 and D.amber or D.red)
+	-- account + chart
+	local mid = hrow(body, 2)
+	local acc = dcard(mid, 1, 0.3, -10)
+	cardHead(acc, "Account overview")
+	local bankCard = corner(dk("Frame", { BackgroundColor3 = D.blue, Size = UDim2.new(1, 0, 0, 96), LayoutOrder = 1 }, acc), 12)
+	dk("UIGradient", { Rotation = 20, Color = ColorSequence.new(Color3.fromHex("2563eb"), Color3.fromHex("7c3aed")) }, bankCard)
+	pad(bankCard, 16, 12)
+	lbl(bankCard, "🏦  Business account", 12, Color3.new(1, 1, 1), BOLD, { Size = UDim2.new(1, 0, 0, 16) })
+	lbl(bankCard, "Meridia Bank · cash", 11, Color3.fromHex("dbeafe"), SANS, { Position = UDim2.new(0, 0, 0, 18), Size = UDim2.new(1, 0, 0, 14) })
+	lbl(bankCard, money(state.cash), 28, Color3.new(1, 1, 1), BOLD, { Position = UDim2.new(0, 0, 1, -34), Size = UDim2.new(1, 0, 0, 32) })
+	for i, kv in ipairs({ { "Net worth", money(netWorth()), D.ink }, { "Inflow / hr", "+" .. money(d.rev), D.green }, { "Outflow / hr", "-" .. money(d.exp), D.red } }) do
+		local r = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 1 + i }, acc)
+		lbl(r, kv[1], 13, D.muted, SANS, { Size = UDim2.new(1, 0, 1, 0) })
+		lbl(r, kv[2], 13, kv[3], BOLD, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+		dk("Frame", { BackgroundColor3 = D.line, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, 0) }, r)
+	end
+	local qb = hrow(acc, 6, 8)
+	for i, q in ipairs({ { "🏦", "Bank", "bank" }, { "🌐", "Empire", "biz" }, { "☰", "HQ list", "hq:net" } }) do
+		local b = corner(dk("TextButton", { Text = q[1] .. "\n" .. q[2], Font = BOLD, TextSize = 11, TextColor3 = D.ink, BackgroundColor3 = D.card2, AutoButtonColor = false, Size = UDim2.new(0.333, -6, 0, 52), LayoutOrder = i }, qb), 10)
+		hoverable(b, D.card2, D.line)
+		b.Activated:Connect(function()
+			goPage(q[3])
+		end)
+	end
+	local ch = dcard(mid, 2, 0.7, -4)
+	local chHead = cardHead(ch, "Income vs expenses")
+	local tg = dk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, -2), Size = UDim2.new(0, 260, 0, 26) }, chHead)
+	dk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, tg)
+	for i, m in ipairs({ { "rev", "By revenue" }, { "net", "By profit" }, { "n", "By count" } }) do
+		chipBtn(tg, m[2], deskChart == m[1], i, function()
+			deskChart = m[1]
+			render()
+		end)
+	end
 	local cities = {}
 	for ci, v in pairs(d.byCity) do
-		table.insert(cities, { ci = ci, rev = v.rev, exp = v.exp })
+		table.insert(cities, { ci = ci, rev = v.rev, exp = v.exp, n = v.n, net = v.rev - v.exp })
 	end
 	table.sort(cities, function(a, b)
-		return a.rev > b.rev
+		return a[deskChart] > b[deskChart]
 	end)
 	local mx = 1
 	for _, c in ipairs(cities) do
 		mx = math.max(mx, c.rev, c.exp)
 	end
-	local plot = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 190), LayoutOrder = 2 }, ch)
-	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 10), VerticalAlignment = Enum.VerticalAlignment.Bottom, SortOrder = Enum.SortOrder.LayoutOrder }, plot)
-	for i = 1, math.min(10, #cities) do
+	local legend = hrow(ch, 1, 16)
+	for i, l in ipairs({ { "Income", D.blue }, { "Expenses", D.amber } }) do
+		lbl(legend, ("<font color=\"#%s\">●</font> %s"):format(l[2]:ToHex(), l[1]), 12, D.muted, SANS, { Size = UDim2.new(0, 90, 0, 16), LayoutOrder = i })
+	end
+	local plot = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 220), LayoutOrder = 2 }, ch)
+	for g = 0, 4 do
+		local y = 1 - g / 4
+		dk("Frame", { BackgroundColor3 = D.line, BackgroundTransparency = 0.4, BorderSizePixel = 0, Size = UDim2.new(1, -60, 0, 1), Position = UDim2.new(0, 60, y, -24 * y) }, plot)
+		lbl(plot, money(mx * g / 4), 10, D.muted, MONO, { Size = UDim2.new(0, 54, 0, 12), Position = UDim2.new(0, 0, y, -24 * y - 6), TextXAlignment = Enum.TextXAlignment.Right })
+	end
+	local bars = dk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0, 70, 0, 0), Size = UDim2.new(1, -74, 1, 0) }, plot)
+	dk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, bars)
+	local shown = math.min(10, #cities)
+	for i = 1, shown do
 		local c = cities[i]
-		local col = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0, 64, 1, 0), LayoutOrder = i }, plot)
-		local function bar(x, v, color)
-			local h = math.max(2, math.floor(150 * v / mx))
-			corner(make("Frame", { BackgroundColor3 = color, BorderSizePixel = 0, Size = UDim2.new(0, 22, 0, h), AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, x, 1, -22) }, col), 4)
+		local name = Data.Cities[c.ci] and Data.Cities[c.ci].name or "?"
+		local col = dk("TextButton", { Text = "", BackgroundTransparency = 1, AutoButtonColor = false, Size = UDim2.new(1 / math.max(shown, 6), -6, 1, 0), LayoutOrder = i }, bars)
+		local hl = corner(dk("Frame", { BackgroundColor3 = D.card2, BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, -22) }, col), 6)
+		local function bar(xs, v, color)
+			corner(dk("Frame", {
+				BackgroundColor3 = color,
+				BorderSizePixel = 0,
+				Size = UDim2.new(0.3, 0, (1 - 24 / 220) * math.clamp(v / mx, 0.01, 1), 0),
+				AnchorPoint = Vector2.new(0, 1),
+				Position = UDim2.new(xs, 0, 1, -24),
+			}, col), 4)
 		end
-		bar(6, c.rev, Color3.fromHex("60a5fa"))
-		bar(32, c.exp, Color3.fromHex("facc15"))
-		local lb = text(col, Data.Cities[c.ci] and Data.Cities[c.ci].name or "?", 11, T.muted, SANS)
-		lb.Position = UDim2.new(0, 0, 1, -18)
-		lb.TextXAlignment = Enum.TextXAlignment.Center
-		lb.TextWrapped = false
-		lb.TextTruncate = Enum.TextTruncate.AtEnd
+		bar(0.16, c.rev, D.blue)
+		bar(0.54, c.exp, D.amber)
+		lbl(col, name, 11, D.muted, SANS, { Position = UDim2.new(0, 0, 1, -18), Size = UDim2.new(1, 0, 0, 16), TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd })
+		col.MouseEnter:Connect(function()
+			hl.BackgroundTransparency = 0.3
+		end)
+		col.MouseLeave:Connect(function()
+			hl.BackgroundTransparency = 1
+		end)
+		tipOn(col, ("<b>%s</b>\nIncome %s/hr\nExpenses %s/hr\nProfit %s/hr · %d businesses"):format(name, money(c.rev), money(c.exp), money(c.net), c.n))
+		col.Activated:Connect(function()
+			openCity(c.ci)
+		end)
 	end
-	if #cities == 0 then
-		text(ch, "No businesses yet. Open one from a city.", 13, T.muted, SANS, 3)
+	if shown == 0 then
+		lbl(plot, "No businesses yet. Tap a city on the planet to open one.", 13, D.muted, SANS, { Position = UDim2.new(0, 70, 0.4, 0), Size = UDim2.new(1, -80, 0, 18) })
 	end
-	local low = cardRow(body, 4)
-	local ex = card(low, 1, 0.3)
-	text(ex, "Expense breakdown", 15, T.ink, BOLD, 1)
+	-- breakdown, transactions, actions
+	local low = hrow(body, 3)
+	local ex = dcard(low, 1, 0.3, -10)
+	cardHead(ex, "Expense breakdown", money(d.exp) .. " / hr")
 	local tot = math.max(1, d.exp)
-	for i, kv in ipairs({ { "Wages", d.cats.wages, "60a5fa" }, { "Loan payments", d.cats.loan, "facc15" }, { "HQ upkeep", d.cats.hq, "f472b6" } }) do
-		local r = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 1 + i }, ex)
-		local l = text(r, ("%s · %s · %d%%"):format(kv[1], money(kv[2]), math.floor(kv[2] / tot * 100 + 0.5)), 12, T.ink, SANS)
-		l.Size = UDim2.new(1, 0, 0, 14)
-		local bg = corner(make("Frame", { BackgroundColor3 = T.chip, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 8), Position = UDim2.new(0, 0, 0, 18) }, r), 4)
-		corner(make("Frame", { BackgroundColor3 = Color3.fromHex(kv[3]), BorderSizePixel = 0, Size = UDim2.new(math.clamp(kv[2] / tot, 0, 1), 0, 1, 0) }, bg), 4)
+	local stack = corner(dk("Frame", { BackgroundColor3 = D.card2, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 14), LayoutOrder = 1, ClipsDescendants = true }, ex), 7)
+	dk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder }, stack)
+	local parts = { { "Wages", d.cats.wages, D.blue }, { "Loan payments", d.cats.loan, D.amber }, { "HQ upkeep", d.cats.hq, D.pink } }
+	for i, kv in ipairs(parts) do
+		local seg = dk("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = kv[3], BorderSizePixel = 0, Size = UDim2.new(kv[2] / tot, 0, 1, 0), LayoutOrder = i }, stack)
+		tipOn(seg, ("%s · %s/hr · %d%%"):format(kv[1], money(kv[2]), math.floor(kv[2] / tot * 100 + 0.5)))
 	end
-	local tx = card(low, 2, 0.4)
-	text(tx, "Recent transactions <font color=\"#60a5fa\">· live ledger</font>", 15, T.ink, BOLD, 1)
+	for i, kv in ipairs(parts) do
+		local r = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 22), LayoutOrder = 1 + i }, ex)
+		lbl(r, ("<font color=\"#%s\">●</font>  %s"):format(kv[3]:ToHex(), kv[1]), 13, D.ink, SANS, { Size = UDim2.new(1, 0, 1, 0) })
+		lbl(r, ("%s · <b>%d%%</b>"):format(money(kv[2]), math.floor(kv[2] / tot * 100 + 0.5)), 12, D.muted, SANS, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+	end
+	local tx = dcard(low, 2, 0.42, -8)
+	cardHead(tx, "Recent transactions", "<font color=\"#22c55e\">●</font> Live ledger")
+	local th = dk("Frame", { BackgroundColor3 = D.card2, Size = UDim2.new(1, 0, 0, 26), LayoutOrder = 1 }, tx)
+	corner(th, 6)
+	for _, h in ipairs({ { "When", 0, 0.18 }, { "Description", 0.18, 0.5 }, { "Type", 0.68, 0.14 }, { "Amount", 0.82, 0.18 } }) do
+		lbl(th, h[1], 11, D.muted, BOLD, { Position = UDim2.new(h[2], 8, 0, 0), Size = UDim2.new(h[3], -16, 1, 0), TextXAlignment = h[1] == "Amount" and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left })
+	end
 	if #deskLedger == 0 then
-		text(tx, "Cash changes show up here as they happen.", 12, T.muted, SANS, 2)
+		lbl(tx, "Cash movements appear here as they happen.", 12, D.muted, SANS, { LayoutOrder = 2 })
 	end
 	for i, e in ipairs(deskLedger) do
-		if i > 10 then
+		if i > 7 then
 			break
 		end
-		text(tx, ("%s  <font color=\"%s\">%s%s</font>  %s"):format(os.date("%H:%M:%S", e.t), e.a >= 0 and "#4ade80" or "#f87171", e.a >= 0 and "+" or "", money(e.a), e.d), 12, T.ink, MONO, 1 + i)
+		local r = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 1 + i }, tx)
+		local ago = os.time() - e.t
+		lbl(r, ago < 10 and "just now" or ago < 60 and (ago .. "s ago") or (math.floor(ago / 60) .. "m ago"), 12, D.muted, SANS, { Position = UDim2.new(0, 8, 0, 0), Size = UDim2.new(0.18, -8, 1, 0) })
+		lbl(r, e.d, 12, D.ink, SANS, { Position = UDim2.new(0.18, 8, 0, 0), Size = UDim2.new(0.5, -16, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+		local ty = e.a >= 0 and "Income" or "Expense"
+		local tc = e.a >= 0 and D.green or D.red
+		corner(lbl(r, ty, 10, tc, BOLD, { BackgroundTransparency = 0.85, BackgroundColor3 = tc, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(0.68, 4, 0.5, -10), Size = UDim2.new(0.14, -8, 0, 20) }), 10)
+		lbl(r, (e.a >= 0 and "+" or "") .. money(e.a), 12, tc, BOLD, { Position = UDim2.new(0.82, 0, 0, 0), Size = UDim2.new(0.18, -8, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+		dk("Frame", { BackgroundColor3 = D.line, BackgroundTransparency = 0.5, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, 0) }, r)
 	end
-	local qa = card(low, 3, 0.3)
-	text(qa, "Quick actions", 15, T.ink, BOLD, 1)
-	local br = buttonRow(qa, 2)
-	pill(br, "🏦 Bank", "solid", function()
-		deskPage = "bank"
-		render()
-	end)
-	pill(br, "🏢 Companies", "solid", function()
-		deskPage = "hq:dash"
-		render()
-	end)
-	pill(br, "📦 Depots", "solid", function()
-		deskPage = "hq:depots"
-		render()
-	end)
-	pill(br, "👷 Staff", "solid", function()
-		deskPage = "hq:staff"
-		render()
-	end)
-	text(qa, "HQ network", 15, T.ink, BOLD, 3)
+	local qa = dcard(low, 3, 0.28, -10)
+	cardHead(qa, "Quick actions")
+	local grid = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, qa)
+	dk("UIGridLayout", { CellSize = UDim2.new(0.5, -5, 0, 64), CellPadding = UDim2.new(0, 10, 0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
+	for i, q in ipairs({ { "👷", "Staff & tax", "hq:staff", D.blue }, { "📦", "Restock depots", "hq:depots", D.red }, { "🏢", "My companies", "hq:dash", D.green }, { "🏛", "Government", "govt", D.purple } }) do
+		local b = corner(dk("TextButton", { Text = "", BackgroundColor3 = D.card2, AutoButtonColor = false, LayoutOrder = i }, grid), 10)
+		stroke(b, D.line)
+		hoverable(b, D.card2, D.line)
+		corner(lbl(b, q[1], 14, Color3.new(1, 1, 1), SANS, { BackgroundTransparency = 0.2, BackgroundColor3 = q[4], TextXAlignment = Enum.TextXAlignment.Center, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.new(0, 26, 0, 26) }), 8)
+		lbl(b, q[2], 11, D.ink, BOLD, { Position = UDim2.new(0, 0, 0, 38), Size = UDim2.new(1, 0, 0, 16), TextXAlignment = Enum.TextXAlignment.Center })
+		b.Activated:Connect(function()
+			goPage(q[3])
+		end)
+	end
 	local cs = HQ.Countries(state)
-	text(qa, ("%d country HQs · %d links · upkeep %s/hr"):format(#cs, #HQ.Links(state), money(HQ.TotalUpkeep(state))), 12, T.muted, SANS, 4)
-	for i, l in ipairs(HQ.Links(state)) do
-		text(qa, ("%s ↔ %s  <font color=\"#4ade80\">+%d%%</font>"):format(tostring(l.a or l[1]), tostring(l.b or l[2]), math.floor((l.bonus or 0.03) * 100 + 0.5)), 12, T.ink, SANS, 4 + i)
+	lbl(qa, ("<b>HQ network</b> · %d HQs · %d links · %s/hr"):format(#cs, #HQ.Links(state), money(HQ.TotalUpkeep(state))), 12, D.muted, SANS, { LayoutOrder = 2, TextWrapped = true, AutomaticSize = Enum.AutomaticSize.Y })
+end
+local function bizPage(body, d)
+	local c = dcard(body, 1)
+	cardHead(c, "All businesses", #d.rows .. " total · click a column to sort, a row to open its city")
+	local cols = { { "n", "Business", 0, 0.3 }, { "ci", "City", 0.3, 0.16 }, { "kind", "Type", 0.46, 0.1 }, { "status", "Status", 0.56, 0.12 }, { "rev", "Revenue/hr", 0.68, 0.11 }, { "wage", "Wages/hr", 0.79, 0.1 }, { "net", "Profit/hr", 0.89, 0.11 } }
+	local th = corner(dk("Frame", { BackgroundColor3 = D.card2, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 1 }, c), 6)
+	for _, h in ipairs(cols) do
+		local b = dk("TextButton", { Text = h[2] .. (deskSort == h[1] and (deskSortDesc and " ▼" or " ▲") or ""), Font = BOLD, TextSize = 11, TextColor3 = deskSort == h[1] and D.ink or D.muted, BackgroundTransparency = 1, Position = UDim2.new(h[3], 8, 0, 0), Size = UDim2.new(h[4], -12, 1, 0), TextXAlignment = h[3] >= 0.68 and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left }, th)
+		b.Activated:Connect(function()
+			if deskSort == h[1] then
+				deskSortDesc = not deskSortDesc
+			else
+				deskSort, deskSortDesc = h[1], h[3] >= 0.68
+			end
+			render()
+		end)
 	end
-	local tb = card(body, 5)
-	text(tb, "Businesses", 15, T.ink, BOLD, 1)
 	table.sort(d.rows, function(a, b)
-		return a.rev - a.wage > b.rev - b.wage
+		local x, y = a[deskSort], b[deskSort]
+		if deskSort == "ci" then
+			x, y = Data.Cities[a.ci] and Data.Cities[a.ci].name or "", Data.Cities[b.ci] and Data.Cities[b.ci].name or ""
+		end
+		if deskSortDesc then
+			return x > y
+		end
+		return x < y
 	end)
 	for i, r in ipairs(d.rows) do
-		if i > 60 then
+		if i > 120 then
 			break
 		end
-		text(tb, ("%-26s %-14s rev %-10s wages %-10s net <font color=\"%s\">%s</font>"):format(string.sub(r.n, 1, 26), string.sub(Data.Cities[r.ci] and Data.Cities[r.ci].name or "?", 1, 14), money(r.rev), money(r.wage), r.rev - r.wage >= 0 and "#4ade80" or "#f87171", money(r.rev - r.wage)), 12, T.ink, MONO, 1 + i)
+		local row = dk("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = i % 2 == 0 and D.card2 or D.card, BackgroundTransparency = i % 2 == 0 and 0.4 or 1, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = 1 + i }, c)
+		row.MouseEnter:Connect(function()
+			row.BackgroundTransparency = 0
+			row.BackgroundColor3 = D.line
+		end)
+		row.MouseLeave:Connect(function()
+			row.BackgroundColor3 = i % 2 == 0 and D.card2 or D.card
+			row.BackgroundTransparency = i % 2 == 0 and 0.4 or 1
+		end)
+		row.Activated:Connect(function()
+			openCity(r.ci)
+		end)
+		local vals = { r.n, Data.Cities[r.ci] and Data.Cities[r.ci].name or "?", r.kind, nil, money(r.rev), money(r.wage), money(r.net) }
+		for j, h in ipairs(cols) do
+			if h[1] == "status" then
+				local sc = r.status == "Running" and D.green or D.amber
+				corner(lbl(row, r.status, 10, sc, BOLD, { BackgroundTransparency = 0.85, BackgroundColor3 = sc, TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(h[3], 8, 0.5, -10), Size = UDim2.new(0, 76, 0, 20) }), 10)
+			else
+				lbl(row, vals[j], 12, h[1] == "net" and (r.net >= 0 and D.green or D.red) or (j == 1 and D.ink or D.muted), j == 1 and BOLD or SANS, { Position = UDim2.new(h[3], 8, 0, 0), Size = UDim2.new(h[4], -12, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, TextXAlignment = h[3] >= 0.68 and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left })
+			end
+		end
+	end
+	if #d.rows == 0 then
+		lbl(c, "No businesses yet.", 13, D.muted, SANS, { LayoutOrder = 2 })
 	end
 end
 local function renderDesk()
@@ -3703,37 +4037,88 @@ local function renderDesk()
 		return
 	end
 	local y = deskBody.CanvasPosition
-	clear(deskTabs)
+	clear(deskNav)
+	clear(deskSeg)
 	clear(deskBody)
+	tip.Visible = false
+	-- theme the chrome
+	desk.BackgroundColor3, deskStroke.Color = D.bg, D.line
+	deskBar.BackgroundColor3, deskBarLine.BackgroundColor3 = D.card, D.line
+	brand.TextColor3 = D.ink
+	deskSeg.BackgroundColor3, deskTabsBg.BackgroundColor3 = D.card2, D.card2
+	for _, b in ipairs({ deskMoon, deskX }) do
+		b.BackgroundColor3, b.TextColor3 = D.card, D.ink2
+	end
+	moonStroke.Color, xStroke.Color, dateStroke.Color = D.line, D.line, D.line
+	deskMoon.Text = deskDark and "☀" or "☾"
+	deskTitle.TextColor3, deskSub.TextColor3 = D.ink, D.muted
+	deskDate.BackgroundColor3, deskDate.TextColor3 = D.card, D.ink2
+	deskBody.ScrollBarImageColor3 = D.line
 	local co = Companies.State(state).l[1]
-	deskTitle.Text = ("🖥  %s Holdings · %s"):format(co and co.n or "My Company", DESK[deskGroup][1])
-	local g = buttonRow(deskTabs, 1)
-	for i, grp in ipairs(DESK) do
-		pill(g, grp[1], i == deskGroup and "chipOn" or "chip", function()
-			deskGroup = i
-			deskPage = grp[2][1][1]
-			deskBody.CanvasPosition = Vector2.zero
-			render()
+	local coName = co and co.n or "My Company"
+	brand.Text = ("<font color=\"#eab308\">%s</font> Holdings"):format(coName)
+	-- segment: Business / Government / Personal (web: Registered / All owned)
+	for gi, grp in ipairs(DESK) do
+		local on = gi == deskGroup
+		local b = corner(dk("TextButton", { Text = grp[1], Font = BOLD, TextSize = 12, AutoButtonColor = false, TextColor3 = on and D.ink or D.muted, BackgroundColor3 = D.card, BackgroundTransparency = on and 0 or 1, Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = gi }, deskSeg), 12)
+		pad(b, 12, 0)
+		b.Activated:Connect(function()
+			deskGroup = gi
+			goPage(grp[3][1][1])
 		end)
 	end
-	local tr = buttonRow(deskTabs, 2)
-	for _, pg in ipairs(DESK[deskGroup][2]) do
-		pill(tr, pg[2], pg[1] == deskPage and "solid" or "ghost", function()
-			deskPage = pg[1]
-			deskBody.CanvasPosition = Vector2.zero
-			render()
+	-- page tabs
+	local pageName, pageIcon = "", ""
+	for i, pg in ipairs(DESK[deskGroup][3]) do
+		local on = pg[1] == deskPage
+		if on then
+			pageName, pageIcon = pg[2], pg[3]
+		end
+		local b = corner(dk("TextButton", { Text = pg[2], Font = BOLD, TextSize = 12, AutoButtonColor = false, TextColor3 = on and D.ink or D.ink2, BackgroundColor3 = on and D.card or D.card2, Size = UDim2.new(0, 0, 0, 32), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = i }, deskNav), 16)
+		pad(b, 14, 0)
+		if on then
+			stroke(b, D.line)
+		else
+			hoverable(b, D.card2, D.hov)
+		end
+		b.Activated:Connect(function()
+			goPage(pg[1])
 		end)
 	end
-	deskBody.Position = UDim2.new(0, 12, 0, 46 + deskTabs.AbsoluteSize.Y + 8)
-	deskBody.Size = UDim2.new(1, -24, 1, -(46 + deskTabs.AbsoluteSize.Y + 20))
+	local cb = corner(dk("TextButton", { Text = "▣ My Companies", Font = BOLD, TextSize = 12, AutoButtonColor = false, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.fromHex("1d4ed8"), Size = UDim2.new(0, 0, 0, 32), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 99 }, deskNav), 16)
+	pad(cb, 14, 0)
+	stroke(cb, Color3.fromHex("60a5fa"))
+	cb.Activated:Connect(function()
+		goPage("hq:dash")
+	end)
+	if deskPage == "hq:dash" then
+		pageName, pageIcon = "My Companies", "🏢"
+	end
+	local hr = tonumber(os.date("%H")) or 12
 	if deskPage == "fin" then
-		finPage(deskBody)
+		deskTitle.Text = ("%s <font color=\"#eab308\">%s</font> 👋"):format(hr < 12 and "Good morning" or hr < 18 and "Good afternoon" or "Good evening", coName)
+		deskSub.Text = "Here's how your empire is doing this hour"
 	else
+		deskTitle.Text = pageIcon .. "  " .. pageName
+		deskSub.Text = DESK[deskGroup][1] .. " · " .. coName .. " Holdings"
+	end
+	deskDate.Text = ("<font color=\"#16a34a\">●</font>  📅 Day %d · next day in %d min"):format((state.days or 0) + 1, 60 - (tonumber(os.date("%M")) or 0))
+	if deskPage == "fin" or deskPage == "biz" then
+		local d = finData()
+		if deskPage == "fin" then
+			finPage(deskBody, d)
+		else
+			bizPage(deskBody, d)
+		end
+	else
+		local c = dcard(deskBody, 1)
 		local key, sub = string.match(deskPage, "^(%w+):?(%w*)$")
 		if key == "hq" and sub ~= "" then
 			hqTab = sub
 		end
-		renderPhone(deskBody, key)
+		local inner = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, c)
+		vlist(inner, 8)
+		renderPhone(inner, key)
 	end
 	deskBody.CanvasPosition = y
 end
@@ -3741,7 +4126,7 @@ local function openDesk(group)
 	desk.Visible = true
 	if group then
 		deskGroup = group
-		deskPage = DESK[group][2][1][1]
+		deskPage = DESK[group][3][1][1]
 	end
 	render()
 end
@@ -3852,6 +4237,18 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	end
 	if s and s.cash then
 		deskLastCash = s.cash
+	end
+	if s and s.cash then
+		local ok, d = pcall(function()
+			state = s
+			return finData()
+		end)
+		if ok and d then
+			table.insert(deskHist, { rev = d.rev, exp = d.exp, net = d.net, cash = s.cash })
+			if #deskHist > 40 then
+				table.remove(deskHist, 1)
+			end
+		end
 	end
 	state = s
 	isDev = dev
@@ -4165,7 +4562,7 @@ local function focusCity(i)
 	end)
 end
 
-local function openCity(i)
+function openCity(i)
 	selectedCity = i
 	sheetMode = "city"
 	navTab = "Map"
