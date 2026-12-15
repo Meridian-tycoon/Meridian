@@ -42,6 +42,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Mars = require(Shared:WaitForChild("Mars"))
+local Rigs = require(Shared:WaitForChild("Rigs"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
@@ -1813,6 +1814,178 @@ local function bankPage(body)
 		end
 	end
 end
+-- Oil rigs app (web rigApp + the oil rig dashboard's tankers, export and supply contracts). Hub city for a new rig: rigPage.hub
+local rigPage = setmetatable({ hub = nil, coast = nil }, {
+	__call = function(self, body)
+		local C, rs, now = Rigs.C, Rigs.List(state), os.time()
+		local M, N = Rigs.Money, Rigs.Num
+		local totV = 0
+		for _, r in ipairs(rs) do
+			totV += Rigs.Val(r)
+		end
+		text(body, "🛢 Offshore oil rigs", 15, T.ink, BOLD, 1)
+		text(body, ("Drill and refine at sea: crude comes up and part of it is refined into fuel on board. The rig keeps what it makes (up to %d days of output) until you ship it to one of your depots by tanker. Each rig makes its own power from its own gas, so there is no power bill. Build up to %d, in open ocean off a coastal city."):format(C.store, C.max), 12, T.muted, SANS, 2)
+		text(body, ('%d/%d rigs · <font color="#4ade80">%s of oil a day</font> · %s fuel on board'):format(#rs, C.max, M(totV), N(Rigs.Fuel(state))), 13, T.ink, MONO, 3)
+		-- permit
+		local pm = state.rigPmt or {}
+		local pr = row(body, 4)
+		text(pr, "📜 Offshore drilling permit", 14, T.ink, BOLD, 1)
+		if pm.ok then
+			text(pr, '<font color="#4ade80">Approved: you can build rigs</font>', 12, T.muted, SANS, 2)
+		else
+			text(pr, ("Required to build a rig. Fee %s per application, %d%% approval chance%s."):format(M(C.permit.fee), math.floor(C.permit.p * 100), (pm.next or 0) > now and (" · reapply in " .. Rigs.Dur(pm.next - now)) or ""), 12, T.muted, SANS, 2)
+			pill(buttonRow(pr, 3), "Apply · " .. M(C.permit.fee), "solid", function()
+				act("rig", "permit")
+			end)
+		end
+		-- build
+		if #rs < C.max then
+			if not self.coast then
+				self.coast = {}
+				for i in ipairs(Data.Cities) do
+					if Rigs.SpotNear(i) then
+						table.insert(self.coast, i)
+					end
+				end
+			end
+			local cs = self.coast
+			if not self.hub or not table.find(cs, self.hub) then
+				local here = state.loc and state.loc.city
+				self.hub = (here and table.find(cs, here)) and here or cs[1]
+			end
+			local br0 = row(body, 5)
+			text(br0, ("🏗 Build a rig · %s"):format(M(C.lv[1].cost)), 14, T.ink, BOLD, 1)
+			text(br0, "Placed in the nearest open ocean off this city. Crew and cargo fly in from there.", 12, T.muted, SANS, 2)
+			local bb = buttonRow(br0, 3)
+			local idx = table.find(cs, self.hub) or 1
+			pill(bb, "◀", "ghost", function()
+				self.hub = cs[(idx - 2) % #cs + 1]
+				render()
+			end)
+			pill(bb, "Off " .. (Data.Cities[self.hub] and Data.Cities[self.hub].name or "?"), "chip")
+			pill(bb, "▶", "ghost", function()
+				self.hub = cs[idx % #cs + 1]
+				render()
+			end)
+			pill(bb, "Build", "solid", function()
+				act("rig", "build", self.hub)
+			end)
+		end
+		-- each rig
+		local depots = {}
+		for k, v in pairs(state.wh or {}) do
+			if v ~= nil and Data.Cities[tonumber(k)] then
+				table.insert(depots, tonumber(k))
+			end
+		end
+		table.sort(depots)
+		for i, r in ipairs(rs) do
+			local L, NX, st = Rigs.Lv(r), C.lv[r.lv + 1], r.st or {}
+			local rr = row(body, 10 + i)
+			text(rr, ("%s · Level %d"):format(r.n or "Rig", r.lv), 15, T.ink, BOLD, 1)
+			text(rr, ("%s · %s bbl/day drilled · %s refined on board · self-powered"):format(L.n, N(L.bbl), N(L.bbl * L.ref)), 12, T.muted, SANS, 2)
+			local cp = Rigs.CapU(r)
+			text(rr, ('Output worth <font color="#4ade80">%s/day</font> · on board %s crude, %s fuel (≈%s) · %d%% full%s'):format(M(L.val), N(st.oil or 0), N(st.fuel or 0), M((st.oil or 0) * Rigs.Px("oil") + (st.fuel or 0) * Rigs.Px("fuel")), math.floor((st.fuel or 0) / math.max(1, cp.fuel) * 100), (r.sh and #r.sh > 0) and (" · 🚢 " .. #r.sh .. " at sea") or ""), 12, T.muted, SANS, 3)
+			local tk, free = Rigs.Tk(r), Rigs.TkFree(r, now)
+			text(rr, #tk > 0 and ("🛳️ Tankers: %d/%d in port"):format(#free, #tk) or "No tankers yet: oil only leaves the rig by ship", 12, T.muted, SANS, 4)
+			local b1 = buttonRow(rr, 5)
+			if #depots > 0 and #free > 0 then
+				for _, ci in ipairs(depots) do
+					pill(b1, "Ship to " .. Data.Cities[ci].name, "solid", function()
+						act("rig", "ship", r.id, ci)
+					end)
+				end
+			elseif #depots == 0 then
+				text(rr, '<font color="#fbbf24">Open a depot (warehouse) in a city to ship your oil there.</font>', 12, T.muted, SANS, 6)
+			end
+			local b2 = buttonRow(rr, 7)
+			pill(b2, "Sell surplus fuel · " .. M((st.fuel or 0) * Rigs.Px("fuel") * C.sell), "ghost", function()
+				act("rig", "sell", r.id)
+			end)
+			if NX then
+				pill(b2, ("Upgrade to %s · %s"):format(NX.n, M(NX.cost)), "solid", function()
+					act("rig", "up", r.id)
+				end)
+			else
+				text(rr, '<font color="#fbbf24">Max level</font>', 12, T.muted, SANS, 8)
+			end
+			local b3 = buttonRow(rr, 9)
+			for _, k in ipairs(Rigs.TK) do
+				local K = C.tk[k]
+				pill(b3, ("+ %s (%s t) · %s"):format(K.n, N(K.cap), M(K.cost)), "ghost", function()
+					act("rig", "tkbuy", r.id, k)
+				end)
+			end
+			for _, t in ipairs(tk) do
+				if not ((t.back or 0) > now) then
+					pill(b3, ("Sell %s #%d · %s"):format(C.tk[t.k].n, t.id, M(C.tk[t.k].cost * 0.6)), "ghost", function()
+						act("rig", "tksell", r.id, t.id)
+					end)
+				end
+			end
+		end
+		if #rs == 0 then
+			return
+		end
+		-- export contracts
+		local f = state.fx or {}
+		local have = Rigs.Fuel(state)
+		section(body, ("Export contracts · %d delivered"):format(f.done or 0), 100)
+		local n = 100
+		for _, o in ipairs(f.of or {}) do
+			if o.exp > now then
+				n += 1
+				local r = row(body, n)
+				text(r, ("🏢 %s wants %s fuel"):format(o.co, N(o.q)), 14, T.ink, BOLD, 1)
+				text(r, ("%s/unit (+%d%% over market) · expires in %s"):format(M(o.px), math.floor((o.px / Rigs.Px("fuel") - 1) * 100 + 0.5), Rigs.Dur(o.exp - now)), 12, T.muted, SANS, 2)
+				local b = pill(buttonRow(r, 3), "Deliver · " .. M(o.q * o.px), have >= o.q and "solid" or "ghost", function()
+					act("rig", "fxdel", o.id)
+				end)
+				b.AutoButtonColor = have >= o.q
+			end
+		end
+		if n == 100 then
+			text(body, "No offers right now. Companies send new ones every few hours.", 12, T.muted, SANS, 101)
+		end
+		-- supply contracts
+		local na, used = 0, 0
+		for _, c in ipairs(f.sc or {}) do
+			if c.left > 0 then
+				na += 1
+				used += c.q
+			end
+		end
+		section(body, ("Supply contracts · promised %s/day of %s/day"):format(N(used), N(Rigs.FuelDay(state))), 200)
+		n = 200
+		if isDev and na > 0 then
+			n += 1
+			pill(buttonRow(body, n), "⚡ Dev: complete signed contracts", "solid", function()
+				act("rig", "scdev")
+			end)
+		end
+		for _, c in ipairs(f.sc or {}) do
+			if c.left > 0 then
+				n += 1
+				local r = row(body, n)
+				text(r, ("📜 %s · %s fuel/day at %s"):format(c.co, N(c.q), M(c.px)), 14, T.ink, BOLD, 1)
+				text(r, ("%d of %d days left · next delivery in %s · earned %s%s"):format(c.left, c.d, Rigs.Dur(c.next - now), M(c.paid), c.miss > 0 and (' · <font color="#ef4444">%d/%d short days</font>'):format(c.miss, Rigs.SC.strikes) or ""), 12, T.muted, SANS, 2)
+			end
+		end
+		for _, o in ipairs(f.so or {}) do
+			if o.exp > now then
+				n += 1
+				local r = row(body, n)
+				text(r, ("🏢 %s offers %s: %s fuel/day for %d days"):format(o.co, o.d == 3 and "a short-term deal" or o.d == 7 and "a weekly deal" or "a monthly deal", N(o.q), o.d), 14, T.ink, BOLD, 1)
+				text(r, ("%s/unit · %s total%s · offer ends in %s"):format(M(o.px), M(o.q * o.px * o.d), o.d >= 30 and (" + signing bonus " .. M(o.q * o.px)) or "", Rigs.Dur(o.exp - now)), 12, T.muted, SANS, 2)
+				pill(buttonRow(r, 3), "Sign", "solid", function()
+					act("rig", "scsign", o.id)
+				end)
+			end
+		end
+		text(body, ("Fuel is taken from your rigs once a game day (1 hour). A short day costs a 50%% penalty on what's missing; %d short days break the deal (penalty = %d days of supply)."):format(Rigs.SC.strikes, Rigs.SC.breakDays), 12, T.muted, SANS, n + 1)
+	end,
+})
+
 local function comingSoon(parent, name)
 	local box = corner(make("Frame", {
 		BackgroundColor3 = T.card,
@@ -3488,6 +3661,8 @@ local function renderPhone(target, appKey)
 				end)
 			end
 		end
+	elseif app == "rig" then
+		rigPage(body)
 	elseif app == "bank" then
 		bankPage(body)
 	elseif app == "settings" then

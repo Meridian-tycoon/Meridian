@@ -32,6 +32,7 @@ local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Mars = require(Shared:WaitForChild("Mars"))
+local Rigs = require(Shared:WaitForChild("Rigs"))
 local Galaxy = require(Shared:WaitForChild("Galaxy"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
@@ -183,7 +184,7 @@ local function netWorth(s)
 			w += Economy.SellPrice(good, Data.Cities[tonumber(ci)]) * n
 		end
 	end
-	w += Fleet.Value(s) + LC.Value(s) + RealEstate.Assets(s)
+	w += Fleet.Value(s) + LC.Value(s) + RealEstate.Assets(s) + Rigs.Assets(s)
 	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
@@ -959,6 +960,9 @@ function handlers.mars(player, s, a, x, from)
 	local ci = tonumber(from)
 	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
 end
+function handlers.rig(player, s, a, x, y)
+	return Rigs.Act(s, a, x, y, Economy.IsDev(player))
+end
 function handlers.colony(player, s, a, i, t, from, u, b)
 	if a == "send" then
 		local ci = tonumber(from)
@@ -1424,6 +1428,8 @@ task.spawn(function()
 					return Fleet.Inv(s, ci)
 				end)
 				Mars.Tick(s, cl)
+				Rigs.Tick(s, cl)
+				Rigs.Contracts(s, cl, Economy.IsDev(player))
 				Galaxy.Tick(s)
 				if Exchange.Own(s) then
 					if NYSE.owner and NYSE.owner ~= player.UserId then

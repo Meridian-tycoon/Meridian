@@ -33,6 +33,7 @@ const SYSTEMS = [
   ["Travel: location, flights, trains, coaches, cars", ["hasAirport", "CARS", "cityOptions", "startTrip", "runTrip", "landmass"], "Shared/Travel.lua, phone Travel", "partial"],
   ["Government transport (Air One, Ground One, Sea One), private jets and boats", ["AIRCFG", "G1CFG", "S1CFG", "LUX", "airBuy", "g1Buy", "s1Buy", "luxJetSpd", "luxBoatOpt"], "Shared/Travel.lua, phone Travel", "partial"],
   ["Air defence (Patriot, THAAD, GMD, interceptor charges)", ["ADCFG", "adCover", "adRoll", "adBuy", "adChg"], "Shared/Army.lua, phone Army", "partial"],
+  ["Offshore oil rigs, tankers, export and supply contracts", ["RIGCFG", "rigTick", "rigShip", "rigSell", "rigPermit", "rigPlace", "rigUp", "rigTkBuy", "FXCFG", "fxTick", "fxDeliver", "SCCFG", "scTick", "scSign"], "Shared/Rigs.lua, phone Oil Rigs, Desk Oil rigs", "partial"],
   ["Mars base and terraforming", ["MBCFG", "MBK", "MBUP", "mbShip", "mbTick", "mbLife", "mbEco", "mbPay", "mbUpgrade", "TFCFG", "tfFund"], "Shared/Mars.lua, phone Space", "partial"],
   ["Research / tech tree", ["TIERS", "TECH"], "Shared/Research.lua, phone Research app", "partial"],
   ["Vehicles, depots, logistics", ["VEH", "TPU", "FUELFIX", "depart", "runFleet"], "Shared/Fleet.lua, city Depot tab", "partial"],
