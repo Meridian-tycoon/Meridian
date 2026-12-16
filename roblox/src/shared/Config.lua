@@ -12,6 +12,8 @@ return {
 	DevUserIds = {},
 	-- Usernames work too; the server looks up their user id when it starts.
 	DevUsernames = { "Vanzmtl" },
+	-- Coming soon gate: while true, only dev accounts can play; everyone else sees a Coming soon screen.
+	ComingSoon = true,
 	ImportURL = "https://us-central1-meridian-world-players.cloudfunctions.net/rbxImport",
 	-- Globe
 	GlobeRadius = 160,
