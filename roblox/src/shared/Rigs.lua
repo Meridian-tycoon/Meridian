@@ -83,8 +83,10 @@ for i = 1, 64 do
 	B64I[B64:byte(i)] = i - 1
 end
 function R.IsSea(lat, lon)
-	local y = math.clamp(math.floor((90 - lat) / 180 * 1024), 0, 1023)
-	local x = math.floor(((lon + 180) % 360) / 360 * 2048)
+	-- size follows the generated map (rows = height, width = 2 x height), whatever its resolution
+	local H = #MapImage
+	local y = math.clamp(math.floor((90 - lat) / 180 * H), 0, H - 1)
+	local x = math.floor(((lon + 180) % 360) / 360 * (H * 2))
 	local line = MapImage[y + 1]
 	if not line then
 		return false

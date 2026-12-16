@@ -13153,8 +13153,10 @@ for i = 1, 64 do
 	B64I[B64:byte(i)] = i - 1
 end
 function R.IsSea(lat, lon)
-	local y = math.clamp(math.floor((90 - lat) / 180 * 1024), 0, 1023)
-	local x = math.floor(((lon + 180) % 360) / 360 * 2048)
+	-- size follows the generated map (rows = height, width = 2 x height), whatever its resolution
+	local H = #MapImage
+	local y = math.clamp(math.floor((90 - lat) / 180 * H), 0, H - 1)
+	local x = math.floor(((lon + 180) % 360) / 360 * (H * 2))
 	local line = MapImage[y + 1]
 	if not line then
 		return false
@@ -24335,7 +24337,11 @@ for _, p in ipairs(cityParts:GetChildren()) do
 	local lr = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(18, 18), Visible = false }, dot)
 	corner(lr, 999)
 	make("UIStroke", { Color = Color3.fromRGB(245, 158, 11), Thickness = 2.2, Transparency = 0.15 }, lr)
-	cityDots[p] = { lr = lr, r = r, bb = bb, dot = dot, st = st, ring = ring, glow = glow, gr = gr, c = c }
+	-- red ring: a country you are at war with (solid) or occupy (thinner), like the web
+	local wr = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(22, 22), Visible = false }, dot)
+	corner(wr, 999)
+	local wrs = make("UIStroke", { Color = Color3.fromRGB(220, 38, 38), Thickness = 2.4, Transparency = 0.1 }, wr)
+	cityDots[p] = { wr = wr, wrs = wrs, lrs = lr:FindFirstChildOfClass("UIStroke"), lr = lr, r = r, bb = bb, dot = dot, st = st, ring = ring, glow = glow, gr = gr, c = c }
 end
 -- Sun's subsolar point from UTC time, like the web sunPoint(): night = more than 90° away.
 local function sunDir()
@@ -24747,7 +24753,20 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 				d.st.Transparency = 1 - fade * 0.8
 				d.ring.Visible = sel
 				local pol = state.pol
-				d.lr.Visible = pol ~= nil and (pol.r or -1) >= 0 and d.c ~= nil and d.c.country == pol.c
+				local cn = d.c and d.c.country
+				local mine = pol ~= nil and (pol.r or -1) >= 0 and cn == pol.c
+				local inf = pol ~= nil and pol.ctrl ~= nil and cn ~= nil and pol.ctrl[cn] ~= nil
+				d.lr.Visible = mine or inf
+				if d.lrs then
+					-- web: #f59e0b for the country you lead, thinner #fb923c for countries you control
+					d.lrs.Color = mine and Color3.fromRGB(245, 158, 11) or Color3.fromRGB(251, 146, 60)
+					d.lrs.Thickness = mine and 2.2 or 1.6
+				end
+				local mil = pol and pol.mil
+				local war = mil ~= nil and mil.wars ~= nil and cn ~= nil and mil.wars[cn] ~= nil
+				local occ = mil ~= nil and mil.occ ~= nil and cn ~= nil and mil.occ[cn] ~= nil
+				d.wr.Visible = war or occ
+				d.wrs.Thickness = war and 2.4 or 1.8
 				local night = up:Dot(sun) < -0.02
 				d.glow.Enabled = night
 				if night then
