@@ -25,6 +25,7 @@ const SYSTEMS = [
   ["Conflicts between countries, war damage, talks, arms, supply contracts", ["WARL", "warHour", "warAct", "wsupDay"], "Shared/War.lua, Gov tab + phone Government", "partial"],
   ["Player offices and military base", ["GOVCFG", "polRun", "polHour", "polSetTax", "MBACFG"], "Shared/Office.lua, Gov tab + phone Government", "partial"],
   ["Presidential computer government apps", ["PRESCFG", "presEo", "presBud", "presInvest", "presDip", "presRed", "PCW.eo", "PCW.nuke", "PCW.cc"], "Shared/Pres.lua, Shared/GovApps.lua, presidential computer", "partial"],
+  ["Airline (planes, routes, hubs, upgrades) + Trucking/Airline dashboards", ["const ALP", "function airEst", "function airTick", "function axPlaneBuy", "function axAct", "function txRender"], "Shared/Airline.lua, Shared/Dash.lua (truck, air)", "done"],
   ["Your own bank (loans, cards, collections)", ["BANKCFG", "econMonth", "obMonth", "obGenApps", "obApprove", "obFound", "obCardMonth", "obCollect"], "Shared/OBank.lua, phone My Bank", "partial"],
   ["Underground hustles, gangs, turf, prison and bail", ["UGJ", "GANGS", "ugDo", "ugAct", "ugTick", "arrest"], "Shared/Underground.lua, phone Underground", "partial"],
   ["Space program (satellites, launches, registry)", ["SPC", "SPT", "spLaunch", "spAcc", "spAiAt"], "Shared/Space.lua, phone Space", "partial"],
