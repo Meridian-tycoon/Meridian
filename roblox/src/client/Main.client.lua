@@ -4469,7 +4469,7 @@ PC.govWin = function(g, a, sy)
 	w.Size = UDim2.new(1, -40, 1, -110)
 	make("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.88, Thickness = 1 }, w)
 	local hd = make("Frame", { BackgroundColor3 = C.hd, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 44), ZIndex = 5 }, w)
-	PC.text(hd, a[2] .. "  " .. (PC.gov.TITLE[k] or a[3]), 15, C.ink, BOLD, { Position = UDim2.new(0, 14, 0, 12), ZIndex = 6 })
+	PC.text(hd, PC.gov.MX[k] and ("🎯  " .. PC.country() .. " Military Command") or (a[2] .. "  " .. (PC.gov.TITLE[k] or a[3])), 15, C.ink, BOLD, { Position = UDim2.new(0, 14, 0, 12), ZIndex = 6 })
 	for _, bt in ipairs({ { "–", 64 }, { "✕", 34 } }) do
 		local b = corner(make("TextButton", { Text = bt[1], Font = BOLD, TextSize = 15, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hdb, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(bt[2] - 28), 0, 9), Size = UDim2.new(0, 28, 0, 26), ZIndex = 6 }, hd), 7)
 		b.Activated:Connect(function()
@@ -4487,6 +4487,11 @@ PC.govWin = function(g, a, sy)
 		toast = showToast,
 		repaint = function()
 			PC.paint()
+		end,
+		phoneCard = function(parent, key)
+			local inner = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 999 }, PC.gov.card(parent))
+			vlist(inner, 8)
+			renderPhone(inner, key)
 		end,
 		open = function(key)
 			for _, x in ipairs(PC.apps) do
