@@ -15,9 +15,9 @@ const lua=v=>{if(Array.isArray(v))return'{'+v.map(lua).join(',')+'}';if(v&&typeo
 // Mark 2026-12-12: no cannabis on Roblox (Roblox rules ban drug content).
 // Mark 2026-12-12 later: bring those businesses over so dev imports keep every site. On Roblox they are a plain
 // ornamental-flower chain (same keys and numbers, no drug names or content).
-// Mark 2026-12-16: no alcohol or drugs at all on Roblox (the flower chain, wine, brewery, bar/nightclub are web-only).
-const NO_RBX=new Set(['cannabis','prerolls','edibles','thcoil','wine']);
-const NO_RBX_BIZ=new Set(['dispensary','brewery','nightclub']);
+// Mark 2026-12-16: Roblox game is 17+ so alcohol stays, but no drugs at all (the flower chain is web-only).
+const NO_RBX=new Set(['cannabis','prerolls','edibles','thcoil']);
+const NO_RBX_BIZ=new Set(['dispensary']);
 const RBX_GOOD={cannabis:'Flowers',prerolls:'Bouquets',edibles:'Candied flowers',thcoil:'Flower perfume'};
 const RBX_OP={weedfarm:'Recreational Flower farm',rollery:'Recreational Flower workshop',edibles:'Recreational Flower kitchen',thcext:'Recreational Flower distillery'};
 const goods={};for(const[k,[n,p,t]]of Object.entries(G)){if(k==='tools'||(t==='gov'&&!['launches','lice','ilm','kreep','anor','rglass','he3','dice','armored','engines','satellites'].includes(k))||NO_RBX.has(k))continue;goods[k]={name:RBX_GOOD[k]||n,price:p,tier:t==='gov'?99:t};if(t==='gov')goods[k].gov=true}
