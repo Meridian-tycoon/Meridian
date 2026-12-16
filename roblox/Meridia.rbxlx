@@ -15297,7 +15297,10 @@ local function bizList(parent, filterCity)
 end
 
 -- City sheet Business tab: retail shops (the web game's BIZ list).
-local function shopRows(parent, filterCity, order)
+local shopRows
+do
+local shopOpen = {} -- shop id -> expanded (rows start collapsed)
+shopRows = function(parent, filterCity, order)
 	local n = 0
 	for _, x in ipairs(state.shops or {}) do
 		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
@@ -15305,8 +15308,16 @@ local function shopRows(parent, filterCity, order)
 			n += 1
 			local p = HQ.ShopProfit(state, x)
 			local r = row(parent, order + n)
-			text(r, ("%s · Lv %d"):format(b.name, x.level), 15, T.own, BOLD, 1)
+			local open = shopOpen[x.id] == true
+			local tl = text(r, ("%s %s · Lv %d"):format(open and "▾" or "▸", b.name, x.level), 15, T.own, BOLD, 1)
+			make("TextButton", { BackgroundTransparency = 1, Text = "", Size = UDim2.new(1, 0, 1, 0) }, tl).MouseButton1Click:Connect(function()
+				shopOpen[x.id] = not open
+				render()
+			end)
 			text(r, ('%s · <font color="#%s">%s%s/hr</font>'):format(c.name, p >= 0 and "4ade80" or "f87171", p >= 0 and "+" or "", money(p)), 12, T.muted, SANS, 2)
+			if not open then
+				continue
+			end
 			local br = buttonRow(r, 3)
 			if x.level < Retail.MAXLV then
 				local u = Retail.UpCost(b, c, x.level)
@@ -15365,6 +15376,7 @@ local function shopRows(parent, filterCity, order)
 		end
 	end
 	return n
+end
 end
 local function shopPage(parent, ci)
 	local c = Data.Cities[ci]
