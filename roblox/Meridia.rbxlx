@@ -7011,7 +7011,8 @@ return D
 -- EMBCFG, embOn, embMult). Runs once per game day (one real hour), after War.Hour.
 -- s.dip = {day, gdp, ph, phc, gr, pcd (truce until day by pair), news}; wars in s.wars get w.al = {country = "a"|"b"};
 -- embargoes live in s.gov[country].emb = {[target] = time}; your country's embargoes are set by you as Leader.
--- Not ported: AI conquest of whole countries and liberation (s.dip.ruler), living-war troop battles for cities, the shared online
+-- AI conquest and liberation (web dipConquer): s.dip.ruler[country] = conqueror, rsince, ccd. The player's own country is never taken this way.
+-- Not ported: living-war troop battles for cities, the surprise invasion of the player's country, the shared online
 -- world wars, cabinet votes (embargoes pass at once here), troop march animations.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -7101,7 +7102,13 @@ local function say(s, t, log, imp)
 end
 function D.Power(s, n)
 	local d = D.S(s)
-	return d.gdp[n] * (0.75 + gov(s, n).appr / 200)
+	local v = d.gdp[n] * (0.75 + gov(s, n).appr / 200)
+	for m, r in pairs(d.ruler or {}) do
+		if r == n and d.gdp[m] then
+			v += 0.8 * d.gdp[m]
+		end
+	end
+	return v
 end
 local function warOf(s, a, b)
 	for _, w in ipairs(s.wars or {}) do
@@ -7131,7 +7138,7 @@ local function grow(s, n, d)
 	local g = gov(s, n)
 	local base = D.Base(n)
 	local ph = d.ph[n]
-	local r = C.g0 + (g.appr - 50) / 50 * C.apprG + (2 - (g.laws.tax or 2)) * C.taxG + C.warG * warLvl(s, n) - math.log(d.gdp[n] / base) * C.revert
+	local r = C.g0 + (g.appr - 50) / 50 * C.apprG + (2 - (g.laws.tax or 2)) * C.taxG + C.warG * warLvl(s, n) - math.log(d.gdp[n] / base) * C.revert + ((d.ruler or {})[n] and D.CONQ.ruledG or 0)
 	if ph then
 		r += ph.g
 		g.appr = math.max(5, math.min(95, g.appr + (ph.g < 0 and -0.15 or 0.1)))
@@ -7153,10 +7160,75 @@ local function peaceEnd(s, w)
 	w.l = 0
 	d.pcd[key(w.a, w.b)] = d.day + D.PEACE.truce
 end
+D.CONQ = { ruledG = -0.0005, t4 = 6, ratio = 1.5, conqP = 0.03, conqMax = 0.12, conqCd = 8, ruledFrac = 0.25, libAfter = 20, libP = 0.02, win = 6, lose = 6 }
+-- a wins the war outright: b is ruled by a until it breaks free
+local function conquer(s, w, a, b, log)
+	local d = D.S(s)
+	local me = pc(s)
+	if me and w.al and w.al[me] and s.pol then
+		local won = w[w.al[me]] == a
+		s.pol.appr = math.clamp((s.pol.appr or 50) + (won and D.CONQ.win or -D.CONQ.lose), 0, 95)
+		table.insert(log, won and ("Victory: %s, backed by your troops, conquers %s. Approval +%d"):format(a, b, D.CONQ.win) or ("Defeat: %s, the side you backed, falls to %s. Approval −%d"):format(b, a, D.CONQ.lose))
+	end
+	d.ruler[b], d.rsince[b], d.ccd = a, d.day, d.day + D.CONQ.conqCd
+	for _, x in ipairs(s.wars or {}) do
+		if x.a == b or x.b == b then
+			x.l = 0
+		end
+	end
+	d.gdp[b] *= 0.8
+	d.ph[b] = { g = -0.001, left = 10 }
+	d.phc[b] = nil
+	gov(s, b).appr = 35
+	for m, r in pairs(d.ruler) do
+		if r == b then
+			d.ruler[m] = nil
+		end
+	end
+	say(s, ("🏳 %s surrenders: %s now rules %s"):format(b, a, b), log, true)
+end
 -- one game day (every real hour)
 function D.Day(s, log)
 	local d = D.S(s)
 	d.day += 1
+	d.ruler = d.ruler or {}
+	d.rsince = d.rsince or {}
+	d.ccd = d.ccd or 0
+	do
+		local me, p = pc(s), s.pol
+		local nr = 0
+		for n, by in pairs(d.ruler) do
+			nr += 1
+			if not (CC[n] and CC[by]) or by == n or d.ruler[by] == n then
+				d.ruler[n] = nil
+			elseif p and ((p.ctrl and p.ctrl[n]) or (p.mil and p.mil.occ and p.mil.occ[n])) then
+				d.ruler[n] = nil
+				say(s, ("You free %s from %s"):format(n, by), log, true)
+			elseif d.day - (d.rsince[n] or d.day) >= D.CONQ.libAfter and math.random() < D.CONQ.libP + (warLvl(s, by) >= 3 and 0.03 or 0) + (gov(s, by).appr < 40 and 0.02 or 0) then
+				d.ruler[n] = nil
+				gov(s, n).appr = 55
+				say(s, ("%s breaks free from %s and is independent again"):format(n, by), log, true)
+			end
+		end
+		for _, w in ipairs(s.wars or {}) do
+			if w.l >= 4 then
+				w.t4 = (w.t4 or 0) + 1
+			else
+				w.t4 = nil
+			end
+			if w.l >= 4 and w.t4 >= D.CONQ.t4 and d.day >= d.ccd and w.a ~= me and w.b ~= me and not d.ruler[w.a] and not d.ruler[w.b] and nr < math.max(2, math.floor(#COUNTRIES * D.CONQ.ruledFrac)) then
+				local pa, pb = D.SidePower(s, w, "a"), D.SidePower(s, w, "b")
+				local a, b, ratio = w.a, w.b, pa / math.max(1e-9, pb)
+				if ratio < 1 then
+					a, b, ratio = w.b, w.a, 1 / math.max(1e-9, ratio)
+				end
+				if ratio >= D.CONQ.ratio and math.random() < math.min(D.CONQ.conqMax, D.CONQ.conqP * (ratio - 0.5)) then
+					conquer(s, w, a, b, log)
+					nr += 1
+				end
+			end
+		end
+	end
 	for _, n in ipairs(COUNTRIES) do
 		grow(s, n, d)
 	end
@@ -16754,7 +16826,7 @@ return X
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {} }
-M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff" }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -16847,7 +16919,7 @@ return D
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
 -- profit account, obMgr). One bank month = 15 real minutes. s.ob = owned bank, s.econ = economy cycle.
--- Credit cards (phase 3) and collections (phase 4) included. Not ported yet: margin lending, payment history dots, auto-pricing.
+-- Credit cards (phase 3) and collections (phase 4) included. Margin lending (web OBMG, obMargin) included: o.mg = {on, book, r, ix, int, tot, loss, n}; the stock index comes from OB.IX (set by the server). Not ported yet: payment history dots, auto-pricing.
 local OB = {}
 OB.C = {
 	unlockNW = 15e6, license = 8e6, minCapital = 2e6, monthS = 15 * 60, maxCatchup = 24, histKeep = 36, sampleCap = 200, baseRate = 0.04,
@@ -16931,7 +17003,7 @@ local function fix(o)
 end
 OB.Fix = fix
 function OB.Equity(o)
-	return o.reserves + OB.LoanBal(o) - o.deposits - o.emerg
+	return o.reserves + OB.LoanBal(o) + (o.mg and o.mg.book or 0) - o.deposits - o.emerg
 end
 function OB.RR(o)
 	return o.deposits > 0 and o.reserves / o.deposits or 9
@@ -17257,6 +17329,55 @@ local function mgr(s, o, log)
 		table.insert(log, ("Bank: manager at %s approved %d loan%s"):format(o.name, nl, nl == 1 and "" or "s"))
 	end
 end
+OB.MG = { rates = { 0.08, 0.12, 0.18 }, cap = 0.25, per = 25000, grow = 0.3, crash = 0.08 }
+OB.IX = 1000 -- stock index (average price over starting price x 1000), refreshed by the server
+function OB.MgS(o)
+	local g = type(o.mg) == "table" and o.mg or { on = false, book = 0, r = 2, ix = 0, int = 0, tot = 0, loss = 0, n = 0 }
+	o.mg = g
+	return g
+end
+-- margin loans to stock traders: interest each month, losses when the index falls more than 8% in a month
+function OB.Margin(s, log, dev)
+	local o = s.ob
+	local g = OB.MgS(o)
+	local ix = OB.IX
+	local drop = g.ix > 0 and 1 - ix / g.ix or 0
+	g.ix, g.int = ix, 0
+	if not g.on then
+		if g.book > 0 then
+			o.reserves += g.book
+			g.book = 0
+		end
+		g.n = 0
+		return
+	end
+	if drop > OB.MG.crash and g.book > 0 and not dev then
+		local l = g.book * math.min(0.5, (drop - OB.MG.crash) * 2)
+		g.book -= l
+		g.loss += l
+		table.insert(log, ("📉 Margin calls: stocks fell %d%% and %s lost $%d on margin loans"):format(math.floor(drop * 100 + 0.5), o.name or "your bank", math.floor(l)))
+	end
+	local rate = OB.MG.rates[g.r] or 0.12
+	local int = g.book * rate / 12
+	if int > 0 then
+		o.pacct = (o.pacct or 0) + int
+		o.ptot = (o.ptot or 0) + int
+		g.int = int
+		g.tot += int
+	end
+	local dem = ({ 1.4, 1, 0.6 })[g.r] or 1
+	local want = math.max(0, (o.nc or 0) * OB.MG.per * dem)
+	local step = (want - g.book) * OB.MG.grow
+	if step > 0 then
+		step = math.min(step, OB.Free(o) * OB.MG.cap, math.max(0, o.reserves - o.deposits * C.reqRes * 1.1))
+	end
+	if step ~= 0 then
+		o.reserves -= step
+		g.book += step
+	end
+	g.n = math.floor(g.book / OB.MG.per + 0.5)
+	o.capital = OB.Equity(o)
+end
 function OB.Month(s, log)
 	local o = s.ob
 	econMonth(s, log)
@@ -17323,6 +17444,7 @@ function OB.Month(s, log)
 	o.reserves += inc - ci - exp
 	o.capital = OB.Equity(o)
 	o.m += 1
+	OB.Margin(s, log, s.devp ~= nil)
 	genApps(s, o)
 	genCApps(s, o)
 	local sw = 0
@@ -17507,6 +17629,14 @@ function OB.Act(s, a, x, y, nw, cityName)
 		o.div += v
 		o.capital = OB.Equity(o)
 		return true, "Dividend paid: " .. money(v)
+	elseif a == "mgon" then
+		local g = OB.MgS(o)
+		g.on = not g.on
+		return true, g.on and "Margin desk open: the book fills over the next months" or "Margin desk closed: loans are called in next month"
+	elseif a == "mgr" then
+		local g = OB.MgS(o)
+		g.r = g.r % 3 + 1
+		return true, ("Margin rate %d%% a year"):format(OB.MG.rates[g.r] * 100)
 	elseif a == "pwd" then
 		local v = o.pacct or 0
 		if v < 1 then
@@ -18187,6 +18317,151 @@ return OS
       </Item>
       <Item class="ModuleScript" referent="55">
         <Properties>
+          <string name="Name">Online</string>
+          <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend with XF_MIN / XF_CAP).
+-- Leaderboard: the server writes each player's net worth to an OrderedDataStore and mirrors the top 25 to ReplicatedStorage attribute "LB" (JSON).
+-- Send money: to a player in the same server, $1 to $500B a transfer (developer $100T), no fee, like the web.
+-- Not ported: the player goods market, fuel market, ore exchange, business auctions between players, shared wars and cabinets
+-- (a Roblox server holds separate worlds per player; those need a shared world first).
+local Shared = script.Parent
+local O = { KEY = "online" }
+O.MIN, O.CAP, O.DEVCAP = 1, 5e11, 1e14
+O.AMT = { 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 5e11 }
+local function money(v)
+	local a = math.abs(v)
+	for _, u in ipairs({ { 1e15, "Q" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+		if a >= u[1] then
+			return ("$%.2f%s"):format(a / u[1], u[2])
+		end
+	end
+	return ("$%d"):format(math.floor(a + 0.5))
+end
+function O.Act(s, ctx, a, x, y)
+	if a == "send" then
+		local uid, amt = tonumber(x), math.floor(tonumber(y) or 0)
+		if not (uid and ctx.peer) then
+			return false, "Pick a player"
+		end
+		if ctx.player and ctx.player.UserId == uid then
+			return false, "That is you"
+		end
+		local cap = ctx.dev and O.DEVCAP or O.CAP
+		if amt < O.MIN or amt > cap then
+			return false, ("Send %s to %s per transfer"):format(money(O.MIN), money(cap))
+		end
+		if s.cash < amt then
+			return false, "Not enough cash"
+		end
+		local t, name = ctx.peer(uid)
+		if not t then
+			return false, "That player is not in this server"
+		end
+		s.cash -= amt
+		t.cash = (t.cash or 0) + amt
+		s.xf = type(s.xf) == "table" and s.xf or {}
+		table.insert(s.xf, 1, { to = name, v = amt, t = ctx.now })
+		while #s.xf > 10 do
+			table.remove(s.xf)
+		end
+		t.xf = type(t.xf) == "table" and t.xf or {}
+		table.insert(t.xf, 1, { from = ctx.player and ctx.player.Name or "A player", v = amt, t = ctx.now })
+		while #t.xf > 10 do
+			table.remove(t.xf)
+		end
+		return true, ("💸 Sent %s to %s"):format(money(amt), name)
+	end
+	return false, "Unknown action"
+end
+local function board()
+	local ok, list = pcall(function()
+		local js = game:GetService("ReplicatedStorage"):GetAttribute("LB")
+		return js and game:GetService("HttpService"):JSONDecode(js) or {}
+	end)
+	return ok and type(list) == "table" and list or {}
+end
+local function ranksUI(body, kit)
+	local T = kit.T
+	local n = 0
+	local function txt(t, col, size, font)
+		n += 1
+		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, n)
+	end
+	txt("🏆 Leaderboard", T.ink, 15, kit.BOLD)
+	txt("The 25 richest tycoons on Meridia, by net worth. Updated every few minutes.")
+	local me
+	pcall(function()
+		me = game:GetService("Players").LocalPlayer.UserId
+	end)
+	local list = board()
+	for i, e in ipairs(list) do
+		txt(("%d. %s · %s"):format(i, tostring(e.n), kit.money(tonumber(e.v) or 0)), e.u == me and T.accent or T.ink, 13, e.u == me and kit.BOLD or kit.SANS)
+	end
+	if #list == 0 then
+		txt("No rankings yet. They appear a minute after the server starts.")
+	end
+end
+local ui = { to = nil }
+local function sendUI(body, kit)
+	local s, T = kit.state, kit.T
+	local n = 0
+	local function txt(t, col, size, font)
+		n += 1
+		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, n)
+	end
+	txt("💸 Send money", T.ink, 15, kit.BOLD)
+	txt(("To a player in this server · %s to %s per transfer · no fee"):format(money(O.MIN), money(kit.dev and O.DEVCAP or O.CAP)))
+	local others = {}
+	pcall(function()
+		local P = game:GetService("Players")
+		for _, p in ipairs(P:GetPlayers()) do
+			if p ~= P.LocalPlayer then
+				table.insert(others, { id = p.UserId, n = p.Name })
+			end
+		end
+	end)
+	if #others == 0 then
+		txt("Nobody else is in this server right now.")
+	end
+	for _, p in ipairs(others) do
+		n += 1
+		local r = kit.row(body, n)
+		kit.text(r, p.n, 13, T.ink, kit.BOLD, 1)
+		local b = kit.buttons(r, 2)
+		if ui.to == p.id then
+			for _, v in ipairs(O.AMT) do
+				if v <= (s.cash or 0) then
+					kit.pill(b, money(v), "chip", function()
+						ui.to = nil
+						kit.act("more", "online", "send", p.id, v)
+					end)
+				end
+			end
+			kit.pill(b, "Cancel", "ghost", function()
+				ui.to = nil
+				kit.repaint()
+			end)
+		else
+			kit.pill(b, "Send", "solid", function()
+				ui.to = p.id
+				kit.repaint()
+			end)
+		end
+	end
+	if #(s.xf or {}) > 0 then
+		kit.section(body, "Recent transfers", n + 1)
+		n += 1
+		for _, x in ipairs(s.xf) do
+			txt(x.to and ("Sent %s to %s"):format(kit.money(x.v), x.to) or ("Received %s from %s"):format(kit.money(x.v), tostring(x.from)), x.to and T.muted or T.good)
+		end
+	end
+end
+O.APPS = { ranks = { { "ranks", "Leaderboard", "b45309", "🏆" }, ranksUI }, xfer = { { "xfer", "Send Money", "047857", "💸" }, sendUI } }
+return O
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="56">
+        <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
 -- A government "day" here is one real hour (Diplomacy.Day and Office.Hour run hourly). s.pres = {eo, eoCd, rel, deal, ally, rcd, bud, ah, invCd, invT, fort, ci}.
@@ -18539,7 +18814,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -19162,7 +19437,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
@@ -19400,7 +19675,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -19566,7 +19841,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -19923,7 +20198,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -20519,7 +20794,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -20741,7 +21016,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -20856,7 +21131,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -21018,7 +21293,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoSweep, cfoBrief)
@@ -21377,7 +21652,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -21740,7 +22015,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -22103,7 +22378,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -22379,7 +22654,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -22644,7 +22919,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -22754,7 +23029,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -23275,7 +23550,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -23467,11 +23742,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="72">
+  <Item class="ServerScriptService" referent="73">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="73">
+    <Item class="Script" referent="74">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -24535,7 +24810,14 @@ function handlers.gov(player, s, a, n, x, y)
 	return Gov.Act(s, a, n, x, y, Economy.IsDev(player))
 end
 function handlers.more(player, s, key, a, ...)
-	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s) }, key, a, ...)
+	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s), peer = function(uid)
+		for p, st in pairs(states) do
+			if p.UserId == uid then
+				return st, p.Name
+			end
+		end
+		return nil
+	end }, key, a, ...)
 end
 function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
@@ -25457,6 +25739,45 @@ Players.PlayerAdded:Connect(function(player)
 	push(player)
 end)
 
+-- Leaderboard (Shared/Online.lua): net worth in an OrderedDataStore, top 25 mirrored to ReplicatedStorage.LB
+task.spawn(function()
+	local ok, ods = pcall(function()
+		return DataStoreService:GetOrderedDataStore("meridia_networth_v1")
+	end)
+	if not ok or not ods then
+		return
+	end
+	local names = {}
+	while true do
+		task.wait(25)
+		for player, s in pairs(states) do
+			pcall(function()
+				ods:SetAsync(tostring(player.UserId), math.max(0, math.floor(netWorth(s) / 1000)))
+			end)
+		end
+		local ok2, pages = pcall(function()
+			return ods:GetSortedAsync(false, 25)
+		end)
+		if ok2 and pages then
+			local out = {}
+			for _, e in ipairs(pages:GetCurrentPage()) do
+				local uid = tonumber(e.key)
+				if uid then
+					if not names[uid] then
+						local okn, nm = pcall(function()
+							return Players:GetNameFromUserIdAsync(uid)
+						end)
+						names[uid] = okn and nm or ("Player " .. e.key)
+					end
+					table.insert(out, { n = names[uid], v = e.value * 1000, u = uid })
+				end
+			end
+			RS:SetAttribute("LB", HttpService:JSONEncode(out))
+		end
+		task.wait(155)
+	end
+end)
+
 Players.PlayerRemoving:Connect(function(player)
 	save(player)
 	states[player] = nil
@@ -25634,6 +25955,16 @@ task.spawn(function()
 	while true do
 		task.wait(10)
 		local news = Market.Step(MKT.px, MKT.hist)
+		do -- stock index for the banks' margin desks
+			local t, n = 0, 0
+			for _, a in ipairs(Market.ASSETS) do
+				if a.t == "s" and MKT.px[a.s] then
+					t += MKT.px[a.s] / a.p0
+					n += 1
+				end
+			end
+			OB.IX = n > 0 and t / n * 1000 or 1000
+		end
 		-- dev market crash (web mktCrashF, MKTC): prices dip to 14% and recover over 10 minutes
 		local cf = 1
 		if MKT.crash then
@@ -25670,7 +26001,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="74">
+    <Item class="ModuleScript" referent="75">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -26021,15 +26352,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="75">
+  <Item class="StarterPlayer" referent="76">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="76">
+    <Item class="StarterPlayerScripts" referent="77">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="77">
+      <Item class="LocalScript" referent="78">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -29030,6 +29361,14 @@ local function renderPhone(target, appKey, plain)
 			pill(br, "Withdraw profit", "solid", function()
 				act("ob", "pwd")
 			end)
+			pill(br, (o.mg and o.mg.on) and ("Margin desk on · %s lent · %d%%"):format(money(o.mg.book or 0), OB.MG.rates[o.mg.r or 2] * 100) or "Margin desk off", (o.mg and o.mg.on) and "chip" or "ghost", function()
+				act("ob", "mgon")
+			end)
+			if o.mg and o.mg.on then
+				pill(br, "Margin rate", "ghost", function()
+					act("ob", "mgr")
+				end)
+			end
 			pill(br, "Dividend · " .. money(OB.Free(o)), "ghost", function()
 				act("ob", "div")
 			end)
@@ -32487,12 +32826,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="78">
+  <Item class="Workspace" referent="79">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="79">
+    <Item class="Part" referent="80">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -32519,7 +32858,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="80">
+    <Item class="SpawnLocation" referent="81">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

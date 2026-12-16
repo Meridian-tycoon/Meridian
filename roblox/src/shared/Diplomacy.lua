@@ -2,7 +2,8 @@
 -- EMBCFG, embOn, embMult). Runs once per game day (one real hour), after War.Hour.
 -- s.dip = {day, gdp, ph, phc, gr, pcd (truce until day by pair), news}; wars in s.wars get w.al = {country = "a"|"b"};
 -- embargoes live in s.gov[country].emb = {[target] = time}; your country's embargoes are set by you as Leader.
--- Not ported: AI conquest of whole countries and liberation (s.dip.ruler), living-war troop battles for cities, the shared online
+-- AI conquest and liberation (web dipConquer): s.dip.ruler[country] = conqueror, rsince, ccd. The player's own country is never taken this way.
+-- Not ported: living-war troop battles for cities, the surprise invasion of the player's country, the shared online
 -- world wars, cabinet votes (embargoes pass at once here), troop march animations.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -92,7 +93,13 @@ local function say(s, t, log, imp)
 end
 function D.Power(s, n)
 	local d = D.S(s)
-	return d.gdp[n] * (0.75 + gov(s, n).appr / 200)
+	local v = d.gdp[n] * (0.75 + gov(s, n).appr / 200)
+	for m, r in pairs(d.ruler or {}) do
+		if r == n and d.gdp[m] then
+			v += 0.8 * d.gdp[m]
+		end
+	end
+	return v
 end
 local function warOf(s, a, b)
 	for _, w in ipairs(s.wars or {}) do
@@ -122,7 +129,7 @@ local function grow(s, n, d)
 	local g = gov(s, n)
 	local base = D.Base(n)
 	local ph = d.ph[n]
-	local r = C.g0 + (g.appr - 50) / 50 * C.apprG + (2 - (g.laws.tax or 2)) * C.taxG + C.warG * warLvl(s, n) - math.log(d.gdp[n] / base) * C.revert
+	local r = C.g0 + (g.appr - 50) / 50 * C.apprG + (2 - (g.laws.tax or 2)) * C.taxG + C.warG * warLvl(s, n) - math.log(d.gdp[n] / base) * C.revert + ((d.ruler or {})[n] and D.CONQ.ruledG or 0)
 	if ph then
 		r += ph.g
 		g.appr = math.max(5, math.min(95, g.appr + (ph.g < 0 and -0.15 or 0.1)))
@@ -144,10 +151,75 @@ local function peaceEnd(s, w)
 	w.l = 0
 	d.pcd[key(w.a, w.b)] = d.day + D.PEACE.truce
 end
+D.CONQ = { ruledG = -0.0005, t4 = 6, ratio = 1.5, conqP = 0.03, conqMax = 0.12, conqCd = 8, ruledFrac = 0.25, libAfter = 20, libP = 0.02, win = 6, lose = 6 }
+-- a wins the war outright: b is ruled by a until it breaks free
+local function conquer(s, w, a, b, log)
+	local d = D.S(s)
+	local me = pc(s)
+	if me and w.al and w.al[me] and s.pol then
+		local won = w[w.al[me]] == a
+		s.pol.appr = math.clamp((s.pol.appr or 50) + (won and D.CONQ.win or -D.CONQ.lose), 0, 95)
+		table.insert(log, won and ("Victory: %s, backed by your troops, conquers %s. Approval +%d"):format(a, b, D.CONQ.win) or ("Defeat: %s, the side you backed, falls to %s. Approval −%d"):format(b, a, D.CONQ.lose))
+	end
+	d.ruler[b], d.rsince[b], d.ccd = a, d.day, d.day + D.CONQ.conqCd
+	for _, x in ipairs(s.wars or {}) do
+		if x.a == b or x.b == b then
+			x.l = 0
+		end
+	end
+	d.gdp[b] *= 0.8
+	d.ph[b] = { g = -0.001, left = 10 }
+	d.phc[b] = nil
+	gov(s, b).appr = 35
+	for m, r in pairs(d.ruler) do
+		if r == b then
+			d.ruler[m] = nil
+		end
+	end
+	say(s, ("🏳 %s surrenders: %s now rules %s"):format(b, a, b), log, true)
+end
 -- one game day (every real hour)
 function D.Day(s, log)
 	local d = D.S(s)
 	d.day += 1
+	d.ruler = d.ruler or {}
+	d.rsince = d.rsince or {}
+	d.ccd = d.ccd or 0
+	do
+		local me, p = pc(s), s.pol
+		local nr = 0
+		for n, by in pairs(d.ruler) do
+			nr += 1
+			if not (CC[n] and CC[by]) or by == n or d.ruler[by] == n then
+				d.ruler[n] = nil
+			elseif p and ((p.ctrl and p.ctrl[n]) or (p.mil and p.mil.occ and p.mil.occ[n])) then
+				d.ruler[n] = nil
+				say(s, ("You free %s from %s"):format(n, by), log, true)
+			elseif d.day - (d.rsince[n] or d.day) >= D.CONQ.libAfter and math.random() < D.CONQ.libP + (warLvl(s, by) >= 3 and 0.03 or 0) + (gov(s, by).appr < 40 and 0.02 or 0) then
+				d.ruler[n] = nil
+				gov(s, n).appr = 55
+				say(s, ("%s breaks free from %s and is independent again"):format(n, by), log, true)
+			end
+		end
+		for _, w in ipairs(s.wars or {}) do
+			if w.l >= 4 then
+				w.t4 = (w.t4 or 0) + 1
+			else
+				w.t4 = nil
+			end
+			if w.l >= 4 and w.t4 >= D.CONQ.t4 and d.day >= d.ccd and w.a ~= me and w.b ~= me and not d.ruler[w.a] and not d.ruler[w.b] and nr < math.max(2, math.floor(#COUNTRIES * D.CONQ.ruledFrac)) then
+				local pa, pb = D.SidePower(s, w, "a"), D.SidePower(s, w, "b")
+				local a, b, ratio = w.a, w.b, pa / math.max(1e-9, pb)
+				if ratio < 1 then
+					a, b, ratio = w.b, w.a, 1 / math.max(1e-9, ratio)
+				end
+				if ratio >= D.CONQ.ratio and math.random() < math.min(D.CONQ.conqMax, D.CONQ.conqP * (ratio - 0.5)) then
+					conquer(s, w, a, b, log)
+					nr += 1
+				end
+			end
+		end
+	end
 	for _, n in ipairs(COUNTRIES) do
 		grow(s, n, d)
 	end
