@@ -2,7 +2,7 @@
 -- milDisband, milDeclare, milEndWar, milPeace, milGarrison, milHome, milReinforce, milHour, milOccIncome; WPNCFG, wpnBuild, wpnTick, wpnFire,
 -- wpnRetal, wpnLand). Only a Leader (Office.lua) runs it. s.pol.mil = {units, morale, supply, wars, occ, cd, rep, log, wpn, wq, strikes};
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
--- Not ported: death counts and city scorch marks, missile flight animations, air defence/bunker/interceptions, peacetime WMD strikes,
+-- Death counts, city damage and fallout live in Civil.lua. Not ported: city scorch marks, missile flight animations, air defence/bunker/interceptions, peacetime WMD strikes,
 -- the shared online strike feed, the ICBM fallout zone, garrisons abroad for allies, president perks.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
