@@ -1888,6 +1888,24 @@ end
 
 -- Players -----------------------------------------------------------------------
 Players.PlayerAdded:Connect(function(player)
+	if Config.ComingSoon then
+		local isDev = Economy.IsDev(player)
+		for _, n in ipairs(Config.DevUsernames or {}) do
+			if string.lower(n) == string.lower(player.Name) then
+				isDev = true
+			end
+		end
+		if not isDev then
+			player:SetAttribute("Gate", "soon")
+			task.delay(60, function()
+				if player.Parent then
+					player:Kick("Meridia Tycoon is coming soon. Thanks for stopping by!")
+				end
+			end)
+			return
+		end
+	end
+	player:SetAttribute("Gate", "ok")
 	local ls = Instance.new("Folder")
 	ls.Name = "leaderstats"
 	local cash = Instance.new("IntValue")

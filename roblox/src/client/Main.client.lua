@@ -9,6 +9,51 @@ local StarterGui = game:GetService("StarterGui")
 
 local player = Players.LocalPlayer
 local Shared = RS:WaitForChild("Shared")
+-- Coming soon gate (server sets Gate = "soon" for everyone but the dev account)
+do
+	local t0 = os.clock()
+	while player:GetAttribute("Gate") == nil and os.clock() - t0 < 15 do
+		task.wait(0.1)
+	end
+	if player:GetAttribute("Gate") == "soon" then
+		local g = Instance.new("ScreenGui")
+		g.Name, g.IgnoreGuiInset, g.ResetOnSpawn, g.DisplayOrder = "MeridiaComingSoon", true, false, 100
+		local bg = Instance.new("Frame")
+		bg.Size, bg.BackgroundColor3, bg.BorderSizePixel = UDim2.fromScale(1, 1), Color3.fromHex("0b1220"), 0
+		local gr = Instance.new("UIGradient")
+		gr.Color, gr.Rotation = ColorSequence.new(Color3.fromHex("1e3a8a"), Color3.fromHex("05070f")), 90
+		gr.Parent = bg
+		bg.Parent = g
+		local function lab(txt, y, size, col, font)
+			local l = Instance.new("TextLabel")
+			l.BackgroundTransparency, l.Text, l.TextSize, l.TextColor3, l.Font = 1, txt, size, col, font
+			l.AnchorPoint, l.Position, l.Size, l.TextWrapped = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, y), UDim2.new(0.9, 0, 0, size + 10), true
+			l.Parent = bg
+		end
+		lab("MERIDIA", -120, 96, Color3.new(1, 1, 1), Enum.Font.GothamBlack)
+		lab("TYCOON", -40, 56, Color3.fromHex("eab308"), Enum.Font.GothamBlack)
+		lab("Build an empire. Rule a nation. Own the world.", 30, 22, Color3.fromHex("e5e7eb"), Enum.Font.GothamBold)
+		local pill = Instance.new("TextLabel")
+		pill.Text, pill.TextSize, pill.Font, pill.TextColor3, pill.BackgroundColor3 = "COMING SOON", 28, Enum.Font.GothamBlack, Color3.new(1, 1, 1), Color3.fromHex("dc2626")
+		pill.AnchorPoint, pill.Position, pill.Size = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 100), UDim2.new(0, 300, 0, 56)
+		Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+		pill.Parent = bg
+		lab("Favorite the game and tap Notify to hear when it opens.", 160, 16, Color3.fromHex("9aa8bd"), Enum.Font.Gotham)
+		local b = Instance.new("TextButton")
+		b.Text, b.TextSize, b.Font, b.TextColor3, b.BackgroundColor3, b.Modal = "Leave", 18, Enum.Font.GothamBold, Color3.new(1, 1, 1), Color3.fromHex("334155"), true
+		b.AnchorPoint, b.Position, b.Size = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, 220), UDim2.new(0, 160, 0, 44)
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+		b.Parent = bg
+		b.Activated:Connect(function()
+			player:Kick("Thanks for stopping by! Meridia Tycoon is coming soon.")
+		end)
+		g.Parent = player:WaitForChild("PlayerGui")
+		pcall(function()
+			game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+		end)
+		return
+	end
+end
 local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
 local Economy = require(Shared:WaitForChild("Economy"))
