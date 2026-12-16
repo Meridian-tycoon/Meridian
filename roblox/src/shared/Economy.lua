@@ -140,7 +140,7 @@ function Economy.SiteMult(b, s)
 	if not (s and op) then
 		return 1
 	end
-	return Economy.CrewF(b, s) * require(Shared:WaitForChild("World")).IevMult(s, b.city, op.cat)
+	return Economy.CrewF(b, s) * require(Shared:WaitForChild("World")).IevMult(s, b.city, op.cat) * require(Shared:WaitForChild("Bazaar")).OutMult(s, op.cat)
 end
 
 -- Renting land: 1/60 of the plot price per hour (RENT); rented land has no resale value.

@@ -276,6 +276,7 @@ local function sellGood(s, good, qty, ci)
 		inv[good] = nil
 	end
 	s.cash += money
+	More.mods.baz.Sale(s, good, money)
 	return money
 end
 
@@ -354,6 +355,7 @@ function handlers.upshop(player, s, id)
 			end
 			s.cash -= p
 			x.level += 1
+			More.mods.baz.Spend(s, p)
 			return true, ("%s upgraded to level %d"):format(b.name, x.level)
 		end
 	end
@@ -2002,7 +2004,7 @@ task.spawn(function()
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
 				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s)
-				up *= opd and Research.Up(s, opd) or 1
+				up *= (opd and Research.Up(s, opd) or 1) * More.mods.baz.UpMult(s)
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end
 			-- auto-sell is per city depot and needs an HQ in that country; 3% handling cut (web S.auto)
