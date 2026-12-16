@@ -5302,26 +5302,28 @@ task.spawn(function()
 		-- Colours measured from Mark's web screenshot (land #2f3333, sea #0f1619 on screen),
 		-- scaled for how the planet light dims each channel.
 		local PAL = {
-			[0] = { 17, 27, 28 }, -- ocean
-			{ 71, 76, 67 }, -- land
-			{ 104, 112, 104 }, -- borders and coasts
+			-- fitted in Studio: screen = ~0.55 * texture (web on screen: land 47,51,51 sea 15,22,25)
+			[0] = { 27, 40, 45 }, -- ocean
+			{ 85, 93, 93 }, -- land
+			{ 124, 142, 138 }, -- borders and coasts
 		}
 		local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 		local dec = {}
 		for i = 1, 64 do
 			dec[string.byte(B64, i)] = i - 1
 		end
-		-- 4096x2048 map in 8 tiles of 1024x1024 (EditableImage max): 4 across, 2 down.
-		local W, H, T = 4096, 2048, 1024
-		local NX, NY = W // T, H // T
+		-- 3072x1536 map in 6 tiles of 1024x768: 3 across, 2 down. 8 tiles of 1024x1024 ran out
+		-- of Roblox's EditableImage memory budget (the 6th failed), and streets need some too.
+		local W, H, T, TH = 3072, 1536, 1024, 768
+		local NX, NY = W // T, H // TH
 		local bufs = {}
 		for t = 1, NX * NY do
-			bufs[t] = buffer.create(T * T * 4)
+			bufs[t] = buffer.create(T * TH * 4)
 		end
 		for row = 1, H do
 			local line = Map[row]
-			local ty = (row - 1) // T
-			local ry = (row - 1) % T
+			local ty = (row - 1) // TH
+			local ry = (row - 1) % TH
 			local x = 0
 			for i = 1, #line, 2 do
 				local v = dec[string.byte(line, i)] * 64 + dec[string.byte(line, i + 1)]
@@ -5386,8 +5388,8 @@ task.spawn(function()
 					tri(b, c, d)
 				end
 			end
-			local img = AssetService:CreateEditableImage({ Size = Vector2.new(T, T) })
-			img:WritePixelsBuffer(Vector2.zero, Vector2.new(T, T), bufs[t])
+			local img = AssetService:CreateEditableImage({ Size = Vector2.new(T, TH) })
+			img:WritePixelsBuffer(Vector2.zero, Vector2.new(T, TH), bufs[t])
 			bufs[t] = nil
 			local part = AssetService:CreateMeshPartAsync(Content.fromObject(em))
 			part.Name = "Globe" .. t
@@ -5469,8 +5471,8 @@ make("UIAspectRatioConstraint", { AspectRatio = 1 }, halo)
 for i = 10, 1, -1 do
 	local k = 1 + (i - 1) * 0.016
 	corner(make("Frame", {
-		BackgroundColor3 = Color3.fromRGB(170, 175, 168),
-		BackgroundTransparency = 1 - 0.03,
+		BackgroundColor3 = Color3.fromRGB(120, 190, 210),
+		BackgroundTransparency = 1 - 0.035,
 		BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
@@ -5498,6 +5500,14 @@ local function placeBackdrop()
 	halo.Size = UDim2.fromScale(glow / wid, glow / hgt)
 end
 local planet = workspace:WaitForChild("Planet")
+do
+	-- The server's neon shell tinted the whole globe blue and drew a hard ring; the web glow
+	-- is only outside the rim (the halo above), so hide the shell.
+	local sh = planet:FindFirstChild("Atmosphere")
+	if sh then
+		sh.Transparency = 1
+	end
+end
 local cityParts = planet:WaitForChild("Cities")
 -- City markers drawn like the web planet view (index.html drawCities/drawCityLights):
 -- a small flat dot in screen pixels (r = 2.5 + size*0.9, ink, teal when owned) with a
@@ -6116,6 +6126,91 @@ RunService.RenderStepped:Connect(function()
 	else
 		lastR = nil
 	end
+end)
+-- Planes between big cities and cargo ships on ocean lanes, like the web drawTraffic():
+-- fixed loops so they are always somewhere. Markers are BillboardGuis on tiny anchor parts,
+-- so the far side of the globe hides them. (A function, not a do-block: the main chunk
+-- is at Luau's 200-register limit.)
+task.spawn(function()
+	local function unit(c)
+		local la, lo = math.rad(c.lat), math.rad(c.lon)
+		return Vector3.new(math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo))
+	end
+	local function slerp(a, b, t)
+		local w = math.acos(math.clamp(a:Dot(b), -1, 1))
+		if w < 1e-4 then
+			return a
+		end
+		return (a * math.sin((1 - t) * w) + b * math.sin(t * w)) / math.sin(w)
+	end
+	local big, byName = {}, {}
+	for _, c in ipairs(Data.Cities) do
+		byName[c.name] = c
+		if (c.size or 0) >= 4 then
+			table.insert(big, c)
+		end
+	end
+	local folder = make("Folder", { Name = "Traffic" }, planet)
+	local items = {}
+	local function marker(plane)
+		local p = make("Part", { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Transparency = 1, Size = Vector3.one * 0.2 }, folder)
+		local bb = make("BillboardGui", { Size = UDim2.fromOffset(plane and 14 or 10, plane and 14 or 6), LightInfluence = 0, AlwaysOnTop = false, ResetOnSpawn = false, Adornee = p }, gui)
+		local f
+		if plane then
+			f = make("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, bb)
+			-- arrowhead from two thin bars
+			for _, r in ipairs({ 25, -25 }) do
+				-- Rotation turns a frame about its own centre, so place each 10px bar's centre
+				-- where its right end meets the tip at (14, 7).
+				make("Frame", { BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(70, 110, 235), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(14 - 5 * math.cos(math.rad(r)), 7 - 5 * math.sin(math.rad(r))), Size = UDim2.fromOffset(10, 3), Rotation = r }, f)
+			end
+		else
+			f = make("Frame", { BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(70, 100, 150), Size = UDim2.fromScale(1, 0.6) }, bb)
+			make("Frame", { BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.5, Position = UDim2.fromScale(-0.15, 1), Size = UDim2.new(1.3, 0, 0, 1) }, f)
+		end
+		return p, bb, f
+	end
+	local rng = Random.new(424242)
+	if #big >= 2 then
+		for _ = 1, 28 do
+			local a, b = big[rng:NextInteger(1, #big)], big[rng:NextInteger(1, #big)]
+			if a ~= b then
+				local ua, ub = unit(a), unit(b)
+				local km = math.acos(math.clamp(ua:Dot(ub), -1, 1)) * 6371
+				local p, bb, f = marker(true)
+				table.insert(items, { a = ua, b = ub, per = 40 + km / 120, ph = rng:NextNumber(), p = p, bb = bb, f = f, plane = true })
+			end
+		end
+	end
+	local LANES = { { "New York", "London" }, { "Los Angeles", "Tokyo" }, { "Shanghai", "Singapore" }, { "Singapore", "Dubai" }, { "Dubai", "Rotterdam" }, { "São Paulo", "Lagos" }, { "Houston", "Rotterdam" }, { "Sydney", "Shanghai" }, { "Mumbai", "Cairo" }, { "Vancouver", "Shanghai" }, { "Buenos Aires", "Johannesburg" }, { "Miami", "Lagos" } }
+	for i, l in ipairs(LANES) do
+		local a, b = byName[l[1]], byName[l[2]]
+		if a and b then
+			local p, bb, f = marker(false)
+			table.insert(items, { a = unit(a), b = unit(b), per = 260 + (i - 1) * 17, ph = ((i - 1) * 0.137) % 1, p = p, bb = bb, f = f })
+		end
+	end
+	RunService.RenderStepped:Connect(function()
+		local on = planet.Parent ~= nil and not Interior.Active()
+		local C, R = Config.GlobeCenter, Config.GlobeRadius
+		local t = os.clock()
+		for _, it in ipairs(items) do
+			it.bb.Enabled = on
+			if on then
+				local u = (t / it.per + it.ph) % 1
+				if not it.plane then
+					u = u < 0.5 and u * 2 or 2 - u * 2
+				end
+				local pos = C + slerp(it.a, it.b, u) * (R + (it.plane and 2 or 0.6))
+				it.p.CFrame = CFrame.new(pos)
+				if it.plane then
+					local nxt = C + slerp(it.a, it.b, math.min(1, u + 0.01)) * (R + 2)
+					local s1, s2 = camera:WorldToViewportPoint(pos), camera:WorldToViewportPoint(nxt)
+					it.f.Rotation = math.deg(math.atan2(s2.Y - s1.Y, s2.X - s1.X))
+				end
+			end
+		end
+	end)
 end)
 RunService.RenderStepped:Connect(function()
 	if dragging and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
