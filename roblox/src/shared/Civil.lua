@@ -204,6 +204,9 @@ function C.CityMult(s, ci)
 	if s.aim then
 		m *= require(Shared:WaitForChild("Intel")).AimMult(s, tonumber(ci))
 	end
+	if s.scy then
+		m *= require(Shared:WaitForChild("Deep")).ScyMult(s, tonumber(ci))
+	end
 	if s.popn then
 		m *= math.clamp(1 + 2 * (C.PopRatio(s, c.country) - 1), 0.8, 1.1)
 	end

@@ -127,6 +127,10 @@ function GX.Hit(s, ci, k, log)
 	if not (K and c) or d.act[tostring(ci)] then
 		return
 	end
+	-- God's Scythe shelter / calm blocks natural disasters (a disaster the Scythe itself calls still lands)
+	if not (type(s.scy) == "table" and s.scy.reaping) and require(script.Parent:WaitForChild("Deep")).ScyBlocks(s, ci) then
+		return
+	end
 	local sev = 0.6 + math.random() * 0.6
 	local ins, own = d.ins[tostring(ci)] and true or false, owns(s, ci)
 	local val = own and GX.Val(s, ci) or 0
