@@ -6427,3 +6427,14 @@ UIS.TouchPinch:Connect(function(_, scale, _, st)
 end)
 
 render()
+
+-- Test hook: setting the local player's attribute "OpenApp" opens that phone app (used for Studio checks; UI only).
+game:GetService("Players").LocalPlayer:GetAttributeChangedSignal("OpenApp"):Connect(function()
+	local k = game:GetService("Players").LocalPlayer:GetAttribute("OpenApp")
+	if type(k) == "string" and APP_BY_KEY[k] then
+		desk.Visible = false
+		phone.Visible = true
+		phoneApp = k
+		render()
+	end
+end)
