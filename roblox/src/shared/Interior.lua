@@ -134,6 +134,7 @@ I.SPOTS = {
 		{ 0, 0, 8.8, "Exit hatch", "exit" },
 	},
 }
+I.ORIGIN = ORIGIN
 I.OnUse = nil -- set by the client: function(action, label)
 local function addSpots(key, model)
 	for _, s in ipairs(I.SPOTS[key] or {}) do

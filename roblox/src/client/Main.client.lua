@@ -422,6 +422,9 @@ local function enterRoom(key, title)
 	roomUI.title.Text = title
 	gui.Enabled = false
 	roomUI.gui.Enabled = true
+	if key == "lc" and roomUI.office then
+		roomUI.office()
+	end
 end
 local function enterBtn(parent, order, label, key, title)
 	local b = pill(buttonRow(parent, order), label, "solid", function()
@@ -1343,6 +1346,7 @@ local function depotList(parent, cityIndex)
 			local r = row(parent, 3)
 			text(r, ("Logistics center Lv %d · %d t / %d t"):format(L.lv, math.floor(used), math.floor(cap)), 14, T.ink, BOLD, 1)
 			Interior.lcLv = L.lv
+			Interior.lcCity = cityIndex
 			enterBtn(r, 6, "📦 Enter logistics center", "lc", "📦 Logistics center · " .. Data.Cities[cityIndex].name)
 			local br = buttonRow(r, 2)
 			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()
@@ -4897,6 +4901,40 @@ do
 			end
 		end
 		return 1
+	end
+	-- manager's office upstairs in the Logistics Center: shop kiosk, placed furniture, office computer
+	roomUI.office = function()
+		local model = workspace:FindFirstChild("MeridiaInterior_Lc")
+		local ci = Interior.lcCity
+		if not (model and ci) then
+			return
+		end
+		require(Shared:WaitForChild("OfficeShop")).Mount({
+			gui = roomUI.gui,
+			model = model,
+			origin = Interior.ORIGIN,
+			get = function()
+				return LC.Get(state, ci)
+			end,
+			cash = function()
+				return state.cash
+			end,
+			money = money,
+			act = function(a, k, x, z)
+				return act("office", ci, a, k, x, z)
+			end,
+			pos = function()
+				local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+				if not hrp then
+					return nil, nil
+				end
+				local p = hrp.Position - Interior.ORIGIN
+				return p.X / 3.5, p.Z / 3.5
+			end,
+			openPC = function()
+				Interior.OnUse("desk:hq:logi", "🖥 Office computer")
+			end,
+		})
 	end
 	Interior.OnUse = function(a, label)
 		if a == "pc" then
