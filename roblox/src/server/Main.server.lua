@@ -219,6 +219,7 @@ local function netWorth(s)
 		end
 	end
 	w += Fleet.Value(s) + LC.Value(s) + RealEstate.Assets(s) + Rigs.Assets(s)
+	w += More.Worth(s)
 	w += Market.HoldVal(s, MKT.px)
 	for _, b in ipairs(s.biz) do
 		local op = Economy.OpByKey[b.op]
@@ -1055,7 +1056,7 @@ function handlers.gov(player, s, a, n, x, y)
 	return Gov.Act(s, a, n, x, y, Economy.IsDev(player))
 end
 function handlers.more(player, s, key, a, x, y, z)
-	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player }, key, a, x, y, z)
+	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s) }, key, a, x, y, z)
 end
 function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
@@ -1466,7 +1467,7 @@ task.spawn(function()
 			do
 				local obLog = {}
 				OB.Tick(s, obLog)
-				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player })
+				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), inc = Bank.IncomeHr(s) })
 				UG.Tick(s, obLog)
 				for _, line in ipairs(obLog) do
 					logLine(s, line)

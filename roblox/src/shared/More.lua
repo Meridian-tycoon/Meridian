@@ -3,7 +3,7 @@
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {} }
-M.NAMES = { "Metals", "Futures" }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -23,6 +23,9 @@ function M.Tick(s, log, ctx)
 		if m.Tick then
 			m.Tick(s, log, ctx)
 		end
+		if m.Income and ctx.hours then
+			s.cash += m.Income(s) * ctx.hours
+		end
 	end
 end
 -- extra net worth (holdings these modules keep outside cash)
@@ -35,27 +38,37 @@ function M.Worth(s)
 	end
 	return t
 end
+-- phone apps: a module has one APP + UI, or several in APPS = {key = {appdef, ui}}
 function M.Apps()
 	local out = {}
 	for _, m in ipairs(M.list) do
 		if m.APP then
 			table.insert(out, m.APP)
 		end
+		for _, a in pairs(m.APPS or {}) do
+			table.insert(out, a[1])
+		end
 	end
+	table.sort(out, function(a, b)
+		return a[2] < b[2]
+	end)
 	return out
 end
 function M.Has(app)
 	for _, m in ipairs(M.list) do
 		if m.APP and m.APP[1] == app then
-			return m
+			return m.UI
+		end
+		if m.APPS and m.APPS[app] then
+			return m.APPS[app][2]
 		end
 	end
 	return nil
 end
 function M.Render(app, body, kit)
-	local m = M.Has(app)
-	if m and m.UI then
-		m.UI(body, kit)
+	local ui = M.Has(app)
+	if ui then
+		ui(body, kit)
 		return true
 	end
 	return false

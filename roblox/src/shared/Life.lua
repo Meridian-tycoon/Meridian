@@ -37,6 +37,28 @@ end
 function Life.ItemPrice(it, c)
 	return r2(it.price * Life.COL(c))
 end
+-- Home gear (web GEARFX, gearDecay): each owned item slows a need's drain; capped at 15% for health, 25% for food and mind.
+local GEARFX = require(script.Parent:WaitForChild("MoreData")).GEARFX
+function Life.GearDecay(s, k)
+	local cut = 0
+	for x in pairs(s.gear or {}) do
+		local fx = GEARFX[x]
+		if fx and fx[k] then
+			cut += fx[k]
+		end
+	end
+	return 1 - math.min(k == "h" and 0.15 or 0.25, cut)
+end
+-- Career rank (web rankMult): +12% pay per rank in the job you hold.
+function Life.CareerKey(s)
+	return s.job and (s.job.k .. "@" .. tostring(s.job.city) .. "@" .. tostring(s.job.since)) or ""
+end
+function Life.RankMult(s)
+	if s.job and s.career and s.career.key == Life.CareerKey(s) then
+		return 1 + (s.career.rank or 0) * 0.12
+	end
+	return 1
+end
 function Life.NeedMin(s)
 	local n = s.need
 	return math.min(n.h, n.f, n.m)
@@ -114,7 +136,7 @@ end
 function Life.Income(s)
 	local v = 0
 	if s.job and not (s.jail and s.jail["until"] > os.time()) then
-		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
+		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * Life.RankMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then
 		v -= Life.Rent(Life.HomeByKey[s.home.k], Data.Cities[s.home.city])
@@ -130,7 +152,7 @@ function Life.RunNeeds(s, hours)
 		left -= h
 		for _, kn in ipairs(Life.NEEDS) do
 			local k = kn[1]
-			local d = -Life.DECAY[k]
+			local d = -Life.DECAY[k] * Life.GearDecay(s, k)
 			if k == "h" then
 				if N.f <= 0 then
 					d -= 4

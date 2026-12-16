@@ -784,7 +784,17 @@ local APPS = {
 -- apps not ported yet: hidden from the phone and the Desk until they work
 APPS.off = { cartel = 1, gig = 1, pop = 1, trophy = 1, story = 1, auction = 1, events = 1, spy = 1 }
 for _, a in ipairs(require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("More")).Apps()) do
-	table.insert(APPS, a)
+	APPS.off[a[1]] = nil
+	APPS.dup = false
+	for i, b in ipairs(APPS) do
+		if b[1] == a[1] then
+			APPS[i] = a
+			APPS.dup = true
+		end
+	end
+	if not APPS.dup then
+		table.insert(APPS, a)
+	end
 end
 local APP_BY_KEY = {}
 local tvDest = nil
@@ -3853,7 +3863,7 @@ local function renderPhone(target, appKey, plain)
 	elseif require(Shared:WaitForChild("More")).Has(app) then
 		require(Shared:WaitForChild("More")).Render(app, body, {
 			state = state, act = act, text = text, pill = pill, row = row, section = section, buttons = buttonRow, money = money,
-			T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev, repaint = render, make = make,
+			T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev, repaint = render, make = make, nw = netWorth,
 		})
 	elseif not target and require(Shared:WaitForChild("Dash")).Has(app) then
 		renderPhone(body, app)
