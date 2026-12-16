@@ -18,7 +18,7 @@ World.INCIDENTS = { { "Break-in at your", 0.04 }, { "Equipment breakdown at your
 -- Sales multiplier from a city boom (1.6) or slump (0.55).
 function World.EvMult(s, ci)
 	local e = (s.events or {})[tostring(ci)]
-	return e and e.m or 1
+	return (e and e.m or 1) * require(script.Parent:WaitForChild("Civil")).CityMult(s, ci)
 end
 -- Output multiplier from an industry event for this category.
 function World.IevMult(s, ci, cat)
