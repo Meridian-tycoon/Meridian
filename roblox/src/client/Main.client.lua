@@ -336,7 +336,7 @@ Remotes:WaitForChild("Notice").OnClientEvent:Connect(function(str)
 end)
 
 local render -- forward
-local openBizDash -- forward: Desk business dashboard for a city (set in the Desk block)
+local openBizDash, openPresPC -- forward: Desk business dashboard for a city (set in the Desk block)
 local cityIncome = {}
 local devWipeArm
 local function act(kind, ...)
@@ -2845,6 +2845,11 @@ local function renderPhone(target, appKey)
 	elseif app == "govt" then
 		if state.pol and (state.pol.r or -1) >= #Office.O then
 			enterBtn(body, 0, "🏛 Enter presidential office", "pres", "🏛 Presidential office")
+			local pb = pill(buttonRow(body, 0), "🖥 Presidential computer", "solid", function()
+				openPresPC()
+			end)
+			pb.BackgroundColor3 = Color3.fromHex("7c2d12")
+			pb.TextColor3 = Color3.new(1, 1, 1)
 		end
 		text(body, "Governments where you do business. Open a city's Gov tab to lobby, fund parties or apply for licences.", 12, T.muted, SANS, 1)
 		local n = 1
@@ -4437,6 +4442,204 @@ local function bdPage(body)
 		lbl(c, BD.prob and "No problems. Everything is running." or "No businesses here yet.", 13, D.muted, SANS, { LayoutOrder = 2 })
 	end
 end
+-- Presidential computer (web pcDesk): flag wallpaper, lock screen, app icons, info widgets, taskbar and one app window.
+local PC = { lock = true, img = {} }
+PC.apps = {
+	{ "cos", "🏢", "My Companies", "1d4ed8", "hq:dash" }, { "fin", "📊", "Finance", "2563eb", "fin" }, { "mny", "💸", "Money", "dc2626", "bank" },
+	{ "off", "👥", "Office", "0e7490", "hq:staff" }, { "log", "📦", "Logistics", "b45309", "hq:logi" }, { "mcl", "📒", "Contracts log", "7c3aed", "rig" },
+	{ "truck", "🚚", "Trucking", "15803d", "freight" }, { "air", "✈️", "Airline", "0369a1", "travel" }, { "ind", "🏭", "Industrial Shop", "7c3aed", "market" },
+	{ "stocks", "📈", "Stocks", "16a34a", "stocks" }, { "props", "🏠", "Properties", "166534", "props" }, { "msg", "💬", "Messages", "0891b2", "news" },
+	{ "govt", "🏛", "Government", "7c2d12", "govt" }, { "cal", "📅", "Calendar", "0e7490", "events" }, { "th", "🎨", "Themes", "475569", "th" },
+	{ "eo", "🖋", "Executive Orders", "7c2d12", "govt", 1 }, { "bud", "💰", "Budget", "a16207", "govt", 1 }, { "poll", "🗳", "Polls & Elections", "1d4ed8", "govt", 1 },
+	{ "dip", "🤝", "Diplomacy", "047857", "army", 1 }, { "red", "☎️", "Red Phone", "b91c1c", "army", 1 }, { "nuke", "☢️", "Nuclear Briefcase", "3f3f46", "army", 1 },
+	{ "cc", "🚨", "Command Center", "7f1d1d", "army", 1 }, { "mba", "🏰", "Military Base", "365314", "army", 1 }, { "spy", "🛰", "Spy Feed", "1e3a8a", "spy", 1 },
+	{ "space", "🚀", "Space Agency", "312e81", "space", 1 }, { "pol", "🗳", "Politics", "1e40af", "govt", 1 }, { "mil", "🪖", "Military", "991b1b", "army", 1 },
+	{ "int", "🕵️", "Intelligence", "4338ca", "spy", 1 }, { "cab", "🏛️", "Cabinet", "9a3412", "govt", 1 }, { "wcl", "🌍", "World Council", "0f766e", "council", 1 },
+	{ "wf", "🕶", "Anonymous Funding", "6d28d9", "ug", 1 },
+}
+PC.flags = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Flags"))
+PC.country = function()
+	return (state.pol and state.pol.c) or "Canada"
+end
+PC.wall = function(parent)
+	local cn = PC.country()
+	local w = make("Frame", { BackgroundColor3 = Color3.fromHex("0b1220"), BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0), ZIndex = 0 }, parent)
+	if PC.plain then
+		return w
+	end
+	local fd = PC.flags[cn]
+	if fd and PC.img[cn] == nil then
+		PC.img[cn] = Interior.Image(fd) or false
+	end
+	if fd and PC.img[cn] then
+		make("ImageLabel", { BackgroundTransparency = 1, ImageContent = Content.fromObject(PC.img[cn]), ScaleType = Enum.ScaleType.Crop, Size = UDim2.new(1, 0, 1, 0) }, w)
+	end
+	local sh = make("Frame", { BackgroundColor3 = Color3.fromHex("030712"), BorderSizePixel = 0, Size = UDim2.new(1, 0, 1, 0) }, w)
+	make("UIGradient", { Rotation = 90, Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.65), NumberSequenceKeypoint.new(0.7, 0.4), NumberSequenceKeypoint.new(1, 0.15) }) }, sh)
+	return w
+end
+PC.text = function(parent, str, size, color, font, props)
+	local t = make("TextLabel", { BackgroundTransparency = 1, Text = str, TextSize = size, TextColor3 = color or Color3.new(1, 1, 1), Font = font or SANS, RichText = true, TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, size + 6) }, parent)
+	for k, v in pairs(props or {}) do
+		t[k] = v
+	end
+	return t
+end
+PC.openApp = function(a)
+	if a[5] == "th" then
+		PC.plain = not PC.plain
+	else
+		PC.win = a
+	end
+	PC.paint()
+end
+PC.paint = function()
+	local g = PC.gui
+	if not g or not g.Enabled then
+		return
+	end
+	local sy = PC.body and PC.body.CanvasPosition
+	clear(g)
+	PC.wall(g)
+	local cn = PC.country()
+	if PC.lock then
+		local c = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.new(0, 520, 0, 220) }, g)
+		PC.text(c, string.upper(cn) .. "  ·  PRESIDENTIAL OFFICE  ·  SECURE TERMINAL", 13, Color3.fromHex("e5e7eb"), MONO, { TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(0, 0, 0, 0) })
+		PC.text(c, os.date("%I:%M %p"):gsub("^0", ""), 64, nil, Enum.Font.Gotham, { TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(0, 0, 0, 26), Size = UDim2.new(1, 0, 0, 72) })
+		PC.text(c, os.date("%A, %B ") .. tonumber(os.date("%d")), 15, nil, SANS, { TextXAlignment = Enum.TextXAlignment.Center, Position = UDim2.new(0, 0, 0, 104) })
+		local u = corner(make("TextButton", { Text = "🔐 President · tap or press Enter to unlock", Font = BOLD, TextSize = 14, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.85, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 150), Size = UDim2.new(0, 330, 0, 36) }, c), 18)
+		stroke(u, Color3.fromHex("6b7280"), 1)
+		u.Activated:Connect(function()
+			PC.lock = false
+			PC.paint()
+		end)
+		return
+	end
+	-- icon grid
+	local main = make("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0, 12, 0, 12), Size = UDim2.new(1, -320, 1, -70), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4 }, g)
+	make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, main)
+	for si, sec in ipairs({ { "COMPANIES", nil }, { "GOVERNMENT  ·  " .. string.upper(cn), 1 } }) do
+		PC.text(main, sec[1], 12, Color3.fromHex("e5e7eb"), BOLD, { LayoutOrder = si * 2 - 1 })
+		local grid = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = si * 2 }, main)
+		make("UIGridLayout", { CellSize = UDim2.new(0, 96, 0, 104), CellPadding = UDim2.new(0, 6, 0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
+		for i, a in ipairs(PC.apps) do
+			if (a[6] or nil) == sec[2] then
+				local b = corner(make("TextButton", { Text = "", BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = (PC.win == a) and 0.85 or 1, AutoButtonColor = false, LayoutOrder = i }, grid), 10)
+				b.MouseEnter:Connect(function()
+					b.BackgroundTransparency = 0.88
+				end)
+				b.MouseLeave:Connect(function()
+					b.BackgroundTransparency = (PC.win == a) and 0.85 or 1
+				end)
+				local ic = corner(make("TextLabel", { Text = a[2], TextSize = 28, Font = SANS, BackgroundColor3 = Color3.fromHex(a[4]), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.new(0, 54, 0, 54) }, b), 12)
+				stroke(ic, Color3.fromHex("6b7280"), 1)
+				make("TextLabel", { Text = a[3], TextSize = 12, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), TextStrokeTransparency = 0.6, TextWrapped = true, BackgroundTransparency = 1, TextYAlignment = Enum.TextYAlignment.Top, Position = UDim2.new(0, 2, 0, 66), Size = UDim2.new(1, -4, 0, 34) }, b)
+				b.Activated:Connect(function()
+					PC.openApp(a)
+				end)
+			end
+		end
+	end
+	-- widgets
+	local side = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -16, 0, 16), Size = UDim2.new(0, 280, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, g)
+	make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 12) }, side)
+	local fd = finData()
+	local gs = (state.gov or {})[cn] or {}
+	local myWars, allWars = 0, #(state.wars or {})
+	for _, w in ipairs(state.wars or {}) do
+		if w.a == cn or w.b == cn then
+			myWars += 1
+		end
+	end
+	for i, wd in ipairs({
+		{ "TREASURY", { { "Cash", money(state.cash) }, { "Net worth", money(netWorth()) }, { "Income / hr", money(fd.net) } } },
+		{ string.upper(cn) .. " GOVERNMENT", { { "Approval", math.floor((gs.appr or 0) + 0.5) .. "%" }, { "Your wars", tostring(myWars) }, { "Wars in the world", tostring(allWars) } } },
+		{ "WORLD TENSION BOARD", allWars == 0 and { { "All calm", "" } } or { { allWars .. " active conflict" .. (allWars > 1 and "s" or ""), "" } } },
+	}) do
+		local c = corner(make("Frame", { BackgroundColor3 = Color3.fromHex("1a0b12"), BackgroundTransparency = 0.1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = i }, side), 12)
+		stroke(c, Color3.fromHex("6b7280"), 1)
+		pad(c, 14, 12)
+		make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, c)
+		PC.text(c, wd[1], 11, Color3.fromHex("9ca3af"), BOLD, { LayoutOrder = 0 })
+		for j, kv in ipairs(wd[2]) do
+			local r = PC.text(c, kv[1], 14, Color3.fromHex("e5e7eb"), SANS, { LayoutOrder = j })
+			PC.text(r, kv[2], 14, Color3.new(1, 1, 1), BOLD, { TextXAlignment = Enum.TextXAlignment.Right, Size = UDim2.new(1, 0, 1, 0) })
+		end
+	end
+	-- app window
+	PC.body = nil
+	if PC.win then
+		local a = PC.win
+		local w = corner(make("Frame", { BackgroundColor3 = D.bg, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, -150, 0.5, -22), Size = UDim2.new(1, -380, 1, -110), ZIndex = 5 }, g), 12)
+		stroke(w, D.line)
+		local tb = corner(make("Frame", { BackgroundColor3 = D.card, Size = UDim2.new(1, 0, 0, 40), ZIndex = 5 }, w), 12)
+		PC.text(tb, a[2] .. "  " .. a[3], 15, D.ink, BOLD, { Position = UDim2.new(0, 14, 0, 8), ZIndex = 6 })
+		local x = corner(make("TextButton", { Text = "✕", Font = BOLD, TextSize = 16, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.fromHex("dc2626"), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6), Size = UDim2.new(0, 28, 0, 28), ZIndex = 6 }, tb), 14)
+		x.Activated:Connect(function()
+			PC.win = nil
+			PC.paint()
+		end)
+		local body = make("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0, 0, 0, 44), Size = UDim2.new(1, 0, 1, -48), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 6, ZIndex = 5 }, w)
+		pad(body, 16, 10)
+		vlist(body, 10)
+		PC.body = body
+		if a[5] == "fin" then
+			finPage(body, finData())
+		else
+			local c = dcard(body, 1)
+			local key, sub = string.match(a[5], "^(%w+):?(%w*)$")
+			if key == "hq" and sub ~= "" then
+				hqTab = sub
+			end
+			local inner = dk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, c)
+			vlist(inner, 8)
+			renderPhone(inner, key)
+		end
+		if sy then
+			body.CanvasPosition = sy
+		end
+	end
+	-- taskbar
+	local bar = make("Frame", { BackgroundColor3 = Color3.fromHex("0b1220"), BackgroundTransparency = 0.05, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 44), ZIndex = 8 }, g)
+	local function tbtn(str, xpos, wd, cb, col)
+		local b = corner(make("TextButton", { Text = str, Font = BOLD, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = col or Color3.fromHex("1f2937"), Position = xpos, Size = UDim2.new(0, wd, 0, 30), ZIndex = 9 }, bar), 8)
+		b.Activated:Connect(cb)
+		return b
+	end
+	tbtn("🏛 Start", UDim2.new(0, 10, 0, 7), 76, function()
+		PC.win = nil
+		PC.paint()
+	end)
+	if PC.win then
+		tbtn(PC.win[2] .. " " .. PC.win[3], UDim2.new(0, 94, 0, 7), 170, function() end, Color3.fromHex("1e3a8a"))
+	end
+	PC.text(bar, os.date("%I:%M %p"):gsub("^0", ""), 13, Color3.fromHex("e5e7eb"), MONO, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -110, 0, 13), Size = UDim2.new(0, 80, 0, 18), TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 9 })
+	tbtn("Shut down", UDim2.new(1, -92, 0, 7), 84, function()
+		g.Enabled = false
+	end, Color3.fromHex("dc2626"))
+end
+openPresPC = function()
+	if not PC.gui then
+		PC.gui = make("ScreenGui", { Name = "MeridiaPresPC", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 70, Enabled = false }, player:WaitForChild("PlayerGui"))
+		game:GetService("UserInputService").InputBegan:Connect(function(io)
+			if PC.gui.Enabled and PC.lock and io.KeyCode == Enum.KeyCode.Return then
+				PC.lock = false
+				PC.paint()
+			end
+		end)
+		task.spawn(function()
+			while true do
+				task.wait(5)
+				if PC.gui.Enabled then
+					PC.paint()
+				end
+			end
+		end)
+	end
+	PC.lock, PC.win = true, nil
+	PC.gui.Enabled = true
+	PC.paint()
+end
 function renderDesk()
 	if not desk.Visible then
 		return
@@ -4559,6 +4762,10 @@ do
 		return 1
 	end
 	Interior.OnUse = function(a, label)
+		if a == "pc" then
+			openPresPC()
+			return
+		end
 		if a == "exit" then
 			Interior.Exit()
 			if roomUI.gui then
