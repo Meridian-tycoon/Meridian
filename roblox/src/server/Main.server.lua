@@ -902,7 +902,7 @@ function handlers.lcupg(player, s, ci, k)
 	return true, "Installed " .. string.lower(u.n)
 end
 -- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
-function handlers.office(player, s, ci, act, k, x, z)
+function handlers.lcoffice(player, s, ci, act, k, x, z)
 	local L = LC.Get(s, ci)
 	if not L then
 		return false, "No logistics center here"

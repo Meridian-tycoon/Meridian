@@ -4921,7 +4921,7 @@ do
 			end,
 			money = money,
 			act = function(a, k, x, z)
-				return act("office", ci, a, k, x, z)
+				return act("lcoffice", ci, a, k, x, z)
 			end,
 			pos = function()
 				local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
