@@ -38,6 +38,7 @@ local Rigs = require(Shared:WaitForChild("Rigs"))
 local Galaxy = require(Shared:WaitForChild("Galaxy"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
+local More = require(Shared:WaitForChild("More"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -1053,6 +1054,9 @@ end
 function handlers.gov(player, s, a, n, x, y)
 	return Gov.Act(s, a, n, x, y, Economy.IsDev(player))
 end
+function handlers.more(player, s, key, a, x, y, z)
+	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player }, key, a, x, y, z)
+end
 function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
 end
@@ -1462,6 +1466,7 @@ task.spawn(function()
 			do
 				local obLog = {}
 				OB.Tick(s, obLog)
+				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player })
 				UG.Tick(s, obLog)
 				for _, line in ipairs(obLog) do
 					logLine(s, line)
