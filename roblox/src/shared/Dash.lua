@@ -15,8 +15,8 @@ local D = {}
 local C, H = GA.COL, Color3.fromHex
 local SANS, BOLD, MONO = Enum.Font.Gotham, Enum.Font.GothamBold, Enum.Font.Code
 local money = Rigs.Money
-D.KEYS = { stocks = 1, rig = 1, logi = 1, props = 1, exch = 1 }
-D.TITLE = { stocks = "📈  Market dashboard", rig = "🛢  Offshore Oil Operations", logi = "🏢  Logistics", props = "🏗  Developments dashboard", exch = "🏛  Stock exchange dashboard" }
+D.KEYS = { stocks = 1, rig = 1, logi = 1, props = 1, exch = 1, truck = 1, air = 1 }
+D.TITLE = { stocks = "📈  Market dashboard", rig = "🛢  Offshore Oil Operations", logi = "🏢  Logistics", props = "🏗  Developments dashboard", exch = "🏛  Stock exchange dashboard", truck = "🚚  Trucking", air = "✈️  Airline" }
 function D.Has(k)
 	return D.KEYS[k] ~= nil
 end
@@ -599,6 +599,414 @@ function D.exch(body, ctx)
 	kv(op, "City", Exchange.C.city)
 	kv(op, "AI fund commission", ("%.1f%%"):format(Exchange.C.com * 100))
 	kv(op, "Cash", money(s.cash))
+end
+
+-- TRUCKING (web txRender: KPIs, hubs, contract board, active jobs, fleet, history) ---------------
+local Logi = require(Shared:WaitForChild("Logistics"))
+local Retail = require(Shared:WaitForChild("Retail"))
+local Air = require(Shared:WaitForChild("Airline"))
+D.st = { tt = "board", at = "ov", bk = "nb", bh = nil, rh = nil, rd = nil }
+local function sgn(v)
+	return (v >= 0 and "+" or "−") .. money(math.abs(v))
+end
+local function mins(sec)
+	sec = math.max(0, math.floor(sec))
+	return sec >= 3600 and ("%dh %02dm"):format(sec // 3600, sec % 3600 // 60) or ("%dm %02ds"):format(sec // 60, sec % 60)
+end
+-- empty state: cheapest cities to open a business of key k (web txEmpty / axEmpty)
+local function openList(body, ctx, k, head, note)
+	local b = Retail.ByKey[k]
+	local cd = card(body, head)
+	lbl(cd, note, 13, C.mut, SANS, { LayoutOrder = nx(), Size = UDim2.new(1, 0, 0, 34) })
+	local cs = {}
+	for ci, c in ipairs(Data.Cities) do
+		if Retail.Block(b, c, ci, ctx.state) == "" then
+			table.insert(cs, { ci, Retail.Cost(b, c) })
+		end
+	end
+	table.sort(cs, function(x, y)
+		return x[2] < y[2]
+	end)
+	for i = 1, math.min(8, #cs) do
+		local ci, cost = cs[i][1], cs[i][2]
+		local c = Data.Cities[ci]
+		item(cd, c.name, ("%s to open · size %d%s"):format(money(cost), c.size or 1, k == "airline" and Air.OwnAp(ctx.state, ci) and " · your airport" or ""), "Open in " .. c.name, function()
+			ctx.act("buyshop", k, ci)
+		end, "go", ctx.state.cash < cost)
+	end
+end
+function D.truck(body, ctx)
+	local s = ctx.state
+	local l = Logi.LG(s)
+	local hubs = Logi.Hubs(s)
+	local dev = ctx.isDev
+	title(body, "🚚 Trucking", #hubs > 0 and (#hubs .. " hub" .. (#hubs == 1 and "" or "s")) or nil)
+	if #hubs == 0 then
+		openList(body, ctx, "trucking", "Buy a Trucking company to start", "Each Trucking company is a hub: rivals post freight contracts there and your trucks haul them for cash. You need to be in the city to buy.")
+		return
+	end
+	local now, run = os.time(), 0
+	for _, j in ipairs(l.jobs) do
+		run += j.pay
+	end
+	kpis(body, {
+		{ "🚛", "1e2a4a", "Trucks", ("%d / %d"):format(#l.jobs, l.trucks), "busy / in fleet" },
+		{ "📋", "3a321e", "Offers", tostring(#l.offers), "on your boards" },
+		{ "💲", "1e3a34", "On the road", money(run), #l.jobs .. " active contracts" },
+		{ "🏁", "1e2a4a", "Delivered", tostring(l.done or 0), money(l.earned or 0) .. " earned" },
+	})
+	local st = D.st
+	pills(body, { { "board", "Contracts" }, { "active", "Active" }, { "hubs", "Hubs" }, { "fleet", "Fleet" } }, st.tt, function(v)
+		st.tt = v
+		ctx.repaint()
+	end)
+	if st.tt == "board" then
+		local cd = card(body, "Contract board", ("%d free trucks"):format(math.max(0, l.trucks - #l.jobs)))
+		local os_ = {}
+		for _, o in ipairs(l.offers) do
+			table.insert(os_, o)
+		end
+		table.sort(os_, function(a, b)
+			return a.pay > b.pay
+		end)
+		if #os_ == 0 then
+			empty(cd, "No offers right now. Rivals post new contracts every minute or two.")
+		end
+		local full = #l.jobs >= l.trucks
+		for _, o in ipairs(os_) do
+			local rv = Retail.RIVALS[o.ri] and Retail.RIVALS[o.ri].n or "A rival"
+			item(cd, ("%s → %s · %s"):format(Data.Cities[o.from].name, Data.Cities[o.to].name, money(o.pay)), ("%s · %d t %s · %s km · ~%s · expires in %s"):format(rv, o.tons, o.g, Rigs.Num(math.floor(o.km)), mins(Logi.JobSec(s, o)), mins(o.exp - now)), full and "Fleet busy" or "Accept", function()
+				ctx.act("contract", o.id)
+			end, "go", full)
+		end
+	elseif st.tt == "active" then
+		local cd = card(body, "On the road", #l.jobs .. " contracts")
+		if #l.jobs == 0 then
+			empty(cd, "No trucks on the road. Accept a contract on the board.")
+		end
+		for _, j in ipairs(l.jobs) do
+			local pc = math.clamp((now - (j.dep or now)) / math.max(1, j.arr - (j.dep or now)), 0, 1)
+			item(cd, ("%s → %s%s"):format(Data.Cities[j.from].name, Data.Cities[j.to].name, j.late and ' <font color="#f59e0b">· delayed</font>' or ""), ("%d t %s · pays %s · arrives in %s"):format(j.tons, j.g, money(j.pay), mins(j.arr - now)))
+			local bar = rnd(mk("Frame", { BackgroundColor3 = H("1e293b"), Size = UDim2.new(1, 0, 0, 4), LayoutOrder = nx() }, cd), 2)
+			rnd(mk("Frame", { BackgroundColor3 = H("3b82f6"), BorderSizePixel = 0, Size = UDim2.new(pc, 0, 1, 0) }, bar), 2)
+		end
+	elseif st.tt == "hubs" then
+		for _, ci in ipairs(hubs) do
+			local h = Logi.HB(s, ci)
+			local n = 0
+			for _, o in ipairs(l.offers) do
+				if o.from == ci then
+					n += 1
+				end
+			end
+			local cd = card(body, Data.Cities[ci].name .. " hub", ("%d / %d offers"):format(n, Logi.Slots(s, ci)))
+			for _, u in ipairs(Logi.HU) do
+				local lvn, cs = h[u.k] or 0, Logi.HubCost(s, ci, u.k)
+				local done = lvn >= u.max
+				item(cd, ("%s · Lv %d/%d"):format(u.n, lvn, u.max), u.d, done and "Maxed" or money(cs), function()
+					ctx.act("hubup", ci, u.k)
+				end, nil, done or s.cash < cs)
+			end
+		end
+		openList(body, ctx, "trucking", "Open another hub", "More hubs mean more contract boards.")
+	else
+		local cd = card(body, "Fleet & upgrades", l.trucks .. " trucks")
+		if Logi.Lvl(s, "dispatch") > 0 then
+			item(cd, "Auto-dispatch", l.auto and "On: hubs take the best-paying offers when trucks are free" or "Off: you accept contracts yourself", l.auto and "Turn off" or "Turn on", function()
+				ctx.act("logiauto")
+			end, l.auto and "go" or nil)
+		end
+		for _, u in ipairs(Logi.LU) do
+			local lvn = u.k == "trucks" and (l.trucks - 2) or Logi.Lvl(s, u.k)
+			local done = u.k ~= "trucks" and lvn >= u.max
+			local cs = Logi.UpCost(s, u.k)
+			item(cd, u.k == "trucks" and (u.n .. " · " .. l.trucks .. " owned") or ("%s · Lv %d/%d"):format(u.n, lvn, u.max), u.d, done and "Maxed" or money(cs), function()
+				ctx.act("logiup", u.k)
+			end, nil, done or s.cash < cs)
+		end
+		local hc = card(body, "Rival reputation")
+		local any = false
+		for i, r in ipairs(Retail.RIVALS) do
+			local rp = l.rep[tostring(i)]
+			if rp and rp > 0 then
+				any = true
+				kv(hc, r.n, ("+%d%% pay"):format(rp * 2))
+			end
+		end
+		if not any then
+			empty(hc, "Deliver contracts to build reputation with each rival: +2% pay per delivery, up to +100%.")
+		end
+	end
+	if dev then
+		return
+	end
+end
+
+-- AIRLINE (web axRender: Overview, Fleet, Routes, Upgrades, History) -----------------------
+local function cyc(p, t, opts, cur, cb)
+	-- a select box as a row of buttons: label + ‹ value ›
+	local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = nx() }, p)
+	lbl(r, t, 13, C.ink, BOLD, { Size = UDim2.new(0, 90, 1, 0) })
+	local idx = 1
+	for i, o in ipairs(opts) do
+		if o[1] == cur then
+			idx = i
+		end
+	end
+	local function bt(x, w, s2, d)
+		local b = rnd(mk("TextButton", { Text = s2, TextSize = 13, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("0b1220"), Position = UDim2.new(0, x, 0, 2), Size = UDim2.new(0, w, 1, -4) }, r), 8)
+		str(b, H("334155"))
+		b.Activated:Connect(function()
+			if #opts > 0 then
+				cb(opts[(idx - 1 + d) % #opts + 1][1])
+			end
+		end)
+	end
+	bt(92, 30, "‹", -1)
+	lbl(r, opts[idx] and opts[idx][2] or "—", 13, Color3.new(1, 1, 1), SANS, { Position = UDim2.new(0, 130, 0, 0), Size = UDim2.new(1, -176, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd })
+	local b = rnd(mk("TextButton", { Text = "›", TextSize = 13, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("0b1220"), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 2), Size = UDim2.new(0, 30, 1, -4) }, r), 8)
+	str(b, H("334155"))
+	b.Activated:Connect(function()
+		if #opts > 0 then
+			cb(opts[idx % #opts + 1][1])
+		end
+	end)
+	return idx
+end
+function D.air(body, ctx)
+	local s = ctx.state
+	local a = Air.S(s)
+	local H_ = Air.Hubs(s)
+	local st = D.st
+	local now = os.time()
+	title(body, "✈️ Airline", #H_ > 0 and (#a.pl .. " planes · " .. #a.rt .. " routes") or nil)
+	if #H_ == 0 then
+		openList(body, ctx, "airline", "Buy an Airline to start", "Each Airline is a hub. Buy planes, base them at your hubs and fly them on routes to any airport city. You need to be in the city to buy.")
+		return
+	end
+	local function isHub(ci)
+		for _, x in ipairs(H_) do
+			if x == ci then
+				return true
+			end
+		end
+	end
+	if not isHub(st.bh) then
+		st.bh = H_[1]
+	end
+	if not isHub(st.rh) then
+		st.rh, st.rd = H_[1], nil
+	end
+	local d = Air.Day(s)
+	local flying = 0
+	for _, p in ipairs(a.pl) do
+		if p.r and (p.nx or 0) > 0 then
+			flying += 1
+		end
+	end
+	kpis(body, {
+		{ "✈️", "1e2a4a", "Planes", ("%d / %d"):format(flying, #a.pl), "flying / owned" },
+		{ "🧭", "3a321e", "Routes", tostring(#a.rt), #H_ .. " hubs" },
+		{ "💲", "1e3a34", "Today", sgn(d.net), Rigs.Num(d.pax) .. " passengers", d.net >= 0 and C.good or C.redl },
+		{ "🏷", "1e2a4a", "Fleet value", money(Air.FleetVal(s)), Rigs.Num(a.legs) .. " flights flown" },
+	})
+	pills(body, { { "ov", "Overview" }, { "fleet", "Fleet" }, { "routes", "Routes" }, { "up", "Upgrades" }, { "hist", "History" } }, st.at, function(v)
+		st.at = v
+		ctx.repaint()
+	end)
+	local function rtName(r)
+		return Data.Cities[r.a].name .. " ⇄ " .. Data.Cities[r.b].name
+	end
+	local function rtHr(r)
+		local hr = 0
+		for _, p in ipairs(a.pl) do
+			if p.r == r.id then
+				local e = Air.Est(s, p.k, r, 0)
+				hr += e.net / math.max(1, e.sec) * 3600
+			end
+		end
+		return hr
+	end
+	if st.at == "ov" then
+		local L_, R_ = cols(body, 0.6)
+		local ch = card(L_, "Profit by hour", "last 24 hours")
+		local pts = {}
+		for i = #a.hh, 1, -1 do
+			table.insert(pts, a.hh[i].rev - a.hh[i].cost)
+		end
+		if #pts < 2 then
+			empty(ch, "Fly some routes to see your airline's hourly results.")
+		else
+			spark(ch, pts, 110)
+		end
+		local tr = card(L_, "Top routes")
+		local rs = {}
+		for _, r in ipairs(a.rt) do
+			table.insert(rs, { r, rtHr(r) })
+		end
+		table.sort(rs, function(x, y)
+			return x[2] > y[2]
+		end)
+		if #rs == 0 then
+			empty(tr, "No routes yet. Open one on the Routes tab.")
+		end
+		for i = 1, math.min(6, #rs) do
+			kv(tr, rtName(rs[i][1]), sgn(rs[i][2]) .. "/hr", rs[i][2] >= 0 and C.good or C.redl)
+		end
+		local tot = card(R_, "All time")
+		kv(tot, "Flights", Rigs.Num(a.legs))
+		kv(tot, "Passengers", Rigs.Num(a.pax))
+		kv(tot, "Cargo", Rigs.Num(a.tons) .. " t")
+		kv(tot, "Revenue", money(a.rev))
+		kv(tot, "Costs", money(a.cost))
+		kv(tot, "Profit", sgn(a.rev - a.cost), a.rev >= a.cost and C.good or C.redl)
+		kv(tot, "On time", a.legs > 0 and ("%d%%"):format(math.floor((1 - a.late / a.legs) * 100 + 0.5)) or "—")
+		for _, ci in ipairs(H_) do
+			local hb = Air.HB(s, ci)
+			local hc = card(R_, Data.Cities[ci].name .. " hub", ("%d / %d gates"):format(Air.Based(s, ci), Air.Gates(s, ci)))
+			for _, k in ipairs(Air.HORD) do
+				local u, n, cs = Air.HU[k], hb[k], Air.HCost(s, ci, k)
+				item(hc, ("%s · Lv %d/%d"):format(u.n, n, u.max), u.d, n >= u.max and "Maxed" or money(cs), function()
+					ctx.act("air", "hup", ci, k)
+				end, nil, n >= u.max or s.cash < cs)
+			end
+		end
+	elseif st.at == "fleet" then
+		local bc = card(body, "Buy a plane")
+		local ho = {}
+		for _, ci in ipairs(H_) do
+			table.insert(ho, { ci, ("%s · %d/%d gates"):format(Data.Cities[ci].name, Air.Based(s, ci), Air.Gates(s, ci)) })
+		end
+		cyc(bc, "Base it at", ho, st.bh, function(v)
+			st.bh = v
+			ctx.repaint()
+		end)
+		local full = Air.Based(s, st.bh) >= Air.Gates(s, st.bh)
+		for _, k in ipairs(Air.ORD) do
+			local P, pr, own = Air.P[k], Air.Price(s, k), 0
+			for _, p in ipairs(a.pl) do
+				if p.k == k then
+					own += 1
+				end
+			end
+			item(bc, P.n .. ' <font color="#9aa8bd">· ' .. P.m .. "</font>", ("%s · %s km range · %d km/h · fuel %s/km · %d owned"):format(P.seats > 0 and (P.seats .. " seats") or (P.cargo .. " t cargo"), Rigs.Num(P.rng), P.spd, money(P.burn), own), full and "Hub full" or money(pr), function()
+				ctx.act("air", "buy", k, st.bh)
+			end, "go", full or s.cash < pr)
+		end
+		local fc = card(body, "Your planes", #a.pl .. " owned")
+		if #a.pl == 0 then
+			empty(fc, "No planes yet. Buy one above.")
+		end
+		for _, p in ipairs(a.pl) do
+			local P = Air.P[p.k]
+			local r = p.r and Air.Rt(s, p.r)
+			local ok = r and (p.nx or 0) > 0
+			local stt = ok and (("%s → %s · lands in %s"):format(Data.Cities[p.dir == 1 and r.b or r.a].name, Data.Cities[p.dir == 1 and r.a or r.b].name, mins(p.nx - now))) or "Idle: pick a route"
+			item(fc, ("✈️ %s #%d%s"):format(P.n, p.id, ok and ' <font color="#22c55e">· Flying</font>' or ""), Data.Cities[p.hub].name .. " · " .. stt, "Sell " .. money(P.cost * Air.C.sell), function()
+				ctx.act("air", "sell", p.id)
+			end, "red")
+			local ro = { { 0, "— no route —" } }
+			for _, x in ipairs(a.rt) do
+				if x.a == p.hub and Air.P[p.k].rng >= Air.Km(x) then
+					table.insert(ro, { x.id, rtName(x) })
+				end
+			end
+			cyc(fc, "Route", ro, p.r or 0, function(v)
+				ctx.act("air", "assign", p.id, v ~= 0 and v or nil)
+			end)
+		end
+	elseif st.at == "routes" then
+		local oc = card(body, "Open a route")
+		local ho = {}
+		for _, ci in ipairs(H_) do
+			table.insert(ho, { ci, Data.Cities[ci].name })
+		end
+		cyc(oc, "From hub", ho, st.rh, function(v)
+			st.rh, st.rd = v, nil
+			ctx.repaint()
+		end)
+		local hc = Data.Cities[st.rh]
+		local ds = {}
+		for ci, c in ipairs(Data.Cities) do
+			if ci ~= st.rh and Air.HasAirport(c) then
+				local km = Fleet.Km(hc, c)
+				if km <= 14000 then
+					table.insert(ds, { ci, km })
+				end
+			end
+		end
+		table.sort(ds, function(x, y)
+			return x[2] < y[2]
+		end)
+		local dopt = {}
+		for _, x in ipairs(ds) do
+			table.insert(dopt, { x[1], ("%s · %s km · size %d"):format(Data.Cities[x[1]].name, Rigs.Num(math.floor(x[2])), Data.Cities[x[1]].size or 1) })
+		end
+		if not st.rd and dopt[1] then
+			st.rd = dopt[1][1]
+		end
+		cyc(oc, "To", dopt, st.rd, function(v)
+			st.rd = v
+			ctx.repaint()
+		end)
+		if st.rd then
+			local tmp = { id = -1, a = st.rh, b = st.rd, p = 1 }
+			local ks, parts = Air.Fits(tmp), {}
+			for _, k in ipairs(ks) do
+				local e = Air.Est(s, k, tmp, 0)
+				table.insert(parts, ("%s: %s · %s"):format(Air.P[k].n, sgn(e.net), mins(e.sec)))
+			end
+			item(oc, "Per flight (estimate)", #ks > 0 and table.concat(parts, " · ") or "Too far for any plane", "Open route · " .. money(Air.C.rtFee), function()
+				ctx.act("air", "ropen", st.rh, st.rd)
+			end, "go", s.cash < Air.C.rtFee or #ks == 0)
+			lbl(oc, "Landing rights cost " .. money(Air.C.rtFee) .. " once.", 11, C.mut, SANS, { LayoutOrder = nx() })
+		end
+		local rc = card(body, "Your routes", #a.rt .. " open")
+		if #a.rt == 0 then
+			empty(rc, "No routes yet.")
+		end
+		for _, r in ipairs(a.rt) do
+			local n, lf = 0, 0
+			local pls = 0
+			for _, p in ipairs(a.pl) do
+				if p.r == r.id then
+					pls += 1
+					if Air.P[p.k].seats > 0 then
+						n += 1
+						lf += Air.Est(s, p.k, r, 0).lf
+					end
+				end
+			end
+			local hr = rtHr(r)
+			local row = item(rc, rtName(r) .. (Air.OwnAp(s, r.b) and ' <font color="#22c55e">· your airport</font>' or ""), ("%s km · %d plane%s · %s · %s/hr · fares ×%.1f"):format(Rigs.Num(math.floor(Air.Km(r))), pls, pls == 1 and "" or "s", n > 0 and (math.floor(lf / n * 100 + 0.5) .. "% full") or "no passenger planes", sgn(hr), r.p), "Close", function()
+				ctx.act("air", "rclose", r.id)
+			end, "red")
+			for i, dd in ipairs({ { -1, "−" }, { 1, "+" } }) do
+				local b = rnd(mk("TextButton", { Text = dd[2], TextSize = 14, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("111a2e"), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -80 - (2 - i) * 36, 0.5, 0), Size = UDim2.new(0, 30, 0, 30) }, row), 8)
+				str(b, H("334155"))
+				b.Activated:Connect(function()
+					ctx.act("air", "fare", r.id, dd[1])
+				end)
+			end
+		end
+	elseif st.at == "up" then
+		local uc = card(body, "Airline upgrades")
+		for _, k in ipairs(Air.UORD) do
+			local u, n, cs = Air.U[k], Air.Lv(s, k), Air.UCost(s, k)
+			item(uc, ("%s · Lv %d/%d"):format(u.n, n, u.max), u.d, n >= u.max and "Maxed" or money(cs), function()
+				ctx.act("air", "up", k)
+			end, nil, n >= u.max or s.cash < cs)
+		end
+		openList(body, ctx, "airline", "Open another hub", "Every Airline you own is another hub with its own gates.")
+	else
+		local hc = card(body, "Recent flights", #a.log .. " shown")
+		if #a.log == 0 then
+			empty(hc, "No flights yet.")
+		end
+		for _, g in ipairs(a.log) do
+			kv(hc, ("%s → %s · %s%s"):format(Data.Cities[g.f] and Data.Cities[g.f].name or "?", Data.Cities[g.to] and Data.Cities[g.to].name or "?", Air.P[g.k] and Air.P[g.k].n or "", g.late == 1 and " · late" or ""), (g.pax > 0 and (g.pax .. " pax · ") or (g.tons .. " t · ")) .. sgn(g.net), g.net >= 0 and C.good or C.redl)
+		end
+	end
 end
 
 function D.Render(body, k, ctx)

@@ -15,6 +15,374 @@
       </Properties>
       <Item class="ModuleScript" referent="3">
         <Properties>
+          <string name="Name">Airline</string>
+          <string name="Source"><![CDATA[-- Airline (web index.html ALP/AXU/AHU/ALC, AIR(), airEst, airTick, axPlaneBuy, axRouteOpen, axAct). s.air = {pl, rt, up, hub, hh, log, nid, legs, pax, tons, rev, cost, late}.
+-- A game day is one real hour, so web DAYMS = 3600 s. Hubs are cities where you own an Airline shop; any size 2+ city has an airport.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+
+local A = {}
+local DAY = 3600
+A.ORD = { "tp", "rj", "nb", "wb", "fr" }
+A.P = {
+	tp = { n = "Turboprop", m = "Twin turboprop", seats = 70, cargo = 0, rng = 1500, spd = 500, cost = 2500000, burn = 4, fee = 600 },
+	rj = { n = "Regional jet", m = "Regional jet", seats = 88, cargo = 0, rng = 3700, spd = 820, cost = 6000000, burn = 6, fee = 900 },
+	nb = { n = "Narrowbody", m = "Single aisle", seats = 180, cargo = 0, rng = 6300, spd = 840, cost = 14000000, burn = 9, fee = 1500 },
+	wb = { n = "Widebody", m = "Twin aisle", seats = 330, cargo = 0, rng = 14000, spd = 900, cost = 38000000, burn = 14, fee = 3000 },
+	fr = { n = "Freighter", m = "Cargo jet", seats = 0, cargo = 100, rng = 9000, spd = 890, cost = 30000000, burn = 20, fee = 2500 },
+}
+A.UORD = { "lounge", "loyal", "hedge", "mro" }
+A.U = {
+	lounge = { n = "Airport lounges", d = "+4% load factor on every route per level.", base = 3000000, g = 1.8, max = 5 },
+	loyal = { n = "Loyalty programme", d = "+3% fares per level.", base = 4000000, g = 1.8, max = 5 },
+	hedge = { n = "Fuel hedging", d = "−6% fuel costs per level.", base = 5000000, g = 1.8, max = 5 },
+	mro = { n = "Maintenance base", d = "Fewer delays: −2 points of delay chance per level (base 8%).", base = 2500000, g = 1.9, max = 3 },
+}
+A.HORD = { "gates", "crew" }
+A.HU = {
+	gates = { n = "Extra gates", d = "+3 planes can be based at this hub.", base = 1500000, g = 1.7, max = 5 },
+	crew = { n = "Crew & ground staff", d = "Turnarounds 15% faster and +2% load factor per level.", base = 1000000, g = 1.8, max = 3 },
+}
+A.C = { rtFee = 200000, turn = 75, sell = 0.6, hist = 24, log = 40 }
+
+function A.S(s)
+	local a = s.air
+	if type(a) ~= "table" then
+		a = {}
+		s.air = a
+	end
+	a.pl, a.rt, a.up, a.hub, a.hh, a.log = a.pl or {}, a.rt or {}, a.up or {}, a.hub or {}, a.hh or {}, a.log or {}
+	for _, k in ipairs({ "nid", "legs", "pax", "tons", "rev", "cost", "late" }) do
+		a[k] = tonumber(a[k]) or 0
+	end
+	return a
+end
+local function lv(s, k)
+	return A.S(s).up[k] or 0
+end
+A.Lv = lv
+function A.HB(s, ci)
+	local h = A.S(s).hub
+	local k = tostring(ci)
+	h[k] = h[k] or {}
+	for u in pairs(A.HU) do
+		h[k][u] = h[k][u] or 0
+	end
+	return h[k]
+end
+function A.UCost(s, k)
+	return math.floor(A.U[k].base * A.U[k].g ^ lv(s, k) + 0.5)
+end
+function A.HCost(s, ci, k)
+	return math.floor(A.HU[k].base * A.HU[k].g ^ A.HB(s, ci)[k] + 0.5)
+end
+local function ownLv(s, ci, key)
+	local l = 0
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == key and x.city == ci then
+			l = math.max(l, x.level or 1)
+		end
+	end
+	return l
+end
+function A.IsHub(s, ci)
+	return ownLv(s, ci, "airline") > 0
+end
+function A.OwnAp(s, ci)
+	return ownLv(s, ci, "airport") > 0
+end
+function A.HasAirport(c)
+	return (c.size or 1) >= 2
+end
+function A.Hubs(s)
+	local h = {}
+	for ci in ipairs(Data.Cities) do
+		if A.IsHub(s, ci) then
+			table.insert(h, ci)
+		end
+	end
+	return h
+end
+function A.Gates(s, ci)
+	return 4 + 2 * (math.max(1, ownLv(s, ci, "airline")) - 1) + 3 * A.HB(s, ci).gates
+end
+function A.Based(s, ci)
+	local n = 0
+	for _, p in ipairs(A.S(s).pl) do
+		if p.hub == ci then
+			n += 1
+		end
+	end
+	return n
+end
+function A.Rt(s, id)
+	for _, r in ipairs(A.S(s).rt) do
+		if r.id == id then
+			return r
+		end
+	end
+end
+function A.Price(s, k)
+	local n = 0
+	for _, p in ipairs(A.S(s).pl) do
+		if p.k == k then
+			n += 1
+		end
+	end
+	return math.floor(A.P[k].cost * (1 + 0.02 * math.min(30, n)) + 0.5)
+end
+function A.Km(r)
+	return Fleet.Km(Data.Cities[r.a], Data.Cities[r.b])
+end
+-- one leg's economics for plane type k on route r (web airEst); sec = leg time in real seconds
+function A.Est(s, k, r, dir)
+	local P, Ca, Cb = A.P[k], Data.Cities[r.a], Data.Cities[r.b]
+	local km = Fleet.Km(Ca, Cb)
+	local from, to = dir == 1 and r.b or r.a, dir == 1 and r.a or r.b
+	local hb, alv = A.HB(s, r.a), math.max(1, ownLv(s, r.a, "airline"))
+	local same = 0
+	for _, p in ipairs(A.S(s).pl) do
+		if p.r == r.id then
+			same += 1
+		end
+	end
+	same = math.max(1, same)
+	local lf = (0.38 + 0.045 * ((Ca.size or 1) + (Cb.size or 1))) * (1 + 0.04 * lv(s, "lounge") + 0.02 * hb.crew + ((A.OwnAp(s, r.a) or A.OwnAp(s, r.b)) and 0.05 or 0))
+	lf = lf * r.p ^ -1.3 / (1 + 0.12 * math.max(0, same - 1))
+	lf = math.clamp(lf, 0.15, 0.98)
+	local fare = (50 + 0.14 * km) * r.p * (1 + 0.03 * lv(s, "loyal")) * (1 + 0.05 * (alv - 1))
+	local pax = math.floor(P.seats * lf + 0.5)
+	local tons = P.cargo > 0 and math.floor(P.cargo * math.min(0.95, lf + 0.05) + 0.5) or 0
+	local rev = pax * fare + tons * 0.5 * km * r.p
+	local fuel = P.burn * km * (1 - 0.06 * lv(s, "hedge"))
+	local fees = (A.OwnAp(s, to) and 0 or P.fee) + (A.OwnAp(s, from) and 0 or P.fee) * 0.5
+	local sec = km / P.spd * DAY / 24 + A.C.turn * (1 - 0.15 * hb.crew)
+	return { km = km, lf = lf, pax = pax, tons = tons, fare = fare, rev = rev, cost = fuel + fees, fuel = fuel, fees = fees, net = rev - fuel - fees, sec = sec }
+end
+-- plane types that can fly this route
+function A.Fits(r)
+	local km, ks = A.Km(r), {}
+	for _, k in ipairs(A.ORD) do
+		if A.P[k].rng >= km then
+			table.insert(ks, k)
+		end
+	end
+	return ks
+end
+local function hrRow(a, t)
+	local h = math.floor(t / DAY)
+	if a.hh[1] and a.hh[1].h == h then
+		return a.hh[1]
+	end
+	local e = { h = h, rev = 0, cost = 0, pax = 0, legs = 0 }
+	table.insert(a.hh, 1, e)
+	table.sort(a.hh, function(x, y)
+		return x.h > y.h
+	end)
+	while #a.hh > A.C.hist do
+		table.remove(a.hh)
+	end
+	for _, x in ipairs(a.hh) do
+		if x.h == h then
+			return x
+		end
+	end
+	return e
+end
+-- web airTick: fly every assigned plane's legs; returns cash earned
+function A.Tick(s, isDev)
+	local a = A.S(s)
+	if #a.pl == 0 then
+		return 0
+	end
+	local now, got = os.time(), 0
+	for _, p in ipairs(a.pl) do
+		local r = p.r and A.Rt(s, p.r)
+		if not r or not A.IsHub(s, p.hub) or r.a ~= p.hub then
+			p.nx = 0
+		elseif not p.nx or p.nx == 0 then
+			p.dep = now
+			p.nx = now + A.Est(s, p.k, r, p.dir or 0).sec
+		else
+			if now - p.nx > 2 * DAY then
+				p.nx = now - 2 * DAY
+			end
+			local i = 0
+			while p.nx <= now and i < 300 do
+				i += 1
+				local e = A.Est(s, p.k, r, p.dir or 0)
+				local late = math.random() < math.max(0.01, 0.08 - 0.02 * lv(s, "mro"))
+				local net, rev = e.net * (late and 0.95 or 1), e.rev * (late and 0.95 or 1)
+				if isDev and net < 0 then
+					net = 0
+				end
+				s.cash += net
+				got += net
+				a.legs += 1
+				a.pax += e.pax
+				a.tons += e.tons
+				a.rev += rev
+				a.cost += rev - net
+				if late then
+					a.late += 1
+				end
+				local hr = hrRow(a, p.nx)
+				hr.rev += rev
+				hr.cost += rev - net
+				hr.pax += e.pax
+				hr.legs += 1
+				local f, t = p.dir == 1 and r.b or r.a, p.dir == 1 and r.a or r.b
+				table.insert(a.log, 1, { t = p.nx, f = f, to = t, k = p.k, pax = e.pax, tons = e.tons, net = math.floor(net + 0.5), late = late and 1 or 0 })
+				p.dir = p.dir == 1 and 0 or 1
+				p.dep = p.nx
+				p.nx += e.sec * (late and 1.3 or 1)
+			end
+		end
+	end
+	while #a.log > A.C.log do
+		table.remove(a.log)
+	end
+	return got
+end
+-- last two game days (web airDay)
+function A.Day(s)
+	local a, c = A.S(s), math.floor(os.time() / DAY)
+	local o = { rev = 0, cost = 0, pax = 0, legs = 0 }
+	for _, e in ipairs(a.hh) do
+		if e.h == c or e.h == c - 1 then
+			o.rev += e.rev
+			o.cost += e.cost
+			o.pax += e.pax
+			o.legs += e.legs
+		end
+	end
+	o.net = o.rev - o.cost
+	return o
+end
+function A.FleetVal(s)
+	local v = 0
+	for _, p in ipairs(A.S(s).pl) do
+		v += A.P[p.k].cost * A.C.sell
+	end
+	return v
+end
+
+-- server actions (web axAct): buy k hub | sell id | ropen a b | rclose id | fare id d | up k | hup ci k | assign id rid
+function A.Act(s, act, x, y)
+	local a = A.S(s)
+	if act == "buy" then
+		local k, hub = x, tonumber(y)
+		if not A.P[k] or not hub or not A.IsHub(s, hub) then
+			return false, "Buy an Airline in that city first"
+		end
+		if A.Based(s, hub) >= A.Gates(s, hub) then
+			return false, "That hub has no free gates"
+		end
+		local pr = A.Price(s, k)
+		if s.cash < pr then
+			return false, ("A %s costs $%s"):format(A.P[k].n:lower(), pr)
+		end
+		s.cash -= pr
+		a.nid += 1
+		table.insert(a.pl, { id = a.nid, k = k, hub = hub, nx = 0, dir = 0 })
+		return true, ("Bought a %s for %s. Put it on a route."):format(A.P[k].n:lower(), Data.Cities[hub].name)
+	elseif act == "sell" then
+		for i, p in ipairs(a.pl) do
+			if p.id == x then
+				table.remove(a.pl, i)
+				local v = A.P[p.k].cost * A.C.sell
+				s.cash += v
+				return true, ("Sold %s #%d"):format(A.P[p.k].n, p.id)
+			end
+		end
+		return false, "No such plane"
+	elseif act == "ropen" then
+		local h, b = tonumber(x), tonumber(y)
+		if not (h and b and A.IsHub(s, h) and Data.Cities[b] and A.HasAirport(Data.Cities[b]) and h ~= b) then
+			return false, "Pick a hub and an airport city"
+		end
+		for _, r in ipairs(a.rt) do
+			if r.a == h and r.b == b then
+				return false, "You already fly that route"
+			end
+		end
+		if #A.Fits({ a = h, b = b }) == 0 then
+			return false, "Too far for any plane"
+		end
+		if s.cash < A.C.rtFee then
+			return false, "Landing rights cost $200,000"
+		end
+		s.cash -= A.C.rtFee
+		a.nid += 1
+		table.insert(a.rt, { id = a.nid, a = h, b = b, p = 1 })
+		return true, ("Route %s ⇄ %s opened. Assign planes on the Fleet tab."):format(Data.Cities[h].name, Data.Cities[b].name)
+	elseif act == "rclose" then
+		local keep = {}
+		for _, r in ipairs(a.rt) do
+			if r.id ~= x then
+				table.insert(keep, r)
+			end
+		end
+		a.rt = keep
+		for _, p in ipairs(a.pl) do
+			if p.r == x then
+				p.r, p.nx = nil, 0
+			end
+		end
+		return true, "Route closed; its planes are idle."
+	elseif act == "fare" then
+		local r = A.Rt(s, x)
+		if not r or type(y) ~= "number" then
+			return false, "No such route"
+		end
+		r.p = math.floor(math.clamp(r.p + 0.1 * math.sign(y), 0.6, 1.6) * 10 + 0.5) / 10
+		return true, ("Fares ×%.1f"):format(r.p)
+	elseif act == "up" and A.U[x] then
+		local cs = A.UCost(s, x)
+		if lv(s, x) >= A.U[x].max then
+			return false, "Maxed"
+		end
+		if s.cash < cs then
+			return false, "Not enough cash"
+		end
+		s.cash -= cs
+		a.up[x] = lv(s, x) + 1
+		return true, ("%s: level %d"):format(A.U[x].n, a.up[x])
+	elseif act == "hup" and A.HU[y] then
+		local ci = tonumber(x)
+		if not ci or not A.IsHub(s, ci) then
+			return false, "Not your hub"
+		end
+		local h, cs = A.HB(s, ci), A.HCost(s, ci, y)
+		if h[y] >= A.HU[y].max then
+			return false, "Maxed"
+		end
+		if s.cash < cs then
+			return false, "Not enough cash"
+		end
+		s.cash -= cs
+		h[y] += 1
+		return true, ("%s: %s level %d"):format(A.HU[y].n, Data.Cities[ci].name, h[y])
+	elseif act == "assign" then
+		for _, p in ipairs(a.pl) do
+			if p.id == x then
+				local r = y and A.Rt(s, y)
+				p.r = (r and r.a == p.hub) and r.id or nil
+				p.nx, p.dir = 0, 0
+				return true, p.r and "Plane assigned" or "Plane idle"
+			end
+		end
+		return false, "No such plane"
+	end
+	return false, "Unknown action"
+end
+return A
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="4">
+        <Properties>
           <string name="Name">Army</string>
           <string name="Source"><![CDATA[-- National army, wars of conquest, occupation and weapons (web MILCFG, mil, milStr, milUpkeep, milSupply, milKill, WARPACE, milRecruit,
 -- milDisband, milDeclare, milEndWar, milPeace, milGarrison, milHome, milReinforce, milHour, milOccIncome; WPNCFG, wpnBuild, wpnTick, wpnFire,
@@ -796,7 +1164,7 @@ return A
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="4">
+      <Item class="ModuleScript" referent="5">
         <Properties>
           <string name="Name">Bank</string>
           <string name="Source"><![CDATA[-- Bank: credit score, loans and the credit card. A Luau copy of index.html's bank
@@ -1167,7 +1535,7 @@ return Bank
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="5">
+      <Item class="ModuleScript" referent="6">
         <Properties>
           <string name="Name">CityWorld</string>
           <string name="Source"><![CDATA[-- Walkable 3D cities. Each city gets its own district far from the planet, generated from a
@@ -1319,7 +1687,7 @@ return CityWorld
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="6">
+      <Item class="ModuleScript" referent="7">
         <Properties>
           <string name="Name">Colony</string>
           <string name="Source"><![CDATA[-- Moon colonies and asteroid mining (web COLCFG, COLT, UPK, COLP.moon, colAi, colRate, colSup, colDefFull, colCost, colWhy, colSend,
@@ -1750,7 +2118,7 @@ return CO
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="7">
+      <Item class="ModuleScript" referent="8">
         <Properties>
           <string name="Name">Companies</string>
           <string name="Source"><![CDATA[-- Multiple named companies (index.html COCFG / coSt / coHr / coAcc / coNew / coWithdraw / coMove / coClose).
@@ -1840,7 +2208,7 @@ return Companies
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="8">
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
@@ -1867,7 +2235,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">Council</string>
           <string name="Source"><![CDATA[-- World Council (web WCR, wcS, wcW, wcAI, wcTally, wcPass, wcActive, wcBiz, wcUp, wcArms, wcVote, WCLCFG, wclBuy, wclSet, wcCut).
@@ -2044,7 +2412,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">Dash</string>
           <string name="Source"><![CDATA[-- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
@@ -2064,8 +2432,8 @@ local D = {}
 local C, H = GA.COL, Color3.fromHex
 local SANS, BOLD, MONO = Enum.Font.Gotham, Enum.Font.GothamBold, Enum.Font.Code
 local money = Rigs.Money
-D.KEYS = { stocks = 1, rig = 1, logi = 1, props = 1, exch = 1 }
-D.TITLE = { stocks = "📈  Market dashboard", rig = "🛢  Offshore Oil Operations", logi = "🏢  Logistics", props = "🏗  Developments dashboard", exch = "🏛  Stock exchange dashboard" }
+D.KEYS = { stocks = 1, rig = 1, logi = 1, props = 1, exch = 1, truck = 1, air = 1 }
+D.TITLE = { stocks = "📈  Market dashboard", rig = "🛢  Offshore Oil Operations", logi = "🏢  Logistics", props = "🏗  Developments dashboard", exch = "🏛  Stock exchange dashboard", truck = "🚚  Trucking", air = "✈️  Airline" }
 function D.Has(k)
 	return D.KEYS[k] ~= nil
 end
@@ -2650,6 +3018,414 @@ function D.exch(body, ctx)
 	kv(op, "Cash", money(s.cash))
 end
 
+-- TRUCKING (web txRender: KPIs, hubs, contract board, active jobs, fleet, history) ---------------
+local Logi = require(Shared:WaitForChild("Logistics"))
+local Retail = require(Shared:WaitForChild("Retail"))
+local Air = require(Shared:WaitForChild("Airline"))
+D.st = { tt = "board", at = "ov", bk = "nb", bh = nil, rh = nil, rd = nil }
+local function sgn(v)
+	return (v >= 0 and "+" or "−") .. money(math.abs(v))
+end
+local function mins(sec)
+	sec = math.max(0, math.floor(sec))
+	return sec >= 3600 and ("%dh %02dm"):format(sec // 3600, sec % 3600 // 60) or ("%dm %02ds"):format(sec // 60, sec % 60)
+end
+-- empty state: cheapest cities to open a business of key k (web txEmpty / axEmpty)
+local function openList(body, ctx, k, head, note)
+	local b = Retail.ByKey[k]
+	local cd = card(body, head)
+	lbl(cd, note, 13, C.mut, SANS, { LayoutOrder = nx(), Size = UDim2.new(1, 0, 0, 34) })
+	local cs = {}
+	for ci, c in ipairs(Data.Cities) do
+		if Retail.Block(b, c, ci, ctx.state) == "" then
+			table.insert(cs, { ci, Retail.Cost(b, c) })
+		end
+	end
+	table.sort(cs, function(x, y)
+		return x[2] < y[2]
+	end)
+	for i = 1, math.min(8, #cs) do
+		local ci, cost = cs[i][1], cs[i][2]
+		local c = Data.Cities[ci]
+		item(cd, c.name, ("%s to open · size %d%s"):format(money(cost), c.size or 1, k == "airline" and Air.OwnAp(ctx.state, ci) and " · your airport" or ""), "Open in " .. c.name, function()
+			ctx.act("buyshop", k, ci)
+		end, "go", ctx.state.cash < cost)
+	end
+end
+function D.truck(body, ctx)
+	local s = ctx.state
+	local l = Logi.LG(s)
+	local hubs = Logi.Hubs(s)
+	local dev = ctx.isDev
+	title(body, "🚚 Trucking", #hubs > 0 and (#hubs .. " hub" .. (#hubs == 1 and "" or "s")) or nil)
+	if #hubs == 0 then
+		openList(body, ctx, "trucking", "Buy a Trucking company to start", "Each Trucking company is a hub: rivals post freight contracts there and your trucks haul them for cash. You need to be in the city to buy.")
+		return
+	end
+	local now, run = os.time(), 0
+	for _, j in ipairs(l.jobs) do
+		run += j.pay
+	end
+	kpis(body, {
+		{ "🚛", "1e2a4a", "Trucks", ("%d / %d"):format(#l.jobs, l.trucks), "busy / in fleet" },
+		{ "📋", "3a321e", "Offers", tostring(#l.offers), "on your boards" },
+		{ "💲", "1e3a34", "On the road", money(run), #l.jobs .. " active contracts" },
+		{ "🏁", "1e2a4a", "Delivered", tostring(l.done or 0), money(l.earned or 0) .. " earned" },
+	})
+	local st = D.st
+	pills(body, { { "board", "Contracts" }, { "active", "Active" }, { "hubs", "Hubs" }, { "fleet", "Fleet" } }, st.tt, function(v)
+		st.tt = v
+		ctx.repaint()
+	end)
+	if st.tt == "board" then
+		local cd = card(body, "Contract board", ("%d free trucks"):format(math.max(0, l.trucks - #l.jobs)))
+		local os_ = {}
+		for _, o in ipairs(l.offers) do
+			table.insert(os_, o)
+		end
+		table.sort(os_, function(a, b)
+			return a.pay > b.pay
+		end)
+		if #os_ == 0 then
+			empty(cd, "No offers right now. Rivals post new contracts every minute or two.")
+		end
+		local full = #l.jobs >= l.trucks
+		for _, o in ipairs(os_) do
+			local rv = Retail.RIVALS[o.ri] and Retail.RIVALS[o.ri].n or "A rival"
+			item(cd, ("%s → %s · %s"):format(Data.Cities[o.from].name, Data.Cities[o.to].name, money(o.pay)), ("%s · %d t %s · %s km · ~%s · expires in %s"):format(rv, o.tons, o.g, Rigs.Num(math.floor(o.km)), mins(Logi.JobSec(s, o)), mins(o.exp - now)), full and "Fleet busy" or "Accept", function()
+				ctx.act("contract", o.id)
+			end, "go", full)
+		end
+	elseif st.tt == "active" then
+		local cd = card(body, "On the road", #l.jobs .. " contracts")
+		if #l.jobs == 0 then
+			empty(cd, "No trucks on the road. Accept a contract on the board.")
+		end
+		for _, j in ipairs(l.jobs) do
+			local pc = math.clamp((now - (j.dep or now)) / math.max(1, j.arr - (j.dep or now)), 0, 1)
+			item(cd, ("%s → %s%s"):format(Data.Cities[j.from].name, Data.Cities[j.to].name, j.late and ' <font color="#f59e0b">· delayed</font>' or ""), ("%d t %s · pays %s · arrives in %s"):format(j.tons, j.g, money(j.pay), mins(j.arr - now)))
+			local bar = rnd(mk("Frame", { BackgroundColor3 = H("1e293b"), Size = UDim2.new(1, 0, 0, 4), LayoutOrder = nx() }, cd), 2)
+			rnd(mk("Frame", { BackgroundColor3 = H("3b82f6"), BorderSizePixel = 0, Size = UDim2.new(pc, 0, 1, 0) }, bar), 2)
+		end
+	elseif st.tt == "hubs" then
+		for _, ci in ipairs(hubs) do
+			local h = Logi.HB(s, ci)
+			local n = 0
+			for _, o in ipairs(l.offers) do
+				if o.from == ci then
+					n += 1
+				end
+			end
+			local cd = card(body, Data.Cities[ci].name .. " hub", ("%d / %d offers"):format(n, Logi.Slots(s, ci)))
+			for _, u in ipairs(Logi.HU) do
+				local lvn, cs = h[u.k] or 0, Logi.HubCost(s, ci, u.k)
+				local done = lvn >= u.max
+				item(cd, ("%s · Lv %d/%d"):format(u.n, lvn, u.max), u.d, done and "Maxed" or money(cs), function()
+					ctx.act("hubup", ci, u.k)
+				end, nil, done or s.cash < cs)
+			end
+		end
+		openList(body, ctx, "trucking", "Open another hub", "More hubs mean more contract boards.")
+	else
+		local cd = card(body, "Fleet & upgrades", l.trucks .. " trucks")
+		if Logi.Lvl(s, "dispatch") > 0 then
+			item(cd, "Auto-dispatch", l.auto and "On: hubs take the best-paying offers when trucks are free" or "Off: you accept contracts yourself", l.auto and "Turn off" or "Turn on", function()
+				ctx.act("logiauto")
+			end, l.auto and "go" or nil)
+		end
+		for _, u in ipairs(Logi.LU) do
+			local lvn = u.k == "trucks" and (l.trucks - 2) or Logi.Lvl(s, u.k)
+			local done = u.k ~= "trucks" and lvn >= u.max
+			local cs = Logi.UpCost(s, u.k)
+			item(cd, u.k == "trucks" and (u.n .. " · " .. l.trucks .. " owned") or ("%s · Lv %d/%d"):format(u.n, lvn, u.max), u.d, done and "Maxed" or money(cs), function()
+				ctx.act("logiup", u.k)
+			end, nil, done or s.cash < cs)
+		end
+		local hc = card(body, "Rival reputation")
+		local any = false
+		for i, r in ipairs(Retail.RIVALS) do
+			local rp = l.rep[tostring(i)]
+			if rp and rp > 0 then
+				any = true
+				kv(hc, r.n, ("+%d%% pay"):format(rp * 2))
+			end
+		end
+		if not any then
+			empty(hc, "Deliver contracts to build reputation with each rival: +2% pay per delivery, up to +100%.")
+		end
+	end
+	if dev then
+		return
+	end
+end
+
+-- AIRLINE (web axRender: Overview, Fleet, Routes, Upgrades, History) -----------------------
+local function cyc(p, t, opts, cur, cb)
+	-- a select box as a row of buttons: label + ‹ value ›
+	local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = nx() }, p)
+	lbl(r, t, 13, C.ink, BOLD, { Size = UDim2.new(0, 90, 1, 0) })
+	local idx = 1
+	for i, o in ipairs(opts) do
+		if o[1] == cur then
+			idx = i
+		end
+	end
+	local function bt(x, w, s2, d)
+		local b = rnd(mk("TextButton", { Text = s2, TextSize = 13, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("0b1220"), Position = UDim2.new(0, x, 0, 2), Size = UDim2.new(0, w, 1, -4) }, r), 8)
+		str(b, H("334155"))
+		b.Activated:Connect(function()
+			if #opts > 0 then
+				cb(opts[(idx - 1 + d) % #opts + 1][1])
+			end
+		end)
+	end
+	bt(92, 30, "‹", -1)
+	lbl(r, opts[idx] and opts[idx][2] or "—", 13, Color3.new(1, 1, 1), SANS, { Position = UDim2.new(0, 130, 0, 0), Size = UDim2.new(1, -176, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd })
+	local b = rnd(mk("TextButton", { Text = "›", TextSize = 13, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("0b1220"), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 2), Size = UDim2.new(0, 30, 1, -4) }, r), 8)
+	str(b, H("334155"))
+	b.Activated:Connect(function()
+		if #opts > 0 then
+			cb(opts[idx % #opts + 1][1])
+		end
+	end)
+	return idx
+end
+function D.air(body, ctx)
+	local s = ctx.state
+	local a = Air.S(s)
+	local H_ = Air.Hubs(s)
+	local st = D.st
+	local now = os.time()
+	title(body, "✈️ Airline", #H_ > 0 and (#a.pl .. " planes · " .. #a.rt .. " routes") or nil)
+	if #H_ == 0 then
+		openList(body, ctx, "airline", "Buy an Airline to start", "Each Airline is a hub. Buy planes, base them at your hubs and fly them on routes to any airport city. You need to be in the city to buy.")
+		return
+	end
+	local function isHub(ci)
+		for _, x in ipairs(H_) do
+			if x == ci then
+				return true
+			end
+		end
+	end
+	if not isHub(st.bh) then
+		st.bh = H_[1]
+	end
+	if not isHub(st.rh) then
+		st.rh, st.rd = H_[1], nil
+	end
+	local d = Air.Day(s)
+	local flying = 0
+	for _, p in ipairs(a.pl) do
+		if p.r and (p.nx or 0) > 0 then
+			flying += 1
+		end
+	end
+	kpis(body, {
+		{ "✈️", "1e2a4a", "Planes", ("%d / %d"):format(flying, #a.pl), "flying / owned" },
+		{ "🧭", "3a321e", "Routes", tostring(#a.rt), #H_ .. " hubs" },
+		{ "💲", "1e3a34", "Today", sgn(d.net), Rigs.Num(d.pax) .. " passengers", d.net >= 0 and C.good or C.redl },
+		{ "🏷", "1e2a4a", "Fleet value", money(Air.FleetVal(s)), Rigs.Num(a.legs) .. " flights flown" },
+	})
+	pills(body, { { "ov", "Overview" }, { "fleet", "Fleet" }, { "routes", "Routes" }, { "up", "Upgrades" }, { "hist", "History" } }, st.at, function(v)
+		st.at = v
+		ctx.repaint()
+	end)
+	local function rtName(r)
+		return Data.Cities[r.a].name .. " ⇄ " .. Data.Cities[r.b].name
+	end
+	local function rtHr(r)
+		local hr = 0
+		for _, p in ipairs(a.pl) do
+			if p.r == r.id then
+				local e = Air.Est(s, p.k, r, 0)
+				hr += e.net / math.max(1, e.sec) * 3600
+			end
+		end
+		return hr
+	end
+	if st.at == "ov" then
+		local L_, R_ = cols(body, 0.6)
+		local ch = card(L_, "Profit by hour", "last 24 hours")
+		local pts = {}
+		for i = #a.hh, 1, -1 do
+			table.insert(pts, a.hh[i].rev - a.hh[i].cost)
+		end
+		if #pts < 2 then
+			empty(ch, "Fly some routes to see your airline's hourly results.")
+		else
+			spark(ch, pts, 110)
+		end
+		local tr = card(L_, "Top routes")
+		local rs = {}
+		for _, r in ipairs(a.rt) do
+			table.insert(rs, { r, rtHr(r) })
+		end
+		table.sort(rs, function(x, y)
+			return x[2] > y[2]
+		end)
+		if #rs == 0 then
+			empty(tr, "No routes yet. Open one on the Routes tab.")
+		end
+		for i = 1, math.min(6, #rs) do
+			kv(tr, rtName(rs[i][1]), sgn(rs[i][2]) .. "/hr", rs[i][2] >= 0 and C.good or C.redl)
+		end
+		local tot = card(R_, "All time")
+		kv(tot, "Flights", Rigs.Num(a.legs))
+		kv(tot, "Passengers", Rigs.Num(a.pax))
+		kv(tot, "Cargo", Rigs.Num(a.tons) .. " t")
+		kv(tot, "Revenue", money(a.rev))
+		kv(tot, "Costs", money(a.cost))
+		kv(tot, "Profit", sgn(a.rev - a.cost), a.rev >= a.cost and C.good or C.redl)
+		kv(tot, "On time", a.legs > 0 and ("%d%%"):format(math.floor((1 - a.late / a.legs) * 100 + 0.5)) or "—")
+		for _, ci in ipairs(H_) do
+			local hb = Air.HB(s, ci)
+			local hc = card(R_, Data.Cities[ci].name .. " hub", ("%d / %d gates"):format(Air.Based(s, ci), Air.Gates(s, ci)))
+			for _, k in ipairs(Air.HORD) do
+				local u, n, cs = Air.HU[k], hb[k], Air.HCost(s, ci, k)
+				item(hc, ("%s · Lv %d/%d"):format(u.n, n, u.max), u.d, n >= u.max and "Maxed" or money(cs), function()
+					ctx.act("air", "hup", ci, k)
+				end, nil, n >= u.max or s.cash < cs)
+			end
+		end
+	elseif st.at == "fleet" then
+		local bc = card(body, "Buy a plane")
+		local ho = {}
+		for _, ci in ipairs(H_) do
+			table.insert(ho, { ci, ("%s · %d/%d gates"):format(Data.Cities[ci].name, Air.Based(s, ci), Air.Gates(s, ci)) })
+		end
+		cyc(bc, "Base it at", ho, st.bh, function(v)
+			st.bh = v
+			ctx.repaint()
+		end)
+		local full = Air.Based(s, st.bh) >= Air.Gates(s, st.bh)
+		for _, k in ipairs(Air.ORD) do
+			local P, pr, own = Air.P[k], Air.Price(s, k), 0
+			for _, p in ipairs(a.pl) do
+				if p.k == k then
+					own += 1
+				end
+			end
+			item(bc, P.n .. ' <font color="#9aa8bd">· ' .. P.m .. "</font>", ("%s · %s km range · %d km/h · fuel %s/km · %d owned"):format(P.seats > 0 and (P.seats .. " seats") or (P.cargo .. " t cargo"), Rigs.Num(P.rng), P.spd, money(P.burn), own), full and "Hub full" or money(pr), function()
+				ctx.act("air", "buy", k, st.bh)
+			end, "go", full or s.cash < pr)
+		end
+		local fc = card(body, "Your planes", #a.pl .. " owned")
+		if #a.pl == 0 then
+			empty(fc, "No planes yet. Buy one above.")
+		end
+		for _, p in ipairs(a.pl) do
+			local P = Air.P[p.k]
+			local r = p.r and Air.Rt(s, p.r)
+			local ok = r and (p.nx or 0) > 0
+			local stt = ok and (("%s → %s · lands in %s"):format(Data.Cities[p.dir == 1 and r.b or r.a].name, Data.Cities[p.dir == 1 and r.a or r.b].name, mins(p.nx - now))) or "Idle: pick a route"
+			item(fc, ("✈️ %s #%d%s"):format(P.n, p.id, ok and ' <font color="#22c55e">· Flying</font>' or ""), Data.Cities[p.hub].name .. " · " .. stt, "Sell " .. money(P.cost * Air.C.sell), function()
+				ctx.act("air", "sell", p.id)
+			end, "red")
+			local ro = { { 0, "— no route —" } }
+			for _, x in ipairs(a.rt) do
+				if x.a == p.hub and Air.P[p.k].rng >= Air.Km(x) then
+					table.insert(ro, { x.id, rtName(x) })
+				end
+			end
+			cyc(fc, "Route", ro, p.r or 0, function(v)
+				ctx.act("air", "assign", p.id, v ~= 0 and v or nil)
+			end)
+		end
+	elseif st.at == "routes" then
+		local oc = card(body, "Open a route")
+		local ho = {}
+		for _, ci in ipairs(H_) do
+			table.insert(ho, { ci, Data.Cities[ci].name })
+		end
+		cyc(oc, "From hub", ho, st.rh, function(v)
+			st.rh, st.rd = v, nil
+			ctx.repaint()
+		end)
+		local hc = Data.Cities[st.rh]
+		local ds = {}
+		for ci, c in ipairs(Data.Cities) do
+			if ci ~= st.rh and Air.HasAirport(c) then
+				local km = Fleet.Km(hc, c)
+				if km <= 14000 then
+					table.insert(ds, { ci, km })
+				end
+			end
+		end
+		table.sort(ds, function(x, y)
+			return x[2] < y[2]
+		end)
+		local dopt = {}
+		for _, x in ipairs(ds) do
+			table.insert(dopt, { x[1], ("%s · %s km · size %d"):format(Data.Cities[x[1]].name, Rigs.Num(math.floor(x[2])), Data.Cities[x[1]].size or 1) })
+		end
+		if not st.rd and dopt[1] then
+			st.rd = dopt[1][1]
+		end
+		cyc(oc, "To", dopt, st.rd, function(v)
+			st.rd = v
+			ctx.repaint()
+		end)
+		if st.rd then
+			local tmp = { id = -1, a = st.rh, b = st.rd, p = 1 }
+			local ks, parts = Air.Fits(tmp), {}
+			for _, k in ipairs(ks) do
+				local e = Air.Est(s, k, tmp, 0)
+				table.insert(parts, ("%s: %s · %s"):format(Air.P[k].n, sgn(e.net), mins(e.sec)))
+			end
+			item(oc, "Per flight (estimate)", #ks > 0 and table.concat(parts, " · ") or "Too far for any plane", "Open route · " .. money(Air.C.rtFee), function()
+				ctx.act("air", "ropen", st.rh, st.rd)
+			end, "go", s.cash < Air.C.rtFee or #ks == 0)
+			lbl(oc, "Landing rights cost " .. money(Air.C.rtFee) .. " once.", 11, C.mut, SANS, { LayoutOrder = nx() })
+		end
+		local rc = card(body, "Your routes", #a.rt .. " open")
+		if #a.rt == 0 then
+			empty(rc, "No routes yet.")
+		end
+		for _, r in ipairs(a.rt) do
+			local n, lf = 0, 0
+			local pls = 0
+			for _, p in ipairs(a.pl) do
+				if p.r == r.id then
+					pls += 1
+					if Air.P[p.k].seats > 0 then
+						n += 1
+						lf += Air.Est(s, p.k, r, 0).lf
+					end
+				end
+			end
+			local hr = rtHr(r)
+			local row = item(rc, rtName(r) .. (Air.OwnAp(s, r.b) and ' <font color="#22c55e">· your airport</font>' or ""), ("%s km · %d plane%s · %s · %s/hr · fares ×%.1f"):format(Rigs.Num(math.floor(Air.Km(r))), pls, pls == 1 and "" or "s", n > 0 and (math.floor(lf / n * 100 + 0.5) .. "% full") or "no passenger planes", sgn(hr), r.p), "Close", function()
+				ctx.act("air", "rclose", r.id)
+			end, "red")
+			for i, dd in ipairs({ { -1, "−" }, { 1, "+" } }) do
+				local b = rnd(mk("TextButton", { Text = dd[2], TextSize = 14, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("111a2e"), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -80 - (2 - i) * 36, 0.5, 0), Size = UDim2.new(0, 30, 0, 30) }, row), 8)
+				str(b, H("334155"))
+				b.Activated:Connect(function()
+					ctx.act("air", "fare", r.id, dd[1])
+				end)
+			end
+		end
+	elseif st.at == "up" then
+		local uc = card(body, "Airline upgrades")
+		for _, k in ipairs(Air.UORD) do
+			local u, n, cs = Air.U[k], Air.Lv(s, k), Air.UCost(s, k)
+			item(uc, ("%s · Lv %d/%d"):format(u.n, n, u.max), u.d, n >= u.max and "Maxed" or money(cs), function()
+				ctx.act("air", "up", k)
+			end, nil, n >= u.max or s.cash < cs)
+		end
+		openList(body, ctx, "airline", "Open another hub", "Every Airline you own is another hub with its own gates.")
+	else
+		local hc = card(body, "Recent flights", #a.log .. " shown")
+		if #a.log == 0 then
+			empty(hc, "No flights yet.")
+		end
+		for _, g in ipairs(a.log) do
+			kv(hc, ("%s → %s · %s%s"):format(Data.Cities[g.f] and Data.Cities[g.f].name or "?", Data.Cities[g.to] and Data.Cities[g.to].name or "?", Air.P[g.k] and Air.P[g.k].n or "", g.late == 1 and " · late" or ""), (g.pax > 0 and (g.pax .. " pax · ") or (g.tons .. " t · ")) .. sgn(g.net), g.net >= 0 and C.good or C.redl)
+		end
+	end
+end
+
 function D.Render(body, k, ctx)
 	ord = 0
 	D[k](body, ctx)
@@ -2658,7 +3434,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -2991,7 +3767,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -3255,7 +4031,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -3378,7 +4154,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -3425,7 +4201,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs).
@@ -3631,7 +4407,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -3677,7 +4453,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -3698,7 +4474,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -4079,7 +4855,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba, .pcw/.pw-it/.pw-b CSS).
@@ -5206,7 +5982,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -5517,7 +6293,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -5820,11 +6596,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="22">
+      <Item class="Folder" referent="23">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="23">
+        <Item class="ModuleScript" referent="24">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -6084,7 +6860,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="24">
+        <Item class="ModuleScript" referent="25">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -6096,7 +6872,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="25">
+        <Item class="ModuleScript" referent="26">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -6452,7 +7228,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="26">
+        <Item class="ModuleScript" referent="27">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -6467,7 +7243,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="27">
+        <Item class="ModuleScript" referent="28">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -6946,7 +7722,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="28">
+        <Item class="ModuleScript" referent="29">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -6975,7 +7751,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="29">
+        <Item class="ModuleScript" referent="30">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -7005,7 +7781,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="30">
+        <Item class="ModuleScript" referent="31">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -7028,7 +7804,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="31">
+        <Item class="ModuleScript" referent="32">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -7291,7 +8067,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="32">
+        <Item class="ModuleScript" referent="33">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -7307,7 +8083,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -7468,7 +8244,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -7597,7 +8373,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="35">
+      <Item class="ModuleScript" referent="36">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -7923,7 +8699,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="36">
+      <Item class="ModuleScript" referent="37">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 2048x1024 equirectangular map, 3 colours
@@ -8957,7 +9733,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="37">
+      <Item class="ModuleScript" referent="38">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -9067,7 +9843,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="38">
+      <Item class="ModuleScript" referent="39">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -9300,7 +10076,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="39">
+      <Item class="ModuleScript" referent="40">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -9983,7 +10759,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="40">
+      <Item class="ModuleScript" referent="41">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -10252,7 +11028,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="41">
+      <Item class="ModuleScript" referent="42">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -10606,7 +11382,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="42">
+      <Item class="ModuleScript" referent="43">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
@@ -10844,7 +11620,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="43">
+      <Item class="ModuleScript" referent="44">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -11010,7 +11786,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="44">
+      <Item class="ModuleScript" referent="45">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -11364,7 +12140,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="45">
+      <Item class="ModuleScript" referent="46">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -11958,7 +12734,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="46">
+      <Item class="ModuleScript" referent="47">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -12120,7 +12896,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="47">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -12483,7 +13259,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -12846,7 +13622,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -13122,7 +13898,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -13387,7 +14163,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -13497,7 +14273,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -14014,7 +14790,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -14206,11 +14982,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="54">
+  <Item class="ServerScriptService" referent="55">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="55">
+    <Item class="Script" referent="56">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -14244,6 +15020,7 @@ local Exchange = require(Shared:WaitForChild("Exchange"))
 local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
 local Pres = require(Shared:WaitForChild("Pres"))
+local Airline = require(Shared:WaitForChild("Airline"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
@@ -15142,6 +15919,9 @@ end
 function handlers.contract(player, s, id)
 	return Logistics.Accept(s, id)
 end
+function handlers.air(player, s, a, x, y)
+	return Airline.Act(s, a, x, y)
+end
 function handlers.logiauto(player, s)
 	local l = Logistics.LG(s)
 	l.auto = not l.auto
@@ -15610,6 +16390,9 @@ task.spawn(function()
 		last = now
 		for player, s in pairs(states) do
 			local changed = false
+			if s.air and #(s.air.pl or {}) > 0 and Airline.Tick(s, Economy.IsDev(player)) ~= 0 then
+				changed = true
+			end
 			for _, line in ipairs(Logistics.Run(s)) do
 				logLine(s, line)
 				notice(player, line)
@@ -16323,7 +17106,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="56">
+    <Item class="ModuleScript" referent="57">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -16674,15 +17457,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="57">
+  <Item class="StarterPlayer" referent="58">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="58">
+    <Item class="StarterPlayerScripts" referent="59">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="59">
+      <Item class="LocalScript" referent="60">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -21152,7 +21935,7 @@ local PC = { lock = true, img = {} }
 PC.apps = {
 	{ "cos", "🏢", "My Companies", "1d4ed8", "hq:dash" }, { "fin", "📊", "Finance", "2563eb", "fin" }, { "mny", "💸", "Money", "dc2626", "bank" },
 	{ "off", "👥", "Office", "0e7490", "hq:staff" }, { "log", "📦", "Logistics", "b45309", "logi" }, { "mcl", "📒", "Contracts log", "7c3aed", "rig" },
-	{ "truck", "🚚", "Trucking", "15803d", "freight" }, { "air", "✈️", "Airline", "0369a1", "travel" }, { "ind", "🏭", "Industrial Shop", "7c3aed", "market" },
+	{ "truck", "🚚", "Trucking", "15803d", "truck" }, { "air", "✈️", "Airline", "0369a1", "air" }, { "ind", "🏭", "Industrial Shop", "7c3aed", "market" },
 	{ "stocks", "📈", "Stocks", "16a34a", "stocks" }, { "props", "🏠", "Properties", "166534", "props" }, { "msg", "💬", "Messages", "0891b2", "news" },
 	{ "govt", "🏛", "Government", "7c2d12", "govt" }, { "cal", "📅", "Calendar", "0e7490", "events" }, { "th", "🎨", "Themes", "475569", "th" },
 	{ "eo", "🖋", "Executive Orders", "7c2d12", "govt", 1 }, { "bud", "💰", "Budget", "a16207", "govt", 1 }, { "poll", "🗳", "Polls & Elections", "1d4ed8", "govt", 1 },
@@ -22573,12 +23356,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="60">
+  <Item class="Workspace" referent="61">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="61">
+    <Item class="Part" referent="62">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -22605,7 +23388,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="62">
+    <Item class="SpawnLocation" referent="63">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

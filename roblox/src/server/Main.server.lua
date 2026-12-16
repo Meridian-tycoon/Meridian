@@ -28,6 +28,7 @@ local Exchange = require(Shared:WaitForChild("Exchange"))
 local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
 local Pres = require(Shared:WaitForChild("Pres"))
+local Airline = require(Shared:WaitForChild("Airline"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
@@ -926,6 +927,9 @@ end
 function handlers.contract(player, s, id)
 	return Logistics.Accept(s, id)
 end
+function handlers.air(player, s, a, x, y)
+	return Airline.Act(s, a, x, y)
+end
 function handlers.logiauto(player, s)
 	local l = Logistics.LG(s)
 	l.auto = not l.auto
@@ -1394,6 +1398,9 @@ task.spawn(function()
 		last = now
 		for player, s in pairs(states) do
 			local changed = false
+			if s.air and #(s.air.pl or {}) > 0 and Airline.Tick(s, Economy.IsDev(player)) ~= 0 then
+				changed = true
+			end
 			for _, line in ipairs(Logistics.Run(s)) do
 				logLine(s, line)
 				notice(player, line)

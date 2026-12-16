@@ -4465,7 +4465,7 @@ local PC = { lock = true, img = {} }
 PC.apps = {
 	{ "cos", "🏢", "My Companies", "1d4ed8", "hq:dash" }, { "fin", "📊", "Finance", "2563eb", "fin" }, { "mny", "💸", "Money", "dc2626", "bank" },
 	{ "off", "👥", "Office", "0e7490", "hq:staff" }, { "log", "📦", "Logistics", "b45309", "logi" }, { "mcl", "📒", "Contracts log", "7c3aed", "rig" },
-	{ "truck", "🚚", "Trucking", "15803d", "freight" }, { "air", "✈️", "Airline", "0369a1", "travel" }, { "ind", "🏭", "Industrial Shop", "7c3aed", "market" },
+	{ "truck", "🚚", "Trucking", "15803d", "truck" }, { "air", "✈️", "Airline", "0369a1", "air" }, { "ind", "🏭", "Industrial Shop", "7c3aed", "market" },
 	{ "stocks", "📈", "Stocks", "16a34a", "stocks" }, { "props", "🏠", "Properties", "166534", "props" }, { "msg", "💬", "Messages", "0891b2", "news" },
 	{ "govt", "🏛", "Government", "7c2d12", "govt" }, { "cal", "📅", "Calendar", "0e7490", "events" }, { "th", "🎨", "Themes", "475569", "th" },
 	{ "eo", "🖋", "Executive Orders", "7c2d12", "govt", 1 }, { "bud", "💰", "Budget", "a16207", "govt", 1 }, { "poll", "🗳", "Polls & Elections", "1d4ed8", "govt", 1 },
