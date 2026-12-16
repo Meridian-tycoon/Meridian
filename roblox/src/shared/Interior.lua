@@ -222,6 +222,16 @@ function I.Build(key)
 		end
 		part.Parent = model
 	end
+	-- invisible floor under the whole room: web floors are flat planes, which don't collide
+	do
+		local cf, sz = model:GetBoundingBox()
+		local fl = Instance.new("Part")
+		fl.Name = "SafetyFloor"
+		fl.Anchored, fl.CanCollide, fl.CanTouch, fl.Transparency = true, true, false, 1
+		fl.Size = Vector3.new(sz.X + 20, 1, sz.Z + 20)
+		fl.CFrame = CFrame.new(cf.Position.X, ORIGIN.Y - 0.5, cf.Position.Z)
+		fl.Parent = model
+	end
 	addSpots(key, model)
 	return model, ORIGIN + Vector3.new(D.spawn[1], 0, D.spawn[3]), D
 end
