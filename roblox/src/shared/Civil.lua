@@ -201,6 +201,9 @@ function C.CityMult(s, ci)
 		return 0
 	end
 	local m = 1
+	if s.aim then
+		m *= require(Shared:WaitForChild("Intel")).AimMult(s, tonumber(ci))
+	end
 	if s.popn then
 		m *= math.clamp(1 + 2 * (C.PopRatio(s, c.country) - 1), 0.8, 1.1)
 	end
@@ -417,7 +420,7 @@ local function crtDay(s, ctx, log)
 		table.insert(log, ("⚖️ Grounds to sue %s for %s: file within %d days in Courts"):format(nm, money(cl.amt), C.CRT.exp))
 	end
 	local nm = names[math.random(#names)]
-	if math.random() < (hasLaw(s) and 0.008 or 0.04) and not C.Inj(s, "co:" .. nm) and not ctx.dev then
+	if math.random() < (hasLaw(s) and 0.008 or 0.04) and not C.Inj(s, "co:" .. nm) and not ctx.dev and not require(Shared:WaitForChild("Intel")).Shield(s) then
 		local c = C.Sued(s, { k = "co", who = "co", n = nm, amt = inc * (1 + math.random() * 3), ev = 0.3 + math.random() * 0.4, txt = SUITS[math.random(#SUITS)] }, now)
 		if c then
 			table.insert(log, ("⚖️ %s is suing you for %s"):format(nm, money(c.amt)))
