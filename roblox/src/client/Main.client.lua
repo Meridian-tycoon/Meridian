@@ -4620,7 +4620,7 @@ PC.paint = function()
 end
 openPresPC = function()
 	if not PC.gui then
-		PC.gui = make("ScreenGui", { Name = "MeridiaPresPC", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 70, Enabled = false }, player:WaitForChild("PlayerGui"))
+		PC.gui = make("ScreenGui", { Name = "MeridiaPresPC", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 70, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Enabled = false }, player:WaitForChild("PlayerGui"))
 		game:GetService("UserInputService").InputBegan:Connect(function(io)
 			if PC.gui.Enabled and PC.lock and io.KeyCode == Enum.KeyCode.Return then
 				PC.lock = false
@@ -4641,6 +4641,9 @@ openPresPC = function()
 	PC.paint()
 end
 function renderDesk()
+	if PC.gui and PC.gui.Enabled and PC.win then
+		PC.paint()
+	end
 	if not desk.Visible then
 		return
 	end
