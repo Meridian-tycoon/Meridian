@@ -27,6 +27,7 @@ local Council = require(Shared:WaitForChild("Council"))
 local Exchange = require(Shared:WaitForChild("Exchange"))
 local War = require(Shared:WaitForChild("War"))
 local Office = require(Shared:WaitForChild("Office"))
+local Pres = require(Shared:WaitForChild("Pres"))
 local OB = require(Shared:WaitForChild("OBank"))
 local UG = require(Shared:WaitForChild("Underground"))
 local Space = require(Shared:WaitForChild("Space"))
@@ -986,6 +987,9 @@ end
 function handlers.office(player, s, a, x)
 	return Office.Act(s, a, x, netWorth(s), Economy.IsDev(player))
 end
+function handlers.pres(player, s, a, k, v)
+	return Pres.Act(s, a, k, v, Economy.IsDev(player))
+end
 function handlers.war(player, s, a, id, side)
 	return War.Act(s, a, id, side, Economy.IsDev(player))
 end
@@ -1515,6 +1519,7 @@ task.spawn(function()
 					War.Hour(s, smLog)
 					Army.Hour(s, smLog)
 					Office.Hour(s, smLog)
+					Pres.Day(s, smLog)
 					Travel.Day(s, smLog)
 					for _, line in ipairs(smLog) do
 						logLine(s, line)
