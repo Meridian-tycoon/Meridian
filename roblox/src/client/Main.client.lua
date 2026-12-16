@@ -4693,6 +4693,15 @@ end
 openPresPC = function()
 	if not PC.gui then
 		PC.gui = make("ScreenGui", { Name = "MeridiaPresPC", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 70, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Enabled = false }, player:WaitForChild("PlayerGui"))
+		-- free the mouse while the computer is open (first-person in the 3D office locks it to the centre)
+		do
+			local mg = make("ScreenGui", { Name = "MeridiaPCMouse", ResetOnSpawn = false, Enabled = false }, player:WaitForChild("PlayerGui"))
+			make("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.new(0, 0, 0, 0), Modal = true }, mg)
+			PC.gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+				mg.Enabled = PC.gui.Enabled
+				game:GetService("UserInputService").MouseIconEnabled = true
+			end)
+		end
 		game:GetService("UserInputService").InputBegan:Connect(function(io)
 			if PC.gui.Enabled and PC.lock and io.KeyCode == Enum.KeyCode.Return then
 				PC.lock = false
