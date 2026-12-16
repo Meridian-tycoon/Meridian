@@ -6251,7 +6251,8 @@ task.spawn(function()
 		end
 		make("Part", {
 			Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
-			Material = Enum.Material.Neon, Color = col, Size = Vector3.new(w, w, len + w * 0.5),
+			-- Neon at full colour blooms into a thick glow; at 0.55 it reads as a crisp bright line
+			Material = Enum.Material.Neon, Color = Color3.new(col.R * 0.55, col.G * 0.55, col.B * 0.55), Size = Vector3.new(w, w, len + w * 0.5),
 			CFrame = CFrame.lookAt((pa + pb) / 2, pb, (pa + pb).Unit),
 		}, parent)
 	end
@@ -6296,7 +6297,7 @@ task.spawn(function()
 					for _, n in ipairs({ w.a, w.b }) do
 						local k = n .. "|war"
 						if not want[k] or want[k].l < l then
-							want[k] = { n = n, l = l, sig = "w" .. l, col = WARC[l], w = l >= 4 and 0.8 or 0.6, lift = 0.35 }
+							want[k] = { n = n, l = l, sig = "w" .. l, col = WARC[l], w = l >= 4 and 0.45 or 0.35, lift = 0.35 }
 						end
 					end
 				end
@@ -6304,7 +6305,7 @@ task.spawn(function()
 			if me and state.pres and type(state.pres.ally) == "table" then
 				for n in pairs(state.pres.ally) do
 					if n ~= me then
-						want[n .. "|ally"] = { n = n, sig = "a", col = ALLY, w = 0.9, lift = 0.55 }
+						want[n .. "|ally"] = { n = n, sig = "a", col = ALLY, w = 0.5, lift = 0.55 }
 					end
 				end
 			end
