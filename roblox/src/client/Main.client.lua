@@ -378,6 +378,7 @@ local function news(str)
 end
 Remotes:WaitForChild("Notice").OnClientEvent:Connect(function(str)
 	news(str)
+	require(Shared:WaitForChild("Sfx")).Play("ping")
 end)
 
 local render -- forward
@@ -385,6 +386,7 @@ local openBizDash, openPresPC -- forward: Desk business dashboard for a city (se
 local cityIncome = {}
 local devWipeArm
 local function act(kind, ...)
+	local cash0 = state.cash
 	local ok, msg = Action:InvokeServer(kind, ...)
 	if msg then
 		showToast(msg)
@@ -392,6 +394,17 @@ local function act(kind, ...)
 			news(msg)
 		end
 	end
+	-- sound: buzz on a refusal, cash when money moved, a ping for any other message
+	task.delay(0.15, function()
+		local X = require(Shared:WaitForChild("Sfx"))
+		if ok == false then
+			X.Play("err")
+		elseif state.cash ~= cash0 then
+			X.Play("cash")
+		elseif msg then
+			X.Play("ping")
+		end
+	end)
 	return ok
 end
 
@@ -2451,7 +2464,7 @@ local function renderPhone(target, appKey, plain)
 			SortOrder = Enum.SortOrder.LayoutOrder,
 		}, grid)
 		for i, a in ipairs(APPS) do
-			if (a[1] ~= "settings" or isDev) and not APPS.off[a[1]] then
+			if not APPS.off[a[1]] then
 				local cell = make("TextButton", { Text = "", BackgroundTransparency = 1, LayoutOrder = i }, grid)
 				local icon = corner(make("TextLabel", {
 					BackgroundColor3 = Color3.fromHex(a[3]),
@@ -3815,7 +3828,18 @@ local function renderPhone(target, appKey, plain)
 	elseif app == "bank" then
 		bankPage(body)
 	elseif app == "settings" then
-		importBox(body)
+		section(body, "Sound", 1)
+		local sn = state.snd or {}
+		local sr = buttonRow(body, 2)
+		pill(sr, sn.m and "🔇 Sound effects off" or "🔊 Sound effects on", sn.m and "ghost" or "solid", function()
+			act("snd", "m")
+		end)
+		pill(sr, sn.mu and "🔇 Music off" or "🎵 Music on", sn.mu and "ghost" or "solid", function()
+			act("snd", "mu")
+		end)
+		if isDev then
+			importBox(body)
+		end
 	elseif app == "needs" or app == "food" or app == "job" or app == "shop" then
 		-- web Health / Eats / Work / Shop apps: all live on the Life page of the city you're in
 		lifePage(body, (state.loc and state.loc.city) or (state.home and state.home.city) or 1)
@@ -3829,6 +3853,7 @@ end
 -- Render everything -------------------------------------------------------------------------------------------------------------------
 
 local openCity -- forward (defined with the map code)
+require(Shared:WaitForChild("Sfx")).HookButtons()
 local desk, finData, renderDesk, openDesk -- the Desk lives in a do-block (main chunk has a 200-local limit)
 local deskLedger, deskLastCash, deskHist = {}, nil, {}
 do
@@ -5225,6 +5250,7 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	end
 	state = s
 	isDev = dev
+	roomUI.ready = true
 	updateNeeds()
 	if light or UIS:GetFocusedTextBox() then
 		cashLabel.Text = money(state.cash)
@@ -5242,6 +5268,12 @@ RunService.Heartbeat:Connect(function()
 		return
 	end
 	lastSec = now
+	if roomUI.ready then
+		-- sound settings and which loop plays (music on the globe, ambience in rooms)
+		local X, sn = require(Shared:WaitForChild("Sfx")), state.snd or {}
+		X.off, X.musicOff = sn.m == true, sn.mu == true
+		X.Scene(Interior.Active() and Interior.Key() or nil)
+	end
 	local t = os.date("*t", now)
 	local h12 = t.hour % 12 == 0 and 12 or t.hour % 12
 	local ampm = t.hour < 12 and "AM" or "PM"

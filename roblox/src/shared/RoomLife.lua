@@ -2,6 +2,8 @@
 -- Workers walk the aisles, forklifts drive and back out of stops, the manager waits by the staff office.
 -- Not ported: delivery trucks at the docks, robots, conveyor, break room, sounds, night shift.
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local Sfx = require(script.Parent:WaitForChild("Sfx"))
 
 local R = {}
 local SC = 3.5 -- 1 web unit = 3.5 studs (same as Interior)
@@ -152,6 +154,20 @@ function R.Start(model, origin, level)
 				w.back -= dt
 				w.x -= w.fx * 1.2 * dt
 				w.z -= w.fz * 1.2 * dt
+				-- reversing alarm, louder the closer you stand (web: within 14 units)
+				w.beep = (w.beep or 0) - dt
+				if w.beep < 0 then
+					w.beep = 0.5
+					local ch = Players.LocalPlayer.Character
+					local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+					if hrp then
+						local p = hrp.Position - origin
+						local dd = math.sqrt((p.X / SC - w.x) ^ 2 + (p.Z / SC - w.z) ^ 2)
+						if dd < 14 then
+							Sfx.Play("beep", 1 - dd / 14)
+						end
+					end
+				end
 				if w.back <= 0 then
 					route(w)
 				end
