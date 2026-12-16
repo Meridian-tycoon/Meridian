@@ -6169,23 +6169,46 @@ task.spawn(function()
 	end
 	local folder = make("Folder", { Name = "Traffic" }, planet)
 	local items = {}
+	-- Small 3D models built from parts, nose toward -Z (the way CFrame.lookAt faces), +Y up.
+	-- Neon at about half brightness stays crisp (full Neon blooms) and ignores the dim planet light.
+	local function piece(model, size, cf, col, shape)
+		local p = make("Part", {
+			Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+			Material = Enum.Material.Neon, Color = Color3.new(col.R * 0.55, col.G * 0.55, col.B * 0.55),
+			Size = size, CFrame = cf, Shape = shape or Enum.PartType.Block,
+		}, model)
+		return p
+	end
 	local function marker(plane)
-		local p = make("Part", { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Transparency = 1, Size = Vector3.one * 0.2 }, folder)
-		local bb = make("BillboardGui", { Size = UDim2.fromOffset(plane and 14 or 10, plane and 14 or 6), LightInfluence = 0, AlwaysOnTop = false, ResetOnSpawn = false, Adornee = p }, gui)
-		local f
+		local m = make("Model", { Name = plane and "Plane" or "Ship" })
+		local root
 		if plane then
-			f = make("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, bb)
-			-- arrowhead from two thin bars
-			for _, r in ipairs({ 25, -25 }) do
-				-- Rotation turns a frame about its own centre, so place each 10px bar's centre
-				-- where its right end meets the tip at (14, 7).
-				make("Frame", { BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(70, 110, 235), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(14 - 5 * math.cos(math.rad(r)), 7 - 5 * math.sin(math.rad(r))), Size = UDim2.fromOffset(10, 3), Rotation = r }, f)
+			local body, wing, tail = Color3.fromRGB(235, 240, 250), Color3.fromRGB(150, 180, 255), Color3.fromRGB(70, 110, 235)
+			-- fuselage (a cylinder lies along X, so turn it to run nose to tail)
+			root = piece(m, Vector3.new(5.6, 0.8, 0.8), CFrame.Angles(0, math.rad(90), 0), body, Enum.PartType.Cylinder)
+			piece(m, Vector3.new(0.8, 0.8, 0.8), CFrame.new(0, 0, -2.8), body, Enum.PartType.Ball) -- nose
+			piece(m, Vector3.new(0.6, 0.6, 0.6), CFrame.new(0, 0.05, 2.8), body, Enum.PartType.Ball) -- tail cone
+			for _, sx in ipairs({ -1, 1 }) do
+				-- swept main wing, tailplane and an engine under each wing
+				piece(m, Vector3.new(3.4, 0.14, 1.1), CFrame.new(sx * 1.8, -0.1, 0.35) * CFrame.Angles(0, math.rad(-sx * 28), 0), wing)
+				piece(m, Vector3.new(1.3, 0.12, 0.6), CFrame.new(sx * 0.75, 0.1, 2.5) * CFrame.Angles(0, math.rad(-sx * 25), 0), wing)
+				piece(m, Vector3.new(0.9, 0.36, 0.36), CFrame.new(sx * 1.4, -0.4, -0.1) * CFrame.Angles(0, math.rad(90), 0), tail, Enum.PartType.Cylinder)
 			end
+			piece(m, Vector3.new(0.14, 1.1, 0.9), CFrame.new(0, 0.7, 2.45) * CFrame.Angles(math.rad(-25), 0, 0), tail) -- fin
 		else
-			f = make("Frame", { BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(70, 100, 150), Size = UDim2.fromScale(1, 0.6) }, bb)
-			make("Frame", { BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.5, Position = UDim2.fromScale(-0.15, 1), Size = UDim2.new(1.3, 0, 0, 1) }, f)
+			local hull, deck = Color3.fromRGB(70, 100, 150), Color3.fromRGB(230, 235, 240)
+			root = piece(m, Vector3.new(1.3, 0.5, 5), CFrame.new(), hull)
+			piece(m, Vector3.new(0.9, 0.5, 0.9), CFrame.new(0, 0, -2.6) * CFrame.Angles(0, math.rad(45), 0), hull) -- bow
+			piece(m, Vector3.new(1.1, 0.9, 0.8), CFrame.new(0, 0.7, 1.9), deck) -- bridge
+			local box = { Color3.fromRGB(220, 90, 70), Color3.fromRGB(240, 180, 60), Color3.fromRGB(80, 170, 120) }
+			for i = 1, 3 do
+				piece(m, Vector3.new(1.05, 0.45, 0.95), CFrame.new(0, 0.48, -1.9 + (i - 1) * 1.05), box[i]) -- containers
+			end
 		end
-		return p, bb, f
+		m.PrimaryPart = root
+		root.PivotOffset = root.CFrame:Inverse() -- pivot at the model's origin, facing -Z
+		m.Parent = folder
+		return m
 	end
 	local rng = Random.new(424242)
 	if #big >= 2 then
@@ -6194,8 +6217,7 @@ task.spawn(function()
 			if a ~= b then
 				local ua, ub = unit(a), unit(b)
 				local km = math.acos(math.clamp(ua:Dot(ub), -1, 1)) * 6371
-				local p, bb, f = marker(true)
-				table.insert(items, { a = ua, b = ub, per = 40 + km / 120, ph = rng:NextNumber(), p = p, bb = bb, f = f, plane = true })
+				table.insert(items, { a = ua, b = ub, per = 40 + km / 120, ph = rng:NextNumber(), m = marker(true), plane = true })
 			end
 		end
 	end
@@ -6203,29 +6225,34 @@ task.spawn(function()
 	for i, l in ipairs(LANES) do
 		local a, b = byName[l[1]], byName[l[2]]
 		if a and b then
-			local p, bb, f = marker(false)
-			table.insert(items, { a = unit(a), b = unit(b), per = 260 + (i - 1) * 17, ph = ((i - 1) * 0.137) % 1, p = p, bb = bb, f = f })
+			table.insert(items, { a = unit(a), b = unit(b), per = 260 + (i - 1) * 17, ph = ((i - 1) * 0.137) % 1, m = marker(false) })
 		end
 	end
 	RunService.RenderStepped:Connect(function()
-		local on = planet.Parent ~= nil and not Interior.Active()
+		if planet.Parent == nil or Interior.Active() then
+			return
+		end
 		local C, R = Config.GlobeCenter, Config.GlobeRadius
 		local t = os.clock()
 		for _, it in ipairs(items) do
-			it.bb.Enabled = on
-			if on then
-				local u = (t / it.per + it.ph) % 1
-				if not it.plane then
-					u = u < 0.5 and u * 2 or 2 - u * 2
-				end
-				local pos = C + slerp(it.a, it.b, u) * (R + (it.plane and 2 or 0.6))
-				it.p.CFrame = CFrame.new(pos)
-				if it.plane then
-					local nxt = C + slerp(it.a, it.b, math.min(1, u + 0.01)) * (R + 2)
-					local s1, s2 = camera:WorldToViewportPoint(pos), camera:WorldToViewportPoint(nxt)
-					it.f.Rotation = math.deg(math.atan2(s2.Y - s1.Y, s2.X - s1.X))
+			local u = (t / it.per + it.ph) % 1
+			local du = 0.004
+			if not it.plane then
+				-- ships sail there and back, so they turn round at each end
+				if u < 0.5 then
+					u = u * 2
+				else
+					u, du = 2 - u * 2, -0.004
 				end
 			end
+			local h = it.plane and 2.2 or 0.45
+			local d0 = slerp(it.a, it.b, u)
+			local d1 = slerp(it.a, it.b, math.clamp(u + du, 0, 1))
+			if (d1 - d0).Magnitude < 1e-5 then
+				d1 = slerp(it.a, it.b, math.clamp(u - du, 0, 1))
+				d1 = d0 + (d0 - d1)
+			end
+			it.m:PivotTo(CFrame.lookAt(C + d0 * (R + h), C + d1 * (R + h), d0))
 		end
 	end)
 end)
