@@ -39,6 +39,7 @@ const SYSTEMS = [
   ["Gold and silver reserves", ["GLD", "SLV", "gldDay", "slvDay"], "Shared/Metals.lua (via Shared/More.lua), phone Gold & Silver", "done"],
   ["Commodity futures", ["FUTC", "FUTWAR", "futPx", "futOpen", "futClose", "futTick"], "Shared/Futures.lua (via Shared/More.lua), phone Futures", "done"],
   ["Rental property and property flipping", ["PROPS", "propCost", "mktRent", "simProps", "FLIP", "flipMk", "flipList", "flipDay", "flipTick"], "Shared/Props.lua (via Shared/More.lua), phone Real Estate", "partial"],
+  ["Home gear, gigs, rideshare, career ranks, daily reward, goals, ranks, achievements", ["GEAR", "GEARFX", "GIGS", "gigTap", "rideStart", "CAREER", "careerTick", "careerAsk", "GOALS", "RANKS", "ACH", "achCheck"], "Shared/LifeX.lua + Shared/MoreData.lua (tools/export_more.js), phone Home Shop / Gigs / Trophies", "done"],
   ["Mars base and terraforming", ["MBCFG", "MBK", "MBUP", "mbShip", "mbTick", "mbLife", "mbEco", "mbPay", "mbUpgrade", "TFCFG", "tfFund"], "Shared/Mars.lua, phone Space", "partial"],
   ["Research / tech tree", ["TIERS", "TECH"], "Shared/Research.lua, phone Research app", "partial"],
   ["Vehicles, depots, logistics", ["VEH", "TPU", "FUELFIX", "depart", "runFleet"], "Shared/Fleet.lua, city Depot tab", "partial"],
