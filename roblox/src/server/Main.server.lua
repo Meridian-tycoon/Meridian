@@ -2069,8 +2069,8 @@ local function buildGlobe()
 	local Lighting = game:GetService("Lighting")
 	Lighting.ClockTime = 0
 	Lighting.Brightness = 1
-	Lighting.Ambient = Color3.fromRGB(120, 130, 140)
-	Lighting.OutdoorAmbient = Color3.fromRGB(130, 140, 150)
+	Lighting.Ambient = Color3.fromRGB(128, 128, 128)
+	Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
 	Lighting.EnvironmentDiffuseScale = 0
 	Lighting.EnvironmentSpecularScale = 0
 	Lighting.GlobalShadows = false

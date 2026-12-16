@@ -5300,9 +5300,11 @@ task.spawn(function()
 		local AssetService = game:GetService("AssetService")
 		local Map = require(Shared:WaitForChild("MapImage"))
 		local PAL = {
-			[0] = { 12, 22, 32 }, -- ocean
-			{ 34, 40, 44 }, -- land
-			{ 84, 104, 110 }, -- borders and coasts
+			-- web dark theme --sea #0e1a1d, --land #1f2b2a, --border #3c4a46, doubled because
+			-- the neutral planet light (ambient 128) halves them on screen
+			[0] = { 28, 52, 58 }, -- ocean
+			{ 62, 86, 84 }, -- land
+			{ 120, 148, 140 }, -- borders and coasts
 		}
 		local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 		local dec = {}
@@ -5509,7 +5511,10 @@ for _, p in ipairs(cityParts:GetChildren()) do
 	local ring = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, 18, 1, 18), Visible = false }, dot)
 	corner(ring, 999)
 	make("UIStroke", { Color = T.accent, Thickness = 2.5 }, ring)
-	cityDots[p] = { r = r, bb = bb, dot = dot, st = st, ring = ring, glow = glow, gr = gr, c = c }
+	local lr = make("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(18, 18), Visible = false }, dot)
+	corner(lr, 999)
+	make("UIStroke", { Color = Color3.fromRGB(245, 158, 11), Thickness = 2.2, Transparency = 0.15 }, lr)
+	cityDots[p] = { lr = lr, r = r, bb = bb, dot = dot, st = st, ring = ring, glow = glow, gr = gr, c = c }
 end
 -- Sun's subsolar point from UTC time, like the web sunPoint(): night = more than 90° away.
 local function sunDir()
@@ -5847,7 +5852,7 @@ local function leaveStreets()
 	planet.Parent = workspace
 	bgGui.Enabled = true
 	local L = game:GetService("Lighting")
-	L.Ambient, L.OutdoorAmbient, L.Brightness = Color3.fromRGB(120, 130, 140), Color3.fromRGB(130, 140, 150), 1
+	L.Ambient, L.OutdoorAmbient, L.Brightness = Color3.fromRGB(128, 128, 128), Color3.fromRGB(128, 128, 128), 1
 	if backPill then
 		backPill.Visible = false
 	end
@@ -5920,6 +5925,8 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 				d.dot.BackgroundTransparency = 1 - fade
 				d.st.Transparency = 1 - fade * 0.8
 				d.ring.Visible = sel
+				local pol = state.pol
+				d.lr.Visible = pol ~= nil and (pol.r or -1) >= 0 and d.c ~= nil and d.c.country == pol.c
 				local night = up:Dot(sun) < -0.02
 				d.glow.Enabled = night
 				if night then
@@ -5933,9 +5940,8 @@ RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 
 		if bb then
 			local facing = (p.Position - center).Unit:Dot(dir)
 			local size = Data.Cities[i] and Data.Cities[i].size or 3
-			local minSize = zoom > 2.2 and 4 or (zoom > 1.7 and 3 or 1)
 			local inc = cityIncome[i]
-			bb.Enabled = sel or inc ~= nil or (facing > 0.35 and size >= minSize)
+			bb.Enabled = sel or inc ~= nil or (facing > 0.35 and (size >= 5 or 2.6 / zoom > 1.8))
 			if facing < 0.1 then
 				bb.Enabled = false
 			end
