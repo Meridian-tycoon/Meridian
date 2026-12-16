@@ -24,6 +24,7 @@ const SYSTEMS = [
   ["Governments, laws, elections, lobbying, strikes, research licence", ["PARTIES", "LAWS", "lawMult", "govHour", "election", "lobby"], "Shared/Gov.lua, city Gov tab, phone Government", "partial"],
   ["Conflicts between countries, war damage, talks, arms, supply contracts", ["WARL", "warHour", "warAct", "wsupDay"], "Shared/War.lua, Gov tab + phone Government", "partial"],
   ["Player offices and military base", ["GOVCFG", "polRun", "polHour", "polSetTax", "MBACFG"], "Shared/Office.lua, Gov tab + phone Government", "partial"],
+  ["Presidential computer government apps", ["PRESCFG", "presEo", "presBud", "presInvest", "presDip", "presRed", "PCW.eo", "PCW.nuke", "PCW.cc"], "Shared/Pres.lua, Shared/GovApps.lua, presidential computer", "partial"],
   ["Your own bank (loans, cards, collections)", ["BANKCFG", "econMonth", "obMonth", "obGenApps", "obApprove", "obFound", "obCardMonth", "obCollect"], "Shared/OBank.lua, phone My Bank", "partial"],
   ["Underground hustles, gangs, turf, prison and bail", ["UGJ", "GANGS", "ugDo", "ugAct", "ugTick", "arrest"], "Shared/Underground.lua, phone Underground", "partial"],
   ["Space program (satellites, launches, registry)", ["SPC", "SPT", "spLaunch", "spAcc", "spAiAt"], "Shared/Space.lua, phone Space", "partial"],

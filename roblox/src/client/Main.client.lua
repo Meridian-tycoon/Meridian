@@ -4458,6 +4458,49 @@ PC.apps = {
 	{ "wf", "🕶", "Anonymous Funding", "6d28d9", "ug", 1 },
 }
 PC.flags = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Flags"))
+PC.gov = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("GovApps"))
+-- web-style government window (PCW): dark #0b1220 body, #141d30 header with – and ✕
+PC.govWin = function(g, a, sy)
+	local k = a[1]
+	local sz = PC.gov.SIZE[k] or Vector2.new(440, 640)
+	local C = PC.gov.COL
+	local w = corner(make("Frame", { BackgroundColor3 = C.win, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, -150, 0.5, -22), Size = UDim2.new(0, sz.X, 0, sz.Y), ZIndex = 5, ClipsDescendants = true }, g), 14)
+	make("UISizeConstraint", { MaxSize = sz }, w)
+	w.Size = UDim2.new(1, -40, 1, -110)
+	make("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.88, Thickness = 1 }, w)
+	local hd = make("Frame", { BackgroundColor3 = C.hd, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 44), ZIndex = 5 }, w)
+	PC.text(hd, a[2] .. "  " .. (PC.gov.TITLE[k] or a[3]), 15, C.ink, BOLD, { Position = UDim2.new(0, 14, 0, 12), ZIndex = 6 })
+	for _, bt in ipairs({ { "–", 64 }, { "✕", 34 } }) do
+		local b = corner(make("TextButton", { Text = bt[1], Font = BOLD, TextSize = 15, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hdb, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(bt[2] - 28), 0, 9), Size = UDim2.new(0, 28, 0, 26), ZIndex = 6 }, hd), 7)
+		b.Activated:Connect(function()
+			PC.win = nil
+			PC.paint()
+		end)
+	end
+	local body = make("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0, 0, 0, 44), Size = UDim2.new(1, 0, 1, -44), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 6, ZIndex = 5 }, w)
+	pad(body, 12, 12)
+	vlist(body, 8)
+	PC.body = body
+	PC.gov.Render(body, k, {
+		state = state,
+		act = act,
+		toast = showToast,
+		repaint = function()
+			PC.paint()
+		end,
+		open = function(key)
+			for _, x in ipairs(PC.apps) do
+				if x[1] == key then
+					PC.openApp(x)
+					return
+				end
+			end
+		end,
+	})
+	if sy then
+		body.CanvasPosition = sy
+	end
+end
 PC.country = function()
 	return (state.pol and state.pol.c) or "Canada"
 end
@@ -4570,6 +4613,9 @@ PC.paint = function()
 	PC.body = nil
 	if PC.win then
 		local a = PC.win
+		if a[6] and PC.gov.Has(a[1]) then
+			PC.govWin(g, a, sy)
+		else
 		local w = corner(make("Frame", { BackgroundColor3 = D.bg, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, -150, 0.5, -22), Size = UDim2.new(1, -380, 1, -110), ZIndex = 5 }, g), 12)
 		stroke(w, D.line)
 		local tb = corner(make("Frame", { BackgroundColor3 = D.card, Size = UDim2.new(1, 0, 0, 40), ZIndex = 5 }, w), 12)
@@ -4597,6 +4643,7 @@ PC.paint = function()
 		end
 		if sy then
 			body.CanvasPosition = sy
+		end
 		end
 	end
 	-- taskbar
