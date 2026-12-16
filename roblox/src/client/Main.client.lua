@@ -2018,9 +2018,9 @@ local function importBox(parent)
 			act("rbxpush")
 		end)
 	end
-	local dev = false
+	local dev = isDev
 	for _, n in ipairs(Config.DevUsernames) do
-		if n == Players.LocalPlayer.Name then
+		if string.lower(n) == string.lower(Players.LocalPlayer.Name) then
 			dev = true
 		end
 	end
