@@ -1586,6 +1586,494 @@ return {
       </Item>
       <Item class="ModuleScript" referent="7">
         <Properties>
+          <string name="Name">Brands</string>
+          <string name="Source"><![CDATA[-- Franchising (web FRC, frStart, frSign, frBuyout, frSell, frEnd, frTick, franIncome) and custom brands (web CB_SIZE, CB_STY, cbEcon, cbFee).
+-- s.fran = {p = {k = true}, l = {{id, k, c, op, r, fee, s, e}}, o = {k = {d, l}}, log, tot, nid}
+-- Custom brands are ordinary shops with x.cn (brand name), x.gm / x.um / x.cm (gross, upkeep and cost multipliers of the template).
+-- Roblox: brand names are picked from word lists (no free text), and a brand opens in one step (fee + build cost).
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Retail = require(Shared:WaitForChild("Retail"))
+local B = { KEY = "brand" }
+local DAY = 3600
+B.C = { need = 3, setup = 4, max = 6 }
+B.OPS = { "Northgate Hospitality", "Sunrise Ventures", "Copperline Group", "Bluefin Partners", "Atlas Operators", "Kestrel & Sons", "Harbor Light Co.", "Meadow Holdings", "Ironwood Retail", "Silverleaf Brands" }
+B.SIZE = { { "xs", "Pop-up", 0.35 }, { "s", "Small", 0.6 }, { "m", "Standard", 1 }, { "l", "Large", 1.8 }, { "xl", "XL", 3 }, { "fl", "Flagship", 5 } }
+B.STY = {
+	{ "bud", "Budget", 0.9, 0.85, 1, "lower prices, more customers" },
+	{ "std", "Standard", 1, 1, 1, "balanced" },
+	{ "prem", "Premium", 1.25, 1.3, 1.2, "higher prices, fewer customers" },
+	{ "disc", "Discount", 0.8, 0.7, 0.85, "cheapest in town, high volume" },
+	{ "exp", "Express", 1.05, 0.9, 0.9, "fast service, lean staff" },
+	{ "fam", "Family", 1.05, 1, 1.05, "kid-friendly, busy weekends" },
+	{ "eco", "Eco", 1.1, 1.2, 1.05, "green image, less waste" },
+	{ "art", "Artisan", 1.35, 1.5, 1.3, "handmade, loyal regulars" },
+	{ "lux", "Luxury", 1.6, 1.9, 1.5, "elite clients, tiny volume" },
+}
+B.WORDS = { "Golden", "Northside", "Harbor", "Maple", "Summit", "Bluebird", "Copper", "Lucky", "Evergreen", "Sunset", "Royal", "Riverside" }
+B.FEE, B.MIN, B.MAXC = 0.25, 2000, 3
+B.NOTPL = { airport = true, rail = true, port = true, airline = true, trucking = true, taxico = true, busline = true, gasstation = true, smkt = true, prison = true, casino = true }
+local function find(list, k)
+	for _, x in ipairs(list) do
+		if x[1] == k then
+			return x
+		end
+	end
+	return nil
+end
+function B.F(s)
+	local f = s.fran
+	if type(f) ~= "table" then
+		f = {}
+		s.fran = f
+	end
+	f.p, f.l, f.o, f.log = f.p or {}, f.l or {}, f.o or {}, f.log or {}
+	f.tot, f.nid = f.tot or 0, f.nid or 1
+	return f
+end
+local function note(f, m)
+	table.insert(f.log, 1, { t = os.time(), m = m })
+	while #f.log > 20 do
+		table.remove(f.log)
+	end
+end
+-- cities where the player runs this business, and the average level
+function B.Cities(s, k)
+	local seen, n, lv = {}, 0, 0
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == k and not x.cn and not seen[x.city] then
+			seen[x.city] = true
+			n += 1
+			lv += x.level or 1
+		end
+	end
+	return n, n > 0 and lv / n or 0, seen
+end
+function B.Q(s, k)
+	local n, lv = B.Cities(s, k)
+	return n > 0 and math.floor((0.7 + 0.15 * (lv - 1)) * 100 + 0.5) / 100 or 0
+end
+function B.Max(s, k)
+	return math.min(B.C.max, math.floor((B.Cities(s, k)) / B.C.need) * 2)
+end
+function B.Setup(b, dev)
+	return dev and 0 or math.floor(b.cost * B.C.setup * B.C.need + 0.5)
+end
+function B.Roy(s, x)
+	local b, c = Retail.ByKey[x.k], Data.Cities[x.c]
+	if not (b and c) then
+		return 0
+	end
+	return math.floor(b.gross * Retail.DEMAND[c.size or 3] * x.r * B.Q(s, x.k) + 0.5)
+end
+function B.Income(s)
+	local t = 0
+	for _, x in ipairs((type(s.fran) == "table" and s.fran.l) or {}) do
+		t += B.Roy(s, x)
+	end
+	return t
+end
+local function free(s, f, k, ci, seen)
+	if seen[ci] then
+		return false
+	end
+	for _, x in ipairs(f.l) do
+		if x.k == k and x.c == ci then
+			return false
+		end
+	end
+	return true
+end
+-- three offers a day per business, the same for the whole day
+function B.Offers(s, k, now)
+	local f, b = B.F(s), Retail.ByKey[k]
+	if not b then
+		return {}
+	end
+	local d = math.floor(now / DAY)
+	local _, _, seen = B.Cities(s, k)
+	local O = f.o[k]
+	if not (O and O.d == d) then
+		local sd = d * 131
+		for i = 1, #k do
+			sd += string.byte(k, i) * 7919
+		end
+		sd %= 4294967296
+		local function rnd()
+			sd = (sd * 1103515245 + 12345) % 4294967296
+			return math.floor(sd / 256) / 16777216
+		end
+		local pool = {}
+		for ci, c in ipairs(Data.Cities) do
+			if free(s, f, k, ci, seen) and Retail.Block(b, c, ci, { shops = {} }) == "" then
+				table.insert(pool, ci)
+			end
+		end
+		local l = {}
+		for _ = 1, 3 do
+			if #pool == 0 then
+				break
+			end
+			local ci = table.remove(pool, math.floor(rnd() * #pool) + 1)
+			local r = math.floor((45 + rnd() * 15) * 10 + 0.5) / 1000
+			table.insert(l, { c = ci, op = B.OPS[math.floor(rnd() * #B.OPS) + 1], r = r, fee = math.floor(Retail.Cost(b, Data.Cities[ci]) * (0.2 + rnd() * 0.15) + 0.5), days = 30 + math.floor(rnd() * 31) })
+		end
+		O = { d = d, l = l }
+		f.o[k] = O
+	end
+	local out = {}
+	for _, x in ipairs(O.l) do
+		if free(s, f, k, x.c, seen) then
+			table.insert(out, x)
+		end
+	end
+	return out
+end
+function B.BuyCost(x)
+	local b, c = Retail.ByKey[x.k], Data.Cities[x.c]
+	return (b and c) and math.floor(Retail.Cost(b, c) * 1.1 + 0.5) or 0
+end
+function B.SellVal(s, x, now)
+	local h = math.min(21 * 24, math.max(0, (x.e - now) / DAY))
+	return math.floor(B.Roy(s, x) * h * 3.45 + 0.5)
+end
+-- custom brand economics: size x style; cost is raised if needed so payback is never better than the template's
+function B.Econ(t, sz, st)
+	local S, Y = find(B.SIZE, sz) or B.SIZE[3], find(B.STY, st) or B.STY[2]
+	local m = S[3]
+	local gross, up = math.floor(t.gross * m * Y[3] + 0.5), math.floor(t.up * m * Y[5] + 0.5)
+	local net0, net = t.gross - t.up, gross - up
+	local cost = math.floor(t.cost * m * Y[4] + 0.5)
+	if net0 > 0 and net > 0 then
+		cost = math.max(cost, math.ceil(t.cost * net / net0))
+	end
+	return { cost = cost, gross = gross, up = up, m = m }
+end
+function B.Tpl()
+	local out = {}
+	for _, b in ipairs(Data.Biz) do
+		if not B.NOTPL[b.key] and not Retail.HIDDEN[b.key] and not Retail.CARTS[b.key] then
+			table.insert(out, b.key)
+		end
+	end
+	return out
+end
+function B.Price(t, sz, st, c)
+	local E = B.Econ(t, sz, st)
+	local fee = math.max(B.MIN, math.floor(E.cost * B.FEE * Retail.PRICE[c.size or 3] + 0.5))
+	local build = math.floor(E.cost * 1.3 * Retail.PRICE[c.size or 3] + 0.5)
+	return fee, build, E
+end
+function B.Tick(s, log, ctx)
+	local f = type(s.fran) == "table" and s.fran
+	if not f or not f.l then
+		return
+	end
+	for i = #f.l, 1, -1 do
+		local x = f.l[i]
+		if x.e <= ctx.now then
+			table.remove(f.l, i)
+			local c = Data.Cities[x.c]
+			note(B.F(s), ("%s's franchise in %s expired"):format(x.op, c and c.name or "?"))
+		end
+	end
+end
+local function byId(f, id)
+	for i, x in ipairs(f.l) do
+		if x.id == tonumber(id) then
+			return i, x
+		end
+	end
+	return nil
+end
+function B.Act(s, ctx, a, x, y, z, w)
+	local now = ctx.now
+	if a == "start" then
+		local b, f = Retail.ByKey[x], B.F(s)
+		if not b or f.p[x] then
+			return false, "Already running"
+		end
+		if (B.Cities(s, x)) < B.C.need then
+			return false, ("Run %s in %d cities first"):format(b.name:lower(), B.C.need)
+		end
+		local p = B.Setup(b, ctx.dev)
+		if s.cash < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		f.p[x] = true
+		note(f, ("Launched a %s franchise program"):format(b.name))
+		return true, ("%s franchise program launched"):format(b.name)
+	elseif a == "sign" then
+		local b, f = Retail.ByKey[x], B.F(s)
+		if not b or not f.p[x] then
+			return false, "Start a franchise program first"
+		end
+		local o
+		for _, v in ipairs(B.Offers(s, x, now)) do
+			if v.c == tonumber(y) then
+				o = v
+			end
+		end
+		if not o then
+			return false, "That offer is gone"
+		end
+		local n = 0
+		for _, v in ipairs(f.l) do
+			n += v.k == x and 1 or 0
+		end
+		if n >= B.Max(s, x) then
+			return false, ("Limit reached: %d %s franchises (own it in more cities to raise it)"):format(B.Max(s, x), b.name)
+		end
+		local O = f.o[x]
+		for i = #O.l, 1, -1 do
+			if O.l[i].c == o.c then
+				table.remove(O.l, i)
+			end
+		end
+		table.insert(f.l, { id = f.nid, k = x, c = o.c, op = o.op, r = o.r, fee = o.fee, s = now, e = now + o.days * DAY })
+		f.nid += 1
+		s.cash += o.fee
+		f.tot += o.fee
+		note(f, ("%s opened a %s in %s"):format(o.op, b.name, Data.Cities[o.c].name))
+		return true, ("%s signed: +$%d fee"):format(o.op, o.fee)
+	elseif a == "buyout" or a == "fsell" or a == "end" then
+		local f = B.F(s)
+		local i, d = byId(f, x)
+		if not i then
+			return false, "Not found"
+		end
+		local b, c = Retail.ByKey[d.k], Data.Cities[d.c]
+		if a == "buyout" then
+			local p = ctx.dev and 0 or B.BuyCost(d)
+			if s.cash < p then
+				return false, "Not enough cash"
+			end
+			s.shops = s.shops or {}
+			local why = Retail.Block(b, c, d.c, s)
+			if why ~= "" then
+				return false, why
+			end
+			s.cash -= p
+			table.remove(f.l, i)
+			s.nextId = s.nextId or 1
+			table.insert(s.shops, { id = s.nextId, k = d.k, city = d.c, level = 1 })
+			s.nextId += 1
+			note(f, ("Bought out %s's %s in %s"):format(d.op, b.name, c.name))
+			return true, ("You now own the %s in %s"):format(b.name, c.name)
+		elseif a == "fsell" then
+			local v = B.SellVal(s, d, now)
+			if v <= 0 then
+				return false, "Nothing left to sell"
+			end
+			table.remove(f.l, i)
+			s.cash += v
+			f.tot += v
+			note(f, ("Sold %s's franchise in %s"):format(d.op, c.name))
+			return true, ("Sold for $%d"):format(v)
+		end
+		table.remove(f.l, i)
+		note(f, ("Ended %s's franchise in %s"):format(d.op, c.name))
+		return true, "Deal ended"
+	elseif a == "open" then
+		-- x = template key, y = size, z = style, w = name word index
+		local t = Retail.ByKey[x]
+		local ci = s.loc and s.loc.city
+		local c = ci and Data.Cities[ci]
+		if not c then
+			return false, "Travel to a city first"
+		end
+		if not t or B.NOTPL[x] or Retail.CARTS[x] or not find(B.SIZE, y) or not find(B.STY, z) or not B.WORDS[tonumber(w) or 0] then
+			return false, "Pick a business, size, style and name"
+		end
+		s.shops = s.shops or {}
+		local n = 0
+		for _, v in ipairs(s.shops) do
+			n += (v.cn and v.city == ci) and 1 or 0
+		end
+		if n >= B.MAXC then
+			return false, ("Max %d custom brands per city"):format(B.MAXC)
+		end
+		local why = Retail.Block(t, c, ci, s)
+		if why ~= "" then
+			return false, why
+		end
+		local fee, build, E = B.Price(t, y, z, c)
+		if s.cash < fee + build then
+			return false, "Not enough cash"
+		end
+		s.cash -= fee + build
+		s.nextId = s.nextId or 1
+		local name = B.WORDS[tonumber(w)] .. " " .. t.name
+		table.insert(s.shops, { id = s.nextId, k = x, city = ci, level = 1, cn = name, gm = E.gross / t.gross, um = E.up / t.up, cm = E.cost / t.cost, csz = y, cst = z })
+		s.nextId += 1
+		return true, ("Opened %s in %s"):format(name, c.name)
+	end
+	return false, "Unknown action"
+end
+local ui = { t = "shop", sz = "m", st = "std", w = 1 }
+local function franUI(body, kit)
+	local s, T = kit.state, kit.T
+	local now = os.time()
+	local f = type(s.fran) == "table" and s.fran or {}
+	local n = 0
+	local function txt(t, col, size, font)
+		n += 1
+		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, n)
+	end
+	txt("License a business you run in 3+ cities to operators elsewhere: they pay a signing fee and 45–60% of their gross every hour, scaled by your brand quality (average level).")
+	txt(("Royalties now: %s/hr · earned from fees and sales: %s"):format(kit.money(B.Income(s)), kit.money(f.tot or 0)), T.good, 13, kit.MONO)
+	local keys, seen = {}, {}
+	for _, x in ipairs(s.shops or {}) do
+		if not seen[x.k] and not x.cn and Retail.ByKey[x.k] then
+			seen[x.k] = true
+			table.insert(keys, x.k)
+		end
+	end
+	if #keys == 0 then
+		txt("Open a business first.")
+	end
+	for _, k in ipairs(keys) do
+		local b = Retail.ByKey[k]
+		local nc, lv = B.Cities(s, k)
+		n += 1
+		local r = kit.row(body, n)
+		if not (f.p or {})[k] then
+			kit.text(r, ("Franchise %s  ·  %d/%d cities"):format(b.name, nc, B.C.need), 13, T.ink, kit.BOLD, 1)
+			if nc >= B.C.need then
+				kit.pill(kit.buttons(r, 2), "Start program " .. kit.money(B.Setup(b, kit.dev)), "solid", function()
+					kit.act("more", "brand", "start", k)
+				end)
+			end
+		else
+			local act = 0
+			for _, x in ipairs(f.l or {}) do
+				act += x.k == k and 1 or 0
+			end
+			kit.text(r, ("%s franchise  %d/%d  ·  brand quality ×%.2f (avg Lv %.1f in %d cities)"):format(b.name, act, B.Max(s, k), B.Q(s, k), lv, nc), 13, T.ink, kit.BOLD, 1)
+			local j = 1
+			for _, o in ipairs(B.Offers({ shops = s.shops, fran = { p = f.p, l = f.l or {}, o = f.o or {}, log = {} } }, k, now)) do
+				local c = Data.Cities[o.c]
+				j += 1
+				kit.text(r, ("%s wants %s · %.1f%% royalty · %d days · fee %s"):format(o.op, c.name, o.r * 100, o.days, kit.money(o.fee)), 12, T.muted, kit.SANS, j)
+				j += 1
+				kit.pill(kit.buttons(r, j), "Sign", "chip", function()
+					kit.act("more", "brand", "sign", k, o.c)
+				end)
+			end
+		end
+	end
+	if #(f.l or {}) > 0 then
+		n += 1
+		kit.section(body, "Active deals", n)
+	end
+	for _, x in ipairs(f.l or {}) do
+		local b, c = Retail.ByKey[x.k], Data.Cities[x.c]
+		if b and c then
+			n += 1
+			local r = kit.row(body, n)
+			kit.text(r, ("%s in %s · %s · %.1f%% · %s/hr · ends in %.1f d"):format(b.name, c.name, x.op, x.r * 100, kit.money(B.Roy(s, x)), math.max(0, (x.e - now) / DAY)), 12, T.ink, kit.SANS, 1)
+			local br = kit.buttons(r, 2)
+			kit.pill(br, "Buy out " .. kit.money(B.BuyCost(x)), "chip", function()
+				kit.act("more", "brand", "buyout", x.id)
+			end)
+			kit.pill(br, "Sell " .. kit.money(B.SellVal(s, x, now)), "chip", function()
+				kit.act("more", "brand", "fsell", x.id)
+			end)
+			kit.pill(br, "End", "ghost", function()
+				kit.act("more", "brand", "end", x.id)
+			end)
+		end
+	end
+	for i, l in ipairs(f.log or {}) do
+		if i <= 6 then
+			txt("• " .. l.m)
+		end
+	end
+end
+local function brandUI(body, kit)
+	local s, T = kit.state, kit.T
+	local ci = s.loc and s.loc.city
+	local c = ci and Data.Cities[ci]
+	local n = 0
+	local function txt(t, col, size, font)
+		n += 1
+		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, n)
+	end
+	local function pick(title, list, cur, label, set)
+		n += 1
+		kit.section(body, title, n)
+		n += 1
+		local br = kit.buttons(body, n)
+		for i, v in ipairs(list) do
+			local key = type(v) == "table" and v[1] or v
+			kit.pill(br, label(v, i), cur == key and "solid" or "ghost", function()
+				set(key, i)
+				kit.repaint()
+			end)
+		end
+	end
+	txt("Build your own brand: pick a business to base it on, a size and a style. It runs like the original with its own numbers. Up to 3 brands per city.")
+	if not c then
+		txt("Travel to a city to open a brand there.", T.bad)
+		return
+	end
+	txt("Opening in " .. c.name, T.ink, 13, kit.BOLD)
+	pick("Based on", B.Tpl(), ui.t, function(k)
+		return Retail.ByKey[k].name
+	end, function(k)
+		ui.t = k
+	end)
+	pick("Size", B.SIZE, ui.sz, function(v)
+		return v[2]
+	end, function(k)
+		ui.sz = k
+	end)
+	pick("Style", B.STY, ui.st, function(v)
+		return v[2]
+	end, function(k)
+		ui.st = k
+	end)
+	n += 1
+	kit.section(body, "Name", n)
+	n += 1
+	local br = kit.buttons(body, n)
+	for i, wd in ipairs(B.WORDS) do
+		kit.pill(br, wd, ui.w == i and "solid" or "ghost", function()
+			ui.w = i
+			kit.repaint()
+		end)
+	end
+	local t = Retail.ByKey[ui.t]
+	local fee, build, E = B.Price(t, ui.sz, ui.st, c)
+	n += 1
+	local r = kit.row(body, n)
+	kit.text(r, B.WORDS[ui.w] .. " " .. t.name, 14, T.ink, kit.BOLD, 1)
+	kit.text(r, ("%s · gross %s/hr · upkeep %s/hr"):format((find(B.STY, ui.st) or B.STY[2])[6], kit.money(E.gross), kit.money(E.up)), 12, T.muted, kit.SANS, 2)
+	kit.text(r, ("Brand fee %s + build %s"):format(kit.money(fee), kit.money(build)), 12, T.muted, kit.MONO, 3)
+	kit.pill(kit.buttons(r, 4), "Open for " .. kit.money(fee + build), "solid", function()
+		kit.act("more", "brand", "open", ui.t, ui.sz, ui.st, ui.w)
+	end)
+	local any = false
+	for _, x in ipairs(s.shops or {}) do
+		if x.cn then
+			if not any then
+				any = true
+				n += 1
+				kit.section(body, "Your brands", n)
+			end
+			local cc = Data.Cities[x.city]
+			txt(("%s · %s · level %d"):format(x.cn, cc and cc.name or "?", x.level or 1), T.ink)
+		end
+	end
+end
+B.APPS = { fran = { { "fran", "Franchising", "b45309", "🤝" }, franUI }, cbrand = { { "cbrand", "My Brands", "7c3aed", "⭐" }, brandUI } }
+return B
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="8">
+        <Properties>
           <string name="Name">CityWorld</string>
           <string name="Source"><![CDATA[-- Walkable 3D cities. Each city gets its own district far from the planet, generated from a
 -- seed (the city index), so it is the same for everyone. Bigger cities get more blocks and
@@ -1736,7 +2224,7 @@ return CityWorld
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="8">
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">Colony</string>
           <string name="Source"><![CDATA[-- Moon colonies and asteroid mining (web COLCFG, COLT, UPK, COLP.moon, colAi, colRate, colSup, colDefFull, colCost, colWhy, colSend,
@@ -2167,7 +2655,7 @@ return CO
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">Companies</string>
           <string name="Source"><![CDATA[-- Multiple named companies (index.html COCFG / coSt / coHr / coAcc / coNew / coWithdraw / coMove / coClose).
@@ -2257,7 +2745,7 @@ return Companies
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
@@ -2286,7 +2774,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">Council</string>
           <string name="Source"><![CDATA[-- World Council (web WCR, wcS, wcW, wcAI, wcTally, wcPass, wcActive, wcBiz, wcUp, wcArms, wcVote, WCLCFG, wclBuy, wclSet, wcCut).
@@ -2463,7 +2951,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">Dash</string>
           <string name="Source"><![CDATA[-- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
@@ -3485,7 +3973,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -3818,7 +4306,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -4082,7 +4570,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -4205,7 +4693,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -4252,7 +4740,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs).
@@ -4458,7 +4946,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -4742,7 +5230,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -4788,7 +5276,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -4809,7 +5297,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -5190,7 +5678,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba, .pcw/.pw-it/.pw-b CSS).
@@ -6317,7 +6805,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -6628,7 +7116,701 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
+        <Properties>
+          <string name="Name">IPO</string>
+          <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
+-- (web BDQ, BDPOL, BDTG, bdDay, bdVote). Solo listing: AI investors hold the float (web "Solo listing").
+-- s.ipo = {st = none|road|live, tk, N, fl, t0, pub, E, E72, bk, sent, sentAt, at, ipx, sg, sq, raised, fees, paid, skips, sk,
+--          rep = {t, E}, hist, bb0, bbq, soAt, ban, nws, last}; s.ipoE = {h = hourly income, t}; s.brd = {n, at, miss, lid, pol, tg, pend, log}
+-- Not ported: other players trading the shares, sector mix (mx = 1), market mood.
+local I = { KEY = "ipo", APP = { "ipo", "Go Public", "16a34a", "🔔" } }
+local DAY = 3600
+local Bank = require(script.Parent:WaitForChild("Bank"))
+I.C = { nw = 10e6, inc = 25e3, cities = 5, fee = 1e6, uw = 0.04, fmin = 0.1, fmax = 0.49, cap = 0.5, ban = 168 * DAY, road = DAY, bb = 0.05, bbp = 1.05, so = 0.1, soGap = 168 * DAY, spr = 0.015 }
+I.BDQ, I.BDWAIT = 30 * DAY, 3 * DAY
+I.POL = {
+	low = { 0.5, "Low payout", "50% of the normal dividend: more cash for growth, shareholders grumble", -0.03 },
+	normal = { 1, "Normal payout", "the standard public share of every hour of profit", 0 },
+	high = { 1.5, "High payout", "150% of the normal dividend: shareholders cheer, less cash for you", 0.03 },
+}
+I.TG = { inc = { "Profit growth", "grow 24 h average profit by 10%" }, nw = { "Net worth", "grow net worth by 15%" }, city = { "Expansion", "run businesses in one more city" } }
+local cl = math.clamp
+
+function I.S(s)
+	local o = s.ipo
+	if type(o) ~= "table" or (o.st ~= "road" and o.st ~= "live") then
+		o = type(o) == "table" and o or {}
+		o.st = "none"
+		s.ipo = o
+	end
+	o.nws = o.nws or {}
+	o.hist = o.hist or {}
+	o.ban = o.ban or 0
+	return o
+end
+local function ES(s)
+	local e = s.ipoE
+	if type(e) ~= "table" or type(e.h) ~= "table" then
+		e = { h = {} }
+		s.ipoE = e
+	end
+	return e
+end
+local function avg(h, a, b)
+	local t, n = 0, 0
+	for i = math.max(1, a), math.min(#h, b) do
+		t += h[i]
+		n += 1
+	end
+	return n > 0 and t / n or 0, n
+end
+function I.Earn(s)
+	local h = (s.ipoE and s.ipoE.h) or {}
+	local E, n = avg(h, #h - 23, #h)
+	local E72 = #h >= 96 and math.max(0, (avg(h, 1, 24))) or 0
+	return math.max(0, E), E72, n
+end
+function I.Cities(s)
+	local seen, n = {}, 0
+	for _, list in ipairs({ s.shops or {}, s.biz or {} }) do
+		for _, x in ipairs(list) do
+			local c = tostring(x.city)
+			if not seen[c] then
+				seen[c] = true
+				n += 1
+			end
+		end
+	end
+	return n
+end
+function I.M(o)
+	local g = (o.E72 or 0) > 0 and cl(o.E / o.E72 - 1, -0.5, 1) or 0
+	return cl(250 * (1 + 0.6 * g), 120, 400)
+end
+function I.Fair(o)
+	return (o.N or 0) > 0 and math.max((o.E or 0) * I.M(o), 0.5 * (o.bk or 0)) / o.N or 0
+end
+function I.Sent(o, now)
+	return 1 + ((o.sent or 1) - 1) * 0.95 ^ (math.max(0, now - (o.sentAt or now)) / DAY)
+end
+local function hash(str)
+	local h = 7
+	for i = 1, #str do
+		h = (h * 31 + string.byte(str, i)) % 2147483647
+	end
+	return (h % 100000) / 100000
+end
+local function noise(tk, now)
+	local x = now / DAY
+	local h = math.floor(x)
+	local f = x - h
+	local u = f * f * (3 - 2 * f)
+	local a, b = hash(tk .. ":" .. h), hash(tk .. ":" .. (h + 1))
+	return 1 + 0.06 * (a + (b - a) * u - 0.5)
+end
+function I.Px(o, now)
+	return I.Fair(o) * noise(o.tk or "", now) * I.Sent(o, now)
+end
+function I.Owed(s)
+	local o = s.ipo
+	if type(o) ~= "table" or o.st ~= "live" or not ((o.pub or 0) > 0) then
+		return 0
+	end
+	return o.pub * I.Fair(o)
+end
+function I.Worth(s)
+	return -I.Owed(s)
+end
+local function news(s, o, m, log)
+	table.insert(o.nws, 1, { t = os.time(), m = m })
+	while #o.nws > 6 do
+		table.remove(o.nws)
+	end
+	if log then
+		table.insert(log, "Markets: " .. m)
+	end
+end
+local function fp(v)
+	return v >= 100 and ("$%d"):format(math.floor(v + 0.5)) or ("$%.2f"):format(v)
+end
+local function big(v)
+	local a = math.abs(v)
+	local sgn = v < 0 and "-" or ""
+	for _, u in ipairs({ { 1e15, "Q" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+		if a >= u[1] then
+			return ("%s$%.2f%s"):format(sgn, a / u[1], u[2])
+		end
+	end
+	return ("%s$%d"):format(sgn, math.floor(a + 0.5))
+end
+local function pct(v)
+	return ("%.1f%%"):format(v * 100)
+end
+-- {label, ok, value}
+function I.Req(s, ctx)
+	local o = I.S(s)
+	local bk = (ctx.nw or 0) + I.Owed(s)
+	local E, _, n = I.Earn(s)
+	local hq = 0
+	for _ in pairs(s.hq or {}) do
+		hq += 1
+	end
+	local cs = I.Cities(s)
+	local jailed = s.jail ~= nil and (s.jail["until"] or 0) > ctx.now
+	local ban = o.ban + I.C.ban - ctx.now
+	if o.ban == 0 then
+		ban = 0
+	end
+	return {
+		{ "Net worth " .. big(I.C.nw) .. "+", bk >= I.C.nw, big(bk) },
+		{ "24 h average income " .. big(I.C.inc) .. "/hr+", n >= 24 and E >= I.C.inc, n < 24 and (n .. "/24 h tracked") or big(E) .. "/hr" },
+		{ "At least 1 HQ", hq >= 1, hq .. " HQ" },
+		{ "Businesses in " .. I.C.cities .. "+ cities", cs >= I.C.cities, cs .. " cities" },
+		{ "Not in prison", not jailed, jailed and "in prison" or "ok" },
+		{ "No delisting in the last 7 days", ban <= 0, ban > 0 and ("%.1f d left"):format(ban / DAY / 24) or "ok" },
+		{ "$1M listing fee in cash", s.cash >= I.C.fee, big(s.cash) },
+	}
+end
+function I.Plan(s, ctx, N, fl)
+	local bk = math.max(0, (ctx.nw or 0) + I.Owed(s))
+	local E, E72 = I.Earn(s)
+	local o = { tk = "X", N = N, E = E, E72 = E72, bk = bk }
+	local fair = I.Fair(o)
+	local want = math.floor(N * fl / 100)
+	local cap = fair > 0 and math.floor(I.C.cap * bk / fair) or 0
+	local pub = math.min(want, cap)
+	return { o = o, fair = fair, want = want, pub = pub, ok = fair > 0 and pub >= math.ceil(N * I.C.fmin), gross = pub * fair, net = pub * fair * (1 - I.C.uw), div = math.max(0, ctx.inc or 0) * pub / N, M = I.M(o), capped = pub < want }
+end
+function I.BBLeft(o, now)
+	local cap = math.floor(o.N * I.C.bb)
+	return now - (o.bb0 or 0) >= 24 * DAY and cap or math.max(0, cap - (o.bbq or 0))
+end
+local function floorPx(o)
+	return ((o.sq or 0) > 0 and (o.sg or 0) > 0) and o.sg / o.sq or (o.ipx or 0)
+end
+function I.BBPx(o, now)
+	return math.max(I.Px(o, now), I.Fair(o), floorPx(o)) * (1 + I.C.spr) * I.C.bbp
+end
+function I.SOPx(o)
+	return I.Fair(o) * 0.95
+end
+function I.SOMax(o, now)
+	if now - (o.soAt or 0) < I.C.soGap then
+		return 0
+	end
+	return math.max(0, math.min(math.floor(o.N * I.C.so), math.floor(o.N * I.C.fmax) - o.pub))
+end
+function I.DelPx(o, now)
+	return math.max(I.Px(o, now), I.Fair(o), floorPx(o)) * 1.1
+end
+-- board
+local function BS(s)
+	local b = s.brd
+	if type(b) ~= "table" then
+		b = {}
+		s.brd = b
+	end
+	b.n, b.at, b.miss, b.lid = b.n or 0, b.at or 0, b.miss or 0, b.lid or 0
+	if not I.POL[b.pol] then
+		b.pol = "normal"
+	end
+	b.tg = b.tg or {}
+	b.log = b.log or {}
+	return b
+end
+function I.Pay(s)
+	local b = s.brd
+	return (type(b) == "table" and I.POL[b.pol]) and I.POL[b.pol][1] or 1
+end
+local function bdNow(s, ctx, k)
+	if k == "inc" then
+		return math.floor((I.Earn(s)) + 0.5)
+	elseif k == "nw" then
+		return math.floor((ctx.nw or 0) + I.Owed(s) + 0.5)
+	end
+	return I.Cities(s)
+end
+local function newTg(s, ctx)
+	local ks = { "inc", "nw", "city" }
+	table.remove(ks, math.random(1, 3))
+	local out = {}
+	for _, k in ipairs(ks) do
+		local v = bdNow(s, ctx, k)
+		local g = k == "inc" and math.max(1000, math.floor(v * 1.1 + 0.5)) or k == "nw" and math.max(1e6, math.floor(v * 1.15 + 0.5)) or v + 1
+		table.insert(out, { k = k, b = v, g = g })
+	end
+	return out
+end
+local function bdSent(o, d, now)
+	if d ~= 0 then
+		o.sent = cl(I.Sent(o, now) + d, 0.8, 1.25)
+		o.sentAt = now
+	end
+end
+function I.Odds(s, p, now)
+	local o, b = s.ipo, BS(s)
+	if not b.pend then
+		return 0
+	end
+	if p == b.pend.p then
+		return 1
+	end
+	local last = b.log[1]
+	local hr = 0.5
+	if last and #last.res > 0 then
+		local k = 0
+		for _, r in ipairs(last.res) do
+			k += r.ok and 1 or 0
+		end
+		hr = k / #last.res
+	end
+	return cl(0.3 + 0.4 * hr + 2 * (I.Sent(o, now) - 1) + (p == "high" and 0.15 or p == "low" and -0.1 or 0), 0.05, 0.95)
+end
+local function vote(s, ctx, p, auto, log)
+	local o, b = s.ipo, BS(s)
+	if o.st ~= "live" or not b.pend then
+		return false, "No meeting in session."
+	end
+	local now, pr, won = ctx.now, b.pend.p, true
+	if p and I.POL[p] and p ~= pr then
+		won = ctx.dev or math.random() < I.Odds(s, p, now)
+		if not won then
+			bdSent(o, -0.02, now)
+		end
+	else
+		p = pr
+	end
+	local fin = won and p or pr
+	b.pol = fin
+	b.tg = b.pend.tg
+	b.pend = nil
+	bdSent(o, I.POL[fin][4], now)
+	local nm = I.POL[fin][2]:lower()
+	local m = auto and ("%s: no reply from the CEO, the board's %s passes"):format(o.tk, nm) or p == pr and ("%s: shareholders approve the %s"):format(o.tk, nm) or won and ("%s: shareholders back your %s"):format(o.tk, nm) or ("%s: shareholders reject your counter, the board's %s stands"):format(o.tk, nm)
+	news(s, o, m, log)
+	return true, m
+end
+local function bdDay(s, ctx, log)
+	local o, b, now = s.ipo, BS(s), ctx.now
+	if o.st ~= "live" then
+		b.pend = nil
+		b.pol = "normal"
+		return
+	end
+	if b.lid ~= o.at then
+		b.lid, b.at, b.n, b.miss, b.pol, b.pend, b.tg, b.log = o.at, now, 0, 0, "normal", nil, newTg(s, ctx), {}
+		return
+	end
+	if b.pend and now - b.pend.at >= I.BDWAIT then
+		vote(s, ctx, nil, true, log)
+		return
+	end
+	if b.pend or now - b.at < I.BDQ then
+		return
+	end
+	local res, hit = {}, 0
+	for _, t in ipairs(b.tg) do
+		local v = bdNow(s, ctx, t.k)
+		table.insert(res, { k = t.k, g = t.g, v = v, ok = v >= t.g })
+		hit += v >= t.g and 1 or 0
+	end
+	local all = #res > 0 and hit == #res
+	local m = ("%s Q%d shareholder meeting: %d of %d targets hit"):format(o.tk, b.n + 1, hit, #res)
+	local bon = 0
+	if all then
+		bon = math.max(1e5, math.floor(math.max(0, o.E) * 12 + 0.5))
+		s.cash += bon
+		b.miss = 0
+		bdSent(o, 0.05, now)
+		m ..= (". Shares jump and the board pays you a %s bonus"):format(big(bon))
+	else
+		if not ctx.dev then
+			bdSent(o, -0.04 * (#res - hit), now)
+			m ..= ". Shares slip"
+		end
+		b.miss += 1
+		if b.miss >= 2 and not ctx.dev then
+			local c = math.max(1e6, math.floor(math.max(0, ctx.nw or 0) * 0.02 + 0.5))
+			s.cash -= c
+			bdSent(o, -0.05, now)
+			b.miss = 0
+			m ..= (". Two missed quarters: no-confidence vote! You keep your seat but pay %s in concessions"):format(big(c))
+		end
+	end
+	b.n += 1
+	b.at = now
+	table.insert(b.log, 1, { t = now, n = b.n, res = res, bon = bon })
+	while #b.log > 4 do
+		table.remove(b.log)
+	end
+	local sn = I.Sent(o, now)
+	local p = (all and sn >= 1.05) and "high" or (s.cash < math.max(0, o.E) * 24 or sn < 0.95) and "low" or "normal"
+	b.pend = { p = p, at = now, tg = newTg(s, ctx) }
+	news(s, o, m, log)
+end
+local function list(s, ctx, log)
+	local o = I.S(s)
+	local pl = I.Plan(s, ctx, o.N, o.fl)
+	local m = pl.o
+	if not pl.ok then
+		o.st = "none"
+		news(s, o, ("%s IPO pulled: under the 50%% net worth cap the float would be under 10%% (the $1M fee is spent)"):format(o.tk), log)
+		return
+	end
+	local g = m.E72 > 0 and cl(m.E / m.E72 - 1, -0.5, 1) or 0
+	local dem = cl(1 + 0.05 * g + (math.random() - 0.5) * 0.1, 0.9, 1.1)
+	local px = pl.fair * dem
+	local pub = math.max(math.ceil(o.N * I.C.fmin), math.min(pl.pub, math.floor(I.C.cap * m.bk / px)))
+	local gross = math.min(pub * px, I.C.cap * m.bk)
+	local uw = gross * I.C.uw
+	local net = gross - uw
+	local now = ctx.now
+	s.cash += net
+	o.st, o.E, o.E72, o.bk, o.pub = "live", m.E, m.E72, m.bk, pub
+	o.sent, o.sentAt, o.at, o.ipx, o.sg, o.sq, o.raised = 1 + math.random() * 0.15, now, now, px, gross, pub, net
+	o.fees = (o.fees or 0) + uw
+	o.paid, o.skips, o.sk, o.rep, o.hist, o.bb0, o.bbq, o.soAt = 0, 0, false, { t = now, E = m.E }, { px }, 0, 0, 0
+	news(s, o, ("%s lists at %s: you raised %s for %s of your company"):format(o.tk, fp(px), big(net), pct(pub / o.N)), log)
+end
+local function day(s, ctx, log)
+	local e = ES(s)
+	table.insert(e.h, math.floor((ctx.inc or 0) + 0.5))
+	while #e.h > 96 do
+		table.remove(e.h, 1)
+	end
+	local o = I.S(s)
+	if o.st ~= "live" then
+		return
+	end
+	local now = ctx.now
+	local E, E72 = I.Earn(s)
+	o.E = math.min(E, o.E * 1.1 + 1000)
+	o.E72 = E72
+	o.bk = math.max(0, (ctx.nw or 0) + I.Owed(s))
+	local sn = I.Sent(o, now)
+	local g = o.E72 > 0 and o.E / o.E72 - 1 or 0
+	sn += (math.random() - 0.5) * 0.03 + (g > 0.02 and 0.004 or g < -0.02 and -0.004 or 0)
+	if o.sk then
+		sn *= 0.9
+	end
+	o.sent, o.sentAt = cl(sn, 0.8, 1.25), now
+	if o.sk then
+		o.sk = false
+		o.skips = (o.skips or 0) + 1
+		news(s, o, ("%s skips its dividend (not enough cash): shares fall"):format(o.tk), log)
+	end
+	if now - ((o.rep and o.rep.t) or 0) >= 24 * DAY then
+		local r = (o.rep and o.rep.E > 0) and o.E / o.rep.E - 1 or 0
+		if math.abs(r) > 0.1 then
+			o.sent = cl(I.Sent(o, now) + (r > 0 and 0.05 or -0.05), 0.8, 1.25)
+			news(s, o, ("%s %s: earnings %s %d%% on the day"):format(o.tk, r > 0 and "beats" or "misses", r > 0 and "up" or "down", math.floor(math.abs(r * 100) + 0.5)), nil)
+		end
+		o.rep = { t = now, E = o.E }
+	end
+	table.insert(o.hist, I.Px(o, now))
+	while #o.hist > 48 do
+		table.remove(o.hist, 1)
+	end
+	bdDay(s, ctx, log)
+end
+function I.Tick(s, log, ctx)
+	local o, e = I.S(s), ES(s)
+	local now = ctx.now
+	if o.st == "road" and now - (o.t0 or 0) >= I.C.road then
+		list(s, ctx, log)
+	end
+	-- the mandatory dividend: the public share of every positive hour of profit
+	if o.st == "live" and (o.pub or 0) > 0 and (ctx.hours or 0) > 0 and (ctx.inc or 0) > 0 then
+		local due = ctx.inc * o.pub / o.N * I.Pay(s) * ctx.hours
+		local pay = math.min(due, math.max(0, s.cash))
+		s.cash -= pay
+		o.paid = (o.paid or 0) + pay
+		if pay < due - 0.005 then
+			o.sk = true
+		end
+	end
+	e.t = e.t or now
+	local n = 0
+	while now - e.t >= DAY and n < 48 do
+		e.t += DAY
+		n += 1
+		day(s, ctx, log)
+	end
+	if now - e.t >= DAY then
+		e.t = now
+	end
+end
+function I.Act(s, ctx, a, x, y, z)
+	local o, now = I.S(s), ctx.now
+	if a == "road" then
+		if o.st ~= "none" then
+			return false, "Already listed"
+		end
+		if ctx.dev then
+			local e = ES(s)
+			while #e.h < 24 do
+				table.insert(e.h, math.floor((ctx.inc or 0) + 0.5))
+			end
+		end
+		for _, r in ipairs(I.Req(s, ctx)) do
+			if not r[2] and not ctx.dev then
+				return false, "Not yet: " .. r[1]
+			end
+		end
+		local tk = tostring(x or ""):upper()
+		if not tk:match("^[A-Z][A-Z][A-Z][A-Z]?[A-Z]?$") then
+			return false, "Ticker: 3 to 5 capital letters"
+		end
+		local N, fl = tonumber(y), math.floor(tonumber(z) or 0)
+		if not (N == 1e6 or N == 1e7 or N == 1e8) or fl < 10 or fl > 49 then
+			return false, "Pick shares and a float of 10 to 49%"
+		end
+		if s.cash < I.C.fee then
+			return false, "Need the $1M listing fee"
+		end
+		local pl = I.Plan(s, ctx, N, fl)
+		if not pl.ok then
+			return false, "Under the 50% net worth cap you could float less than 10%. Grow your net worth first."
+		end
+		s.cash -= I.C.fee
+		o.st, o.tk, o.N, o.fl, o.t0, o.fees = "road", tk, N, fl, now, I.C.fee
+		news(s, o, ("%s roadshow opens: price range %s to %s a share"):format(tk, fp(pl.fair * 0.9), fp(pl.fair * 1.1)))
+		return true, tk .. " roadshow started: lists in 1 hour"
+	elseif a == "cancel" then
+		if o.st ~= "road" then
+			return false, "No roadshow"
+		end
+		o.st = "none"
+		return true, "Roadshow cancelled (fee not refunded)"
+	end
+	if o.st ~= "live" then
+		return false, "Your company is not listed"
+	end
+	if a == "bb" then
+		local f = tonumber(x) or 0
+		if not (f > 0 and f <= I.C.bb) then
+			return false, "Bad amount"
+		end
+		local px = I.BBPx(o, now)
+		local q = math.min(math.floor(o.N * f), o.pub, I.BBLeft(o, now), math.floor(math.max(0, s.cash) / px))
+		if q <= 0 then
+			return false, o.pub <= 0 and "No public shares left" or I.BBLeft(o, now) <= 0 and "Buyback limit: 5% of shares per 24 h" or ("Need %s"):format(big(px * math.floor(o.N * f)))
+		end
+		s.cash -= q * px
+		o.pub -= q
+		if now - (o.bb0 or 0) >= 24 * DAY then
+			o.bb0, o.bbq = now, 0
+		end
+		o.bbq += q
+		news(s, o, ("%s buys back %s of its shares for %s"):format(o.tk, pct(q / o.N), big(q * px)))
+		return true, ("Bought back %d shares for %s"):format(q, big(q * px))
+	elseif a == "so" then
+		local f = tonumber(x) or 0
+		if not (f > 0 and f <= I.C.so) then
+			return false, "Bad amount"
+		end
+		local px = I.SOPx(o)
+		local q = math.min(math.floor(o.N * f), I.SOMax(o, now), math.floor(I.C.cap * math.max(0, o.bk) / math.max(px, 1e-9)))
+		if q <= 0 then
+			return false, now - (o.soAt or 0) < I.C.soGap and "One secondary offering per 7 days" or "You must keep 51% of your company"
+		end
+		local gross = q * px
+		local net = gross * (1 - I.C.uw)
+		s.cash += net
+		o.pub += q
+		o.soAt = now
+		o.sg, o.sq, o.raised, o.fees = (o.sg or 0) + gross, (o.sq or 0) + q, o.raised + net, (o.fees or 0) + gross - net
+		news(s, o, ("%s sells %s more of the company at %s: raised %s"):format(o.tk, pct(q / o.N), fp(px), big(net)))
+		return true, "Offering done: +" .. big(net)
+	elseif a == "delist" then
+		local px = I.DelPx(o, now)
+		local cost = o.pub * px
+		if s.cash < cost then
+			return false, "Delisting costs " .. big(cost)
+		end
+		s.cash -= cost
+		local tk = o.tk
+		s.ipo = { st = "none", ban = now, nws = o.nws, hist = {}, last = { tk = tk, outPx = px, at = now } }
+		news(s, s.ipo, ("%s delists: every public share bought back at %s (%s)"):format(tk, fp(px), big(cost)))
+		return true, tk .. " is private again"
+	elseif a == "vote" then
+		return vote(s, ctx, x, false, nil)
+	end
+	return false, "Unknown action"
+end
+local w = { tk = "", N = 1e7, fl = 30 }
+function I.UI(body, kit)
+	local s, T = kit.state, kit.T
+	local now = os.time()
+	local o = type(s.ipo) == "table" and s.ipo or { st = "none" }
+	local ctx = { now = now, nw = kit.nw and kit.nw() or s.cash, inc = Bank.IncomeHr(s), dev = kit.dev }
+	local n = 0
+	local function line(a, b, col)
+		n += 1
+		local r = kit.row(body, n)
+		kit.text(r, a, 12, T.muted, kit.SANS, 1)
+		kit.text(r, b, 13, col or T.ink, kit.MONO, 2)
+	end
+	local function note(t, col)
+		n += 1
+		kit.text(body, t, 12, col or T.muted, kit.SANS, n)
+	end
+	if o.st ~= "live" and o.st ~= "road" then
+		note("Take your company public: sell 10 to 49% to investors for cash now. In return shareholders get that share of your profit every hour, for good. You always keep 51%.")
+		for _, r in ipairs(I.Req(s, ctx)) do
+			line((r[2] and "✓ " or "✗ ") .. r[1], r[3], r[2] and T.good or T.bad)
+		end
+		if w.tk == "" then
+			local nm = (game:GetService("Players").LocalPlayer.Name:upper():gsub("[^A-Z]", "") .. "MRDN"):sub(1, 4)
+			w.tk = nm
+		end
+		n += 1
+		kit.section(body, "Ticker: " .. w.tk .. " · shares", n)
+		n += 1
+		local br = kit.buttons(body, n)
+		for _, v in ipairs({ { 1e6, "1M" }, { 1e7, "10M" }, { 1e8, "100M" } }) do
+			kit.pill(br, v[2], w.N == v[1] and "solid" or "ghost", function()
+				w.N = v[1]
+				kit.repaint()
+			end)
+		end
+		n += 1
+		kit.section(body, ("Float (sold to investors): %d%%"):format(w.fl), n)
+		n += 1
+		local fr = kit.buttons(body, n)
+		for _, v in ipairs({ 10, 20, 30, 40, 49 }) do
+			kit.pill(fr, v .. "%", w.fl == v and "solid" or "ghost", function()
+				w.fl = v
+				kit.repaint()
+			end)
+		end
+		local pl = I.Plan(s, ctx, w.N, w.fl)
+		if pl.fair > 0 then
+			line("Company value", kit.money(pl.fair * w.N))
+			line("Price range", fp(pl.fair * 0.9) .. " – " .. fp(pl.fair * 1.1))
+			line("Selling", pct(pl.pub / w.N) .. (pl.capped and " (50% net worth cap)" or ""), pl.capped and T.accent or nil)
+			line("Cash raised (after 4%)", "≈ " .. kit.money(pl.net))
+			line("Dividend you pay", "≈ " .. kit.money(pl.div) .. "/hr")
+		else
+			note("No earnings yet to value. Income is tracked once an hour.")
+		end
+		n += 1
+		kit.pill(kit.buttons(body, n), "Start roadshow · $1M fee", "solid", function()
+			kit.act("more", "ipo", "road", w.tk, w.N, w.fl)
+		end)
+		note("The roadshow takes 1 hour (one game day); then your shares are priced at fair value ×0.9–1.1.")
+		if o.last then
+			note(("Last listing: %s, delisted at %s."):format(o.last.tk, fp(o.last.outPx)))
+		end
+	elseif o.st == "road" then
+		local pl = I.Plan(s, ctx, o.N, o.fl)
+		n += 1
+		kit.section(body, o.tk .. " roadshow", n)
+		note(("Lists in %d min. Investors are pricing %d%% of your company."):format(math.max(0, math.ceil((o.t0 + I.C.road - now) / 60)), o.fl))
+		line("Price range", fp(pl.fair * 0.9) .. " – " .. fp(pl.fair * 1.1))
+		line("Expected raise", "≈ " .. kit.money(pl.net))
+		n += 1
+		kit.pill(kit.buttons(body, n), "Cancel roadshow (fee not refunded)", "ghost", function()
+			kit.act("more", "ipo", "cancel")
+		end)
+	else
+		local p = I.Px(o, now)
+		local ch = (o.ipx or 0) > 0 and p / o.ipx - 1 or 0
+		n += 1
+		kit.text(body, fp(p), 26, T.ink, kit.BOLD, n)
+		note(("%s · %s%.1f%% since IPO"):format(o.tk, ch >= 0 and "+" or "", ch * 100), ch >= 0 and T.good or T.bad)
+		line("Market cap", kit.money(p * o.N))
+		line("Your stake", pct(1 - o.pub / o.N) .. " · " .. kit.money(p * (o.N - o.pub)))
+		line("Public float", pct(o.pub / o.N))
+		line("Owed to shareholders", kit.money(I.Owed(s)), T.accent)
+		line("Dividend you pay", kit.money(math.max(0, ctx.inc) * o.pub / o.N * I.Pay(s)) .. "/hr")
+		line("Dividends paid", kit.money(o.paid or 0))
+		if (o.skips or 0) > 0 then
+			line("Skipped dividends", tostring(o.skips), T.bad)
+		end
+		line("Earnings (24 h avg)", kit.money(o.E or 0) .. "/hr")
+		line("Fair price", fp(I.Fair(o)))
+		line("Investor mood", ("%+.1f%%"):format(I.Sent(o, now) * 100 - 100))
+		line("Raised in total", kit.money(o.raised or 0))
+		local bbl, bbp = I.BBLeft(o, now), I.BBPx(o, now)
+		n += 1
+		kit.section(body, ("Buy back shares at %s · %s left today"):format(fp(bbp), pct(bbl / o.N)), n)
+		n += 1
+		local br = kit.buttons(body, n)
+		for _, f in ipairs({ 0.01, 0.025, 0.05 }) do
+			kit.pill(br, ("%s · %s"):format(pct(f), kit.money(math.floor(o.N * f) * bbp)), "chip", function()
+				kit.act("more", "ipo", "bb", f)
+			end)
+		end
+		local som = I.SOMax(o, now)
+		n += 1
+		kit.section(body, ("Secondary offering at %s (fair −5%%)%s"):format(fp(I.SOPx(o)), som > 0 and "" or (now - (o.soAt or 0) < I.C.soGap and " · one per 7 days" or " · 51% reached")), n)
+		n += 1
+		local sr = kit.buttons(body, n)
+		for _, f in ipairs({ 0.05, 0.1 }) do
+			kit.pill(sr, "Sell " .. pct(f), "chip", function()
+				kit.act("more", "ipo", "so", f)
+			end)
+		end
+		n += 1
+		kit.section(body, "Delist: buy every public share at " .. fp(I.DelPx(o, now)), n)
+		n += 1
+		kit.pill(kit.buttons(body, n), "Delist for " .. kit.money(o.pub * I.DelPx(o, now)), "ghost", function()
+			kit.act("more", "ipo", "delist")
+		end)
+		-- board of directors
+		local b = type(s.brd) == "table" and s.brd or {}
+		local pol = I.POL[b.pol or "normal"] or I.POL.normal
+		n += 1
+		kit.section(body, ("Board of directors · Q%d"):format((b.n or 0) + 1), n)
+		local function tgTxt(t)
+			return t.k == "city" and (t.g .. " cities") or kit.money(t.g) .. (t.k == "inc" and "/hr" or "")
+		end
+		if b.pend and I.POL[b.pend.p] then
+			local pp = b.pend.p
+			note(("Shareholder meeting in session. The board proposes a %s (%s). Counter-proposals go to a shareholder vote. Auto-accepted in %.1f h."):format(I.POL[pp][2]:lower(), I.POL[pp][3], math.max(0, (I.BDWAIT - (now - b.pend.at)) / DAY)), T.accent)
+			n += 1
+			local vr = kit.buttons(body, n)
+			kit.pill(vr, "Accept " .. I.POL[pp][2]:lower(), "solid", function()
+				kit.act("more", "ipo", "vote", pp)
+			end)
+			for _, k in ipairs({ "low", "normal", "high" }) do
+				if k ~= pp then
+					kit.pill(vr, ("Counter: %s · %d%%"):format(I.POL[k][2]:lower(), math.floor(I.Odds(s, k, now) * 100 + 0.5)), "ghost", function()
+						kit.act("more", "ipo", "vote", k)
+					end)
+				end
+			end
+			local parts = {}
+			for _, t in ipairs(b.pend.tg or {}) do
+				table.insert(parts, I.TG[t.k][1] .. " " .. tgTxt(t))
+			end
+			note("Next quarter's targets: " .. table.concat(parts, " · "))
+		end
+		line("Dividend policy", ("%s (%d%%)"):format(pol[2], pol[1] * 100))
+		line("Next meeting", b.pend and "now" or ("%.1f days"):format(math.max(0, I.BDQ - (now - (b.at or now))) / DAY))
+		if not b.pend then
+			for _, t in ipairs(b.tg or {}) do
+				if I.TG[t.k] then
+					line(I.TG[t.k][1] .. ": " .. I.TG[t.k][2], "target " .. tgTxt(t))
+				end
+			end
+		end
+		if (b.miss or 0) > 0 then
+			line("Missed quarters in a row", b.miss .. " (two triggers a no-confidence vote)", T.accent)
+		end
+		note("Every 30 game days the shareholders meet: hit both targets for a share jump and a bonus of 12 hours of profit (at least $100,000); misses knock the share price.")
+	end
+	for _, x in ipairs(o.nws or {}) do
+		note("• " .. x.m)
+	end
+end
+return I
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -6951,11 +8133,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="25">
+      <Item class="Folder" referent="27">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="26">
+        <Item class="ModuleScript" referent="28">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -7215,7 +8397,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="27">
+        <Item class="ModuleScript" referent="29">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -7227,7 +8409,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="28">
+        <Item class="ModuleScript" referent="30">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -7583,7 +8765,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="29">
+        <Item class="ModuleScript" referent="31">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -7598,7 +8780,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="30">
+        <Item class="ModuleScript" referent="32">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -8077,7 +9259,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="31">
+        <Item class="ModuleScript" referent="33">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -8106,7 +9288,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="32">
+        <Item class="ModuleScript" referent="34">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -8136,7 +9318,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="33">
+        <Item class="ModuleScript" referent="35">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -8159,7 +9341,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="34">
+        <Item class="ModuleScript" referent="36">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -8422,7 +9604,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="35">
+        <Item class="ModuleScript" referent="37">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -8438,7 +9620,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="36">
+      <Item class="ModuleScript" referent="38">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -8621,7 +9803,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="37">
+      <Item class="ModuleScript" referent="39">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -9257,7 +10439,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="38">
+      <Item class="ModuleScript" referent="40">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -9386,7 +10568,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="39">
+      <Item class="ModuleScript" referent="41">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -9712,7 +10894,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="40">
+      <Item class="ModuleScript" referent="42">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -11258,7 +12440,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="41">
+      <Item class="ModuleScript" referent="43">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -11368,7 +12550,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="42">
+      <Item class="ModuleScript" referent="44">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -11601,7 +12783,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="43">
+      <Item class="ModuleScript" referent="45">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -11727,7 +12909,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="44">
+      <Item class="ModuleScript" referent="46">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -11735,7 +12917,7 @@ return X
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {} }
-M.NAMES = { "Metals", "Futures", "Props", "LifeX" }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -11809,7 +12991,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="45">
+      <Item class="ModuleScript" referent="47">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -11823,7 +13005,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="46">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -12506,7 +13688,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="47">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -12775,7 +13957,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -13166,7 +14348,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -13520,7 +14702,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -14143,7 +15325,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
@@ -14381,7 +15563,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -14547,7 +15729,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -14901,7 +16083,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -15497,7 +16679,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -15719,7 +16901,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -15834,7 +17016,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -15996,7 +17178,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -16359,7 +17541,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -16722,7 +17904,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -16998,7 +18180,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -17263,7 +18445,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -17373,7 +18555,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -17890,7 +19072,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -18082,11 +19264,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="65">
+  <Item class="ServerScriptService" referent="67">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="66">
+    <Item class="Script" referent="68">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -18322,7 +19504,7 @@ local function netWorth(s)
 	end
 	w += Companies.Total(s)
 	for _, x in ipairs(s.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
 	end
 	for _, pl in ipairs(s.plots or {}) do
 		w += pl.lease and 0 or Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
@@ -18440,7 +19622,7 @@ function handlers.upshop(player, s, id)
 			if x.level >= Retail.MAXLV then
 				return false, "Already max level"
 			end
-			local p = Retail.UpCost(b, c, x.level)
+			local p = math.floor(Retail.UpCost(b, c, x.level) * (x.cm or 1) + 0.5)
 			if s.cash < p then
 				return false, "Not enough cash"
 			end
@@ -18454,7 +19636,7 @@ end
 function handlers.sellshop(player, s, id)
 	for i, x in ipairs(s.shops or {}) do
 		if x.id == id then
-			local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) + 0.5)
+			local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) * (x.cm or 1) + 0.5)
 			s.cash += v
 			table.remove(s.shops, i)
 			return true, ("Sold %s for $%d"):format(Retail.ByKey[x.k].name, v)
@@ -19147,8 +20329,8 @@ end
 function handlers.gov(player, s, a, n, x, y)
 	return Gov.Act(s, a, n, x, y, Economy.IsDev(player))
 end
-function handlers.more(player, s, key, a, x, y, z)
-	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s) }, key, a, x, y, z)
+function handlers.more(player, s, key, a, ...)
+	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s) }, key, a, ...)
 end
 function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
@@ -20283,7 +21465,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="67">
+    <Item class="ModuleScript" referent="69">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -20634,15 +21816,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="68">
+  <Item class="StarterPlayer" referent="70">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="69">
+    <Item class="StarterPlayerScripts" referent="71">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="70">
+      <Item class="LocalScript" referent="72">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -20967,7 +22149,7 @@ local function netWorth()
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
 	for _, x in ipairs(state.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
 	end
 	for _, b in ipairs(state.biz) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -21515,7 +22697,7 @@ shopRows = function(parent, filterCity, order)
 			local p = HQ.ShopProfit(state, x)
 			local r = row(parent, order + n)
 			local open = shopOpen[x.id] == true
-			local tl = text(r, ("%s %s · Lv %d"):format(open and "▾" or "▸", b.name, x.level), 15, T.own, BOLD, 1)
+			local tl = text(r, ("%s %s · Lv %d"):format(open and "▾" or "▸", x.cn or b.name, x.level), 15, T.own, BOLD, 1)
 			make("TextButton", { BackgroundTransparency = 1, Text = "", Size = UDim2.new(1, 0, 1, 0) }, tl).MouseButton1Click:Connect(function()
 				shopOpen[x.id] = not open
 				render()
@@ -21526,12 +22708,12 @@ shopRows = function(parent, filterCity, order)
 			end
 			local br = buttonRow(r, 3)
 			if x.level < Retail.MAXLV then
-				local u = Retail.UpCost(b, c, x.level)
+				local u = Retail.UpCost(b, c, x.level) * (x.cm or 1)
 				pill(br, "Upgrade " .. money(u), state.cash >= u and "solid" or "ghost", function()
 					act("upshop", x.id)
 				end)
 			end
-			pill(br, "Sell " .. money(Retail.Value(b, c, x.level)), "ghost", function()
+			pill(br, "Sell " .. money(Retail.Value(b, c, x.level) * (x.cm or 1)), "ghost", function()
 				act("sellshop", x.id)
 			end)
 			do
@@ -25100,7 +26282,7 @@ local function bdPage(body)
 		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
 		if b and c and (BD.city == nil or x.city == BD.city) then
 			local p = HQ.ShopProfit(state, x)
-			local v = Retail.Value(b, c, x.level)
+			local v = Retail.Value(b, c, x.level) * (x.cm or 1)
 			local pr = {}
 			if x.nostaff then
 				table.insert(pr, "No staff")
@@ -25116,7 +26298,7 @@ local function bdPage(body)
 			end
 			local nx
 			if x.level < Retail.MAXLV then
-				local cost = Retail.UpCost(b, c, x.level)
+				local cost = Retail.UpCost(b, c, x.level) * (x.cm or 1)
 				x.level += 1
 				local p2 = HQ.ShopProfit(state, x)
 				x.level -= 1
@@ -27100,12 +28282,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="71">
+  <Item class="Workspace" referent="73">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="72">
+    <Item class="Part" referent="74">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -27132,7 +28314,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="73">
+    <Item class="SpawnLocation" referent="75">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

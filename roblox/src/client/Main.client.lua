@@ -320,7 +320,7 @@ local function netWorth()
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
 	for _, x in ipairs(state.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
 	end
 	for _, b in ipairs(state.biz) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -868,7 +868,7 @@ shopRows = function(parent, filterCity, order)
 			local p = HQ.ShopProfit(state, x)
 			local r = row(parent, order + n)
 			local open = shopOpen[x.id] == true
-			local tl = text(r, ("%s %s · Lv %d"):format(open and "▾" or "▸", b.name, x.level), 15, T.own, BOLD, 1)
+			local tl = text(r, ("%s %s · Lv %d"):format(open and "▾" or "▸", x.cn or b.name, x.level), 15, T.own, BOLD, 1)
 			make("TextButton", { BackgroundTransparency = 1, Text = "", Size = UDim2.new(1, 0, 1, 0) }, tl).MouseButton1Click:Connect(function()
 				shopOpen[x.id] = not open
 				render()
@@ -879,12 +879,12 @@ shopRows = function(parent, filterCity, order)
 			end
 			local br = buttonRow(r, 3)
 			if x.level < Retail.MAXLV then
-				local u = Retail.UpCost(b, c, x.level)
+				local u = Retail.UpCost(b, c, x.level) * (x.cm or 1)
 				pill(br, "Upgrade " .. money(u), state.cash >= u and "solid" or "ghost", function()
 					act("upshop", x.id)
 				end)
 			end
-			pill(br, "Sell " .. money(Retail.Value(b, c, x.level)), "ghost", function()
+			pill(br, "Sell " .. money(Retail.Value(b, c, x.level) * (x.cm or 1)), "ghost", function()
 				act("sellshop", x.id)
 			end)
 			do
@@ -4453,7 +4453,7 @@ local function bdPage(body)
 		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
 		if b and c and (BD.city == nil or x.city == BD.city) then
 			local p = HQ.ShopProfit(state, x)
-			local v = Retail.Value(b, c, x.level)
+			local v = Retail.Value(b, c, x.level) * (x.cm or 1)
 			local pr = {}
 			if x.nostaff then
 				table.insert(pr, "No staff")
@@ -4469,7 +4469,7 @@ local function bdPage(body)
 			end
 			local nx
 			if x.level < Retail.MAXLV then
-				local cost = Retail.UpCost(b, c, x.level)
+				local cost = Retail.UpCost(b, c, x.level) * (x.cm or 1)
 				x.level += 1
 				local p2 = HQ.ShopProfit(state, x)
 				x.level -= 1
