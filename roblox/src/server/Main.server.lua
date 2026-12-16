@@ -162,6 +162,37 @@ local function load(player)
 		end
 	end
 	s.fleet = s.fleet or {}
+	-- drop anything no longer on Roblox (alcohol and drug items were removed 2026-12-16)
+	do
+		local keep = {}
+		for _, x in ipairs(s.shops or {}) do
+			if Retail.ByKey[x.k] then
+				table.insert(keep, x)
+			end
+		end
+		s.shops = keep
+		keep = {}
+		for _, b in ipairs(s.biz) do
+			if Economy.OpByKey[b.op] then
+				table.insert(keep, b)
+			end
+		end
+		s.biz = keep
+		for _, inv in pairs(s.inv) do
+			for g in pairs(inv) do
+				if not Data.Goods[g] then
+					inv[g] = nil
+				end
+			end
+		end
+		for _, a in pairs(s.auto) do
+			for g in pairs(a) do
+				if not Data.Goods[g] then
+					a[g] = nil
+				end
+			end
+		end
+	end
 	return s
 end
 
