@@ -764,6 +764,8 @@ local APPS = {
 	{ "space", "Space", "312e81", "🚀" },
 	{ "ant", "Antarctica", "0c4a6e", "🧊" },
 }
+-- apps not ported yet: hidden from the phone and the Desk until they work
+APPS.off = { cartel = 1, gig = 1, pop = 1, trophy = 1, story = 1, auction = 1, events = 1, spy = 1 }
 local APP_BY_KEY = {}
 local tvDest = nil
 local adCity = nil
@@ -1340,6 +1342,7 @@ local function depotList(parent, cityIndex)
 			local cap, used = LC.Cap(state, cityIndex), LC.Used(state, cityIndex)
 			local r = row(parent, 3)
 			text(r, ("Logistics center Lv %d · %d t / %d t"):format(L.lv, math.floor(used), math.floor(cap)), 14, T.ink, BOLD, 1)
+			Interior.lcLv = L.lv
 			enterBtn(r, 6, "📦 Enter logistics center", "lc", "📦 Logistics center · " .. Data.Cities[cityIndex].name)
 			local br = buttonRow(r, 2)
 			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()
@@ -2444,7 +2447,7 @@ local function renderPhone(target, appKey, plain)
 			SortOrder = Enum.SortOrder.LayoutOrder,
 		}, grid)
 		for i, a in ipairs(APPS) do
-			if a[1] ~= "settings" or isDev then
+			if (a[1] ~= "settings" or isDev) and not APPS.off[a[1]] then
 				local cell = make("TextButton", { Text = "", BackgroundTransparency = 1, LayoutOrder = i }, grid)
 				local icon = corner(make("TextLabel", {
 					BackgroundColor3 = Color3.fromHex(a[3]),
@@ -3809,7 +3812,12 @@ local function renderPhone(target, appKey, plain)
 		bankPage(body)
 	elseif app == "settings" then
 		importBox(body)
-	else
+	elseif app == "needs" or app == "food" or app == "job" or app == "shop" then
+		-- web Health / Eats / Work / Shop apps: all live on the Life page of the city you're in
+		lifePage(body, (state.loc and state.loc.city) or (state.home and state.home.city) or 1)
+	elseif not target and require(Shared:WaitForChild("Dash")).Has(app) then
+		renderPhone(body, app)
+	elseif not plain then
 		comingSoon(body, (APP_BY_KEY[app] or { "", app })[2])
 	end
 end
@@ -3849,11 +3857,11 @@ local DESK = {
 		{ "exch", "Exchange", "💱" }, { "rig", "Oil rigs", "🛢" }, { "research", "Research", "🔬" },
 	} },
 	{ "Government", "🏛", {
-		{ "govt", "Government", "🏛" }, { "army", "Army & wars", "🪖" }, { "council", "World Council", "🌐" }, { "pop", "Population", "👥" },
-		{ "spy", "Spy feed", "🛰" }, { "space", "Space & Mars", "🚀" }, { "ant", "Antarctica", "🧊" }, { "events", "Events", "📅" },
+		{ "govt", "Government", "🏛" }, { "army", "Army & wars", "🪖" }, { "council", "World Council", "🌐" },
+		{ "space", "Space & Mars", "🚀" }, { "ant", "Antarctica", "🧊" },
 	} },
 	{ "Personal", "👤", {
-		{ "wallet", "Wallet", "👛" }, { "obank", "My Bank", "🏦" }, { "travel", "Travel", "✈" }, { "ug", "Underground", "🕶" }, { "trophy", "Trophies", "🏆" }, { "news", "News", "📰" },
+		{ "wallet", "Wallet", "👛" }, { "obank", "My Bank", "🏦" }, { "travel", "Travel", "✈" }, { "ug", "Underground", "🕶" }, { "news", "News", "📰" },
 	} },
 }
 local deskGroup, deskPage = 1, "fin"
@@ -4512,7 +4520,7 @@ PC.apps = {
 	{ "off", "👥", "Office", "0e7490", "hq:staff" }, { "log", "📦", "Logistics", "b45309", "logi" }, { "mcl", "📒", "Contracts log", "7c3aed", "rig" },
 	{ "truck", "🚚", "Trucking", "15803d", "truck" }, { "air", "✈️", "Airline", "0369a1", "air" }, { "ind", "🏭", "Industrial Shop", "7c3aed", "market" },
 	{ "stocks", "📈", "Stocks", "16a34a", "stocks" }, { "props", "🏠", "Properties", "166534", "props" }, { "msg", "💬", "Messages", "0891b2", "news" },
-	{ "govt", "🏛", "Government", "7c2d12", "govt" }, { "cal", "📅", "Calendar", "0e7490", "events" }, { "th", "🎨", "Themes", "475569", "th" },
+	{ "govt", "🏛", "Government", "7c2d12", "govt" }, { "th", "🎨", "Themes", "475569", "th" },
 	{ "eo", "🖋", "Executive Orders", "7c2d12", "govt", 1 }, { "bud", "💰", "Budget", "a16207", "govt", 1 }, { "poll", "🗳", "Polls & Elections", "1d4ed8", "govt", 1 },
 	{ "dip", "🤝", "Diplomacy", "047857", "army", 1 }, { "red", "☎️", "Red Phone", "b91c1c", "army", 1 }, { "nuke", "☢️", "Nuclear Briefcase", "3f3f46", "army", 1 },
 	{ "cc", "🚨", "Command Center", "7f1d1d", "army", 1 }, { "mba", "🏰", "Military Base", "365314", "army", 1 }, { "spy", "🛰", "Spy Feed", "1e3a8a", "spy", 1 },
@@ -4927,6 +4935,131 @@ do
 	end)
 end
 end
+-- Small screens (phones in landscape): panels were sized for a desktop window, so refit them to the viewport.
+do
+	local dScale = make("UIScale", {}, desk)
+	local function fit()
+		local vp = workspace.CurrentCamera.ViewportSize
+		local compact = vp.Y < 700 or vp.X < 900
+		APPS.compact = compact
+		-- narrow screens: the clock line would run under the cash figure
+		clockLabel.Size = UDim2.new(0, vp.X < 1000 and 92 or 320, 0, 16)
+		clockLabel.TextTruncate = vp.X < 1000 and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None
+		if compact then
+			-- sheet and phone: full height, scrolling inside, drawn over the top bar and nav
+			sheet.Size = UDim2.new(0, math.min(430, math.floor(vp.X * 0.56)), 0, vp.Y - 12)
+			sheet.Position = UDim2.new(0, 6, 1, -6)
+			sheet.ZIndex = 6
+			phone.Size = UDim2.new(0, math.min(420, math.floor(vp.X * 0.56)), 0, vp.Y - 12)
+			phone.Position = UDim2.new(1, -6, 1, -6)
+			phone.ZIndex = 7
+			-- Desk: whole screen, scaled down just enough to keep its 760x460 layout
+			local sc = math.min(1, vp.X / 760, vp.Y / 460)
+			dScale.Scale = sc
+			desk.Size = UDim2.new(0, math.floor(vp.X / sc), 0, math.floor(vp.Y / sc))
+			desk.Position = UDim2.new(0.5, 0, 0, 0)
+			desk.ZIndex = 8
+		else
+			sheet.Size = UDim2.new(0, 430, 1, -(inset + 72 + 64 + 70))
+			sheet.Position = UDim2.new(0, 16, 1, -72)
+			sheet.ZIndex = 1
+			phone.Size = UDim2.new(0, 340, 0, 600)
+			phone.Position = UDim2.new(1, -24, 1, -76)
+			phone.ZIndex = 1
+			dScale.Scale = 1
+			desk.Size = UDim2.new(0.9, 0, 1, -(inset + 72 + 70))
+			desk.Position = UDim2.new(0.5, 0, 0, inset + 60)
+			desk.ZIndex = 5
+		end
+	end
+	fit()
+	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
+end
+
+-- Getting started guide: a small card that walks a new player through the first steps, then goes away for good.
+do
+	local card = corner(make("Frame", {
+		Name = "Guide",
+		BackgroundColor3 = T.card,
+		Size = UDim2.new(0, 300, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 12, 1, -104),
+		Visible = false,
+		ZIndex = 4,
+	}, gui), 12)
+	make("UIStroke", { Color = T.accent, Thickness = 1.5 }, card)
+	make("UISizeConstraint", { MaxSize = Vector2.new(300, 400) }, card)
+	pad(card, 14, 12)
+	vlist(card, 6)
+	local hidden = false
+	local STEPS = {
+		{ "Get a job", "A job pays you every hour while you build your first business. Open the Life tab in your city and pick one.", "Life", function(s)
+			return s.job ~= nil
+		end },
+		{ "Find a place to live", "A home keeps your health, food and mood from running out. Rent one on the same Life tab.", "Life", function(s)
+			return s.home ~= nil
+		end },
+		{ "Open your first shop", "Open the Business tab and buy a shop. A street cart is the cheapest way to start earning.", "Business", function(s)
+			return #(s.shops or {}) > 0
+		end },
+		{ "Upgrade your shop", "When you have the cash, press Upgrade on your shop. Each level sells more.", "Business", function(s)
+			for _, x in ipairs(s.shops or {}) do
+				if x.level >= 2 then
+					return true
+				end
+			end
+			return #(s.shops or {}) > 1
+		end },
+	}
+	APPS.guide = function()
+		local s = state
+		-- players who are already established never see it
+		if hidden or s.tut or #(s.biz or {}) > 0 or (s.cash or 0) > 5e6 or desk.Visible or Interior.Active() or (APPS.compact and (sheet.Visible or phone.Visible)) then
+			card.Visible = false
+			return
+		end
+		clear(card)
+		local n, step = 0, nil
+		for i, st in ipairs(STEPS) do
+			if st[4](s) then
+				n += 1
+			elseif not step then
+				step = i
+			end
+		end
+		local here = (s.loc and s.loc.city) or Travel.Loc(table.clone(s))
+		if step then
+			local st = STEPS[step]
+			text(card, ("GETTING STARTED  ·  %d of %d"):format(step, #STEPS), 11, T.accent, BOLD, 1)
+			text(card, st[1], 16, T.ink, BOLD, 2)
+			text(card, st[2], 12, T.muted, SANS, 3).TextWrapped = true
+			local row = buttonRow(card, 4)
+			pill(row, "Show me", "solid", function()
+				cityTab = st[3]
+				phone.Visible = false
+				openCity(here)
+			end)
+			pill(row, "Skip guide", "ghost", function()
+				hidden = true
+				act("tut")
+				render()
+			end)
+		else
+			text(card, "YOU'RE SET", 11, T.accent, BOLD, 1)
+			text(card, "That's the basics", 16, T.ink, BOLD, 2)
+			text(card, "Spin the globe and tap any city to expand. The Phone has every app (bank, market, stocks, travel), and the Desk shows the same things as full dashboards.", 12, T.muted, SANS, 3).TextWrapped = true
+			local row = buttonRow(card, 4)
+			pill(row, "Got it", "solid", function()
+				hidden = true
+				act("tut")
+				render()
+			end)
+		end
+		card.Visible = true
+	end
+end
+
 render = function()
 	cityIncome = {}
 	for _, b in ipairs(state.biz) do
@@ -4992,6 +5125,10 @@ render = function()
 					openDesk()
 				end
 				return
+			elseif n[1] == "Research" then
+				-- the research tree lives in the phone app
+				phoneApp = "research"
+				phone.Visible = true
 			elseif n[1] == "Map" then
 				navTab = "Map"
 				sheet.Visible = false
@@ -5013,6 +5150,7 @@ render = function()
 		renderPhone()
 	end
 	renderDesk()
+	APPS.guide()
 end
 
 local function updateNeeds()
