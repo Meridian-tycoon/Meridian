@@ -1466,7 +1466,7 @@ task.spawn(function()
 			do
 				local obLog = {}
 				OB.Tick(s, obLog)
-				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player })
+				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours })
 				UG.Tick(s, obLog)
 				for _, line in ipairs(obLog) do
 					logLine(s, line)

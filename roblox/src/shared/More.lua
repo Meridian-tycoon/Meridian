@@ -3,7 +3,7 @@
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {} }
-M.NAMES = { "Metals", "Futures" }
+M.NAMES = { "Metals", "Futures", "Props" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -22,6 +22,9 @@ function M.Tick(s, log, ctx)
 	for _, m in ipairs(M.list) do
 		if m.Tick then
 			m.Tick(s, log, ctx)
+		end
+		if m.Income and ctx.hours then
+			s.cash += m.Income(s) * ctx.hours
 		end
 	end
 end
