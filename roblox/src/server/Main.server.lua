@@ -901,6 +901,14 @@ function handlers.lcupg(player, s, ci, k)
 	L.upg[k] = t + 1
 	return true, "Installed " .. string.lower(u.n)
 end
+-- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
+function handlers.lcoffice(player, s, ci, act, k, x, z)
+	local L = LC.Get(s, ci)
+	if not L then
+		return false, "No logistics center here"
+	end
+	return require(Shared:WaitForChild("OfficeShop")).Act(s, L, act, k, x, z)
+end
 function handlers.lcflag(player, s, ci, f)
 	local L = LC.Get(s, ci)
 	if not L or (f ~= "rx" and f ~= "ax") then
