@@ -43,6 +43,7 @@ local Space = require(Shared:WaitForChild("Space"))
 local Colony = require(Shared:WaitForChild("Colony"))
 local Mars = require(Shared:WaitForChild("Mars"))
 local Rigs = require(Shared:WaitForChild("Rigs"))
+local Interior = require(Shared:WaitForChild("Interior"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 local Logistics = require(Shared:WaitForChild("Logistics"))
@@ -347,6 +348,44 @@ local function act(kind, ...)
 	end
 	return ok
 end
+
+-- Walk-in 3D rooms (web 3D offices): one overlay with the room name and Exit; the main HUD hides while inside.
+local roomUI = { gui = nil }
+local function enterRoom(key, title)
+	if not roomUI.gui then
+		local g = make("ScreenGui", { Name = "MeridiaRoom", ResetOnSpawn = false, IgnoreGuiInset = true, Enabled = false, DisplayOrder = 50 }, player:WaitForChild("PlayerGui"))
+		local bar = corner(make("Frame", { BackgroundColor3 = T.panel, BackgroundTransparency = 0.15, Size = UDim2.new(0, 0, 0, 44), AutomaticSize = Enum.AutomaticSize.X, Position = UDim2.new(0, 12, 0, inset + 10) }, g), 22)
+		pad(bar, 16, 0)
+		hlist(bar, 12)
+		roomUI.title = make("TextLabel", { BackgroundTransparency = 1, Font = BOLD, TextSize = 15, TextColor3 = T.ink, Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1 }, bar)
+		local ex = pill(bar, "✕ Exit", "solid", function()
+			Interior.Exit()
+			roomUI.gui.Enabled = false
+			gui.Enabled = true
+		end, 2)
+		ex.BackgroundColor3 = Color3.fromHex("dc2626")
+		ex.TextColor3 = Color3.new(1, 1, 1)
+		make("TextLabel", { BackgroundTransparency = 1, Font = SANS, TextSize = 12, TextColor3 = T.muted, Text = "WASD or the joystick to walk · drag to look · Exit to leave", Size = UDim2.new(0, 0, 0, 16), AutomaticSize = Enum.AutomaticSize.X, Position = UDim2.new(0, 16, 0, inset + 60) }, g)
+		roomUI.gui = g
+	end
+	local ok, msg = Interior.Enter(key)
+	if ok == false then
+		showToast(msg)
+		return
+	end
+	roomUI.title.Text = title
+	gui.Enabled = false
+	roomUI.gui.Enabled = true
+end
+local function enterBtn(parent, order, label, key, title)
+	local b = pill(buttonRow(parent, order), label, "solid", function()
+		enterRoom(key, title)
+	end)
+	b.BackgroundColor3 = Color3.fromHex("1d4ed8")
+	b.TextColor3 = Color3.new(1, 1, 1)
+	return b
+end
+
 
 -- HUD (top bar) -------------------------------------------------------------------------------------
 local hud = make("Frame", {
@@ -1236,6 +1275,7 @@ local function depotList(parent, cityIndex)
 			local cap, used = LC.Cap(state, cityIndex), LC.Used(state, cityIndex)
 			local r = row(parent, 3)
 			text(r, ("Logistics center Lv %d · %d t / %d t"):format(L.lv, math.floor(used), math.floor(cap)), 14, T.ink, BOLD, 1)
+			enterBtn(r, 6, "📦 Enter logistics center", "lc", "📦 Logistics center · " .. Data.Cities[cityIndex].name)
 			local br = buttonRow(r, 2)
 			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()
 				act("lcup", cityIndex)
@@ -2394,6 +2434,9 @@ local function renderPhone(target, appKey)
 		text(body, ("Businesses earn about %s%s a day"):format(total >= 0 and "+" or "", money(total)), 13, T.muted, SANS, 4)
 	elseif app == "hq" then
 		-- Web HQ app tabs (Staff, Depots, Dashboard, Logistics, Network)
+		if HQ.Any(state) then
+			enterBtn(body, -1, "🏢 Enter office", "hq", "🏢 HQ office")
+		end
 		local tabs = buttonRow(body, 0)
 		for _, t in ipairs({ { "dash", "📊 Dashboard" }, { "staff", "👷 Staff & tax" }, { "depots", "📦 Depots" }, { "logi", "🚚 Logistics" }, { "net", "🌐 Network" } }) do
 			pill(tabs, t[2], hqTab == t[1] and "solid" or "ghost", function()
@@ -2780,6 +2823,9 @@ local function renderPhone(target, appKey)
 			text(body, "Own a business first.", 12, T.muted, SANS, n)
 		end
 	elseif app == "govt" then
+		if state.pol and (state.pol.r or -1) >= #Office.O then
+			enterBtn(body, 0, "🏛 Enter presidential office", "pres", "🏛 Presidential office")
+		end
 		text(body, "Governments where you do business. Open a city's Gov tab to lobby, fund parties or apply for licences.", 12, T.muted, SANS, 1)
 		local n = 1
 		for _, cn in ipairs(Gov.COUNTRIES) do
@@ -3660,6 +3706,14 @@ local function renderPhone(target, appKey)
 					act("trade", a.s, -1)
 				end)
 			end
+		end
+	elseif app == "ant" then
+		text(body, "❄ Station Aurora", 15, T.ink, BOLD, 1)
+		if isDev then
+			text(body, "Classified Antarctic bunker. Moderator clearance.", 12, T.muted, SANS, 2)
+			enterBtn(body, 3, "❄ Enter the bunker", "bunker", "❄ Station Aurora")
+		else
+			text(body, "A classified facility deep in the Antarctic interior. Only moderators have clearance.", 12, T.muted, SANS, 2)
 		end
 	elseif app == "rig" then
 		rigPage(body)
@@ -5041,6 +5095,9 @@ pad(backPill, 16, 0)
 backPill.Activated:Connect(leaveStreets)
 
 RunService:BindToRenderStep("MeridiaPlanet", Enum.RenderPriority.Camera.Value + 1, function()
+	if Interior.Active() then
+		return
+	end
 	if street then
 		camera.CameraType = Enum.CameraType.Scriptable
 		local target = CityWorld.Origin(street.city) + street.pan + Vector3.new(0, 4, 0)
