@@ -4934,6 +4934,44 @@ do
 	end)
 end
 end
+-- Small screens (phones in landscape): panels were sized for a desktop window, so refit them to the viewport.
+do
+	local dScale = make("UIScale", {}, desk)
+	local function fit()
+		local vp = workspace.CurrentCamera.ViewportSize
+		local compact = vp.Y < 700 or vp.X < 900
+		APPS.compact = compact
+		if compact then
+			-- sheet and phone: full height, scrolling inside, drawn over the top bar and nav
+			sheet.Size = UDim2.new(0, math.min(430, math.floor(vp.X * 0.56)), 0, vp.Y - 12)
+			sheet.Position = UDim2.new(0, 6, 1, -6)
+			sheet.ZIndex = 6
+			phone.Size = UDim2.new(0, math.min(420, math.floor(vp.X * 0.56)), 0, vp.Y - 12)
+			phone.Position = UDim2.new(1, -6, 1, -6)
+			phone.ZIndex = 7
+			-- Desk: whole screen, scaled down just enough to keep its 760x460 layout
+			local sc = math.min(1, vp.X / 760, vp.Y / 460)
+			dScale.Scale = sc
+			desk.Size = UDim2.new(0, math.floor(vp.X / sc), 0, math.floor(vp.Y / sc))
+			desk.Position = UDim2.new(0.5, 0, 0, 0)
+			desk.ZIndex = 8
+		else
+			sheet.Size = UDim2.new(0, 430, 1, -(inset + 72 + 64 + 70))
+			sheet.Position = UDim2.new(0, 16, 1, -72)
+			sheet.ZIndex = 1
+			phone.Size = UDim2.new(0, 340, 0, 600)
+			phone.Position = UDim2.new(1, -24, 1, -76)
+			phone.ZIndex = 1
+			dScale.Scale = 1
+			desk.Size = UDim2.new(0.9, 0, 1, -(inset + 72 + 70))
+			desk.Position = UDim2.new(0.5, 0, 0, inset + 60)
+			desk.ZIndex = 5
+		end
+	end
+	fit()
+	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
+end
+
 -- Getting started guide: a small card that walks a new player through the first steps, then goes away for good.
 do
 	local card = corner(make("Frame", {
@@ -4973,7 +5011,7 @@ do
 	APPS.guide = function()
 		local s = state
 		-- players who are already established never see it
-		if hidden or s.tut or #(s.biz or {}) > 0 or (s.cash or 0) > 5e6 or desk.Visible or Interior.Active() then
+		if hidden or s.tut or #(s.biz or {}) > 0 or (s.cash or 0) > 5e6 or desk.Visible or Interior.Active() or (APPS.compact and (sheet.Visible or phone.Visible)) then
 			card.Visible = false
 			return
 		end
