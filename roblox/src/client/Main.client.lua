@@ -5311,17 +5311,18 @@ task.spawn(function()
 		for i = 1, 64 do
 			dec[string.byte(B64, i)] = i - 1
 		end
-		-- 4096x2048 map in 8 tiles of 1024x1024 (EditableImage max): 4 across, 2 down.
-		local W, H, T = 4096, 2048, 1024
-		local NX, NY = W // T, H // T
+		-- 3072x1536 map in 6 tiles of 1024x768: 3 across, 2 down. 8 tiles of 1024x1024 ran out
+		-- of Roblox's EditableImage memory budget (the 6th failed), and streets need some too.
+		local W, H, T, TH = 3072, 1536, 1024, 768
+		local NX, NY = W // T, H // TH
 		local bufs = {}
 		for t = 1, NX * NY do
-			bufs[t] = buffer.create(T * T * 4)
+			bufs[t] = buffer.create(T * TH * 4)
 		end
 		for row = 1, H do
 			local line = Map[row]
-			local ty = (row - 1) // T
-			local ry = (row - 1) % T
+			local ty = (row - 1) // TH
+			local ry = (row - 1) % TH
 			local x = 0
 			for i = 1, #line, 2 do
 				local v = dec[string.byte(line, i)] * 64 + dec[string.byte(line, i + 1)]
@@ -5386,8 +5387,8 @@ task.spawn(function()
 					tri(b, c, d)
 				end
 			end
-			local img = AssetService:CreateEditableImage({ Size = Vector2.new(T, T) })
-			img:WritePixelsBuffer(Vector2.zero, Vector2.new(T, T), bufs[t])
+			local img = AssetService:CreateEditableImage({ Size = Vector2.new(T, TH) })
+			img:WritePixelsBuffer(Vector2.zero, Vector2.new(T, TH), bufs[t])
 			bufs[t] = nil
 			local part = AssetService:CreateMeshPartAsync(Content.fromObject(em))
 			part.Name = "Globe" .. t
