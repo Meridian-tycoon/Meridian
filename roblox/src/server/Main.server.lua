@@ -1058,7 +1058,14 @@ function handlers.gov(player, s, a, n, x, y)
 	return Gov.Act(s, a, n, x, y, Economy.IsDev(player))
 end
 function handlers.more(player, s, key, a, ...)
-	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s) }, key, a, ...)
+	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s), peer = function(uid)
+		for p, st in pairs(states) do
+			if p.UserId == uid then
+				return st, p.Name
+			end
+		end
+		return nil
+	end }, key, a, ...)
 end
 function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
@@ -1980,6 +1987,45 @@ Players.PlayerAdded:Connect(function(player)
 	push(player)
 end)
 
+-- Leaderboard (Shared/Online.lua): net worth in an OrderedDataStore, top 25 mirrored to ReplicatedStorage.LB
+task.spawn(function()
+	local ok, ods = pcall(function()
+		return DataStoreService:GetOrderedDataStore("meridia_networth_v1")
+	end)
+	if not ok or not ods then
+		return
+	end
+	local names = {}
+	while true do
+		task.wait(25)
+		for player, s in pairs(states) do
+			pcall(function()
+				ods:SetAsync(tostring(player.UserId), math.max(0, math.floor(netWorth(s) / 1000)))
+			end)
+		end
+		local ok2, pages = pcall(function()
+			return ods:GetSortedAsync(false, 25)
+		end)
+		if ok2 and pages then
+			local out = {}
+			for _, e in ipairs(pages:GetCurrentPage()) do
+				local uid = tonumber(e.key)
+				if uid then
+					if not names[uid] then
+						local okn, nm = pcall(function()
+							return Players:GetNameFromUserIdAsync(uid)
+						end)
+						names[uid] = okn and nm or ("Player " .. e.key)
+					end
+					table.insert(out, { n = names[uid], v = e.value * 1000, u = uid })
+				end
+			end
+			RS:SetAttribute("LB", HttpService:JSONEncode(out))
+		end
+		task.wait(155)
+	end
+end)
+
 Players.PlayerRemoving:Connect(function(player)
 	save(player)
 	states[player] = nil
@@ -2157,6 +2203,16 @@ task.spawn(function()
 	while true do
 		task.wait(10)
 		local news = Market.Step(MKT.px, MKT.hist)
+		do -- stock index for the banks' margin desks
+			local t, n = 0, 0
+			for _, a in ipairs(Market.ASSETS) do
+				if a.t == "s" and MKT.px[a.s] then
+					t += MKT.px[a.s] / a.p0
+					n += 1
+				end
+			end
+			OB.IX = n > 0 and t / n * 1000 or 1000
+		end
 		-- dev market crash (web mktCrashF, MKTC): prices dip to 14% and recover over 10 minutes
 		local cf = 1
 		if MKT.crash then

@@ -1,6 +1,6 @@
 -- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
 -- profit account, obMgr). One bank month = 15 real minutes. s.ob = owned bank, s.econ = economy cycle.
--- Credit cards (phase 3) and collections (phase 4) included. Not ported yet: margin lending, payment history dots, auto-pricing.
+-- Credit cards (phase 3) and collections (phase 4) included. Margin lending (web OBMG, obMargin) included: o.mg = {on, book, r, ix, int, tot, loss, n}; the stock index comes from OB.IX (set by the server). Not ported yet: payment history dots, auto-pricing.
 local OB = {}
 OB.C = {
 	unlockNW = 15e6, license = 8e6, minCapital = 2e6, monthS = 15 * 60, maxCatchup = 24, histKeep = 36, sampleCap = 200, baseRate = 0.04,
@@ -84,7 +84,7 @@ local function fix(o)
 end
 OB.Fix = fix
 function OB.Equity(o)
-	return o.reserves + OB.LoanBal(o) - o.deposits - o.emerg
+	return o.reserves + OB.LoanBal(o) + (o.mg and o.mg.book or 0) - o.deposits - o.emerg
 end
 function OB.RR(o)
 	return o.deposits > 0 and o.reserves / o.deposits or 9
@@ -410,6 +410,55 @@ local function mgr(s, o, log)
 		table.insert(log, ("Bank: manager at %s approved %d loan%s"):format(o.name, nl, nl == 1 and "" or "s"))
 	end
 end
+OB.MG = { rates = { 0.08, 0.12, 0.18 }, cap = 0.25, per = 25000, grow = 0.3, crash = 0.08 }
+OB.IX = 1000 -- stock index (average price over starting price x 1000), refreshed by the server
+function OB.MgS(o)
+	local g = type(o.mg) == "table" and o.mg or { on = false, book = 0, r = 2, ix = 0, int = 0, tot = 0, loss = 0, n = 0 }
+	o.mg = g
+	return g
+end
+-- margin loans to stock traders: interest each month, losses when the index falls more than 8% in a month
+function OB.Margin(s, log, dev)
+	local o = s.ob
+	local g = OB.MgS(o)
+	local ix = OB.IX
+	local drop = g.ix > 0 and 1 - ix / g.ix or 0
+	g.ix, g.int = ix, 0
+	if not g.on then
+		if g.book > 0 then
+			o.reserves += g.book
+			g.book = 0
+		end
+		g.n = 0
+		return
+	end
+	if drop > OB.MG.crash and g.book > 0 and not dev then
+		local l = g.book * math.min(0.5, (drop - OB.MG.crash) * 2)
+		g.book -= l
+		g.loss += l
+		table.insert(log, ("📉 Margin calls: stocks fell %d%% and %s lost $%d on margin loans"):format(math.floor(drop * 100 + 0.5), o.name or "your bank", math.floor(l)))
+	end
+	local rate = OB.MG.rates[g.r] or 0.12
+	local int = g.book * rate / 12
+	if int > 0 then
+		o.pacct = (o.pacct or 0) + int
+		o.ptot = (o.ptot or 0) + int
+		g.int = int
+		g.tot += int
+	end
+	local dem = ({ 1.4, 1, 0.6 })[g.r] or 1
+	local want = math.max(0, (o.nc or 0) * OB.MG.per * dem)
+	local step = (want - g.book) * OB.MG.grow
+	if step > 0 then
+		step = math.min(step, OB.Free(o) * OB.MG.cap, math.max(0, o.reserves - o.deposits * C.reqRes * 1.1))
+	end
+	if step ~= 0 then
+		o.reserves -= step
+		g.book += step
+	end
+	g.n = math.floor(g.book / OB.MG.per + 0.5)
+	o.capital = OB.Equity(o)
+end
 function OB.Month(s, log)
 	local o = s.ob
 	econMonth(s, log)
@@ -476,6 +525,7 @@ function OB.Month(s, log)
 	o.reserves += inc - ci - exp
 	o.capital = OB.Equity(o)
 	o.m += 1
+	OB.Margin(s, log, s.devp ~= nil)
 	genApps(s, o)
 	genCApps(s, o)
 	local sw = 0
@@ -660,6 +710,14 @@ function OB.Act(s, a, x, y, nw, cityName)
 		o.div += v
 		o.capital = OB.Equity(o)
 		return true, "Dividend paid: " .. money(v)
+	elseif a == "mgon" then
+		local g = OB.MgS(o)
+		g.on = not g.on
+		return true, g.on and "Margin desk open: the book fills over the next months" or "Margin desk closed: loans are called in next month"
+	elseif a == "mgr" then
+		local g = OB.MgS(o)
+		g.r = g.r % 3 + 1
+		return true, ("Margin rate %d%% a year"):format(OB.MG.rates[g.r] * 100)
 	elseif a == "pwd" then
 		local v = o.pacct or 0
 		if v < 1 then
