@@ -6229,6 +6229,124 @@ task.spawn(function()
 		end
 	end)
 end)
+-- Country outlines and oil rigs on the planet (web drawAllies, drawConflicts, drawRigs):
+-- green round your allies, the conflict colour (WARC) round countries in a conflict, and a
+-- barrel marker on each of your rigs. Outlines are thin neon parts along Shared/Borders rings.
+task.spawn(function()
+	local Borders = require(Shared:WaitForChild("Borders"))
+	local WARC = { Color3.fromHex("b9961c"), Color3.fromHex("e07a2a"), Color3.fromHex("d84a4a"), Color3.fromHex("9b1111") }
+	local ALLY = Color3.fromHex("22c55e")
+	local C, R = Config.GlobeCenter, Config.GlobeRadius
+	local function unit(lon, lat)
+		local la, lo = math.rad(lat), math.rad(lon)
+		return Vector3.new(math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo))
+	end
+	local root = make("Folder", { Name = "Outlines" }, planet)
+	local built = {} -- key "Country|kind" → { folder, sig }
+	local function seg(parent, a, b, col, w, lift)
+		local pa, pb = C + a * (R + lift), C + b * (R + lift)
+		local len = (pb - pa).Magnitude
+		if len < 1e-3 then
+			return
+		end
+		make("Part", {
+			Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+			Material = Enum.Material.Neon, Color = col, Size = Vector3.new(w, w, len + w * 0.5),
+			CFrame = CFrame.lookAt((pa + pb) / 2, pb, (pa + pb).Unit),
+		}, parent)
+	end
+	local function outline(name, col, w, lift)
+		local f = Instance.new("Folder")
+		f.Name = name
+		local n = 0
+		for _, ring in ipairs(Borders[name] or {}) do
+			local cnt = #ring // 2
+			for i = 1, cnt do
+				local j = i % cnt + 1
+				local a, b = unit(ring[i * 2 - 1], ring[i * 2]), unit(ring[j * 2 - 1], ring[j * 2])
+				local ang = math.acos(math.clamp(a:Dot(b), -1, 1))
+				-- long edges are cut so they follow the curve of the planet
+				local parts = math.max(1, math.ceil(ang / math.rad(2)))
+				local prev = a
+				for k = 1, parts do
+					local nx = k == parts and b or a:Lerp(b, k / parts).Unit
+					seg(f, prev, nx, col, w, lift)
+					prev = nx
+					n += 1
+					if n % 300 == 0 then
+						task.wait()
+					end
+				end
+			end
+		end
+		f.Parent = root
+		return f
+	end
+	local rigGui = {} -- rig id → { part, bb }
+	while true do
+		if roomUI.ready then
+			local want = {}
+			local pol, me = state.pol, nil
+			if pol and (pol.r or -1) >= 0 then
+				me = pol.c
+			end
+			for _, w in ipairs(state.wars or {}) do
+				local l = tonumber(w.l) or 0
+				if l > 0 and WARC[l] then
+					for _, n in ipairs({ w.a, w.b }) do
+						local k = n .. "|war"
+						if not want[k] or want[k].l < l then
+							want[k] = { n = n, l = l, sig = "w" .. l, col = WARC[l], w = l >= 4 and 0.8 or 0.6, lift = 0.35 }
+						end
+					end
+				end
+			end
+			if me and state.pres and type(state.pres.ally) == "table" then
+				for n in pairs(state.pres.ally) do
+					if n ~= me then
+						want[n .. "|ally"] = { n = n, sig = "a", col = ALLY, w = 0.9, lift = 0.55 }
+					end
+				end
+			end
+			for k, b in pairs(built) do
+				if not want[k] or want[k].sig ~= b.sig then
+					b.folder:Destroy()
+					built[k] = nil
+				end
+			end
+			for k, x in pairs(want) do
+				if not built[k] and Borders[x.n] then
+					built[k] = { sig = x.sig, folder = outline(x.n, x.col, x.w, x.lift) }
+				end
+			end
+			-- oil rigs
+			local seen = {}
+			for _, r in ipairs(state.rigs or {}) do
+				if r.id and r.lat and r.lon then
+					seen[r.id] = true
+					if not rigGui[r.id] then
+						local part = make("Part", { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Transparency = 1, Size = Vector3.one * 0.2, CFrame = CFrame.new(C + unit(r.lon, r.lat) * (R + 1)) }, root)
+						local bb = make("BillboardGui", { Size = UDim2.fromOffset(22, 22), LightInfluence = 0, AlwaysOnTop = false, ResetOnSpawn = false, Adornee = part }, gui)
+						local dot = make("TextLabel", { BackgroundColor3 = Color3.fromRGB(17, 17, 17), BackgroundTransparency = 0.15, Text = "🛢", TextSize = 12, Font = SANS, TextColor3 = Color3.new(1, 1, 1), Size = UDim2.fromScale(1, 1) }, bb)
+						corner(dot, 999)
+						make("UIStroke", { Color = Color3.fromRGB(245, 158, 11), Thickness = 1.8, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, dot)
+						rigGui[r.id] = { part = part, bb = bb }
+					end
+				end
+			end
+			for id, g in pairs(rigGui) do
+				if not seen[id] then
+					g.part:Destroy()
+					g.bb:Destroy()
+					rigGui[id] = nil
+				else
+					g.bb.Enabled = planet.Parent ~= nil and not Interior.Active()
+				end
+			end
+		end
+		task.wait(1)
+	end
+end)
 RunService.RenderStepped:Connect(function()
 	if dragging and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
 		local m = UIS:GetMouseLocation()
