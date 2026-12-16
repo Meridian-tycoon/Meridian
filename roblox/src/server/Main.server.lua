@@ -325,6 +325,11 @@ function handlers.buyshop(player, s, key, ci)
 	s.nextId += 1
 	return true, ("Opened %s in %s"):format(b.name, c.name)
 end
+-- getting-started guide finished or skipped
+function handlers.tut(player, s)
+	s.tut = 1
+	return true
+end
 function handlers.upshop(player, s, id)
 	for _, x in ipairs(s.shops or {}) do
 		if x.id == id then
