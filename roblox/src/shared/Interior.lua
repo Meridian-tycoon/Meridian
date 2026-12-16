@@ -74,6 +74,7 @@ local function image(t)
 	img:WritePixelsBuffer(Vector2.zero, Vector2.new(t.w, t.h), px)
 	return img
 end
+I.Image = image -- RLE RGBA table {w,h,b} -> EditableImage (also used for flags)
 local function texList(name, D)
 	if texCache[name] then
 		return texCache[name]
@@ -107,7 +108,7 @@ I.SPOTS = {
 		{ 7.1, 0, 4.9, "🛒 Office shop", "desk:hq:staff" },
 	},
 	pres = {
-		{ 0, 0, -4.15, "🏛 Presidential desk · government", "desk:govt" },
+		{ 0, 0, -4.15, "🏛 Presidential desk · government", "pc" },
 		{ -7.65, 0, -2.2, "🧰 Government tools", "desk:army" },
 		{ 7.6, 0, 3.5, "🛒 Office shop", "desk:hq:staff" },
 	},
