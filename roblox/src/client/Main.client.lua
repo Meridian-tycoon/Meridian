@@ -1342,6 +1342,7 @@ local function depotList(parent, cityIndex)
 			local cap, used = LC.Cap(state, cityIndex), LC.Used(state, cityIndex)
 			local r = row(parent, 3)
 			text(r, ("Logistics center Lv %d · %d t / %d t"):format(L.lv, math.floor(used), math.floor(cap)), 14, T.ink, BOLD, 1)
+			Interior.lcLv = L.lv
 			enterBtn(r, 6, "📦 Enter logistics center", "lc", "📦 Logistics center · " .. Data.Cities[cityIndex].name)
 			local br = buttonRow(r, 2)
 			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()

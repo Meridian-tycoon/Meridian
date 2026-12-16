@@ -6562,6 +6562,10 @@ function I.Enter(key)
 	end
 	local model, spawn = I.Build(key)
 	model.Parent = workspace
+	if key == "lc" then
+		-- walking workers, forklifts and the manager (web warehouse life)
+		require(script.Parent:WaitForChild("RoomLife")).Start(model, ORIGIN, I.lcLv)
+	end
 	local cam = workspace.CurrentCamera
 	cur = {
 		key = key,
@@ -12753,6 +12757,212 @@ return R
       </Item>
       <Item class="ModuleScript" referent="47">
         <Properties>
+          <string name="Name">RoomLife</string>
+          <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
+-- Workers walk the aisles, forklifts drive and back out of stops, the manager waits by the staff office.
+-- Not ported: delivery trucks at the docks, robots, conveyor, break room, sounds, night shift.
+local RunService = game:GetService("RunService")
+
+local R = {}
+local SC = 3.5 -- 1 web unit = 3.5 studs (same as Interior)
+-- web constants for a level 1 hall (the exported room): BAYS 10, BW 2.6, DOCK 24, one row
+local HW, ZEND, ZBACK, LANE = 17.5, 24, -6.8, 14.7
+
+local function box(list, w, h, d, col, x, y, z, shape)
+	local p = Instance.new("Part")
+	p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = true, false, false, false, false
+	p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	p.Material = Enum.Material.SmoothPlastic
+	p.Color = Color3.fromHex(col)
+	if shape then
+		p.Shape = shape
+	end
+	p.Size = Vector3.new(w * SC, h * SC, d * SC)
+	local e = { p = p, o = CFrame.new(x * SC, (y + h / 2) * SC, z * SC) }
+	table.insert(list, e)
+	return e
+end
+
+-- web person(): legs, body, hi-vis band, head, hard hat
+local function person(list, suit, dy, noLegs)
+	local legs
+	if not noLegs then
+		legs = { box(list, 0.13, 0.5, 0.15, "111827", -0.1, dy, 0), box(list, 0.13, 0.5, 0.15, "111827", 0.1, dy, 0) }
+	end
+	box(list, 0.42, 0.55, 0.26, suit, 0, dy + 0.5, 0)
+	box(list, 0.44, 0.12, 0.28, "facc15", 0, dy + 0.78, 0)
+	box(list, 0.34, 0.34, 0.34, "f1c27d", 0, dy + 1.05, 0, Enum.PartType.Ball)
+	box(list, 0.38, 0.12, 0.38, "f59e0b", 0, dy + 1.3, 0)
+	return legs
+end
+
+-- a simple forklift: body, mast, forks, wheels (web veh "fork")
+local function forklift(list)
+	box(list, 1.0, 0.5, 1.6, "facc15", 0, 0.2, 0.1)
+	box(list, 0.9, 0.5, 0.5, "1f2937", 0, 0.7, 0.65)
+	for _, x in ipairs({ -0.35, 0.35 }) do
+		box(list, 0.08, 2.0, 0.08, "334155", x, 0.2, -0.75)
+		box(list, 0.1, 0.05, 1.0, "94a3b8", x, 0.12, -1.3)
+	end
+	for _, w in ipairs({ { -0.5, -0.45 }, { 0.5, -0.45 }, { -0.5, 0.6 }, { 0.5, 0.6 } }) do
+		box(list, 0.18, 0.4, 0.4, "111111", w[1], 0, w[2])
+	end
+end
+
+-- crew size: the web follows the payroll; Roblox has no warehouse staff yet, so it follows the center's level
+function R.Start(model, origin, level)
+	local rng = Random.new()
+	-- obstacles: anything solid standing on the floor (racks, desks, crates), as world-axis boxes in web units
+	local obs = {}
+	for _, q in ipairs(model:GetChildren()) do
+		if q:IsA("BasePart") and q.CanCollide and q.Name ~= "SafetyFloor" then
+			local cf, sz = q.CFrame, q.Size
+			local rx, _, rz = cf.RightVector, cf.UpVector, cf.LookVector
+			local up = cf.UpVector
+			local hx = (math.abs(rx.X) * sz.X + math.abs(up.X) * sz.Y + math.abs(rz.X) * sz.Z) / 2
+			local hy = (math.abs(rx.Y) * sz.X + math.abs(up.Y) * sz.Y + math.abs(rz.Y) * sz.Z) / 2
+			local hz = (math.abs(rx.Z) * sz.X + math.abs(up.Z) * sz.Y + math.abs(rz.Z) * sz.Z) / 2
+			local c = cf.Position - origin
+			-- taller than a kerb, and reaching below head height
+			if c.Y + hy > 1 and c.Y - hy < 6 and hx < 40 and hz < 40 then
+				table.insert(obs, { (c.X - hx) / SC, (c.X + hx) / SC, (c.Z - hz) / SC, (c.Z + hz) / SC })
+			end
+		end
+	end
+	local function blocked(x, z)
+		for _, o in ipairs(obs) do
+			if x > o[1] - 0.45 and x < o[2] + 0.45 and z > o[3] - 0.45 and z < o[4] + 0.45 then
+				return true
+			end
+		end
+		return false
+	end
+	local function freeSpot()
+		for _ = 1, 40 do
+			local x, z = (rng:NextNumber() * 2 - 1) * (HW - 2), ZBACK + 2 + rng:NextNumber() * (ZEND - ZBACK - 5)
+			if not blocked(x, z) then
+				return x, z
+			end
+		end
+		return 0, ZEND - 6
+	end
+	local function route(w)
+		local tx, tz = freeSpot()
+		local lx = math.abs(w.x - LANE) < math.abs(w.x + LANE) and LANE or -LANE
+		if math.abs(tz - w.z) > 2 then
+			w.path = { { lx, w.z }, { lx, tz }, { tx, tz } }
+		else
+			w.path = { { tx, tz } }
+		end
+		w.wait = 0
+	end
+
+	local folder = Instance.new("Folder")
+	folder.Name = "Crew"
+	folder.Parent = model
+	local n = math.clamp(3 + (level or 1), 4, 12)
+	local nf = math.min(4, math.floor(n / 3))
+	local crew = {}
+	for i = 1, n do
+		local fork = i <= nf
+		local w = { list = {}, fork = fork, sp = fork and 3.2 or 1.5 + rng:NextNumber() * 0.4, ph = rng:NextNumber() * 6, yaw = 0, wait = 0 }
+		if fork then
+			forklift(w.list)
+			person(w.list, "334155", 0.55, true)
+		else
+			w.legs = person(w.list, "ea580c", 0, false)
+		end
+		w.x, w.z = freeSpot()
+		for _, e in ipairs(w.list) do
+			e.p.Parent = folder
+		end
+		route(w)
+		table.insert(crew, w)
+	end
+	-- the manager waits by the staff office door
+	do
+		local m = { list = {}, x = HW - 7.5, z = ZEND - 11.5, yaw = -math.pi / 2 }
+		person(m.list, "1e3a8a", 0, false)
+		local base = CFrame.new(origin + Vector3.new(m.x * SC, 0, m.z * SC)) * CFrame.Angles(0, m.yaw, 0)
+		for _, e in ipairs(m.list) do
+			e.p.CFrame = base * e.o
+			e.p.Parent = folder
+		end
+	end
+
+	local parts, cfs = {}, {}
+	local conn
+	conn = RunService.Heartbeat:Connect(function(dt)
+		if not folder.Parent then
+			conn:Disconnect()
+			return
+		end
+		dt = math.min(dt, 0.1)
+		table.clear(parts)
+		table.clear(cfs)
+		for _, w in ipairs(crew) do
+			local swing = 0
+			if w.wait > 0 then
+				w.wait -= dt
+				if w.wait <= 0 and w.fork and w.fx then
+					w.back = 1.2
+				end
+			elseif w.back and w.back > 0 then
+				-- forklift backs out of a stop before driving on
+				w.back -= dt
+				w.x -= w.fx * 1.2 * dt
+				w.z -= w.fz * 1.2 * dt
+				if w.back <= 0 then
+					route(w)
+				end
+			else
+				local p = w.path[1]
+				if not p then
+					route(w)
+				else
+					local dx, dz = p[1] - w.x, p[2] - w.z
+					local d = math.sqrt(dx * dx + dz * dz)
+					if d < 0.15 then
+						table.remove(w.path, 1)
+						if #w.path == 0 then
+							w.wait = 2 + rng:NextNumber() * 5
+						end
+					else
+						local st = math.min(d, w.sp * dt)
+						w.x += dx / d * st
+						w.z += dz / d * st
+						w.yaw = math.atan2(-dx, -dz)
+						w.fx, w.fz = dx / d, dz / d
+						if w.legs then
+							w.ph += dt * 9
+							swing = math.sin(w.ph) * 0.5
+						end
+					end
+				end
+			end
+			local base = CFrame.new(origin + Vector3.new(w.x * SC, 0, w.z * SC)) * CFrame.Angles(0, w.yaw, 0)
+			for _, e in ipairs(w.list) do
+				local cf = base * e.o
+				if w.legs and swing ~= 0 and (e == w.legs[1] or e == w.legs[2]) then
+					-- swing from the hip (top of the leg)
+					local hip = CFrame.new(0, 0.25 * SC, 0)
+					cf = cf * hip * CFrame.Angles(e == w.legs[1] and swing or -swing, 0, 0) * hip:Inverse()
+				end
+				table.insert(parts, e.p)
+				table.insert(cfs, cf)
+			end
+		end
+		workspace:BulkMoveTo(parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+	end)
+	return folder
+end
+
+return R
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="48">
+        <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
 -- s.space = {fl = {{id, t, at}}, log, seq, inc}; s.sats = satellites in orbit (+0.5% demand each, up to +50%).
@@ -12913,7 +13123,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -13276,7 +13486,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -13639,7 +13849,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -13915,7 +14125,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -14180,7 +14390,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -14290,7 +14500,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -14807,7 +15017,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -14999,11 +15209,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="55">
+  <Item class="ServerScriptService" referent="56">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="56">
+    <Item class="Script" referent="57">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -17177,7 +17387,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="57">
+    <Item class="ModuleScript" referent="58">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -17528,15 +17738,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="58">
+  <Item class="StarterPlayer" referent="59">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="59">
+    <Item class="StarterPlayerScripts" referent="60">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="60">
+      <Item class="LocalScript" referent="61">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -18883,6 +19093,7 @@ local function depotList(parent, cityIndex)
 			local cap, used = LC.Cap(state, cityIndex), LC.Used(state, cityIndex)
 			local r = row(parent, 3)
 			text(r, ("Logistics center Lv %d · %d t / %d t"):format(L.lv, math.floor(used), math.floor(cap)), 14, T.ink, BOLD, 1)
+			Interior.lcLv = L.lv
 			enterBtn(r, 6, "📦 Enter logistics center", "lc", "📦 Logistics center · " .. Data.Cities[cityIndex].name)
 			local br = buttonRow(r, 2)
 			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()
@@ -22475,6 +22686,44 @@ do
 	end)
 end
 end
+-- Small screens (phones in landscape): panels were sized for a desktop window, so refit them to the viewport.
+do
+	local dScale = make("UIScale", {}, desk)
+	local function fit()
+		local vp = workspace.CurrentCamera.ViewportSize
+		local compact = vp.Y < 700 or vp.X < 900
+		APPS.compact = compact
+		if compact then
+			-- sheet and phone: full height, scrolling inside, drawn over the top bar and nav
+			sheet.Size = UDim2.new(0, math.min(430, math.floor(vp.X * 0.56)), 0, vp.Y - 12)
+			sheet.Position = UDim2.new(0, 6, 1, -6)
+			sheet.ZIndex = 6
+			phone.Size = UDim2.new(0, math.min(420, math.floor(vp.X * 0.56)), 0, vp.Y - 12)
+			phone.Position = UDim2.new(1, -6, 1, -6)
+			phone.ZIndex = 7
+			-- Desk: whole screen, scaled down just enough to keep its 760x460 layout
+			local sc = math.min(1, vp.X / 760, vp.Y / 460)
+			dScale.Scale = sc
+			desk.Size = UDim2.new(0, math.floor(vp.X / sc), 0, math.floor(vp.Y / sc))
+			desk.Position = UDim2.new(0.5, 0, 0, 0)
+			desk.ZIndex = 8
+		else
+			sheet.Size = UDim2.new(0, 430, 1, -(inset + 72 + 64 + 70))
+			sheet.Position = UDim2.new(0, 16, 1, -72)
+			sheet.ZIndex = 1
+			phone.Size = UDim2.new(0, 340, 0, 600)
+			phone.Position = UDim2.new(1, -24, 1, -76)
+			phone.ZIndex = 1
+			dScale.Scale = 1
+			desk.Size = UDim2.new(0.9, 0, 1, -(inset + 72 + 70))
+			desk.Position = UDim2.new(0.5, 0, 0, inset + 60)
+			desk.ZIndex = 5
+		end
+	end
+	fit()
+	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)
+end
+
 -- Getting started guide: a small card that walks a new player through the first steps, then goes away for good.
 do
 	local card = corner(make("Frame", {
@@ -22514,7 +22763,7 @@ do
 	APPS.guide = function()
 		local s = state
 		-- players who are already established never see it
-		if hidden or s.tut or #(s.biz or {}) > 0 or (s.cash or 0) > 5e6 or desk.Visible or Interior.Active() then
+		if hidden or s.tut or #(s.biz or {}) > 0 or (s.cash or 0) > 5e6 or desk.Visible or Interior.Active() or (APPS.compact and (sheet.Visible or phone.Visible)) then
 			card.Visible = false
 			return
 		end
@@ -23573,12 +23822,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="61">
+  <Item class="Workspace" referent="62">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="62">
+    <Item class="Part" referent="63">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -23605,7 +23854,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="63">
+    <Item class="SpawnLocation" referent="64">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

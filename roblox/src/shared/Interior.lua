@@ -262,6 +262,10 @@ function I.Enter(key)
 	end
 	local model, spawn = I.Build(key)
 	model.Parent = workspace
+	if key == "lc" then
+		-- walking workers, forklifts and the manager (web warehouse life)
+		require(script.Parent:WaitForChild("RoomLife")).Start(model, ORIGIN, I.lcLv)
+	end
 	local cam = workspace.CurrentCamera
 	cur = {
 		key = key,
