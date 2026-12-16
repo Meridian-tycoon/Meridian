@@ -325,6 +325,15 @@ function handlers.buyshop(player, s, key, ci)
 	s.nextId += 1
 	return true, ("Opened %s in %s"):format(b.name, c.name)
 end
+-- sound settings: m = sound effects off, mu = music off
+function handlers.snd(player, s, k)
+	if k ~= "m" and k ~= "mu" then
+		return false
+	end
+	s.snd = s.snd or {}
+	s.snd[k] = not s.snd[k] or nil
+	return true
+end
 -- getting-started guide finished or skipped
 function handlers.tut(player, s)
 	s.tut = 1

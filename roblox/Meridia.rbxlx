@@ -13154,6 +13154,8 @@ return R
 -- Workers walk the aisles, forklifts drive and back out of stops, the manager waits by the staff office.
 -- Not ported: delivery trucks at the docks, robots, conveyor, break room, sounds, night shift.
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local Sfx = require(script.Parent:WaitForChild("Sfx"))
 
 local R = {}
 local SC = 3.5 -- 1 web unit = 3.5 studs (same as Interior)
@@ -13304,6 +13306,20 @@ function R.Start(model, origin, level)
 				w.back -= dt
 				w.x -= w.fx * 1.2 * dt
 				w.z -= w.fz * 1.2 * dt
+				-- reversing alarm, louder the closer you stand (web: within 14 units)
+				w.beep = (w.beep or 0) - dt
+				if w.beep < 0 then
+					w.beep = 0.5
+					local ch = Players.LocalPlayer.Character
+					local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+					if hrp then
+						local p = hrp.Position - origin
+						local dd = math.sqrt((p.X / SC - w.x) ^ 2 + (p.Z / SC - w.z) ^ 2)
+						if dd < 14 then
+							Sfx.Play("beep", 1 - dd / 14)
+						end
+					end
+				end
 				if w.back <= 0 then
 					route(w)
 				end
@@ -13354,6 +13370,121 @@ return R
         </Properties>
       </Item>
       <Item class="ModuleScript" referent="49">
+        <Properties>
+          <string name="Name">Sfx</string>
+          <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
+-- Pro Sound Effects or DistroKid (Roblox's licensed audio partners). Swap an id here to change a sound.
+local SoundService = game:GetService("SoundService")
+local Players = game:GetService("Players")
+
+local S = {}
+S.IDS = {
+	click = { 17208396156, 0.35 }, -- Roblox GUI - Select
+	cash = { 17208380755, 0.5 }, -- Roblox GUI - Purchase
+	ping = { 17208361335, 0.4 }, -- Roblox GUI - Notification High
+	err = { 17208353912, 0.45 }, -- Roblox GUI - Negative
+	beep = { 17208372272, 0.5 }, -- Roblox GUI - Notification Low (forklift reversing alarm)
+	warehouse = { 9112825317, 0.35, true }, -- Machine Room 1 (Pro Sound Effects), loop
+	office = { 9125716185, 0.3, true }, -- Office Ambience Interior (Pro Sound Effects), loop
+	music = { 103039402222856, 0.22, true }, -- Pure Electronic Ambient Relax (DistroKid), loop
+}
+S.off = false -- sound effects and room ambience
+S.musicOff = false
+
+local folder
+local sounds = {}
+local function get(name)
+	if sounds[name] then
+		return sounds[name]
+	end
+	local d = S.IDS[name]
+	if not d then
+		return nil
+	end
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = "MeridiaSfx"
+		folder.Parent = SoundService
+	end
+	local s = Instance.new("Sound")
+	s.Name = name
+	s.SoundId = "rbxassetid://" .. d[1]
+	s.Volume = d[2]
+	s.Looped = d[3] == true
+	s.Parent = folder
+	sounds[name] = s
+	return s
+end
+
+-- one-shot; vol scales the sound's own volume (0-1)
+function S.Play(name, vol)
+	if S.off then
+		return
+	end
+	local s = get(name)
+	if not s then
+		return
+	end
+	s.Volume = S.IDS[name][2] * (vol or 1)
+	if name == "click" or name == "beep" then
+		s.TimePosition = 0
+	end
+	s:Play()
+end
+
+local last = 0
+function S.Click()
+	local t = os.clock()
+	if t - last > 0.06 then
+		last = t
+		S.Play("click")
+	end
+end
+
+local function loop(name, on)
+	local s = get(name)
+	if not s then
+		return
+	end
+	if on and not s.IsPlaying then
+		s:Play()
+	elseif not on and s.IsPlaying then
+		s:Stop()
+	end
+end
+
+-- room: nil on the globe, or the Interior key ("lc", "hq", "pres", "bunker")
+function S.Scene(room)
+	S.room = room
+	loop("warehouse", not S.off and room == "lc")
+	loop("office", not S.off and (room == "hq" or room == "pres"))
+	loop("music", not S.musicOff and room == nil)
+end
+
+function S.Set(off, musicOff)
+	S.off, S.musicOff = off == true, musicOff == true
+	S.Scene(S.room)
+end
+
+-- every button in the player's UI clicks
+function S.HookButtons()
+	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
+	local function hook(o)
+		if o:IsA("GuiButton") then
+			o.Activated:Connect(S.Click)
+		end
+	end
+	for _, o in ipairs(pg:GetDescendants()) do
+		hook(o)
+	end
+	pg.DescendantAdded:Connect(hook)
+end
+
+return S
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -13515,7 +13646,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -13878,7 +14009,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -14241,7 +14372,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -14517,7 +14648,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -14782,7 +14913,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -14892,7 +15023,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -15409,7 +15540,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -15601,11 +15732,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="57">
+  <Item class="ServerScriptService" referent="58">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="58">
+    <Item class="Script" referent="59">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -15935,6 +16066,15 @@ function handlers.buyshop(player, s, key, ci)
 	table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
 	s.nextId += 1
 	return true, ("Opened %s in %s"):format(b.name, c.name)
+end
+-- sound settings: m = sound effects off, mu = music off
+function handlers.snd(player, s, k)
+	if k ~= "m" and k ~= "mu" then
+		return false
+	end
+	s.snd = s.snd or {}
+	s.snd[k] = not s.snd[k] or nil
+	return true
 end
 -- getting-started guide finished or skipped
 function handlers.tut(player, s)
@@ -17787,7 +17927,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="59">
+    <Item class="ModuleScript" referent="60">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -18138,15 +18278,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="60">
+  <Item class="StarterPlayer" referent="61">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="61">
+    <Item class="StarterPlayerScripts" referent="62">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="62">
+      <Item class="LocalScript" referent="63">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -18529,6 +18669,7 @@ local function news(str)
 end
 Remotes:WaitForChild("Notice").OnClientEvent:Connect(function(str)
 	news(str)
+	require(Shared:WaitForChild("Sfx")).Play("ping")
 end)
 
 local render -- forward
@@ -18536,6 +18677,7 @@ local openBizDash, openPresPC -- forward: Desk business dashboard for a city (se
 local cityIncome = {}
 local devWipeArm
 local function act(kind, ...)
+	local cash0 = state.cash
 	local ok, msg = Action:InvokeServer(kind, ...)
 	if msg then
 		showToast(msg)
@@ -18543,6 +18685,17 @@ local function act(kind, ...)
 			news(msg)
 		end
 	end
+	-- sound: buzz on a refusal, cash when money moved, a ping for any other message
+	task.delay(0.15, function()
+		local X = require(Shared:WaitForChild("Sfx"))
+		if ok == false then
+			X.Play("err")
+		elseif state.cash ~= cash0 then
+			X.Play("cash")
+		elseif msg then
+			X.Play("ping")
+		end
+	end)
 	return ok
 end
 
@@ -20602,7 +20755,7 @@ local function renderPhone(target, appKey, plain)
 			SortOrder = Enum.SortOrder.LayoutOrder,
 		}, grid)
 		for i, a in ipairs(APPS) do
-			if (a[1] ~= "settings" or isDev) and not APPS.off[a[1]] then
+			if not APPS.off[a[1]] then
 				local cell = make("TextButton", { Text = "", BackgroundTransparency = 1, LayoutOrder = i }, grid)
 				local icon = corner(make("TextLabel", {
 					BackgroundColor3 = Color3.fromHex(a[3]),
@@ -21966,7 +22119,18 @@ local function renderPhone(target, appKey, plain)
 	elseif app == "bank" then
 		bankPage(body)
 	elseif app == "settings" then
-		importBox(body)
+		section(body, "Sound", 1)
+		local sn = state.snd or {}
+		local sr = buttonRow(body, 2)
+		pill(sr, sn.m and "🔇 Sound effects off" or "🔊 Sound effects on", sn.m and "ghost" or "solid", function()
+			act("snd", "m")
+		end)
+		pill(sr, sn.mu and "🔇 Music off" or "🎵 Music on", sn.mu and "ghost" or "solid", function()
+			act("snd", "mu")
+		end)
+		if isDev then
+			importBox(body)
+		end
 	elseif app == "needs" or app == "food" or app == "job" or app == "shop" then
 		-- web Health / Eats / Work / Shop apps: all live on the Life page of the city you're in
 		lifePage(body, (state.loc and state.loc.city) or (state.home and state.home.city) or 1)
@@ -21980,6 +22144,7 @@ end
 -- Render everything -------------------------------------------------------------------------------------------------------------------
 
 local openCity -- forward (defined with the map code)
+require(Shared:WaitForChild("Sfx")).HookButtons()
 local desk, finData, renderDesk, openDesk -- the Desk lives in a do-block (main chunk has a 200-local limit)
 local deskLedger, deskLastCash, deskHist = {}, nil, {}
 do
@@ -23376,6 +23541,7 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	end
 	state = s
 	isDev = dev
+	roomUI.ready = true
 	updateNeeds()
 	if light or UIS:GetFocusedTextBox() then
 		cashLabel.Text = money(state.cash)
@@ -23393,6 +23559,12 @@ RunService.Heartbeat:Connect(function()
 		return
 	end
 	lastSec = now
+	if roomUI.ready then
+		-- sound settings and which loop plays (music on the globe, ambience in rooms)
+		local X, sn = require(Shared:WaitForChild("Sfx")), state.snd or {}
+		X.off, X.musicOff = sn.m == true, sn.mu == true
+		X.Scene(Interior.Active() and Interior.Key() or nil)
+	end
 	local t = os.date("*t", now)
 	local h12 = t.hour % 12 == 0 and 12 or t.hour % 12
 	local ampm = t.hour < 12 and "AM" or "PM"
@@ -24267,12 +24439,12 @@ render()
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="63">
+  <Item class="Workspace" referent="64">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="64">
+    <Item class="Part" referent="65">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -24299,7 +24471,7 @@ render()
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="65">
+    <Item class="SpawnLocation" referent="66">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
