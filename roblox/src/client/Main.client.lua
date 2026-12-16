@@ -2340,7 +2340,25 @@ local function renderSheet()
 end
 
 -- Phone pages -------------------------------------------------------------------------------------------------------------------
-local function renderPhone(target, appKey)
+local function renderPhone(target, appKey, plain)
+	local DashMod = target and appKey and not plain and require(Shared:WaitForChild("Dash"))
+	if DashMod and DashMod.Has(appKey) then
+		DashMod.Render(target, appKey, {
+			state = state,
+			act = act,
+			isDev = isDev,
+			exAct = exActC,
+			repaint = function()
+				render()
+			end,
+			phoneCard = function(parent, key)
+				local inner = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 999 }, DashMod.ui.card(parent, "All controls"))
+				vlist(inner, 8)
+				renderPhone(inner, key, true)
+			end,
+		})
+		return
+	end
 	if not target then
 		clear(screen)
 	end
@@ -4446,7 +4464,7 @@ end
 local PC = { lock = true, img = {} }
 PC.apps = {
 	{ "cos", "🏢", "My Companies", "1d4ed8", "hq:dash" }, { "fin", "📊", "Finance", "2563eb", "fin" }, { "mny", "💸", "Money", "dc2626", "bank" },
-	{ "off", "👥", "Office", "0e7490", "hq:staff" }, { "log", "📦", "Logistics", "b45309", "hq:logi" }, { "mcl", "📒", "Contracts log", "7c3aed", "rig" },
+	{ "off", "👥", "Office", "0e7490", "hq:staff" }, { "log", "📦", "Logistics", "b45309", "logi" }, { "mcl", "📒", "Contracts log", "7c3aed", "rig" },
 	{ "truck", "🚚", "Trucking", "15803d", "freight" }, { "air", "✈️", "Airline", "0369a1", "travel" }, { "ind", "🏭", "Industrial Shop", "7c3aed", "market" },
 	{ "stocks", "📈", "Stocks", "16a34a", "stocks" }, { "props", "🏠", "Properties", "166534", "props" }, { "msg", "💬", "Messages", "0891b2", "news" },
 	{ "govt", "🏛", "Government", "7c2d12", "govt" }, { "cal", "📅", "Calendar", "0e7490", "events" }, { "th", "🎨", "Themes", "475569", "th" },
@@ -4636,6 +4654,8 @@ PC.paint = function()
 		PC.body = body
 		if a[5] == "fin" then
 			finPage(body, finData())
+		elseif require(Shared:WaitForChild("Dash")).Has(a[5]) then
+			renderPhone(body, a[5])
 		else
 			local c = dcard(body, 1)
 			local key, sub = string.match(a[5], "^(%w+):?(%w*)$")
