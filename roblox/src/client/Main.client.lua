@@ -4942,6 +4942,9 @@ do
 		local vp = workspace.CurrentCamera.ViewportSize
 		local compact = vp.Y < 700 or vp.X < 900
 		APPS.compact = compact
+		-- narrow screens: the clock line would run under the cash figure
+		clockLabel.Size = UDim2.new(0, vp.X < 1000 and 92 or 320, 0, 16)
+		clockLabel.TextTruncate = vp.X < 1000 and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None
 		if compact then
 			-- sheet and phone: full height, scrolling inside, drawn over the top bar and nav
 			sheet.Size = UDim2.new(0, math.min(430, math.floor(vp.X * 0.56)), 0, vp.Y - 12)
@@ -4981,7 +4984,7 @@ do
 		Size = UDim2.new(0, 300, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 12, 1, -76),
+		Position = UDim2.new(0, 12, 1, -104),
 		Visible = false,
 		ZIndex = 4,
 	}, gui), 12)
@@ -5122,6 +5125,10 @@ render = function()
 					openDesk()
 				end
 				return
+			elseif n[1] == "Research" then
+				-- the research tree lives in the phone app
+				phoneApp = "research"
+				phone.Visible = true
 			elseif n[1] == "Map" then
 				navTab = "Map"
 				sheet.Visible = false
