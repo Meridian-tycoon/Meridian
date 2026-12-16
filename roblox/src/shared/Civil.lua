@@ -213,7 +213,7 @@ function C.CityMult(s, ci)
 	if s.dmg and s.dmg[tostring(ci)] then
 		local l = C.DmgLvl(s, ci)
 		if l > 0 then
-			m *= math.max(0.05, 1 - C.DMG.out * l * (s.dmg[tostring(ci)].own and C.DMG.ownHit or 1))
+			m *= require(Shared:WaitForChild("Staff")).SecK(s, math.max(0.05, 1 - C.DMG.out * l * (s.dmg[tostring(ci)].own and C.DMG.ownHit or 1)))
 		end
 	end
 	return m
@@ -423,7 +423,7 @@ local function crtDay(s, ctx, log)
 		table.insert(log, ("⚖️ Grounds to sue %s for %s: file within %d days in Courts"):format(nm, money(cl.amt), C.CRT.exp))
 	end
 	local nm = names[math.random(#names)]
-	if math.random() < (hasLaw(s) and 0.008 or 0.04) and not C.Inj(s, "co:" .. nm) and not ctx.dev and not require(Shared:WaitForChild("Intel")).Shield(s) then
+	if math.random() < (hasLaw(s) and 0.008 or 0.04) * require(Shared:WaitForChild("Staff")).LawK(s) and not C.Inj(s, "co:" .. nm) and not ctx.dev and not require(Shared:WaitForChild("Intel")).Shield(s) then
 		local c = C.Sued(s, { k = "co", who = "co", n = nm, amt = inc * (1 + math.random() * 3), ev = 0.3 + math.random() * 0.4, txt = SUITS[math.random(#SUITS)] }, now)
 		if c then
 			table.insert(log, ("⚖️ %s is suing you for %s"):format(nm, money(c.amt)))

@@ -238,6 +238,8 @@ function HQ.Hour(s, incHr, nw)
 	local log = {}
 	s.cash -= HQ.TotalUpkeep(s)
 	local reg, un = HQ.Taxable(s)
+	local cfo = require(Shared:WaitForChild("Staff")).TaxK(s) -- a CFO lowers business taxes
+	reg, un = reg * cfo, un * cfo
 	local t = HQ.Ev(s)
 	local lv = HQ.EvLevel(s)
 	local h = HQ.EVADE.lv[lv + 1]
