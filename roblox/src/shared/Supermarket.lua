@@ -18,7 +18,7 @@ SM.ADD = {
 	{ k = "freezer", n = "Freezer aisle", cost = 80000, g = { "burgers", "chicken", "beef", "yoghurt", "milk", "butter", "veg" } },
 }
 SM.JOB = { { k = "cash", n = "Cashiers", w = 130 }, { k = "stock", n = "Stockers", w = 125 }, { k = "sec", n = "Security guards", w = 160 }, { k = "mgr", n = "Store manager", w = 320 } }
-SM.G = { "bread", "flour", "sugar", "rice", "pasta", "beef", "pork", "chicken", "burgers", "cheese", "butter", "yoghurt", "milk", "eggs", "fruit", "veg", "canned", "cbeans", "ccorn", "cmeat", "cbeef", "soup", "snacks", "salt", "coffee", "softdrinks", "juice", "water", "wine", "soap", "detergent", "tpaper", "paper", "clothes", "batteries" }
+SM.G = { "bread", "flour", "sugar", "rice", "pasta", "beef", "pork", "chicken", "burgers", "cheese", "butter", "yoghurt", "milk", "eggs", "fruit", "veg", "canned", "cbeans", "ccorn", "cmeat", "cbeef", "soup", "snacks", "salt", "coffee", "softdrinks", "juice", "water", "soap", "detergent", "tpaper", "paper", "clothes", "batteries" }
 SM.RIV = { "FreshCo", "ValuMart", "Greenbasket", "MegaSave", "Daily Harvest", "PriceRite", "Kwik Grocer", "Urban Pantry" }
 SM.PROMO_FEE, SM.SB_FEE, SM.LOY_FEE, SM.CT_FEE, SM.CAP0 = 3000, 25000, 180, 0.05, 100000
 
