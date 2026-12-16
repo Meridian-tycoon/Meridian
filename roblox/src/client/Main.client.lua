@@ -5299,22 +5299,29 @@ task.spawn(function()
 	local ok, err = pcall(function()
 		local AssetService = game:GetService("AssetService")
 		local Map = require(Shared:WaitForChild("MapImage"))
+		-- Colours measured from Mark's web screenshot (land #2f3333, sea #0f1619 on screen),
+		-- scaled for how the planet light dims each channel.
 		local PAL = {
-			-- web dark theme --sea #0e1a1d, --land #1f2b2a, --border #3c4a46, doubled because
-			-- the neutral planet light (ambient 128) halves them on screen
-			[0] = { 28, 52, 58 }, -- ocean
-			{ 62, 86, 84 }, -- land
-			{ 120, 148, 140 }, -- borders and coasts
+			[0] = { 17, 27, 28 }, -- ocean
+			{ 71, 76, 67 }, -- land
+			{ 104, 112, 104 }, -- borders and coasts
 		}
 		local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 		local dec = {}
 		for i = 1, 64 do
 			dec[string.byte(B64, i)] = i - 1
 		end
-		local W, H, HALF = 2048, 1024, 1024
-		local bufs = { buffer.create(HALF * H * 4), buffer.create(HALF * H * 4) }
+		-- 4096x2048 map in 8 tiles of 1024x1024 (EditableImage max): 4 across, 2 down.
+		local W, H, T = 4096, 2048, 1024
+		local NX, NY = W // T, H // T
+		local bufs = {}
+		for t = 1, NX * NY do
+			bufs[t] = buffer.create(T * T * 4)
+		end
 		for row = 1, H do
 			local line = Map[row]
+			local ty = (row - 1) // T
+			local ry = (row - 1) % T
 			local x = 0
 			for i = 1, #line, 2 do
 				local v = dec[string.byte(line, i)] * 64 + dec[string.byte(line, i + 1)]
@@ -5322,9 +5329,8 @@ task.spawn(function()
 				local len = bit32.band(v, 1023)
 				local r, g, b = col[1], col[2], col[3]
 				for k = x, x + len - 1 do
-					local half = k < HALF and 1 or 2
-					local off = ((row - 1) * HALF + (k % HALF)) * 4
-					local buf = bufs[half]
+					local buf = bufs[ty * NX + k // T + 1]
+					local off = (ry * T + (k % T)) * 4
 					buffer.writeu8(buf, off, r)
 					buffer.writeu8(buf, off + 1, g)
 					buffer.writeu8(buf, off + 2, b)
@@ -5332,7 +5338,7 @@ task.spawn(function()
 				end
 				x += len
 			end
-			if row % 128 == 0 then
+			if row % 64 == 0 then
 				task.wait()
 			end
 		end
@@ -5341,23 +5347,23 @@ task.spawn(function()
 			local la, lo = math.rad(lat), math.rad(lon)
 			return Vector3.new(math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo))
 		end
-		local LAT, LON = 72, 72
-		for h = 1, 2 do
-			local lon0 = h == 1 and -180 or 0
+		local SEG = 36
+		for t = 1, NX * NY do
+			local tx, ty = (t - 1) % NX, (t - 1) // NX
+			local lon0, lat0 = -180 + 360 / NX * tx, 90 - 180 / NY * ty
 			local em = AssetService:CreateEditableMesh()
 			local vid, uid, nid = {}, {}, {}
-			-- Vertices are kept around the hemisphere's own centre, so the part sits at C + ctr.
-			local ctr = Vector3.new(h == 1 and -R / 2 or R / 2, 0, 0)
-			for i = 0, LAT do
-				local lat = 90 - 180 * i / LAT
-				for j = 0, LON do
-					local lon = lon0 + 180 * j / LON
+			-- Vertices are kept around the tile's own centre, so the part sits at C + ctr.
+			local ctr = dir(lat0 - 90 / NY, lon0 + 180 / NX) * R * 0.7
+			for i = 0, SEG do
+				local lat = lat0 - (180 / NY) * i / SEG
+				for j = 0, SEG do
+					local lon = lon0 + (360 / NX) * j / SEG
 					local n = dir(lat, lon)
-					local p = n * R - ctr
-					local k = i * (LON + 1) + j
-					vid[k] = em:AddVertex(p)
+					local k = i * (SEG + 1) + j
+					vid[k] = em:AddVertex(n * R - ctr)
 					nid[k] = em:AddNormal(n)
-					uid[k] = em:AddUV(Vector2.new(j / LON, i / LAT))
+					uid[k] = em:AddUV(Vector2.new(j / SEG, i / SEG))
 				end
 			end
 			local function tri(a, b, c)
@@ -5372,18 +5378,19 @@ task.spawn(function()
 				em:SetFaceUVs(f, { uid[a], uid[b], uid[c] })
 				em:SetFaceNormals(f, { nid[a], nid[b], nid[c] })
 			end
-			for i = 0, LAT - 1 do
-				for j = 0, LON - 1 do
-					local a = i * (LON + 1) + j
-					local b, c, d = a + 1, a + LON + 1, a + LON + 2
+			for i = 0, SEG - 1 do
+				for j = 0, SEG - 1 do
+					local a = i * (SEG + 1) + j
+					local b, c, d = a + 1, a + SEG + 1, a + SEG + 2
 					tri(a, c, b)
 					tri(b, c, d)
 				end
 			end
-			local img = AssetService:CreateEditableImage({ Size = Vector2.new(HALF, H) })
-			img:WritePixelsBuffer(Vector2.zero, Vector2.new(HALF, H), bufs[h])
+			local img = AssetService:CreateEditableImage({ Size = Vector2.new(T, T) })
+			img:WritePixelsBuffer(Vector2.zero, Vector2.new(T, T), bufs[t])
+			bufs[t] = nil
 			local part = AssetService:CreateMeshPartAsync(Content.fromObject(em))
-			part.Name = "Globe" .. h
+			part.Name = "Globe" .. t
 			part.Anchored = true
 			part.CanCollide = false
 			part.CastShadow = false
@@ -5391,6 +5398,7 @@ task.spawn(function()
 			part.CFrame = CFrame.new(C + ctr)
 			part.TextureContent = Content.fromObject(img)
 			part.Parent = planetFolder
+			task.wait()
 		end
 		workspace.Terrain:Clear()
 	end)
@@ -5461,8 +5469,8 @@ make("UIAspectRatioConstraint", { AspectRatio = 1 }, halo)
 for i = 10, 1, -1 do
 	local k = 1 + (i - 1) * 0.016
 	corner(make("Frame", {
-		BackgroundColor3 = Color3.fromRGB(120, 200, 210),
-		BackgroundTransparency = 1 - 0.035,
+		BackgroundColor3 = Color3.fromRGB(170, 175, 168),
+		BackgroundTransparency = 1 - 0.03,
 		BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
