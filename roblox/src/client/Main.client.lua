@@ -315,6 +315,7 @@ local function netWorth()
 		end
 	end
 	w += Fleet.Value(state)
+	w += require(Shared:WaitForChild("More")).Worth(state)
 	for _, pl in ipairs(state.plots or {}) do
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
@@ -782,6 +783,9 @@ local APPS = {
 }
 -- apps not ported yet: hidden from the phone and the Desk until they work
 APPS.off = { cartel = 1, gig = 1, pop = 1, trophy = 1, story = 1, auction = 1, events = 1, spy = 1 }
+for _, a in ipairs(require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("More")).Apps()) do
+	table.insert(APPS, a)
+end
 local APP_BY_KEY = {}
 local tvDest = nil
 local adCity = nil
@@ -3846,6 +3850,11 @@ local function renderPhone(target, appKey, plain)
 	elseif app == "needs" or app == "food" or app == "job" or app == "shop" then
 		-- web Health / Eats / Work / Shop apps: all live on the Life page of the city you're in
 		lifePage(body, (state.loc and state.loc.city) or (state.home and state.home.city) or 1)
+	elseif require(Shared:WaitForChild("More")).Has(app) then
+		require(Shared:WaitForChild("More")).Render(app, body, {
+			state = state, act = act, text = text, pill = pill, row = row, section = section, buttons = buttonRow, money = money,
+			T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev, repaint = render, make = make,
+		})
 	elseif not target and require(Shared:WaitForChild("Dash")).Has(app) then
 		renderPhone(body, app)
 	elseif not plain then
@@ -6418,3 +6427,14 @@ UIS.TouchPinch:Connect(function(_, scale, _, st)
 end)
 
 render()
+
+-- Test hook: setting the local player's attribute "OpenApp" opens that phone app (used for Studio checks; UI only).
+game:GetService("Players").LocalPlayer:GetAttributeChangedSignal("OpenApp"):Connect(function()
+	local k = game:GetService("Players").LocalPlayer:GetAttribute("OpenApp")
+	if type(k) == "string" and APP_BY_KEY[k] then
+		desk.Visible = false
+		phone.Visible = true
+		phoneApp = k
+		render()
+	end
+end)
