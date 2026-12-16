@@ -4361,6 +4361,50 @@ function openDesk(group)
 	end
 	render()
 end
+-- Using things inside the 3D rooms (computer, dashboard, shop, staff office...) opens the same pages as the web game.
+do
+	local function pageGroup(page)
+		for gi, g in ipairs(DESK) do
+			for _, p in ipairs(g[3]) do
+				if p[1] == page then
+					return gi
+				end
+			end
+		end
+		return 1
+	end
+	Interior.OnUse = function(a, label)
+		if a == "exit" then
+			Interior.Exit()
+			if roomUI.gui then
+				roomUI.gui.Enabled = false
+			end
+			gui.Enabled = true
+			return
+		end
+		gui.Enabled = true
+		if a:sub(1, 5) == "desk:" then
+			local page = a:sub(6)
+			phone.Visible = false
+			deskGroup = pageGroup(page)
+			deskPage = page
+			desk.Visible = true
+			render()
+		elseif a:sub(1, 4) == "app:" then
+			desk.Visible = false
+			phone.Visible = true
+			phoneApp = a:sub(5)
+			render()
+		end
+		showToast(label)
+	end
+	-- back in the room once the Desk or phone is closed
+	RunService.Heartbeat:Connect(function()
+		if Interior.Active() and gui.Enabled and not desk.Visible and not phone.Visible then
+			gui.Enabled = false
+		end
+	end)
+end
 end
 render = function()
 	cityIncome = {}

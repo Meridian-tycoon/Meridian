@@ -85,6 +85,75 @@ local FACES = {
 	{ Enum.NormalId.Bottom, "x", "z" },
 }
 
+-- Things you can use in each room, copied from the web game's prompts (web units: x, floor y, z; 1 web unit = 3.5 studs).
+-- a = what happens: "desk:<page>" opens that Desk page, "app:<key>" opens that phone app, "stairs" changes floor, "exit" leaves.
+local SC = 3.5
+I.SPOTS = {
+	hq = {
+		{ 0, 0, -3.35, "🖥 Computer", "desk:fin" },
+		{ -4.6, 0, -5.5, "📊 Dashboard", "desk:fin" },
+		{ 7.1, 0, 4.9, "🛒 Office shop", "desk:hq:staff" },
+	},
+	pres = {
+		{ 0, 0, -4.15, "🏛 Presidential desk · government", "desk:govt" },
+		{ -7.65, 0, -2.2, "🧰 Government tools", "desk:army" },
+		{ 7.6, 0, 3.5, "🛒 Office shop", "desk:hq:staff" },
+	},
+	lc = {
+		{ 0, 0, 9, "🖥 Use the central computer", "desk:hq:logi" },
+		{ -14.3, 0, 8.5, "🛒 Open the warehouse shop", "desk:hq:depots" },
+		{ 10, 0, 12.5, "👔 Staff office: hire staff", "desk:hq:staff" },
+		{ 16.1, 0, 13.5, "📋 Take a forklift job", "desk:freight" },
+		{ 0, 0, 23.2, "🚪 Leave the building", "exit" },
+	},
+	bunker = {
+		{ 0, 0, -8.7, "Mission board", "app:ant" },
+		{ 0, 0, -1.5, "Conference desk", "app:ant" },
+		{ -12.4, 0, -5.8, "Computer 1", "app:ant" },
+		{ -12.4, 0, -2.8, "Computer 2", "app:ant" },
+		{ -12.4, 0, 0.2, "Computer 3", "app:ant" },
+		{ 12.4, 0, -5.8, "Computer 4", "app:ant" },
+		{ 12.4, 0, -2.8, "Computer 5", "app:ant" },
+		{ 12.4, 0, 0.2, "Computer 6", "app:ant" },
+		{ -12.4, 0, 5, "Server racks", "app:ant" },
+		{ 12.4, 0, 5, "Server racks", "app:ant" },
+		{ 10.5, 0, 8.6, "Airfield control", "app:ant" },
+		{ 0, 0, 8.8, "Exit hatch", "exit" },
+	},
+}
+I.OnUse = nil -- set by the client: function(action, label)
+local function addSpots(key, model)
+	for _, s in ipairs(I.SPOTS[key] or {}) do
+		local a = Instance.new("Part")
+		a.Name = "Use"
+		a.Anchored, a.CanCollide, a.CanQuery, a.CanTouch = true, false, false, false
+		a.Transparency = 1
+		a.Size = Vector3.new(1, 1, 1)
+		a.CFrame = CFrame.new(ORIGIN + Vector3.new(s[1] * SC, s[2] * SC + 3, s[3] * SC))
+		local pp = Instance.new("ProximityPrompt")
+		pp.ActionText = "Use"
+		pp.ObjectText = s[4]
+		pp.KeyboardKeyCode = Enum.KeyCode.E
+		pp.HoldDuration = 0
+		pp.RequiresLineOfSight = false
+		pp.MaxActivationDistance = 8
+		pp.Parent = a
+		pp.Triggered:Connect(function()
+			if s[5] == "stairs" then
+				local ch = Players.LocalPlayer.Character
+				local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+				if hrp then
+					local up = s[2] < 1
+					hrp.CFrame = CFrame.new(ORIGIN + Vector3.new(s[1] * SC + 3, (up and 3.4 or 0) * SC + 4, s[3] * SC))
+				end
+			elseif I.OnUse then
+				I.OnUse(s[5], s[4])
+			end
+		end)
+		a.Parent = model
+	end
+end
+
 function I.Build(key)
 	local name = I.NAMES[key]
 	local D = require(DATA:WaitForChild(name))
@@ -140,6 +209,7 @@ function I.Build(key)
 		end
 		part.Parent = model
 	end
+	addSpots(key, model)
 	return model, ORIGIN + Vector3.new(D.spawn[1], 0, D.spawn[3]), D
 end
 
