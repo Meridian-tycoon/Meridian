@@ -39,7 +39,7 @@ function Fleet.HasWh(s, ci)
 end
 function Fleet.Cap(s, ci)
 	local l = (s.wh or {})[tostring(ci)]
-	return l and 400 * 2 ^ l * Research.Wh(s) or 0
+	return l and 400 * 2 ^ l * Research.Wh(s) * require(script.Parent:WaitForChild("Bazaar")).WhMult(s) or 0
 end
 function Fleet.Room(s, ci)
 	return math.max(0, Fleet.Cap(s, ci) - Fleet.Stored(s, ci))

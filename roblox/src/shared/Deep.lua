@@ -819,8 +819,13 @@ function D.Act(s, ctx, a, x, y)
 			return false, ("Needs a level %d station"):format(T.lv)
 		end
 		if not (s.tech and s.tech[T.t]) then
-			local t = Data.Tech and Data.Tech[T.t]
-			return false, ("Research %s first"):format(type(t) == "table" and (t.n or t.name) or T.t)
+			local nm = T.t
+			for _, t in ipairs(Data.Tech or {}) do
+				if t.key == T.t then
+					nm = t.name
+				end
+			end
+			return false, ("Research %s first"):format(nm)
 		end
 		local c = D.GATE.fu * D.FUEL
 		if s.cash < c then
