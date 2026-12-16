@@ -343,6 +343,9 @@ end
 local function wpnLand(s, n, k, ci, log)
 	local m, p = A.M(s)
 	local W, E = A.W[k], A.WC.ret.hit[k]
+	if require(Shared:WaitForChild("Intel")).Foil(s, n, k, log) then
+		return
+	end
 	if adRoll(s, k, ci) then
 		local t = ("🛡 Air defence over %s shot down %s's %s"):format(Data.Cities[ci].name, n, string.lower(W.n))
 		logm(m, t)
@@ -649,6 +652,9 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if not ld then
 			return false, "Only a Leader can build weapons"
 		end
+		if require(Shared:WaitForChild("Intel")).NLCK[x] and require(Shared:WaitForChild("Intel")).NlcNeed(s, isDev) then
+			return false, require(Shared:WaitForChild("Intel")).NlcNeed(s, isDev)
+		end
 		if m.units.air < W.air or (W.tech and not hasRocketry) then
 			return false, ("%s needs %s"):format(W.n, W.need)
 		end
@@ -722,6 +728,9 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		end
 		if not ld then
 			return false, "Only a Leader can order strikes"
+		end
+		if require(Shared:WaitForChild("Intel")).NLCK[x] and require(Shared:WaitForChild("Intel")).NlcNeed(s, isDev) then
+			return false, require(Shared:WaitForChild("Intel")).NlcNeed(s, isDev)
 		end
 		local WC = require(Shared:WaitForChild("Council"))
 		if WC.NUKES[x] and WC.On(s, "nuke") then
