@@ -230,7 +230,7 @@ local function netWorth(s)
 	end
 	w += Companies.Total(s)
 	for _, x in ipairs(s.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
 	end
 	for _, pl in ipairs(s.plots or {}) do
 		w += pl.lease and 0 or Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
@@ -348,7 +348,7 @@ function handlers.upshop(player, s, id)
 			if x.level >= Retail.MAXLV then
 				return false, "Already max level"
 			end
-			local p = Retail.UpCost(b, c, x.level)
+			local p = math.floor(Retail.UpCost(b, c, x.level) * (x.cm or 1) + 0.5)
 			if s.cash < p then
 				return false, "Not enough cash"
 			end
@@ -362,7 +362,7 @@ end
 function handlers.sellshop(player, s, id)
 	for i, x in ipairs(s.shops or {}) do
 		if x.id == id then
-			local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) + 0.5)
+			local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) * (x.cm or 1) + 0.5)
 			s.cash += v
 			table.remove(s.shops, i)
 			return true, ("Sold %s for $%d"):format(Retail.ByKey[x.k].name, v)
@@ -1055,8 +1055,8 @@ end
 function handlers.gov(player, s, a, n, x, y)
 	return Gov.Act(s, a, n, x, y, Economy.IsDev(player))
 end
-function handlers.more(player, s, key, a, x, y, z)
-	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s) }, key, a, x, y, z)
+function handlers.more(player, s, key, a, ...)
+	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s) }, key, a, ...)
 end
 function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
