@@ -28,6 +28,7 @@ local function newStore()
 	local S = { map = {}, q = {}, down = false, lose = false, calls = 0 }
 	S.st = {
 		get = function(id)
+			S.calls += 1
 			if S.down then
 				return false, "down"
 			end
@@ -77,12 +78,17 @@ end
 local clock = 1e6
 local function player(uid, cash, dev)
 	local s = { cash = cash, shops = {}, nextId = 1 }
-	local p = { s = s, saved = nil }
+	local p = { s = s, saved = nil, failSave = false, saves = 0 }
 	p.ctx = function()
 		return {
 			uid = uid, name = "P" .. uid, dev = dev, now = clock,
 			save = function()
-				p.saved = deep(s)
+				if p.failSave then
+					return false
+				end
+				p.saves += 1
+				p.saved = deep(p.s)
+				return true
 			end,
 			value = function(x)
 				return 1e6 * (x.level or 1)
@@ -303,7 +309,109 @@ do
 	check("vanished listing: escrow back", b.s.cash == 1e6 and P.Held(b.s) == 0)
 end
 
--- ---------- 7. old saves and helpers ----------
+-- ---------- 7. failed saves: nothing touches shared storage, in-memory changes are undone ----------
+do
+	local S = newStore()
+	local sel, b = player(50, 1e6), player(51, 1e7)
+	local x = addShop(sel, "cafe", 1)
+	sel.saved = deep(sel.s)
+	sel.failSave = true
+	check("list with failed save: busy", select(2, P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)) == P.BUSY)
+	check("list with failed save: undone", sel.s.cash == 1e6 and #sel.s.shops == 1 and next(sel.s.pauc.mine) == nil)
+	check("list with failed save: no listing", S.map["50_1"] == nil)
+	sel.failSave = false
+	check("list ok after", (P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)))
+	b.saved = deep(b.s)
+	b.failSave = true
+	check("bid with failed save: busy", select(2, P.Bid(b.s, b.ctx(), S.st, "50_1", 1e6)) == P.BUSY)
+	check("bid with failed save: undone", b.s.cash == 1e7 and P.Held(b.s) == 0)
+	check("bid with failed save: listing untouched", S.map["50_1"].hb == 0)
+	-- crash: reload the last good save; nothing to put right
+	b.s = deep(b.saved)
+	b.failSave = false
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("bid crash: cash intact", b.s.cash == 1e7 and P.Held(b.s) == 0)
+	check("bid lands after", (P.Bid(b.s, b.ctx(), S.st, "50_1", 1e6)))
+	-- the claim: listing marked sold, but my save fails -> undone, payout not delivered, listing kept
+	clock += P.LEN
+	b.failSave = true
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("claim with failed save: listing sold", S.map["50_1"] and S.map["50_1"].st == "sold")
+	check("claim with failed save: undone", #b.s.shops == 0 and P.Held(b.s) == 1e6 and next(b.s.pauc.out) == nil)
+	check("claim with failed save: no payout queued", S.q[50] == nil)
+	-- crash, reload, the sweep claims again
+	b.s = deep(b.saved)
+	b.failSave = false
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("claim after crash: business", #b.s.shops == 1 and P.Held(b.s) == 0 and b.s.cash == 9e6)
+	check("claim after crash: payout queued once", S.q[50] and #S.q[50] == 1 and S.map["50_1"] == nil)
+	-- seller's save fails while draining: the queue keeps the payout
+	sel.failSave = true
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	check("drain with failed save: queue kept", #S.q[50] == 1 and next(sel.s.pauc.pay) == nil and sel.s.pauc.mine["50_1"] ~= nil)
+	sel.s = deep(sel.saved)
+	sel.failSave = false
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	local n = 0
+	for _ in pairs(sel.s.pauc.pay) do
+		n += 1
+	end
+	check("drain after crash: one payout, queue cleared", n == 1 and #S.q[50] == 0 and next(sel.s.pauc.mine) == nil)
+	-- a sweep with nothing to do doesn't write the save
+	local s0 = sel.saves
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	check("idle sweep doesn't save", sel.saves == s0, sel.saves - s0)
+end
+
+-- ---------- 8. expired records, old payouts, stale "back" records, escrow cap ----------
+do
+	local S = newStore()
+	-- my bid's listing vanished long after its end: it may have been sold to me (record expired), so no refund
+	local b = player(60, 0)
+	b.s.pauc = { esc = { ["9_8"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.TTL - 1 } } }
+	local log = P.Sweep(b.s, b.ctx(), S.st)
+	check("expired sold listing: no refund", b.s.cash == 0 and P.Held(b.s) == 0 and #log == 1)
+	-- ... but one that vanished soon after its end is refunded
+	b.s.pauc.esc["9_7"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.GRACE - 1 }
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("recent vanished listing: refund", b.s.cash == 5e5)
+	-- a payout older than KEEP (its collected id may be forgotten) is ignored and cleared
+	local sel = player(61, 0)
+	S.q[61] = { { id = "61_1_5", a = "61_1", to = 61, amt = 1e6, k = "cafe", c = 3, t = clock - P.KEEP - 1 }, { id = "61_2_5", a = "61_2", to = 61, amt = 2e6, k = "cafe", c = 3, t = clock - 10 } }
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	check("old payout ignored", sel.s.pauc.pay["61_1_5"] == nil and sel.s.pauc.pay["61_2_5"] ~= nil)
+	check("old payout cleared from queue", #S.q[61] == 0)
+	-- a pending listing that finds an old "back" record never landed: business and fee come back
+	local c = player(62, 1e6)
+	local x = addShop(c, "cafe", 1)
+	S.down = true
+	P.List(c.s, c.ctx(), S.st, x.id, 1e6)
+	S.down = false
+	S.map["62_1"] = { id = "62_1", uid = 62, st = "back", e = clock - 5 }
+	P.Sweep(c.s, c.ctx(), S.st)
+	check("stale back record: business and fee back", #c.s.shops == 1 and c.s.cash == 1e6 and S.map["62_1"] == nil, c.s.cash)
+	-- escrow checks are capped per sweep and taken in turn
+	local d = player(63, 0)
+	d.s.pauc = { esc = {} }
+	for i = 1, 25 do
+		S.map["70_" .. i] = { id = "70_" .. i, uid = 70, st = "open", hb = 63, hi = 1, e = clock + 3600, k = "cafe", c = 3 }
+		d.s.pauc.esc["70_" .. i] = { amt = 1, k = "cafe", c = 3, e = clock + 3600 }
+	end
+	S.calls = 0
+	P.Sweep(d.s, d.ctx(), S.st)
+	check("escrow gets capped", S.calls == P.ESCMAX, S.calls)
+	for i = 1, 25 do
+		if i ~= 13 then
+			S.map["70_" .. i].hb = 99
+		end
+	end
+	P.Sweep(d.s, d.ctx(), S.st)
+	P.Sweep(d.s, d.ctx(), S.st)
+	P.Sweep(d.s, d.ctx(), S.st)
+	check("escrow checked in turn", P.Held(d.s) == 1 and d.s.pauc.esc["70_13"] ~= nil, P.Held(d.s))
+end
+
+-- ---------- 9. old saves and helpers ----------
 do
 	local s = { cash = 1 }
 	check("defaults", type(P.S(s).mine) == "table" and type(s.pauc.done) == "table")

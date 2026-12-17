@@ -2041,7 +2041,7 @@ end)
 -- Player business auctions (Shared/PAuction.lua): listings in a MemoryStore sorted map shared by every server (UpdateAsync makes bids
 -- atomic), each seller's payout queue in a DataStore. The open list is mirrored to ReplicatedStorage.PAUC (JSON), availability to PAucOk.
 -- Studio without API services: every call is pcall'd and the app says auctions are unavailable here.
-local PA = { ok = false, R = require(Shared:WaitForChild("PAuction")), dirty = true }
+local PA = { ok = false, R = require(Shared:WaitForChild("PAuction")), qAt = {} }
 do
 	local okM, map = pcall(function()
 		return game:GetService("MemoryStoreService"):GetSortedMap("meridia_pauc_v1")
@@ -2067,7 +2067,12 @@ do
 		update = function(id, fn)
 			return pcall(function()
 				return PA.map:UpdateAsync(id, function(old)
-					return fn(old)
+					local v = fn(old)
+					if v == nil then
+						return nil
+					end
+					-- sort key: the end time while open, 0 once settled, so the open list can skip ended and dead listings
+					return v, (v.st == "open" and tonumber(v.e)) or 0
 				end, PA.R.TTL)
 			end)
 		end,
@@ -2099,15 +2104,18 @@ do
 			name = string.sub(player.Name, 1, 20),
 			dev = Economy.IsDev(player),
 			now = os.time(),
+			-- true only if the save was written; a no-op once the player left or was loaded again (s is no longer theirs)
 			save = function()
-				if store then
-					local ok, err = pcall(function()
-						store:SetAsync("u" .. player.UserId, s)
-					end)
-					if not ok then
-						warn("Meridia: auction save failed for", player.Name, err)
-					end
+				if not store or states[player] ~= s then
+					return false
 				end
+				local ok, err = pcall(function()
+					store:SetAsync("u" .. player.UserId, s)
+				end)
+				if not ok then
+					warn("Meridia: auction save failed for", player.Name, err)
+				end
+				return ok
 			end,
 			value = function(x)
 				local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
@@ -2145,29 +2153,49 @@ do
 		elseif a == "collect" then
 			ok, msg = PA.R.Collect(s, ctx, PA.st, x)
 		end
-		PA.dirty = true
 		return ok, msg
 	end
-	-- availability probe, then the open list every 30 s (5 s after an action) and each player's sweep every 30 s
+	-- availability probe (3 tries), then the open list and each player's sweep every 30 s
 	task.spawn(function()
-		local okP = PA.map and PA.qs and pcall(function()
-			PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 1)
-		end)
-		PA.ok = okP and true or false
+		local okP = false
+		for try = 1, 3 do
+			okP = (PA.map and PA.qs and pcall(function()
+				PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 1)
+			end)) and true or false
+			if okP or not (PA.map and PA.qs) then
+				break
+			end
+			task.wait(5 * try)
+		end
+		PA.ok = okP
 		RS:SetAttribute("PAucOk", PA.ok)
 		if not PA.ok then
 			warn("Meridia: business auctions unavailable (MemoryStore/DataStore not reachable; turn on Studio API access to test)")
 			return
 		end
-		local last, sweepAt, qAt = 0, 0, {}
+		local last, sweepAt, qAt, bound = -30, 0, PA.qAt, true
 		while true do
 			task.wait(5)
 			local t = os.clock()
-			if PA.dirty or t - last >= 30 then
-				PA.dirty, last = false, t
-				local okR, items = pcall(function()
-					return PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 200)
-				end)
+			if t - last >= 30 then
+				last = t
+				-- listings still running, by sort key (end time); without sort-key bounds, the first 100 by key
+				local okR, items = false, nil
+				if bound then
+					okR, items = pcall(function()
+						return PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100, { sortKey = os.time() })
+					end)
+				end
+				if not okR then
+					okR, items = pcall(function()
+						return PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100)
+					end)
+					-- the bounded call failed but the plain one works: after 3 such refreshes stop asking for bounds
+					if okR and bound then
+						PA.noBound = (PA.noBound or 0) + 1
+						bound = PA.noBound < 3
+					end
+				end
 				if okR then
 					local out = {}
 					for i, l in ipairs(PA.R.Browse(items, os.time())) do
@@ -2194,12 +2222,11 @@ do
 							warn("Meridia: auction sweep failed for", player.Name, log)
 							return
 						end
-						for _, line in ipairs(log) do
-							logLine(s, line)
-							notice(player, line)
-						end
-						if #log > 0 and states[player] then
-							PA.dirty = true
+						if #log > 0 and states[player] == s then
+							for _, line in ipairs(log) do
+								logLine(s, line)
+								notice(player, line)
+							end
 							push(player)
 						end
 					end)
@@ -2212,6 +2239,8 @@ end
 Players.PlayerRemoving:Connect(function(player)
 	save(player)
 	states[player] = nil
+	PA.qAt[player.UserId] = nil
+	PA.R.Forget(player.UserId)
 end)
 
 game:BindToClose(function()

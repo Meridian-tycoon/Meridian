@@ -10,14 +10,15 @@
 --          remove(id) -> ok
 --          qget(uid) -> ok, {payout}                  each seller's payout queue lives in a DataStore (durable)
 --          qupdate(uid, fn) -> ok }                   atomic: fn(oldList) returns the new list, or nil to leave it
---   ctx = { uid, name, dev, now, save(), value(shop) -> game sale value, block(k, city) -> "" | why, unh(city) -> bool,
+--   ctx = { uid, name, dev, now, save() -> ok, value(shop) -> game sale value, block(k, city) -> "" | why, unh(city) -> bool,
 --           bizName(k), cityName(city) }
 -- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at}: st "open" -> "sold" (winner claimed) | "back" (seller took it back).
 -- Save: s.pauc = { mine = {id = {x = shop, min, e, fee, pend, hi, hb, hn}},  -- my listings (the business is held here while listed)
 --                  esc = {id = {amt, k, c, lv, e, sn}},                       -- my bids: cash held in escrow
 --                  pay = {pid = payout}, out = {pid = payout}, done = {pid = t} } -- payouts to collect / to deliver / collected
--- Every step writes the player's save before it touches the shared listing, so a crash or a failed call is put right by the next sweep:
--- a listing that never got written returns the business (and the fee); a bid that didn't land returns its escrow.
+-- Every step writes the player's save before it touches the shared listing or a payout queue (and stops, undoing its change, if the save
+-- fails), so a crash or a failed call is put right by the next sweep: a listing that never got written returns the business (and the
+-- fee); a bid that didn't land returns its escrow.
 local P = { KEY = "pauc" }
 P.LEN = 24 * 3600 -- BAC.len (one real day)
 P.FEE = 0.05 -- BAC.fee: off the final price
@@ -26,8 +27,9 @@ P.MAXOPEN = 3 -- BAC.maxOpen
 P.GRACE = 7 * 24 * 3600 -- BAC.grace
 P.LFEE, P.LMIN, P.LMAX = 0.01, 50, 25e4 -- BAC.lfee / lmin / lmax
 P.CAP = 5e11 -- BAC.cap (same as a player transfer)
-P.TTL = 38 * 86400 -- MemoryStore expiry for a listing (reset on every write; the service allows 45 days)
-P.KEEP = 60 * 86400 -- collected payout ids are remembered this long (so a payout can't be collected twice)
+P.TTL = P.LEN + P.GRACE + 7 * 86400 -- MemoryStore expiry for a listing (reset on every write): the auction, the claim window and a week
+P.KEEP = 60 * 86400 -- collected payout ids are remembered this long; payouts older than this are ignored (so one can't be collected twice)
+P.ESCMAX = 10 -- escrowed bids checked per sweep (the rest wait for the next sweeps, in turn)
 P.DOWN = "Business auctions are unavailable here (they need a live Roblox server with API services on)"
 P.BUSY = "The auction service didn't answer. Nothing is lost: it's put right within a minute"
 
@@ -126,6 +128,10 @@ end
 local function unlock(uid)
 	busy[uid] = nil
 end
+local rot = {} -- where each player's next escrow check starts (P.ESCMAX per sweep, in turn)
+function P.Forget(uid)
+	rot[uid] = nil
+end
 local function nm(ctx, k, c)
 	return (ctx.bizName and ctx.bizName(k) or tostring(k)), (ctx.cityName and ctx.cityName(c) or tostring(c))
 end
@@ -198,7 +204,13 @@ function P.List(s, ctx, st, shopId, min)
 		table.remove(s.shops, i)
 		s.cash -= fee
 		A.mine[id] = { x = x, min = min, e = e, fee = fee, pend = true, hi = 0, hb = 0, hn = "" }
-		ctx.save()
+		if not ctx.save() then
+			-- nothing durable yet: undo and leave the auction house untouched
+			A.mine[id] = nil
+			s.cash += fee
+			table.insert(s.shops, math.min(i, #s.shops + 1), x)
+			return false, P.BUSY
+		end
 		local rec = { id = id, uid = ctx.uid, name = ctx.name, c = x.city, k = x.k, lv = x.level or 1, menu = x.menu, min = min, hi = 0, hb = 0, hn = "", e = e, st = "open", at = ctx.now }
 		local refused
 		local okU, v = st.update(id, function(old)
@@ -269,7 +281,11 @@ function P.Bid(s, ctx, st, id, amt)
 		-- escrow: the cash leaves the bidder's cash in the save before the bid is placed
 		s.cash -= amt - held
 		A.esc[id] = { amt = amt, k = a.k, c = a.c, lv = a.lv, e = a.e, sn = a.name }
-		ctx.save()
+		if not ctx.save() then
+			s.cash += amt - held
+			A.esc[id] = old
+			return false, P.BUSY
+		end
 		local refused
 		local okU, v = st.update(id, function(cur)
 			refused = nil
@@ -313,19 +329,37 @@ local function drain(s, ctx, st, A, log)
 		return false
 	end
 	q = type(q) == "table" and q or {}
-	local got = false
+	-- a payout older than KEEP is a replay whose collected id may already be forgotten: ignored (and cleared)
+	local function stale(p)
+		return (tonumber(p.t) or ctx.now) < ctx.now - P.KEEP
+	end
+	local added, n0, clear = {}, #log, false
 	for _, p in ipairs(q) do
-		if type(p) == "table" and p.id and not A.pay[p.id] and not A.done[p.id] then
-			A.pay[p.id] = p
-			A.mine[p.a] = nil
-			got = true
-			local bn, cn = nm(ctx, p.k, p.c)
-			table.insert(log, ("🔨 %s bought your %s in %s for %s. Collect %s in Biz Auctions"):format(tostring(p.fn or "A player"), bn, cn, money(tonumber(p.amt) or 0), money(P.Net(p.amt))))
+		if type(p) == "table" and p.id then
+			if not A.pay[p.id] and not A.done[p.id] and not stale(p) then
+				table.insert(added, { p.id, p.a, A.mine[p.a] })
+				A.pay[p.id] = p
+				A.mine[p.a] = nil
+				local bn, cn = nm(ctx, p.k, p.c)
+				table.insert(log, ("🔨 %s bought your %s in %s for %s. Collect %s in Biz Auctions"):format(tostring(p.fn or "A player"), bn, cn, money(tonumber(p.amt) or 0), money(P.Net(p.amt))))
+			end
+			clear = true
 		end
 	end
-	if #q > 0 then
-		if got then
-			ctx.save()
+	if clear then
+		-- the payouts must be in the saved game before they leave the queue
+		if not ctx.save() then
+			for i = #added, 1, -1 do
+				local r = added[i]
+				A.pay[r[1]] = nil
+				if r[3] then
+					A.mine[r[2]] = r[3]
+				end
+			end
+			for i = #log, n0 + 1, -1 do
+				log[i] = nil
+			end
+			return false
 		end
 		st.qupdate(ctx.uid, function(cur)
 			if type(cur) ~= "table" then
@@ -333,7 +367,7 @@ local function drain(s, ctx, st, A, log)
 			end
 			local keep = {}
 			for _, p in ipairs(cur) do
-				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id])) then
+				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id] or stale(p))) then
 					table.insert(keep, p)
 				end
 			end
@@ -391,16 +425,35 @@ local function finish(s, ctx, st, A, id, a, e, log)
 	A.esc[id] = nil
 	s.shops = s.shops or {}
 	s.nextId = s.nextId or (#s.shops + 1)
-	table.insert(s.shops, { id = s.nextId, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu })
+	local nid = s.nextId
+	local x = { id = nid, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu }
+	table.insert(s.shops, x)
 	s.nextId += 1
 	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
 	A.out[p.id] = p
 	local bn, cn = nm(ctx, a.k, a.c)
 	table.insert(log, ("🔨 You won the auction: %s Lv %d in %s for %s"):format(bn, a.lv or 1, cn, money(hi)))
-	ctx.save()
+	if not ctx.save() then
+		-- not durable: undo (the listing stays "sold" to me, so the next sweep claims it again) and don't deliver the payout
+		s.cash -= paid - hi
+		A.esc[id] = e
+		for i = #s.shops, 1, -1 do
+			if s.shops[i] == x then
+				table.remove(s.shops, i)
+				break
+			end
+		end
+		if s.nextId == nid + 1 then
+			s.nextId = nid
+		end
+		A.out[p.id] = nil
+		log[#log] = nil
+		return false
+	end
 	if pushOut(s, ctx, st, A) then
 		ctx.save()
 	end
+	return true
 end
 
 -- seller takes the business back (st "back"): before any bid, after an end with no bids, or 7 days after an unclaimed end
@@ -429,7 +482,9 @@ local function takeBack(s, ctx, st, A, id, m, log)
 	local bn, cn = nm(ctx, m.x.k, m.x.city)
 	if v then
 		giveBack(s, A, id, m, false)
-		st.remove(id)
+		if ctx.save() then -- else the "back" record stays and settles the next sweep after a reload
+			st.remove(id)
+		end
 		table.insert(log, ("🔨 %s in %s is back with you"):format(bn, cn))
 		return true, log[#log]
 	elseif why == "gone" then
@@ -493,18 +548,29 @@ function P.Sweep(s, ctx, st, opts)
 	end
 	local ok, err = pcall(function()
 		local A = P.S(s)
-		local ch = false
+		local ch = false -- an unsaved change in my save (steps that touch shared storage save for themselves first)
 		if next(A.out) and pushOut(s, ctx, st, A) then
 			ch = true
 		end
 		if next(A.mine) or (opts and opts.queue) then
 			drain(s, ctx, st, A, log)
 		end
-		for id, m in pairs(A.mine) do
-			local okG, a = st.get(id)
-			if okG then
+		local ids = {}
+		for id in pairs(A.mine) do
+			table.insert(ids, id)
+		end
+		for _, id in ipairs(ids) do
+			local m = A.mine[id]
+			local okG, a = true, nil
+			if m then
+				okG, a = st.get(id)
+			end
+			if m and okG and A.mine[id] == m then
 				if not a then
 					settleGone(s, ctx, st, A, id, m, log)
+					if A.mine[id] ~= m then
+						ch = true
+					end
 				elseif a.st == "sold" then
 					-- the winner claimed; their payout may not be in my queue yet: book it from the listing (same id, so never twice)
 					local pid = P.PayId(a)
@@ -514,29 +580,63 @@ function P.Sweep(s, ctx, st, opts)
 						table.insert(log, ("🔨 %s won your %s in %s. Collect %s in Biz Auctions"):format(tostring(a.hn), bn, cn, money(P.Net(a.hi))))
 					end
 					A.mine[id] = nil
+					ch = true
 				elseif a.st == "back" then
-					giveBack(s, A, id, m, false)
-					st.remove(id)
+					-- taken back earlier (a crash before the record was removed), or a stale record when my new listing never landed
+					local bn, cn = nm(ctx, m.x.k, m.x.city)
+					giveBack(s, A, id, m, m.pend)
+					table.insert(log, ("🔨 %s in %s is back with you%s"):format(bn, cn, m.pend and (" (listing fee " .. money(m.fee or 0) .. " refunded)") or ""))
+					if ctx.save() then
+						st.remove(id)
+					else
+						ch = true
+					end
 				else
-					m.pend, m.hi, m.hb, m.hn, m.e = nil, a.hi, a.hb, a.hn, a.e
+					if m.pend or m.hi ~= a.hi or m.hb ~= a.hb or m.hn ~= a.hn or m.e ~= a.e then
+						m.pend, m.hi, m.hb, m.hn, m.e = nil, a.hi, a.hb, a.hn, a.e
+						ch = true
+					end
 					local hb = (a.hb or 0) ~= 0
 					if (not hb and ctx.now >= a.e) or (hb and ctx.now >= a.e + P.GRACE) then
 						takeBack(s, ctx, st, A, id, m, log)
+						if A.mine[id] ~= m then
+							ch = true
+						end
 					end
 				end
-				ch = true
 			end
 		end
-		for id, e in pairs(A.esc) do
-			local okG, a = st.get(id)
-			if okG then
+		-- my bids, P.ESCMAX per sweep in turn
+		ids = {}
+		for id in pairs(A.esc) do
+			table.insert(ids, id)
+		end
+		table.sort(ids)
+		local n = #ids
+		local from = n > 0 and (rot[ctx.uid] or 0) % n or 0
+		rot[ctx.uid] = from + math.min(n, P.ESCMAX)
+		for j = 1, math.min(n, P.ESCMAX) do
+			local id = ids[(from + j - 1) % n + 1]
+			local e = A.esc[id]
+			local okG, a = true, nil
+			if e then
+				okG, a = st.get(id)
+			end
+			if e and okG and A.esc[id] == e then
 				local top = a and a.hb == ctx.uid
-				if not a or a.st == "back" or not top then
+				local bn, cn = nm(ctx, e.k, e.c)
+				if not a and tonumber(e.e) and ctx.now >= e.e + P.TTL then
+					-- gone long after the end: it may have been sold to me before a crash lost my claim, and the record has since
+					-- expired (the seller was paid from it). Refunding could pay twice, so the escrow is settled as spent.
+					A.esc[id] = nil
+					table.insert(log, ("🔨 The auction for %s in %s ended long ago and its record has expired: the %s escrow can't be returned"):format(bn, cn, money(tonumber(e.amt) or 0)))
+					ch = true
+				elseif not a or a.st == "back" or not top then
 					local amt = tonumber(e.amt) or 0
 					A.esc[id] = nil
 					s.cash += amt
-					local bn, cn = nm(ctx, e.k, e.c)
 					table.insert(log, (a and a.st == "open") and ("🔨 Outbid on %s in %s: %s back from escrow"):format(bn, cn, money(amt)) or ("🔨 Auction for %s in %s closed: %s back from escrow"):format(bn, cn, money(amt)))
+					ch = true
 				elseif a.st == "sold" then
 					finish(s, ctx, st, A, id, a, e, log)
 				else
@@ -544,8 +644,12 @@ function P.Sweep(s, ctx, st, opts)
 						-- a raise that never landed
 						s.cash += e.amt - a.hi
 						e.amt = a.hi
+						ch = true
 					end
-					e.e = a.e
+					if e.e ~= a.e then
+						e.e = a.e
+						ch = true
+					end
 					if ctx.now >= (a.e or 0) then
 						local okU, v = st.update(id, function(cur)
 							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
@@ -559,15 +663,15 @@ function P.Sweep(s, ctx, st, opts)
 						end
 					end
 				end
-				ch = true
 			end
 		end
 		for pid, t in pairs(A.done) do
 			if ctx.now - (tonumber(t) or 0) > P.KEEP then
 				A.done[pid] = nil
+				ch = true
 			end
 		end
-		if ch or #log > 0 then
+		if ch then
 			ctx.save()
 		end
 	end)
