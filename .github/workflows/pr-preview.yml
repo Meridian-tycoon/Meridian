@@ -1,0 +1,73 @@
+# "Playtest this PR": every pull request gets a playable copy of the game at
+#   https://meridian-tycoon.github.io/Meridian-previews/pr-<number>/
+# and a comment with the link. The copy is removed when the PR closes.
+# One-time setup (see docs/pr-preview.md): a public repo Meridian-tycoon/Meridian-previews
+# with GitHub Pages on, and a PREVIEW_TOKEN secret here that can push to it.
+# Without the secret this workflow does nothing and passes.
+# It only copies files; it never runs the PR's code.
+name: Playtest this PR
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:
+  group: pr-preview   # one push to the previews repo at a time
+  cancel-in-progress: false
+jobs:
+  preview:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      TOKEN: ${{ secrets.PREVIEW_TOKEN }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      PREVIEWS: Meridian-tycoon/Meridian-previews
+      URL: https://meridian-tycoon.github.io/Meridian-previews/pr-${{ github.event.pull_request.number }}/
+    steps:
+      - name: Check setup
+        id: setup
+        run: |
+          if [ -z "$TOKEN" ]; then echo "PREVIEW_TOKEN secret not set: skipping (see docs/pr-preview.md)."; echo "on=0" >> "$GITHUB_OUTPUT"; else echo "on=1" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.setup.outputs.on == '1' && github.event.action != 'closed'
+        with: { ref: "${{ github.event.pull_request.head.sha }}", path: src, persist-credentials: false }
+      - name: Update previews repo
+        if: steps.setup.outputs.on == '1'
+        run: |
+          set -e
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${PREVIEWS}.git" out
+          cd out
+          rm -rf "pr-${PR}"
+          if [ "${{ github.event.action }}" != "closed" ]; then
+            mkdir "pr-${PR}"
+            # The web game: page, parts, vendor libs and data (maps, images).
+            cp -r ../src/index.html ../src/parts ../src/vendor ../src/data "pr-${PR}/"
+            [ -f ../src/desktop-signin.html ] && cp ../src/desktop-signin.html "pr-${PR}/"
+            sed -e "s/__PR__/${PR}/g" -e "s/__SHA__/${SHA:0:7}/g" -e "s/__PREFIX__/pr${PR}:/g" ../src/tools/preview/inject.html > /tmp/inject.html
+            python3 - "pr-${PR}/index.html" /tmp/inject.html <<'PY'
+          import sys
+          p, inj = sys.argv[1], open(sys.argv[2]).read()
+          h = open(p, encoding="utf-8").read()
+          i = h.lower().find("<head>")
+          assert i >= 0, "no <head> in index.html"
+          i += len("<head>")
+          open(p, "w", encoding="utf-8").write(h[:i] + "\n" + inj + h[i:])
+          PY
+          fi
+          touch .nojekyll
+          printf '# Meridian PR previews\nMade by the "Playtest this PR" workflow in Meridian-tycoon/Meridian. Each pr-N folder is removed when its PR closes.\n' > README.md
+          # Keep the repo small: always one commit, force-pushed.
+          git checkout -q --orphan fresh
+          git add -A
+          git -c user.name="meridian-preview" -c user.email="actions@users.noreply.github.com" commit -qm "Previews (PR #${PR} ${{ github.event.action }})"
+          git push -q -f origin fresh:main
+      - name: Comment link on the PR
+        if: steps.setup.outputs.on == '1' && github.event.action == 'opened'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const url = process.env.URL;
+            await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number,
+              body: `🎮 **Playtest this PR:** ${url}\n\nUpdates on every push (Pages takes about a minute). Local saves are kept apart from the real game; cloud saves are not, so sign in with a test account. Removed when the PR closes.` });

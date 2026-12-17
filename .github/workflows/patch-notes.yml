@@ -1,0 +1,30 @@
+# Patch notes writer: Actions tab -> "Patch notes draft" -> Run workflow.
+# Drafts player-facing notes from PRs merged since the newest PATCH_NOTES entry
+# (or the dates you type) and attaches the draft to the run. Never edits the game.
+name: Patch notes draft
+on:
+  workflow_dispatch:
+    inputs:
+      since: { description: "From date YYYY-MM-DD (empty = day after newest patch notes entry)", required: false }
+      until: { description: "To date YYYY-MM-DD (empty = today)", required: false }
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Draft notes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+        run: |
+          args=(--out patch-notes-draft.md)
+          [ -n "$SINCE" ] && args+=(--since "$SINCE")
+          [ -n "$UNTIL" ] && args+=(--until "$UNTIL")
+          python3 tools/patch_notes.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: patch-notes-draft, path: patch-notes-draft.md }
