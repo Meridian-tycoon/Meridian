@@ -577,6 +577,7 @@ make("TextLabel", {
 
 -- News ticker
 local ticker = corner(make("Frame", {
+	Name = "Ticker",
 	BackgroundColor3 = T.panel,
 	BackgroundTransparency = 0.1,
 	Size = UDim2.new(0, 460, 0, 28),
@@ -5130,6 +5131,18 @@ do
 	}, gui), 12)
 	make("UIStroke", { Color = T.accent, Thickness = 1.5 }, card)
 	make("UISizeConstraint", { MaxSize = Vector2.new(300, 400) }, card)
+	-- Short screens (phone landscape): the card would reach up into the news ticker (web #974).
+	-- Hide the ticker while the card is up there; news stays in the phone's News app.
+	APPS.guidePlace = function()
+		local top = workspace.CurrentCamera.ViewportSize.Y - 104 - card.AbsoluteSize.Y
+		local tk = card.Parent and card.Parent:FindFirstChild("Ticker")
+		if tk then
+			tk.Visible = not (card.Visible and top < inset + 100 + 8)
+		end
+	end
+	card:GetPropertyChangedSignal("Visible"):Connect(APPS.guidePlace)
+	card:GetPropertyChangedSignal("AbsoluteSize"):Connect(APPS.guidePlace)
+	workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(APPS.guidePlace)
 	pad(card, 14, 12)
 	vlist(card, 6)
 	local hidden = false

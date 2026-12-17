@@ -365,12 +365,17 @@ service cloud.firestore {
         && request.resource.data.hi * 100 > resource.data.hi * 105;
     }
 
-    // Player business auctions (city sheet > Business auctions). Doc id uid_city_key. The seller lists (24 h, no bids yet),
-    // others bid (+5% each time, before the end), the top bidder claims after the end (st "won"), the seller deletes.
-    // The seller may delete: before any bid, after a won claim, or 7 days after the end if the winner never claimed.
+    // Player business auctions (city sheet > Business auctions). Doc id uid_city_k. The seller lists (24 h, no bids yet),
+    // others bid (+5% each time, before the end, at most $500B, never the developer account or a banned player). Every bid must be
+    // written together with the bidder's own escrow doc besc/{id_uid} holding exactly the new top bid. The top bidder claims after
+    // the end (st "sold") in the same write that creates the seller's payout doc bpay/{id_end} for exactly the top bid.
+    // The seller may delete: before any bid, after the sale ("sold", or legacy "won"), or 7 days after the end if the winner never claimed.
+    function baucDoc(a) {
+      return /databases/$(database)/documents/bauc/$(a);
+    }
     match /bauc/{id} {
       allow read: if request.auth != null;
-      allow create: if request.auth != null
+      allow create: if request.auth != null && !banned()
         && id == request.auth.uid + '_' + string(request.resource.data.c) + '_' + request.resource.data.k
         && request.resource.data.keys().hasOnly(['uid', 'name', 'c', 'k', 'lv', 'min', 'hi', 'hb', 'hn', 'end', 'st', 'at'])
         && request.resource.data.keys().hasAll(['uid', 'name', 'c', 'k', 'lv', 'min', 'hi', 'hb', 'hn', 'end', 'st', 'at'])
@@ -379,7 +384,7 @@ service cloud.firestore {
         && request.resource.data.c is int && request.resource.data.c >= 0 && request.resource.data.c < 1000
         && request.resource.data.k is string && request.resource.data.k.size() > 0 && request.resource.data.k.size() <= 30
         && request.resource.data.lv is int && request.resource.data.lv >= 1 && request.resource.data.lv <= 100
-        && request.resource.data.min is number && request.resource.data.min >= 1 && request.resource.data.min <= 1000000000000000
+        && request.resource.data.min is number && request.resource.data.min >= 1 && request.resource.data.min <= 500000000000
         && request.resource.data.hi == 0 && request.resource.data.hb == '' && request.resource.data.hn == ''
         && request.resource.data.end is int
         && request.resource.data.end > request.time.toMillis() + 82800000
@@ -387,23 +392,71 @@ service cloud.firestore {
         && request.resource.data.st == 'open'
         && request.resource.data.at == request.time;
       allow update: if request.auth != null && resource.data.st == 'open' && (
-        // a bid
+        // a bid, backed by the bidder's escrow doc written in the same batch/transaction
         (request.time.toMillis() < resource.data.end
+          && !banned() && !isDev()
           && resource.data.uid != request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hi', 'hb', 'hn'])
           && request.resource.data.hb == request.auth.uid
           && request.resource.data.hn is string && request.resource.data.hn.size() <= 20
-          && request.resource.data.hi is number && request.resource.data.hi <= 1000000000000000
+          && request.resource.data.hi is int && request.resource.data.hi <= 500000000000
           && request.resource.data.hi >= resource.data.min
-          && request.resource.data.hi * 100 >= resource.data.hi * 105)
-        // the winner claims after the end
+          && request.resource.data.hi * 100 >= resource.data.hi * 105
+          && getAfter(/databases/$(database)/documents/besc/$(id + '_' + request.auth.uid)).data.amt == request.resource.data.hi)
+        // the winner claims after the end, creating the seller's payout doc in the same write
         || (request.time.toMillis() >= resource.data.end
           && resource.data.hb == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['st'])
-          && request.resource.data.st == 'won'));
+          && request.resource.data.st == 'sold'
+          && existsAfter(/databases/$(database)/documents/bpay/$(id + '_' + string(resource.data.end)))));
       allow delete: if request.auth != null && resource.data.uid == request.auth.uid
-        && (resource.data.hb == '' || resource.data.st == 'won'
+        && (resource.data.hb == '' || resource.data.st == 'won' || resource.data.st == 'sold'
             || request.time.toMillis() >= resource.data.end + 604800000);
+    }
+    // Bid escrow: besc/{auctionId_uid} {a, uid, amt, at}. Only the bidder reads/writes their own. Written only together with a bid
+    // that makes them top bidder at exactly amt (a raise must be higher). Deleted (= refunded in the bidder's save) only when they are
+    // no longer the top bidder, the listing is gone, or in the winner's claim that marks it sold.
+    match /besc/{id} {
+      allow read: if request.auth != null && (resource == null || resource.data.uid == request.auth.uid);
+      allow create, update: if request.auth != null && !banned() && !isDev()
+        && request.resource.data.keys().hasOnly(['a', 'uid', 'amt', 'at'])
+        && request.resource.data.keys().hasAll(['a', 'uid', 'amt', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.a is string && request.resource.data.a.matches('^[^/]{1,200}$')
+        && id == request.resource.data.a + '_' + request.auth.uid
+        && request.resource.data.amt is int && request.resource.data.amt >= 1 && request.resource.data.amt <= 500000000000
+        && request.resource.data.at == request.time
+        && (resource == null || (resource.data.uid == request.auth.uid && request.resource.data.amt > resource.data.amt))
+        && get(baucDoc(request.resource.data.a)).data.st == 'open'
+        && get(baucDoc(request.resource.data.a)).data.uid != request.auth.uid
+        && getAfter(baucDoc(request.resource.data.a)).data.hb == request.auth.uid
+        && getAfter(baucDoc(request.resource.data.a)).data.hi == request.resource.data.amt;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid
+        && (!exists(baucDoc(resource.data.a))
+            || get(baucDoc(resource.data.a)).data.hb != request.auth.uid
+            || getAfter(baucDoc(resource.data.a)).data.st == 'sold');
+    }
+    // Auction payout: bpay/{auctionId_end} {a, to, from, fn, amt, c, k, lv, at}. Created only by the top bidder in the claim that marks
+    // the listing sold, for exactly the top bid, to the seller. The seller (to) collects = deletes it; seller and winner may read it.
+    match /bpay/{pid} {
+      allow read: if request.auth != null && (resource == null || resource.data.to == request.auth.uid || resource.data.from == request.auth.uid);
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['a', 'to', 'from', 'fn', 'amt', 'c', 'k', 'lv', 'at'])
+        && request.resource.data.keys().hasAll(['a', 'to', 'from', 'fn', 'amt', 'c', 'k', 'lv', 'at'])
+        && request.resource.data.a is string && request.resource.data.a.matches('^[^/]{1,200}$')
+        && pid == request.resource.data.a + '_' + string(get(baucDoc(request.resource.data.a)).data.end)
+        && get(baucDoc(request.resource.data.a)).data.st == 'open'
+        && get(baucDoc(request.resource.data.a)).data.hb == request.auth.uid
+        && getAfter(baucDoc(request.resource.data.a)).data.st == 'sold'
+        && request.resource.data.from == request.auth.uid
+        && request.resource.data.to == get(baucDoc(request.resource.data.a)).data.uid
+        && request.resource.data.amt == get(baucDoc(request.resource.data.a)).data.hi
+        && request.resource.data.c == get(baucDoc(request.resource.data.a)).data.c
+        && request.resource.data.k == get(baucDoc(request.resource.data.a)).data.k
+        && request.resource.data.lv == get(baucDoc(request.resource.data.a)).data.lv
+        && request.resource.data.fn is string && request.resource.data.fn.size() <= 20
+        && request.resource.data.at == request.time;
+      allow delete: if request.auth != null && resource.data.to == request.auth.uid;
     }
 
     match /players/{uid} {
