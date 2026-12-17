@@ -943,6 +943,53 @@ local function shopPage(parent, ci)
 	if ev then
 		text(parent, ev.m > 1 and ("📈 Tourist boom: sales ×1.6 for %d more h"):format(ev.d) or ("📉 Economic slump: sales ×0.55 for %d more h"):format(ev.d), 13, ev.m > 1 and T.good or T.bad, BOLD, 0)
 	end
+	-- City Market Leader + antitrust probe (web mlLine); the server applies every answer
+	do
+		local AT = require(Shared:WaitForChild("Antitrust"))
+		local mine = false
+		for _, x in ipairs(state.shops or {}) do
+			if x.city == ci then
+				mine = true
+				break
+			end
+		end
+		if mine then
+			local sh = AT.Share(state, ci)
+			local pct = math.floor(sh * 100 + 0.5)
+			local lead = sh >= AT.D.lead
+			local m = state.ml or {}
+			local cd = (m.cd or {})[tostring(ci)] or 0
+			local r = row(parent, 0)
+			text(r, (lead and '<font color="#4ade80">🏆 MARKET LEADER</font>  ' or "") .. ("Market share %d%%"):format(pct), 14, T.ink, BOLD, 1)
+			local track = make("Frame", { BackgroundColor3 = T.chip, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 6), LayoutOrder = 2 }, r)
+			corner(track, 3)
+			corner(make("Frame", { BackgroundColor3 = Color3.fromHex(sh >= AT.D.probe and "dc2626" or lead and "16a34a" or "2563eb"), BorderSizePixel = 0, Size = UDim2.new(math.min(1, sh), 0, 1, 0) }, track), 3)
+			text(r, (lead and "+3% profit on your businesses here." or ("Own %d%% of the business types here to lead the market (+3%% profit)."):format(math.floor(AT.D.lead * 100 + 0.5)))
+				.. (" Above %d%% the %s government may open an antitrust case."):format(math.floor(AT.D.probe * 100 + 0.5), c.country)
+				.. (cd > os.time() and (" Cleared for %s."):format(AT.Dur(cd - os.time())) or ""), 12, T.muted, SANS, 3)
+			local pr = m.pr
+			if pr and tonumber(pr.city) == ci then
+				local pn = AT.Country(pr)
+				local lc = pn and Gov.LobbyCost(state, pn) or nil
+				local wk, wname, wn = AT.Weakest(state, ci)
+				local pr2 = row(parent, 0)
+				text(pr2, "⚖️ Antitrust probe", 14, T.bad, BOLD, 1)
+				text(pr2, ("Opened by %s. Answer within %s or the fine is charged."):format(pr.src or "the government", AT.Dur(math.max(0, (pr.at or 0) + AT.D.wait - os.time()))), 12, T.muted, SANS, 2)
+				local br = buttonRow(pr2, 3)
+				pill(br, wk and ("Sell weakest: %d× %s"):format(wn, wname) or "Close probe", "solid", function()
+					act("antitrust", "sell")
+				end)
+				pill(br, "Pay fine " .. money(pr.fine or 0), state.cash >= (pr.fine or 0) and "solid" or "ghost", function()
+					act("antitrust", "fine")
+				end)
+				if lc then
+					pill(br, "Lobby " .. money(lc), state.cash >= lc and "solid" or "ghost", function()
+						act("antitrust", "lobby")
+					end)
+				end
+			end
+		end
+	end
 	do
 		local rv = Retail.RivalsIn(state, ci)
 		if #rv > 0 then

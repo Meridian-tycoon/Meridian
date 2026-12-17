@@ -383,6 +383,409 @@ return A
       </Item>
       <Item class="ModuleScript" referent="4">
         <Properties>
+          <string name="Name">Antitrust</string>
+          <string name="Source"><![CDATA[-- City Market Leader and antitrust probes (web MLD, mlShare, mlLead, mlMult, atFine, lobbyScan, mlFine, mlAi, mlCourt,
+-- mlProbe, mlOpen, mlHour, mlAct, mlLine; index.html "City Market Leader + antitrust probe", PR #973).
+-- Share in a city = business types you own there / types open to you there (computed live, never saved).
+-- >= D.lead: Market Leader, +3% profit there. >= D.probe: each real hour a chance (stricter parties sooner) of an
+-- antitrust case. Every antitrust-style fine (probes, courts, lobbying scandals) goes through AT.Fine.
+-- s.ml = {cd = {[cityIndex string] = os.time until cleared}, pr = {city, n, fine, at, src} or nil}.
+-- Not ported: the player-Leader case card (web Firestore atc/{country} docs) and cartel turf / price-fixing fines
+-- (no cartel on Roblox), so every case is decided by the AI government, or the courts if you lead that country.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Gov = require(Shared:WaitForChild("Gov"))
+
+local AT = {}
+AT.D = Data.Antitrust -- exported from the web MLD table (times in seconds)
+AT.FINE_MIN = 5000 -- mlFine floor
+local money = Gov.Money
+
+function AT.Dur(sec)
+	local m = math.max(0, math.floor(sec / 60 + 0.5))
+	return m >= 60 and ("%dh %02dm"):format(m // 60, m % 60) or (m .. " min")
+end
+
+function AT.S(s)
+	local m = type(s.ml) == "table" and s.ml or {}
+	s.ml = m
+	if type(m.cd) ~= "table" then
+		m.cd = {}
+	end
+	if m.pr and not (type(m.pr) == "table" and Data.Cities[tonumber(m.pr.city) or 0]) then
+		m.pr = nil
+	end
+	return m
+end
+
+-- a shop's business type for market share: each custom brand is its own type (web: brands are their own BIZ entry)
+function AT.Kind(x)
+	return x.cn and ("cb:" .. tostring(x.cn)) or x.k
+end
+-- the probe's country, falling back to the city's country if the saved one is unknown (old or bad saves)
+function AT.Country(p)
+	if not p then
+		return nil
+	end
+	if Gov.SCALE[p.n] then
+		return p.n
+	end
+	local c = Data.Cities[tonumber(p.city) or 0]
+	return c and Gov.SCALE[c.country] and c.country or nil
+end
+
+-- Share cache: Retail.Profit asks for the share once per shop, so the owned-types map is built once per
+-- state table and rebuilt when the second, the shop count, the shop list or the HQ count changes.
+local cache = setmetatable({}, { __mode = "k" })
+local function hqCount(s)
+	local n = 0
+	for _ in pairs(type(s.hq) == "table" and s.hq or {}) do
+		n += 1
+	end
+	return n
+end
+local function owned(s)
+	local shops = s.shops or {}
+	local now, n, h = os.time(), #shops, hqCount(s)
+	local e = cache[s]
+	if e and e.t == now and e.n == n and e.h == h and e.ref == shops then
+		return e
+	end
+	e = { t = now, n = n, h = h, ref = shops, own = {}, sh = {} }
+	for _, x in ipairs(shops) do
+		if x.city ~= nil then
+			local o = e.own[x.city]
+			if not o then
+				o = {}
+				e.own[x.city] = o
+			end
+			o[AT.Kind(x)] = true
+		end
+	end
+	cache[s] = e
+	return e
+end
+
+-- business types you own in city ci / types open to you there (company-only types need an HQ in the country)
+function AT.Share(s, ci)
+	if not s then
+		return 0
+	end
+	local e = owned(s)
+	local v = e.sh[ci]
+	if v then
+		return v
+	end
+	local own = e.own[ci]
+	if not own then
+		return 0
+	end
+	local c = Data.Cities[ci]
+	local hq = nil
+	local n, t = 0, 0
+	for k in pairs(own) do
+		if string.sub(k, 1, 3) == "cb:" then
+			n += 1
+			t += 1
+		end
+	end
+	for _, b in ipairs(Data.Biz) do
+		local o = own[b.key]
+		if not o and b.co and hq == nil then
+			hq = require(Shared:WaitForChild("HQ")).Has(s, c) and true or false
+		end
+		if o or not b.co or hq then
+			t += 1
+			if o then
+				n += 1
+			end
+		end
+	end
+	v = t > 0 and n / t or 0
+	e.sh[ci] = v
+	return v
+end
+function AT.Lead(s, ci)
+	return AT.Share(s, ci) >= AT.D.lead
+end
+-- profit multiplier in city ci. Web: max(cartel turf +6%, Market Leader +3%); Roblox has no cartel, so turf is 1.
+function AT.Mult(s, ci)
+	local turf = 1
+	local m = (s and AT.Lead(s, ci)) and AT.D.bonus or 1
+	return math.max(turf, m)
+end
+
+-- web lawRisk(): a law firm cuts legal risk to 20%; a Legal head cuts it 25% per level (floor 10%)
+function AT.LawRisk(s)
+	local k = 1
+	local St = require(Shared:WaitForChild("Staff"))
+	if St.Has(s, "law") then
+		k = math.max(0.1, 1 - 0.25 * St.P(s, "law"))
+	end
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "lawfirm" then
+			return 0.2 * k
+		end
+	end
+	return k
+end
+local function hqIn(s, n)
+	for ci in pairs(s.hq or {}) do
+		local c = Data.Cities[tonumber(ci) or 0]
+		if c and c.country == n then
+			return true
+		end
+	end
+	return false
+end
+-- chance a lobbying attempt in country n turns into a scandal (web lobbyScan)
+function AT.LobbyScan(s, n)
+	return (0.08 + (hqIn(s, n) and 0 or 0.07)) * AT.LawRisk(s)
+end
+
+-- The one fine path (web atFine). auto = charged without the player choosing: never takes cash below 0.
+-- Returns what was actually paid. Dev accounts pay nothing.
+function AT.Fine(s, v, n, auto, dev, log)
+	v = math.max(0, math.floor((tonumber(v) or 0) + 0.5))
+	if v == 0 or dev then
+		return 0
+	end
+	if auto then
+		local t = math.min(v, math.max(0, math.floor(s.cash + 0.5)))
+		if t < v and log then
+			table.insert(log, ("Antitrust: only %s of %s could be taken (not enough cash)"):format(money(t), money(v)))
+		end
+		v = t
+		if v == 0 then
+			return 0
+		end
+	end
+	s.cash -= v
+	if n and Gov.SCALE[n] then
+		local g = Gov.G(s, n)
+		g.atF = (g.atF or 0) + v
+	end
+	return v
+end
+
+function AT.CityProfit(s, ci)
+	local HQ = require(Shared:WaitForChild("HQ"))
+	local t = 0
+	for _, x in ipairs(s.shops or {}) do
+		if x.city == ci then
+			t += HQ.ShopProfit(s, x)
+		end
+	end
+	return t
+end
+-- 24 h of your income in that city, $5k to $5M
+function AT.FineFor(s, ci)
+	return math.floor(math.min(AT.D.fineCap, math.max(AT.FINE_MIN, AT.D.fineH * math.max(0, AT.CityProfit(s, ci)))) + 0.5)
+end
+
+local function note(log, t)
+	table.insert(log, "Antitrust: " .. t)
+end
+local function done(s, ci)
+	local m = AT.S(s)
+	m.cd[tostring(ci)] = os.time() + AT.D.cd
+	m.pr = nil
+end
+local function probe(s, ci, fine, src, log)
+	local m = AT.S(s)
+	local c = Data.Cities[ci]
+	m.pr = { city = ci, n = c.country, fine = fine, at = os.time(), src = string.sub(tostring(src or ""), 1, 40) }
+	note(log, ("%s opened an antitrust probe into you in %s. Answer it on the city's Business tab within 24 h"):format(m.pr.src, c.name))
+end
+-- AI government rule (web mlAi): stricter parties open a probe more often; a puppet government rarely does
+local function ai(s, ci, fine, log, src)
+	local c = Data.Cities[ci]
+	local g = Gov.G(s, c.country)
+	local p = AT.D.open[g.party] or 0.65
+	if g.ctrl then
+		p = 0.1
+	end
+	src = src or ("The " .. c.country .. " government")
+	if math.random() < p then
+		probe(s, ci, fine, src, log)
+	else
+		done(s, ci)
+		note(log, ("%s waved through your dominance of %s"):format(src, c.name))
+	end
+end
+-- you lead this country: the courts decide (web mlCourt)
+local function court(s, ci, fine, log, dev)
+	local c = Data.Cities[ci]
+	local p = require(Shared:WaitForChild("Office")).P(s)
+	if math.random() < 0.5 then
+		local v = AT.Fine(s, fine * 1.5, c.country, true, dev, log)
+		p.appr = math.max(0, (tonumber(p.appr) or 0) - 5)
+		done(s, ci)
+		note(log, ("The courts ruled against your monopoly in %s: fined %s, approval −5"):format(c.name, money(v)))
+	else
+		done(s, ci)
+		note(log, ("The courts cleared your market position in %s"):format(c.name))
+	end
+end
+local function open(s, ci, log, dev)
+	local c = Data.Cities[ci]
+	local fine = AT.FineFor(s, ci)
+	if dev then
+		done(s, ci)
+		return
+	end
+	if s.pol and s.pol.c == c.country and require(Shared:WaitForChild("Office")).Leader(s) then
+		court(s, ci, fine, log, dev)
+		return
+	end
+	ai(s, ci, fine, log)
+end
+
+-- the business type "Sell weakest business" would sell in city ci: kind, display name, how many shops.
+-- Lowest summed profit wins; ties go to the first in Data.Biz order, then brands by name.
+function AT.Weakest(s, ci)
+	local HQ = require(Shared:WaitForChild("HQ"))
+	local Retail = require(Shared:WaitForChild("Retail"))
+	local sum, cnt, nm, cbs = {}, {}, {}, {}
+	for _, x in ipairs(s.shops or {}) do
+		if x.city == ci then
+			local k = AT.Kind(x)
+			if not sum[k] then
+				sum[k], cnt[k] = 0, 0
+				if x.cn then
+					nm[k] = tostring(x.cn)
+					table.insert(cbs, k)
+				end
+			end
+			sum[k] += HQ.ShopProfit(s, x)
+			cnt[k] += 1
+		end
+	end
+	table.sort(cbs)
+	local k, lo = nil, math.huge
+	for _, b in ipairs(Data.Biz) do
+		if sum[b.key] and sum[b.key] < lo then
+			k, lo = b.key, sum[b.key]
+		end
+	end
+	for _, ck in ipairs(cbs) do
+		if sum[ck] < lo then
+			k, lo = ck, sum[ck]
+		end
+	end
+	if not k then
+		return nil
+	end
+	local b = Retail.ByKey[k]
+	return k, nm[k] or (b and string.lower(b.name)) or k, cnt[k]
+end
+
+-- the owner answers an open probe: "sell" | "fine" | "lobby" (web mlAct). Returns ok, message.
+local function answer(s, a, auto, dev, log)
+	local m = AT.S(s)
+	local p = m.pr
+	if not p then
+		return false, "No antitrust probe open"
+	end
+	local ci = tonumber(p.city)
+	local c, n = Data.Cities[ci], AT.Country(p)
+	local Retail = require(Shared:WaitForChild("Retail"))
+	local msg
+	if a == "sell" then
+		local k, label = AT.Weakest(s, ci)
+		if not k or dev then
+			done(s, ci)
+			msg = "Probe closed"
+			note(log, msg)
+			return true, msg
+		end
+		for i = #s.shops, 1, -1 do
+			local x = s.shops[i]
+			if x.city == ci and AT.Kind(x) == k then
+				-- same sale price as the Business tab's Sell button
+				s.cash += math.floor(Retail.Value(Retail.ByKey[x.k], c, x.level or 1) * (x.cm or 1) + 0.5)
+				table.remove(s.shops, i)
+			end
+		end
+		msg = ("Probe closed: you sold your %s in %s"):format(label, c.name)
+		note(log, msg)
+	elseif a == "lobby" then
+		if not n then
+			return false, "Can't lobby: unknown country"
+		end
+		local g = Gov.G(s, n)
+		local cost = Gov.LobbyCost(s, n)
+		if s.cash < cost then
+			return false, ("Need %s to lobby"):format(money(cost))
+		end
+		s.cash -= cost
+		s.lobbied = (s.lobbied or 0) + 1
+		if not dev and math.random() < AT.LobbyScan(s, n) then
+			local v = AT.Fine(s, cost * 2 + p.fine, n, true, dev, log)
+			g.appr = math.max(5, g.appr - 6)
+			table.insert(log, ("Politics: lobbying scandal in %s: fined %s"):format(n, money(v)))
+			msg = ("Lobbying the probe backfired: fined %s"):format(money(v))
+			note(log, msg)
+			require(Shared:WaitForChild("Underground")).Arrest(s, "bribing officials", 12, c, true)
+		elseif math.random() < math.min(0.9, 0.5 + (g.favor or 0) + (hqIn(s, n) and 0.05 or 0)) then
+			msg = ("Your lobbyists got the probe in %s dropped"):format(c.name)
+			note(log, msg)
+		else
+			local v = AT.Fine(s, p.fine, n, true, dev, log)
+			msg = ("Lobbying failed: antitrust fine of %s for %s"):format(money(v), c.name)
+			note(log, msg)
+		end
+	elseif a == "fine" then
+		if not auto and not dev and s.cash < p.fine then
+			return false, "Need " .. money(p.fine) .. " to pay the fine"
+		end
+		local v = AT.Fine(s, p.fine, n, auto, dev, log)
+		msg = ("%santitrust fine of %s for your dominance of %s"):format(auto and "No answer in 24 h: " or "", money(v), c.name)
+		note(log, msg)
+	else
+		return false, "Unknown action"
+	end
+	done(s, ci)
+	return true, msg
+end
+
+-- player button on the Business tab (server applies). log gets extra lines for the news feed.
+function AT.Act(s, a, dev, log)
+	return answer(s, a, false, dev, log or {})
+end
+
+-- one real hour (web mlHour, called from govHour)
+function AT.Hour(s, log, dev)
+	local m = AT.S(s)
+	local now = os.time()
+	if m.pr and now - (tonumber(m.pr.at) or 0) > AT.D.wait then
+		answer(s, "fine", true, dev, log)
+	end
+	if m.pr then
+		return
+	end
+	local seen = {}
+	for _, x in ipairs(s.shops or {}) do
+		local ci = x.city
+		if not seen[ci] and Data.Cities[ci] then
+			seen[ci] = true
+			if (m.cd[tostring(ci)] or 0) <= now and AT.Share(s, ci) >= AT.D.probe then
+				local g = Gov.G(s, Data.Cities[ci].country)
+				if math.random() < (AT.D.odds[g.party] or 0.035) * AT.LawRisk(s) then
+					open(s, ci, log, dev)
+					return
+				end
+			end
+		end
+	end
+end
+
+return AT
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="5">
+        <Properties>
           <string name="Name">Army</string>
           <string name="Source"><![CDATA[-- National army, wars of conquest, occupation and weapons (web MILCFG, mil, milStr, milUpkeep, milSupply, milKill, WARPACE, milRecruit,
 -- milDisband, milDeclare, milEndWar, milPeace, milGarrison, milHome, milReinforce, milHour, milOccIncome; WPNCFG, wpnBuild, wpnTick, wpnFire,
@@ -1173,7 +1576,7 @@ return A
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="5">
+      <Item class="ModuleScript" referent="6">
         <Properties>
           <string name="Name">Bank</string>
           <string name="Source"><![CDATA[-- Bank: credit score, loans and the credit card. A Luau copy of index.html's bank
@@ -1544,7 +1947,7 @@ return Bank
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="6">
+      <Item class="ModuleScript" referent="7">
         <Properties>
           <string name="Name">Bazaar</string>
           <string name="Source"><![CDATA[-- Auction house (web AUCL, aucLots, aucBid, aucMult), item shop (web ISH_DEFS, ishE, ishQuote, ishBuy, ishSell),
@@ -2374,7 +2777,7 @@ return B
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="7">
+      <Item class="ModuleScript" referent="8">
         <Properties>
           <string name="Name">Borders</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_borders.js: country outlines as flat {lon,lat,lon,lat,...} rings
@@ -2423,7 +2826,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="8">
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">Brands</string>
           <string name="Source"><![CDATA[-- Franchising (web FRC, frStart, frSign, frBuyout, frSell, frEnd, frTick, franIncome) and custom brands (web CB_SIZE, CB_STY, cbEcon, cbFee).
@@ -2911,7 +3314,7 @@ return B
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">CityWorld</string>
           <string name="Source"><![CDATA[-- Walkable 3D cities. Each city gets its own district far from the planet, generated from a
@@ -3063,7 +3466,7 @@ return CityWorld
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">Civil</string>
           <string name="Source"><![CDATA[-- Population, pandemics, city damage, uninhabitable cities, reconstruction and the courts.
@@ -4004,7 +4407,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">Colony</string>
           <string name="Source"><![CDATA[-- Moon colonies and asteroid mining (web COLCFG, COLT, UPK, COLP.moon, colAi, colRate, colSup, colDefFull, colCost, colWhy, colSend,
@@ -4435,7 +4838,7 @@ return CO
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">Companies</string>
           <string name="Source"><![CDATA[-- Multiple named companies (index.html COCFG / coSt / coHr / coAcc / coNew / coWithdraw / coMove / coClose).
@@ -4525,7 +4928,7 @@ return Companies
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
@@ -4554,7 +4957,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Council</string>
           <string name="Source"><![CDATA[-- World Council (web WCR, wcS, wcW, wcAI, wcTally, wcPass, wcActive, wcBiz, wcUp, wcArms, wcVote, WCLCFG, wclBuy, wclSet, wcCut).
@@ -4731,7 +5134,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Dash</string>
           <string name="Source"><![CDATA[-- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
@@ -5753,7 +6156,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">Deep</string>
           <string name="Source"><![CDATA[-- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
@@ -7004,7 +7407,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -7409,7 +7812,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -7673,7 +8076,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -7796,7 +8199,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -7843,7 +8246,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs).
@@ -8049,7 +8452,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -8333,7 +8736,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -8379,7 +8782,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -8391,16 +8794,17 @@ return {
 	Homes={{key="room",name="Shared room",rent=3,buy=0,desc="A room in a shared flat. Cheapest way to get an address."},{key="studio",name="Studio apartment",rent=7,buy=14000,desc="Your own place. Employers like a stable address (+10% chance to get hired)."},{key="house",name="House",rent=18,buy=65000,desc="Room to breathe. Owning one adds to your net worth."}},
 	Items={{key="hotdog",name="Street hot dog",price=4,cat="Food",h=0,f=20,m=0},{key="groceries",name="Groceries",price=15,cat="Food",h=0,f=45,m=0},{key="meal",name="Restaurant meal",price=40,cat="Food",h=0,f=70,m=10},{key="movie",name="Movie ticket",price=15,cat="Mind",h=0,f=0,m=25},{key="nightout",name="Night out",price=60,cat="Mind",h=-5,f=0,m=50},{key="vacation",name="Weekend getaway",price=1500,cat="Mind",h=20,f=0,m=100},{key="meds",name="Pharmacy medicine",price=25,cat="Health",h=20,f=0,m=0},{key="gym",name="Gym day pass",price=20,cat="Health",h=10,f=0,m=10},{key="clinic",name="Clinic visit",price=120,cat="Health",h=50,f=0,m=0}},
 	Edu={{key="hs",name="High school diploma",type="Diploma",hours=8,cost=400,req="",uni=false,desc="Night classes. The minimum most office jobs ask for."},{key="food",name="Food handler certificate",type="Certificate",hours=2,cost=150,req="",uni=false,desc="Safe food prep and hygiene."},{key="seclic",name="Security guard licence",type="Licence",hours=3,cost=300,req="",uni=false,desc="Required to work security."},{key="cdl",name="Commercial driver's licence",type="Licence",hours=6,cost=2500,req="",uni=false,desc="Drive trucks and buses."},{key="trade",name="Trade certificate",type="Certificate",hours=18,cost=6000,req="hs",uni=false,desc="Electrical and mechanical apprenticeship."},{key="bed",name="Bachelor of Education",type="Bachelor's",hours=40,cost=12000,req="hs",uni=true,desc="Become a licensed teacher."},{key="bba",name="Bachelor of Business",type="Bachelor's",hours=48,cost=18000,req="hs",uni=true,desc="Accounting, management and finance."},{key="bsn",name="Bachelor of Nursing",type="Bachelor's",hours=48,cost=18000,req="hs",uni=true,desc="Clinical training for registered nurses."},{key="bcs",name="Bachelor of Computer Science",type="Bachelor's",hours=48,cost=20000,req="hs",uni=true,desc="Programming, algorithms and systems."},{key="mba",name="MBA",type="Master's",hours=60,cost=45000,req="bba",uni=true,desc="The executive track."},{key="msc",name="Master of Data Science",type="Master's",hours=60,cost=36000,req="bcs",uni=true,desc="Statistics and machine learning."},{key="md",name="Doctor of Medicine",type="Doctorate",hours=120,cost=90000,req="bsn",uni=true,desc="Medical school. Long and expensive."},{key="police",name="Police academy",type="Certificate",hours=16,cost=3000,req="hs",uni=false,desc="Firearms, law and patrol training."},{key="fire",name="Fire academy",type="Certificate",hours=14,cost=2500,req="hs",uni=false,desc="Fire suppression and rescue."},{key="para",name="Paramedic certificate",type="Certificate",hours=12,cost=4000,req="hs",uni=false,desc="Emergency medical care."},{key="jd",name="Juris Doctor (law)",type="Doctorate",hours=90,cost=70000,req="bba",uni=true,desc="Law school, then the bar exam."},{key="atpl",name="Airline pilot licence",type="Licence",hours=50,cost=55000,req="hs",uni=false,desc="Flight school and 1,500 logged hours."}},
-	Biz={{key="cart",name="Food cart",desc="Street food. Cheap and quick to pay back.",cost=1500,gross=205,up=42},{key="coffeecart",name="Coffee cart",desc="Espresso on wheels for the morning rush.",cost=1700,gross=230,up=49},{key="icecream",name="Ice cream cart",desc="Scoops and cones. Sweet margins.",cost=1400,gross=190,up=39},{key="taco",name="Taco truck",desc="Bigger kitchen, bigger queues.",cost=2400,gross=315,up=74},{key="pretzel",name="Pretzel stand",desc="Cheap dough, salty profits.",cost=1100,gross=150,up=28},{key="noodle",name="Noodle cart",desc="Hot bowls for the late-night crowd.",cost=2000,gross=269,up=59},{key="smoothie",name="Smoothie stand",desc="Fresh fruit blends for the gym crowd.",cost=1600,gross=212,up=46},{key="kiosk",name="Coffee kiosk",desc="Commuter traffic, steady margins.",cost=6000,gross=1000,up=240},{key="shop",name="Corner shop",desc="Groceries and everyday goods.",cost=18000,gross=2700,up=700},{key="gasstation",name="Gas station",desc="Pumps and a forecourt shop. Sells fuel from your own depot in this city first (your refinery, or fuel you ship in), and buys the rest at the market price. Fully stocked (6+ hours of fuel in its tanks) it earns +80%.",cost=36000,gross=3800,up=1200},{key="rest",name="Restaurant",desc="Staffed kitchen, big tickets.",cost=55000,gross=7600,up=2100},{key="apt",name="Apartment block",desc="Rent from 24 units. Low upkeep.",cost=140000,gross=9800,up=2300},{key="office",name="Office tower",desc="Corporate leases. Slow, huge payback.",cost=600000,gross=36000,up=8000},{key="hotel",name="Hotel",desc="Tourist money. Best in size-5 cities.",cost=1800000,gross=115000,up=34000},{key="secfirm",name="Security firm",desc="Guards and patrols. Cuts break-ins at your other businesses in this city.",cost=90000,gross=7400,up=2600},{key="ambulance",name="Ambulance service",desc="Private paramedics on contract to the city. Steady, recession-proof.",cost=260000,gross=17500,up=6400},{key="lawfirm",name="Law firm",desc="Blocks lawsuits against your businesses here. With any law firm you are 80% less likely to get caught or audited, prison sentences are halved, and bail and lawyer fees cost half.",cost=420000,gross=27000,up=9500},{key="prison",name="Private prison",desc="Earns more where policing is strict.",cost=2600000,gross=160000,up=56000},{key="taxico",name="Taxi company",desc="A fleet of 30 cabs. Your own taxi rides here are half price.",cost=45000,gross=4200,up=1500},{key="busline",name="Bus line",desc="City and coach routes. Half-price buses for you, here and from here.",cost=160000,gross=11500,up=4200},{key="trucking",name="Trucking company",desc="Regional freight. Your own trucks from here run 25% faster, and rivals hire you to haul their cargo (see the HQ dashboard → Trucking tab).",cost=300000,gross=21000,up=7600},{key="rail",name="Railway",desc="Passenger and freight lines. Half-price trains from here.",cost=4200000,gross=245000,up=88000},{key="port",name="Seaport",desc="Needs a size 3+ city. Container terminals and cruise berths. Your ships from here sail 20% faster.",cost=6000000,gross=340000,up=120000},{key="airline",name="Airline",desc="A fleet of jets based here. Every flight you take is half price, and you can buy planes and fly routes from here (HQ dashboard → Airline tab).",cost=8000000,gross=430000,up=160000},{key="airport",name="International airport",desc="Needs an airport city. Landing fees from every flight. +20% with your airline based here.",cost=13500000,gross=760000,up=270000},{key="casino",name="Casino",desc="Huge takings, huge payroll.",cost=6000000,gross=380000,up=120000},{key="smkt",name="Supermarket",desc="A grocery store you run yourself: choose which goods go on the shelves, set prices, hire cashiers and stockers, run promotions and grow from Mini-mart to Hypermarket. Every different good in stock raises sales. Stock it from your depot here or buy at the market. Walk in to see it in 3D.",cost=150000,gross=9000,up=3000},{key="pharmacy",name="Pharmacy",desc="Prescriptions and over-the-counter medicine. Steady, recession-proof sales. Stock it with medicine from your depot here (2 per hour per level) for +35%.",cost=70000,gross=9200,up=3000},{key="nightclub",name="Bar and nightclub",desc="Drinks and DJs. Big takings after dark.",cost=120000,gross=15500,up=5600},{key="storage",name="Self-storage",desc="Rented lockers. Few staff, slow and safe returns.",cost=180000,gross=12500,up=2600},{key="elecstore",name="Electronics store",desc="Phones, laptops and TVs.",cost=220000,gross=26000,up=9000},{key="parking",name="Parking garage",desc="Multi-storey parking. Best in big, busy cities.",cost=250000,gross=18000,up=4200},{key="brewery",name="Craft brewery",desc="Small-batch beer for bars and shops.",cost=300000,gross=30000,up=10500},{key="cinema",name="Cinema",desc="Ticket sales and overpriced popcorn.",cost=350000,gross=33000,up=11500},{key="cardealer",name="Car dealership",desc="New and used cars on the forecourt. Stock it with cars from your depot here (1 per hour per level) for +35%.",cost=400000,gross=38000,up=13500},{key="fishfarm",name="Fish farm",desc="Salmon pens that supply restaurants and shops.",cost=450000,gross=36000,up=11000},{key="school",name="Private school",desc="Tuition fees from families. Slow, steady payback.",cost=900000,gross=62000,up=21000},{key="windfarm",name="Wind farm",desc="Clean power with no fuel bill. Low upkeep.",cost=2500000,gross=150000,up=38000},{key="hospital",name="Hospital",desc="Private wards and surgery. Huge payroll, huge billing.",cost=3500000,gross=235000,up=84000},{key="mall",name="Shopping mall",desc="Rents out dozens of retail units under one roof.",cost=5000000,gross=310000,up=100000},{key="datacenter",name="Data center",desc="Server halls rented to tech firms.",cost=7000000,gross=420000,up=140000}},
+	Biz={{key="cart",name="Food cart",desc="Street food. Cheap and quick to pay back.",cost=1500,gross=205,up=42},{key="coffeecart",name="Coffee cart",desc="Espresso on wheels for the morning rush.",cost=1700,gross=230,up=49},{key="icecream",name="Ice cream cart",desc="Scoops and cones. Sweet margins.",cost=1400,gross=190,up=39},{key="taco",name="Taco truck",desc="Bigger kitchen, bigger queues.",cost=2400,gross=315,up=74},{key="pretzel",name="Pretzel stand",desc="Cheap dough, salty profits.",cost=1100,gross=150,up=28},{key="noodle",name="Noodle cart",desc="Hot bowls for the late-night crowd.",cost=2000,gross=269,up=59},{key="smoothie",name="Smoothie stand",desc="Fresh fruit blends for the gym crowd.",cost=1600,gross=212,up=46},{key="kiosk",name="Coffee kiosk",desc="Commuter traffic, steady margins.",cost=6000,gross=1000,up=240},{key="shop",name="Corner shop",desc="Groceries and everyday goods.",cost=18000,gross=2700,up=700},{key="gasstation",name="Gas station",desc="Pumps and a forecourt shop. Sells fuel from your own depot in this city first (your refinery, or fuel you ship in), and buys the rest at the market price. Fully stocked (6+ hours of fuel in its tanks) it earns +80%.",cost=36000,gross=3800,up=1200},{key="rest",name="Restaurant",desc="Staffed kitchen, big tickets.",cost=55000,gross=7600,up=2100},{key="apt",name="Apartment block",desc="Rent from 24 units. Low upkeep.",cost=140000,gross=9800,up=2300},{key="office",name="Office tower",desc="Corporate leases. Slow, huge payback.",cost=600000,gross=36000,up=8000},{key="hotel",name="Hotel",desc="Tourist money. Best in size-5 cities.",cost=1800000,gross=115000,up=34000},{key="secfirm",name="Security firm",desc="Guards and patrols. Cuts break-ins at your other businesses in this city.",cost=90000,gross=7400,up=2600},{key="ambulance",name="Ambulance service",desc="Private paramedics on contract to the city. Steady, recession-proof.",cost=260000,gross=17500,up=6400},{key="lawfirm",name="Law firm",desc="Blocks lawsuits against your businesses here. With any law firm you are 80% less likely to get caught or audited, prison sentences are halved, and bail and lawyer fees cost half.",cost=420000,gross=27000,up=9500},{key="prison",name="Private prison",desc="Earns more where policing is strict.",cost=2600000,gross=160000,up=56000,co=true},{key="taxico",name="Taxi company",desc="A fleet of 30 cabs. Your own taxi rides here are half price.",cost=45000,gross=4200,up=1500},{key="busline",name="Bus line",desc="City and coach routes. Half-price buses for you, here and from here.",cost=160000,gross=11500,up=4200},{key="trucking",name="Trucking company",desc="Regional freight. Your own trucks from here run 25% faster, and rivals hire you to haul their cargo (see the HQ dashboard → Trucking tab).",cost=300000,gross=21000,up=7600},{key="rail",name="Railway",desc="Passenger and freight lines. Half-price trains from here.",cost=4200000,gross=245000,up=88000,co=true},{key="port",name="Seaport",desc="Needs a size 3+ city. Container terminals and cruise berths. Your ships from here sail 20% faster.",cost=6000000,gross=340000,up=120000,co=true},{key="airline",name="Airline",desc="A fleet of jets based here. Every flight you take is half price, and you can buy planes and fly routes from here (HQ dashboard → Airline tab).",cost=8000000,gross=430000,up=160000,co=true},{key="airport",name="International airport",desc="Needs an airport city. Landing fees from every flight. +20% with your airline based here.",cost=13500000,gross=760000,up=270000,co=true},{key="casino",name="Casino",desc="Huge takings, huge payroll.",cost=6000000,gross=380000,up=120000,co=true},{key="smkt",name="Supermarket",desc="A grocery store you run yourself: choose which goods go on the shelves, set prices, hire cashiers and stockers, run promotions and grow from Mini-mart to Hypermarket. Every different good in stock raises sales. Stock it from your depot here or buy at the market. Walk in to see it in 3D.",cost=150000,gross=9000,up=3000},{key="pharmacy",name="Pharmacy",desc="Prescriptions and over-the-counter medicine. Steady, recession-proof sales. Stock it with medicine from your depot here (2 per hour per level) for +35%.",cost=70000,gross=9200,up=3000},{key="nightclub",name="Bar and nightclub",desc="Drinks and DJs. Big takings after dark.",cost=120000,gross=15500,up=5600},{key="storage",name="Self-storage",desc="Rented lockers. Few staff, slow and safe returns.",cost=180000,gross=12500,up=2600},{key="elecstore",name="Electronics store",desc="Phones, laptops and TVs.",cost=220000,gross=26000,up=9000},{key="parking",name="Parking garage",desc="Multi-storey parking. Best in big, busy cities.",cost=250000,gross=18000,up=4200},{key="brewery",name="Craft brewery",desc="Small-batch beer for bars and shops.",cost=300000,gross=30000,up=10500},{key="cinema",name="Cinema",desc="Ticket sales and overpriced popcorn.",cost=350000,gross=33000,up=11500},{key="cardealer",name="Car dealership",desc="New and used cars on the forecourt. Stock it with cars from your depot here (1 per hour per level) for +35%.",cost=400000,gross=38000,up=13500},{key="fishfarm",name="Fish farm",desc="Salmon pens that supply restaurants and shops.",cost=450000,gross=36000,up=11000},{key="school",name="Private school",desc="Tuition fees from families. Slow, steady payback.",cost=900000,gross=62000,up=21000},{key="windfarm",name="Wind farm",desc="Clean power with no fuel bill. Low upkeep.",cost=2500000,gross=150000,up=38000},{key="hospital",name="Hospital",desc="Private wards and surgery. Huge payroll, huge billing.",cost=3500000,gross=235000,up=84000},{key="mall",name="Shopping mall",desc="Rents out dozens of retail units under one roof.",cost=5000000,gross=310000,up=100000},{key="datacenter",name="Data center",desc="Server halls rented to tech firms.",cost=7000000,gross=420000,up=140000}},
 	Tpu={softdrinks=0.5,juice=0.5,coffee=0.2,water=0.6,butter=0.3,yoghurt=0.3,chicken=0.4,veg=0.6,pasta=0.4,snacks=0.3,soap=0.3,detergent=0.4,tpaper=0.5,milk=0.5,pigs=0.5,eggs=0.3,wool=0.3,cotton=0.5,fruit=0.6,grapes=0.6,gold=0.05,silver=0.05,jewelry=0.05,paper=0.6,fabric=0.4,clothes=0.3,batteries=0.3,canned=0.5,cbeans=0.5,ccorn=0.5,cmeat=0.5,cbeef=0.5,soup=0.5,cheese=0.3,wine=0.5,pork=0.4,ships=200,wheat=1,corn=1,cattle=0.5,ore=1,coal=1,sand=1,flour=1,beef=0.4,steel=1,glass=0.8,concrete=1,lime=1,bread=0.3,burgers=0.15,tools=0.5,electronics=0.1,power=1,oil=1,fuel=1,plastics=0.6,cars=3,chips=0.05,medicine=0.1,aero=2,robots=1.5,uranium=1,armored=20,drones=1.5,engines=8,satellites=5,launches=30},
 	Veh={{key="truck",name="Truck",cls="truck",cap=30,spd=400,cost=60000,km=0.8},{key="hvtruck",name="Heavy truck",cls="truck",cap=60,spd=380,cost=150000,km=1.3},{key="roadtrain",name="Road train",cls="truck",cap=120,spd=350,cost=400000,km=2.2},{key="ship",name="Cargo ship",cls="ship",cap=3000,spd=250,cost=12000000,km=8},{key="bulkship",name="Container ship",cls="ship",cap=8000,spd=230,cost=30000000,km=16},{key="plane",name="Cargo plane",cls="plane",cap=60,spd=2500,cost=18000000,km=16},{key="cargo747",name="Heavy cargo plane",cls="plane",cap=1500,spd=2300,cost=45000000,km=30}},
 	Tech={{key="mechfarm",tier=0,name="Mechanized farming",desc="Tractors and combines. Farms and ranches produce 25% more.",rp=40,cash=20000,req={},gov=false,need=false,fx={}},{key="oil",tier=0,name="Oil drilling",desc="Unlocks oil wells (on oil deposits) and refineries that make fuel.",rp=60,cash=40000,req={},gov=false,need=false,fx={}},{key="logi",tier=0,name="Fleet logistics",desc="Better routing. Trucks drive 30% faster.",rp=50,cash=30000,req={},gov=false,need=false,fx={}},{key="croprot",tier=0,name="Crop rotation",desc="Fertilizer and rotating fields. Farms and ranches produce 10% more.",rp=70,cash=50000,req={},gov=false,need=false,fx={}},{key="plastics",tier=0,name="Petrochemicals",desc="Unlocks plastics plants: oil into plastics.",rp=80,cash=60000,req={"oil"},gov=false,need=false,fx={}},{key="auto",tier=1,name="Automotive",desc="Unlocks car factories: steel and plastics into cars.",rp=200,cash=250000,req={"plastics"},gov=false,need=false,fx={}},{key="semis",tier=1,name="Semiconductors",desc="Unlocks chip fabs and Advanced R&D centers (4× research).",rp=250,cash=300000,req={},gov=false,need=false,fx={}},{key="pharma",tier=1,name="Pharmaceuticals",desc="Unlocks pharma plants: oil into medicine.",rp=180,cash=150000,req={},gov=false,need=false,fx={}},{key="container",tier=1,name="Containerization",desc="Cargo ships carry twice as much.",rp=150,cash=200000,req={"logi"},gov=false,need=false,fx={}},{key="retail",tier=1,name="Retail analytics",desc="Loyalty cards and footfall data. Carts, kiosks, shops and restaurants earn 5% more.",rp=120,cash=100000,req={},gov=false,need=false,fx={}},{key="payroll",tier=1,name="Payroll automation",desc="Scheduling and payroll software. Business wages drop 5%.",rp=160,cash=180000,req={},gov=false,need=false,fx={}},{key="coldchain",tier=1,name="Cold-chain warehousing",desc="Racking and refrigeration. Every depot holds 25% more.",rp=140,cash=150000,req={"logi"},gov=false,need=false,fx={}},{key="haulage",tier=1,name="Heavy haulage",desc="Stronger chassis and trailers. Trucks carry 20% more.",rp=180,cash=220000,req={"logi"},gov=false,need=false,fx={}},{key="blasting",tier=1,name="Controlled blasting",desc="Precision explosives. Mines produce 10% more.",rp=170,cash=200000,req={},gov=false,need=false,fx={}},{key="leanmfg",tier=1,name="Lean manufacturing",desc="Just-in-time assembly lines. Factories produce 10% more.",rp=220,cash=260000,req={},gov=false,need=false,fx={}},{key="maint",tier=1,name="Predictive maintenance",desc="Sensors catch breakdowns early. Upkeep of every farm, mine and factory drops 10%.",rp=200,cash=250000,req={},gov=false,need=false,fx={}},{key="aero",tier=2,name="Aerospace",desc="Unlocks aerospace works. Cargo planes fly 40% faster.",rp=800,cash=2000000,req={"auto","semis"},gov=false,need=false,fx={}},{key="robotics",tier=2,name="Industrial robotics",desc="Unlocks robotics plants. Every factory produces 20% more.",rp=700,cash=1500000,req={"semis"},gov=false,need=false,fx={}},{key="renew",tier=2,name="Renewable energy",desc="Solar and wind power. Factory upkeep drops 25%.",rp=500,cash=800000,req={},gov=false,need=false,fx={}},{key="precag",tier=2,name="Precision agriculture",desc="GPS-guided planting and sensors. Farms and ranches produce 15% more.",rp=600,cash=1200000,req={"mechfarm","semis"},gov=false,need=false,fx={}},{key="deepmine",tier=2,name="Deep-core mining",desc="Automated drill rigs. Mines produce 20% more.",rp=750,cash=1800000,req={"robotics"},gov=false,need=false,fx={}},{key="smartbld",tier=2,name="Smart buildings",desc="Sensors and building automation. Apartments, offices and hotels earn 6% more.",rp=650,cash=1500000,req={"semis"},gov=false,need=false,fx={}},{key="quantum",tier=2,name="Quantum computing",desc="Research labs produce 25% more points.",rp=1200,cash=4000000,req={"semis"},gov=false,need=false,fx={}},{key="twin",tier=2,name="Digital twins",desc="Simulated production lines. Factories produce 10% more.",rp=900,cash=2500000,req={"leanmfg","semis"},gov=false,need=false,fx={}},{key="leanops",tier=2,name="Lean operations",desc="Leaner crews and shared equipment. Farm, ranch and mine upkeep drops 15%.",rp=700,cash=1600000,req={"maint"},gov=false,need=false,fx={}},{key="nuclear",tier=2,name="Nuclear power",desc="Unlocks nuclear power plants: burn uranium for four times the electricity of a coal plant. Uranium is bought on the market or mined at a uranium mine; both need a nuclear licence from the World Council.",rp=900,cash=3000000,req={"renew"},gov=false,need=false,fx={}},{key="govlic",tier=3,name="Defense contractor licence",desc="Government buyers in big cities (size 4+) will buy military and space goods at fixed prices.",rp=1500,cash=5000000,req={"aero","robotics"},gov=false,need=false,fx={}},{key="armored",tier=3,name="Armored vehicles",desc="Unlocks armored vehicle plants: cars, steel and robots.",rp=2000,cash=8000000,req={"govlic"},gov=false,need=false,fx={}},{key="drones",tier=3,name="Military drones",desc="Unlocks drone factories: chips, plastics and aerospace parts.",rp=2500,cash=10000000,req={"govlic"},gov=false,need=false,fx={}},{key="rocketry",tier=4,name="Rocketry",desc="Unlocks rocket engine works.",rp=5000,cash=25000000,req={"govlic","aero"},gov=false,need=false,fx={}},{key="satellites",tier=4,name="Satellites",desc="Unlocks satellite assembly.",rp=6000,cash=30000000,req={"rocketry","semis"},gov=false,need=false,fx={}},{key="spaceport",tier=4,name="Launch complex",desc="Unlocks spaceports. Every launch from the Space app puts a satellite in orbit: +0.5% demand at all your businesses (up to +50%).",rp=10000,cash=60000000,req={"rocketry","satellites"},gov=false,need=false,fx={}},{key="lunar",tier=4,name="Lunar outpost",desc="Found and run colonies on the Moon from Mission control (Moon colony tab).",rp=20000,cash=200000000,req={"spaceport"},gov=false,need=false,fx={}},{key="marsciv",tier=5,name="Mars Civilization",desc="Governments only. Unlocks space launches to Mars: send the first crew ship from Mission control (Mars base tab); once it lands, player governments can build on Mars. Everything you run earns 25% more.",rp=250000,cash=10000000000,req={"spaceport","lunar"},gov=true,need=false,fx={}},{key="autofreight",tier=5,name="Autonomous freight",desc="Self-driving trucks and crewless ships. Trucks and ships move 20% faster.",rp=12000,cash=50000000,req={"robotics","container"},gov=false,need=false,fx={}},{key="hypersonic",tier=5,name="Hypersonic cargo",desc="Scramjet freighters. Cargo planes fly 25% faster.",rp=15000,cash=80000000,req={"aero","rocketry"},gov=false,need=false,fx={}},{key="fusion",tier=5,name="Fusion power",desc="Near-free energy. Factory upkeep drops a further 20%.",rp=20000,cash=120000000,req={"nuclear","quantum"},gov=false,need=false,fx={}},{key="nanofab",tier=5,name="Nanofabrication",desc="Atom-precise assembly lines. Factories produce 15% more.",rp=25000,cash=200000000,req={"robotics","satellites"},gov=false,need=false,fx={}},{key="aimgmt",tier=5,name="AI management",desc="Autonomous managers run your branches. Every business earns 8% more.",rp=40000,cash=400000000,req={"quantum","smartbld"},gov=false,need=false,fx={}},{key="geneng",tier=5,name="Gene-edited crops",desc="Drought-proof, high-yield strains. Farms and ranches produce 20% more.",rp=18000,cash=100000000,req={"precag","quantum"},gov=false,need=false,fx={}},{key="selfrepair",tier=5,name="Self-repairing machinery",desc="Machines fix themselves. Upkeep of every farm, mine and factory drops 15%.",rp=30000,cash=250000000,req={"leanops","nanofab"},gov=false,need=false,fx={}},{key="asteroid",tier=5,name="Asteroid mining",desc="Ore and fuel from near-Earth rocks. Mines produce 30% more.",rp=80000,cash=2000000000,req={"marsciv","deepmine"},gov=false,need=false,fx={}},{key="irrigate",tier=0,name="Drip irrigation",desc="Water straight to the roots. Farms and ranches produce 5% more.",rp=45,cash=25000,req={"mechfarm"},gov=false,need=false,fx={farm=0.05}},{key="survey",tier=0,name="Geological surveying",desc="Better maps of the rock. Mines produce 5% more.",rp=50,cash=30000,req={},gov=false,need=false,fx={mine=0.05}},{key="forklift",tier=0,name="Forklift fleets",desc="Pallets stacked higher. Every depot holds 10% more.",rp=40,cash=20000,req={},gov=false,need=false,fx={wh=0.1}},{key="ledgerbk",tier=0,name="Double-entry bookkeeping",desc="Fewer payroll mistakes. Business wages drop 2%.",rp=55,cash=35000,req={},gov=false,need=false,fx={wage=-0.02}},{key="neon",tier=0,name="Neon signage",desc="Shops you can see from the street. Carts, kiosks, shops and restaurants earn 3% more.",rp=45,cash=30000,req={},gov=false,need=false,fx={shop=0.03}},{key="routemap",tier=0,name="Route mapping",desc="Shortcuts on every run. Trucks drive 5% faster.",rp=60,cash=40000,req={"logi"},gov=false,need=false,fx={truck=0.05}},{key="labnote",tier=0,name="Lab notebooks",desc="Nothing gets done twice. Research labs produce 5% more points.",rp=50,cash=30000,req={},gov=false,need=false,fx={rp=0.05}},{key="toolsteel",tier=0,name="Tool steel",desc="Harder dies and drill bits. Factories produce 3% more.",rp=65,cash=45000,req={},gov=false,need=false,fx={fac=0.03}},{key="greenhs",tier=1,name="Greenhouses",desc="Crops all year round. Farms and ranches produce 6% more.",rp=150,cash=140000,req={"irrigate"},gov=false,need=false,fx={farm=0.06}},{key="conveyor",tier=1,name="Conveyor belts",desc="Parts flow between stations. Factories produce 5% more.",rp=190,cash=220000,req={"toolsteel"},gov=false,need=false,fx={fac=0.05}},{key="hydshore",tier=1,name="Hydraulic shoring",desc="Safer, deeper shafts. Mines produce 6% more.",rp=170,cash=190000,req={"survey"},gov=false,need=false,fx={mine=0.06}},{key="barcode",tier=1,name="Barcode inventory",desc="Every pallet scanned. Every depot holds 10% more.",rp=130,cash=120000,req={"forklift"},gov=false,need=false,fx={wh=0.1}},{key="franchise",tier=1,name="Franchising",desc="One playbook for every branch. Every business earns 3% more.",rp=200,cash=240000,req={"retail"},gov=false,need=false,fx={biz=0.03}},{key="hvac",tier=1,name="Central HVAC",desc="Comfortable all year. Apartments, offices and hotels earn 4% more.",rp=160,cash=170000,req={},gov=false,need=false,fx={bld=0.04}},{key="telemat",tier=1,name="Fleet telematics",desc="Live tracking of every truck. Trucks drive 6% faster.",rp=180,cash=200000,req={"routemap"},gov=false,need=false,fx={truck=0.06}},{key="gantry",tier=1,name="Gantry cranes",desc="Faster loading at the quay. Ships sail 8% faster.",rp=200,cash=250000,req={"container"},gov=false,need=false,fx={ship=0.08}},{key="labauto",tier=1,name="Lab automation",desc="Robots run the overnight tests. Research labs produce 8% more points.",rp=220,cash=260000,req={"labnote"},gov=false,need=false,fx={rp=0.08}},{key="vertfarm",tier=2,name="Vertical farming",desc="Stacked hydroponic towers. Farms and ranches produce 8% more.",rp=700,cash=1500000,req={"greenhs","semis"},gov=false,need=false,fx={farm=0.08}},{key="autodrill",tier=2,name="Autonomous drilling",desc="Rigs that drill around the clock. Mines produce 8% more.",rp=800,cash=1900000,req={"hydshore","robotics"},gov=false,need=false,fx={mine=0.08}},{key="print3d",tier=2,name="3D printing",desc="Tooling printed overnight. Factories produce 6% more.",rp=750,cash=1700000,req={"conveyor","semis"},gov=false,need=false,fx={fac=0.06}},{key="cloud",tier=2,name="Cloud computing",desc="Every till and booking online. Every business earns 3% more.",rp=650,cash=1400000,req={"semis","franchise"},gov=false,need=false,fx={biz=0.03}},{key="heatpump",tier=2,name="Heat pumps",desc="Cheap clean heat. Farm, mine and factory upkeep drops 5%.",rp=600,cash=1200000,req={"renew"},gov=false,need=false,fx={up=-0.05}},{key="hrdata",tier=2,name="HR analytics",desc="Right people, right shifts. Business wages drop 3%.",rp=550,cash=1000000,req={"payroll"},gov=false,need=false,fx={wage=-0.03}},{key="airhub",tier=2,name="Air cargo hubs",desc="Hub-and-spoke flights. Cargo planes fly 8% faster.",rp=850,cash=2200000,req={"aero"},gov=false,need=false,fx={plane=0.08}},{key="robowh",tier=2,name="Robotic warehouses",desc="Shelf robots pack every gap. Every depot holds 15% more.",rp=800,cash=2000000,req={"barcode","robotics"},gov=false,need=false,fx={wh=0.15}},{key="supercomp",tier=2,name="Supercomputing",desc="Simulations instead of trials. Research labs produce 10% more points.",rp=1000,cash=3000000,req={"labauto","semis"},gov=false,need=false,fx={rp=0.1}},{key="crypto",tier=3,name="Military encryption",desc="Secure payment networks. Every business earns 3% more.",rp=1800,cash=6000000,req={"govlic","cloud"},gov=false,need=false,fx={biz=0.03}},{key="millogi",tier=3,name="Military logistics",desc="Convoy planning from the army. Trucks drive 8% faster.",rp=1700,cash=5500000,req={"govlic","telemat"},gov=false,need=false,fx={truck=0.08}},{key="composite",tier=3,name="Advanced composites",desc="Carbon fibre parts. Factories produce 5% more.",rp=2200,cash=8000000,req={"govlic","print3d"},gov=false,need=false,fx={fac=0.05}},{key="hardmine",tier=3,name="Hardened mining rigs",desc="Armoured machines that never stop. Mines produce 6% more.",rp=2000,cash=7000000,req={"govlic","autodrill"},gov=false,need=false,fx={mine=0.06}},{key="rations",tier=3,name="Field rations",desc="Army food contracts. Farms and ranches produce 5% more.",rp=1600,cash=5000000,req={"govlic","vertfarm"},gov=false,need=false,fx={farm=0.05}},{key="milgps",tier=3,name="Military GPS",desc="Exact routes in any weather. Cargo planes fly 6% faster.",rp=1900,cash=6500000,req={"govlic","airhub"},gov=false,need=false,fx={plane=0.06}},{key="cyberdef",tier=3,name="Cyber defence",desc="No more ransomware downtime. Farm, mine and factory upkeep drops 5%.",rp=2400,cash=9000000,req={"govlic","cloud"},gov=false,need=false,fx={up=-0.05}},{key="deflab",tier=3,name="Defence laboratories",desc="Classified research grants. Research labs produce 12% more points.",rp=3000,cash=12000000,req={"govlic","supercomp"},gov=false,need=false,fx={rp=0.12}},{key="microg",tier=4,name="Microgravity manufacturing",desc="Perfect crystals made in orbit. Factories produce 7% more.",rp=7000,cash=40000000,req={"rocketry","composite"},gov=false,need=false,fx={fac=0.07}},{key="orbitag",tier=4,name="Orbital crop imaging",desc="Satellites spot every dry field. Farms and ranches produce 6% more.",rp=6500,cash=35000000,req={"satellites","rations"},gov=false,need=false,fx={farm=0.06}},{key="prospect",tier=4,name="Prospecting satellites",desc="Ore found from orbit. Mines produce 7% more.",rp=7000,cash=40000000,req={"satellites","hardmine"},gov=false,need=false,fx={mine=0.07}},{key="satnet",tier=4,name="Satellite internet",desc="Every branch online anywhere. Every business earns 4% more.",rp=9000,cash=50000000,req={"satellites","crypto"},gov=false,need=false,fx={biz=0.04}},{key="reuse",tier=4,name="Reusable boosters",desc="Rockets that land. Farm, mine and factory upkeep drops 5%.",rp=8000,cash=45000000,req={"rocketry","cyberdef"},gov=false,need=false,fx={up=-0.05}},{key="orbitlab",tier=4,name="Orbital laboratory",desc="A research station in orbit. Research labs produce 15% more points.",rp=14000,cash=90000000,req={"spaceport","deflab"},gov=false,need=false,fx={rp=0.15}},{key="cryostore",tier=4,name="Cryogenic storage",desc="Rocket-grade cold tanks. Every depot holds 15% more.",rp=6000,cash=30000000,req={"rocketry","robowh"},gov=false,need=false,fx={wh=0.15}},{key="suborb",tier=4,name="Suborbital freight",desc="Cargo hops over the atmosphere. Cargo planes fly 10% faster.",rp=11000,cash=70000000,req={"rocketry","milgps"},gov=false,need=false,fx={plane=0.1}},{key="swarm",tier=5,name="Swarm robotics",desc="Thousands of tiny robots per line. Factories produce 8% more.",rp=35000,cash=300000000,req={"nanofab","microg"},gov=false,need=false,fx={fac=0.08}},{key="synbio",tier=5,name="Synthetic biology",desc="Designed crops and herds. Farms and ranches produce 10% more.",rp=22000,cash=140000000,req={"geneng","orbitag"},gov=false,need=false,fx={farm=0.1}},{key="mantle",tier=5,name="Mantle drilling",desc="Bores through the crust. Mines produce 10% more.",rp=28000,cash=220000000,req={"deepmine","prospect"},gov=false,need=false,fx={mine=0.1}},{key="hyperloop",tier=5,name="Hyperloop freight",desc="Pods in vacuum tubes. Trucks drive 10% faster.",rp=20000,cash=150000000,req={"autofreight","millogi"},gov=false,need=false,fx={truck=0.1}},{key="neural",tier=5,name="Neural interfaces",desc="Researchers think straight into the lab. Research labs produce 20% more points.",rp=45000,cash=400000000,req={"quantum","orbitlab"},gov=false,need=false,fx={rp=0.2}},{key="autoops",tier=5,name="Full automation",desc="Robots run the back office. Business wages drop 5%.",rp=38000,cash=300000000,req={"aimgmt","hrdata"},gov=false,need=false,fx={wage=-0.05}},{key="smartcity",tier=5,name="Smart cities",desc="Whole districts run by sensors. Apartments, offices and hotels earn 8% more.",rp=32000,cash=250000000,req={"smartbld","satnet"},gov=false,need=false,fx={bld=0.08}},{key="deepspace",tier=6,name="Deep Space",desc="Governments only. Jump drives powered by alien exotic matter. Unlocks the Shipyard in your Command Station: build scouts and freighters to fly to other star systems and trade with alien species. Needs a Command Station at level 3+ and 3 surveyed systems.",rp=600000,cash=15000000000000,req={"marsciv"},gov=true,need=true,fx={}},{key="spacewar",tier=6,name="Space Warfare",desc="Governments only. Armed jump ships. Unlocks Warships in your Command Station shipyard: escort freighters against raiders and attack alien species (they will turn hostile).",rp=1000000,cash=25000000000000,req={"deepspace"},gov=true,need=false,fx={}},{key="gatedrive",tier=6,name="Gate Drive",desc="Governments only. Opens the gate at the edge of your home galaxy: ships parked there can jump to the Cygnus Veil. Needs a Command Station at level 6+.",rp=2000000,cash=60000000000000,req={"spacewar"},gov=true,need=true,fx={}},{key="deepgate",tier=6,name="Deep Gate",desc="Governments only. Gate jumps from the Cygnus Veil into the Hydra Wheel. Needs a Command Station at level 8+.",rp=4000000,cash=150000000000000,req={"gatedrive"},gov=true,need=true,fx={}},{key="fargate",tier=6,name="Far Gate",desc="Governments only. Gate jumps from the Hydra Wheel into the Orion Drift. Needs a Command Station at level 10.",rp=8000000,cash=400000000000000,req={"deepgate"},gov=true,need=true,fx={}},{key="antimat",tier=5,name="Antimatter reactors",desc="Energy beyond fusion. Farm, mine and factory upkeep drops 10%.",rp=60000,cash=600000000,req={"fusion","reuse"},gov=false,need=false,fx={up=-0.1}}},
 	Tiers={"Basic","Industrial","Advanced","Government & military","Space","Frontier","Deep Space"},
+	Antitrust={lead=0.5,probe=0.7,bonus=1.03,wait=86400,cd=10800,fineH=24,fineCap=5000000,bribe=0.4,odds={lab=0.06,pop=0.05,lib=0.035,con=0.02},open={lab=0.9,pop=0.8,lib=0.65,con=0.45},wave=6},
 }
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -8718,9 +9122,9 @@ function Gov.Act(s, a, n, x, y, isDev)
 		local pl = Gov.PARTIES[g.party].pl[x]
 		local toward = (pl - g.laws[x] > 0 and 1 or pl - g.laws[x] < 0 and -1 or 0) == dir
 		local ch = (toward and 0.65 or 0.3) + (g.favor or 0) + (hasHqIn(s, n) and 0.05 or 0)
-		if not isDev and math.random() < 0.08 + (hasHqIn(s, n) and 0 or 0.07) then
-			local fine = cost * 2
-			s.cash -= fine
+		local AT = require(Shared:WaitForChild("Antitrust"))
+		if not isDev and math.random() < AT.LobbyScan(s, n) then
+			local fine = AT.Fine(s, cost * 2, n, false, isDev)
 			g.appr = math.max(5, g.appr - 6)
 			return false, ("Lobbying scandal in %s: fined %s"):format(n, money(fine))
 		end
@@ -8781,7 +9185,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="26">
+      <Item class="ModuleScript" referent="27">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba, .pcw/.pw-it/.pw-b CSS).
@@ -9908,7 +10312,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="27">
+      <Item class="ModuleScript" referent="28">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -10221,7 +10625,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -10915,7 +11319,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -11719,7 +12123,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -12042,11 +12446,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="31">
+      <Item class="Folder" referent="32">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="32">
+        <Item class="ModuleScript" referent="33">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -12306,7 +12710,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="33">
+        <Item class="ModuleScript" referent="34">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -12318,7 +12722,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="34">
+        <Item class="ModuleScript" referent="35">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -12674,7 +13078,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="35">
+        <Item class="ModuleScript" referent="36">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -12689,7 +13093,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="36">
+        <Item class="ModuleScript" referent="37">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -13168,7 +13572,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="37">
+        <Item class="ModuleScript" referent="38">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -13197,7 +13601,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="38">
+        <Item class="ModuleScript" referent="39">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -13227,7 +13631,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="39">
+        <Item class="ModuleScript" referent="40">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -13250,7 +13654,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="40">
+        <Item class="ModuleScript" referent="41">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -13513,7 +13917,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="41">
+        <Item class="ModuleScript" referent="42">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -13529,7 +13933,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="42">
+      <Item class="ModuleScript" referent="43">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -13713,7 +14117,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="43">
+      <Item class="ModuleScript" referent="44">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -14349,7 +14753,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="44">
+      <Item class="ModuleScript" referent="45">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -14478,7 +14882,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="45">
+      <Item class="ModuleScript" referent="46">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -14804,7 +15208,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="46">
+      <Item class="ModuleScript" referent="47">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -16350,7 +16754,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="47">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -16460,7 +16864,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -16693,7 +17097,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -16819,7 +17223,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -16901,7 +17305,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -16915,7 +17319,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -17656,7 +18060,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -17925,7 +18329,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -18316,7 +18720,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend with XF_MIN / XF_CAP).
@@ -18461,7 +18865,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -18819,7 +19223,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -19173,7 +19577,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -19796,7 +20200,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
@@ -20034,7 +20438,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -20200,7 +20604,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -20529,7 +20933,7 @@ function Retail.Profit(x, s, hqMult)
 		return 0
 	end
 	local mgr = ((s and s.mgr or {})[tostring(x.city)] and 1.2 or 1) * (x.opf or 1) * Retail.CompMult(s, x.city)
-	local m = b.gross * (x.gm or 1) * require(Shared:WaitForChild("Civil")).BizMult(s, x.k) * require(Shared:WaitForChild("Bazaar")).ShopMult(s, x.k, x.city) * require(Shared:WaitForChild("Staff")).ShopMult(s, x) * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (x.k == "smkt" and s and Supermarket.Mult(s, x.city) or 1) * (s and WX.Mult(s, x.city, x.k) * Gov.Mult(s, c, x.k) * (1 + math.min(0.5, (s.sats or 0) * 0.005)) or 1) * (hqMult or 1) * (s and require(Shared:WaitForChild("Council")).Biz(s, x.k) or 1)
+	local m = b.gross * (x.gm or 1) * require(Shared:WaitForChild("Civil")).BizMult(s, x.k) * require(Shared:WaitForChild("Bazaar")).ShopMult(s, x.k, x.city) * require(Shared:WaitForChild("Staff")).ShopMult(s, x) * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (x.k == "smkt" and s and Supermarket.Mult(s, x.city) or 1) * (s and WX.Mult(s, x.city, x.k) * Gov.Mult(s, c, x.k) * (1 + math.min(0.5, (s.sats or 0) * 0.005)) or 1) * (hqMult or 1) * (s and require(Shared:WaitForChild("Council")).Biz(s, x.k) or 1) * (s and require(Shared:WaitForChild("Antitrust")).Mult(s, x.city) or 1)
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) * (x.um or 1) * require(Shared:WaitForChild("Staff")).WageMult(x) - (x.k == "smkt" and s and Supermarket.Wage(s, x.city) or 0) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).
@@ -20557,7 +20961,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -21153,7 +21557,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -21375,7 +21779,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -21490,7 +21894,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -21652,7 +22056,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoSweep, cfoBrief)
@@ -22011,7 +22415,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
@@ -22374,7 +22778,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -22737,7 +23141,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -23013,7 +23417,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -23278,7 +23682,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -23388,7 +23792,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
@@ -23909,7 +24313,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -24101,11 +24505,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="74">
+  <Item class="ServerScriptService" referent="75">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="75">
+    <Item class="Script" referent="76">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -24150,6 +24554,7 @@ local Galaxy = require(Shared:WaitForChild("Galaxy"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 local More = require(Shared:WaitForChild("More"))
+local Antitrust = require(Shared:WaitForChild("Antitrust"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -25702,6 +26107,7 @@ task.spawn(function()
 					Supermarket.Hour(s, smLog)
 					RealEstate.Day(s, smLog)
 					Gov.Hour(s, smLog)
+					Antitrust.Hour(s, smLog, Economy.IsDev(player))
 					War.Hour(s, smLog)
 					Army.Hour(s, smLog)
 					Office.Hour(s, smLog)
@@ -25871,6 +26277,15 @@ function handlers.devstart(player, s)
 	s.devp = true -- web dev powers: government immunity, 100% approval
 	task.spawn(save, player)
 	return true, "Fresh start: $500B, Leader of Canada, World Council Leader, stock exchange owner"
+end
+-- answer an antitrust probe from the city Business tab: "sell" | "fine" | "lobby"
+function handlers.antitrust(player, s, a)
+	local log = {}
+	local ok, msg = Antitrust.Act(s, a, Economy.IsDev(player), log)
+	for _, line in ipairs(log) do
+		logLine(s, line)
+	end
+	return ok, msg
 end
 function handlers.council(player, s, a, k, v)
 	return Council.Act(s, a, k, v)
@@ -26360,7 +26775,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="76">
+    <Item class="ModuleScript" referent="77">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -26711,15 +27126,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="77">
+  <Item class="StarterPlayer" referent="78">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="78">
+    <Item class="StarterPlayerScripts" referent="79">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="79">
+      <Item class="LocalScript" referent="80">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -27666,6 +28081,53 @@ local function shopPage(parent, ci)
 	local ev = (state.events or {})[tostring(ci)]
 	if ev then
 		text(parent, ev.m > 1 and ("📈 Tourist boom: sales ×1.6 for %d more h"):format(ev.d) or ("📉 Economic slump: sales ×0.55 for %d more h"):format(ev.d), 13, ev.m > 1 and T.good or T.bad, BOLD, 0)
+	end
+	-- City Market Leader + antitrust probe (web mlLine); the server applies every answer
+	do
+		local AT = require(Shared:WaitForChild("Antitrust"))
+		local mine = false
+		for _, x in ipairs(state.shops or {}) do
+			if x.city == ci then
+				mine = true
+				break
+			end
+		end
+		if mine then
+			local sh = AT.Share(state, ci)
+			local pct = math.floor(sh * 100 + 0.5)
+			local lead = sh >= AT.D.lead
+			local m = state.ml or {}
+			local cd = (m.cd or {})[tostring(ci)] or 0
+			local r = row(parent, 0)
+			text(r, (lead and '<font color="#4ade80">🏆 MARKET LEADER</font>  ' or "") .. ("Market share %d%%"):format(pct), 14, T.ink, BOLD, 1)
+			local track = make("Frame", { BackgroundColor3 = T.chip, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 6), LayoutOrder = 2 }, r)
+			corner(track, 3)
+			corner(make("Frame", { BackgroundColor3 = Color3.fromHex(sh >= AT.D.probe and "dc2626" or lead and "16a34a" or "2563eb"), BorderSizePixel = 0, Size = UDim2.new(math.min(1, sh), 0, 1, 0) }, track), 3)
+			text(r, (lead and "+3% profit on your businesses here." or ("Own %d%% of the business types here to lead the market (+3%% profit)."):format(math.floor(AT.D.lead * 100 + 0.5)))
+				.. (" Above %d%% the %s government may open an antitrust case."):format(math.floor(AT.D.probe * 100 + 0.5), c.country)
+				.. (cd > os.time() and (" Cleared for %s."):format(AT.Dur(cd - os.time())) or ""), 12, T.muted, SANS, 3)
+			local pr = m.pr
+			if pr and tonumber(pr.city) == ci then
+				local pn = AT.Country(pr)
+				local lc = pn and Gov.LobbyCost(state, pn) or nil
+				local wk, wname, wn = AT.Weakest(state, ci)
+				local pr2 = row(parent, 0)
+				text(pr2, "⚖️ Antitrust probe", 14, T.bad, BOLD, 1)
+				text(pr2, ("Opened by %s. Answer within %s or the fine is charged."):format(pr.src or "the government", AT.Dur(math.max(0, (pr.at or 0) + AT.D.wait - os.time()))), 12, T.muted, SANS, 2)
+				local br = buttonRow(pr2, 3)
+				pill(br, wk and ("Sell weakest: %d× %s"):format(wn, wname) or "Close probe", "solid", function()
+					act("antitrust", "sell")
+				end)
+				pill(br, "Pay fine " .. money(pr.fine or 0), state.cash >= (pr.fine or 0) and "solid" or "ghost", function()
+					act("antitrust", "fine")
+				end)
+				if lc then
+					pill(br, "Lobby " .. money(lc), state.cash >= lc and "solid" or "ghost", function()
+						act("antitrust", "lobby")
+					end)
+				end
+			end
+		end
 	end
 	do
 		local rv = Retail.RivalsIn(state, ci)
@@ -33185,12 +33647,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="80">
+  <Item class="Workspace" referent="81">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="81">
+    <Item class="Part" referent="82">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -33217,7 +33679,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="82">
+    <Item class="SpawnLocation" referent="83">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

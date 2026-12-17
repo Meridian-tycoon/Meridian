@@ -39,6 +39,7 @@ local Galaxy = require(Shared:WaitForChild("Galaxy"))
 local Army = require(Shared:WaitForChild("Army"))
 local Travel = require(Shared:WaitForChild("Travel"))
 local More = require(Shared:WaitForChild("More"))
+local Antitrust = require(Shared:WaitForChild("Antitrust"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
 -- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
@@ -1591,6 +1592,7 @@ task.spawn(function()
 					Supermarket.Hour(s, smLog)
 					RealEstate.Day(s, smLog)
 					Gov.Hour(s, smLog)
+					Antitrust.Hour(s, smLog, Economy.IsDev(player))
 					War.Hour(s, smLog)
 					Army.Hour(s, smLog)
 					Office.Hour(s, smLog)
@@ -1760,6 +1762,15 @@ function handlers.devstart(player, s)
 	s.devp = true -- web dev powers: government immunity, 100% approval
 	task.spawn(save, player)
 	return true, "Fresh start: $500B, Leader of Canada, World Council Leader, stock exchange owner"
+end
+-- answer an antitrust probe from the city Business tab: "sell" | "fine" | "lobby"
+function handlers.antitrust(player, s, a)
+	local log = {}
+	local ok, msg = Antitrust.Act(s, a, Economy.IsDev(player), log)
+	for _, line in ipairs(log) do
+		logLine(s, line)
+	end
+	return ok, msg
 end
 function handlers.council(player, s, a, k, v)
 	return Council.Act(s, a, k, v)
