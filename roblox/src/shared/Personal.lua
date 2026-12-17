@@ -242,6 +242,9 @@ function P.UI(body, kit)
 	local f, kids, pets = fam(s)
 	local col, now, hp = P.Col(s), os.time(), P.Happy(s)
 	local n = 0
+	local function cents(v)
+		return v < 100 and ("$%.2f"):format(v) or kit.money(v)
+	end
 	local function txt(t, c, size, font)
 		n += 1
 		return kit.text(body, t, size or 12, c or T.muted, font or kit.SANS, n)
@@ -271,14 +274,14 @@ function P.UI(body, kit)
 	txt("From your needs, home, car, family and pets. " .. (hp >= 70 and "70+: wages +5% and your mood drains slower." or "Reach 70 for +5% wages and a slower mood drain."))
 	local up = P.Upkeep(s)
 	if up > 0 then
-		txt("Car, kids and pets cost " .. kit.money(up) .. " an hour.")
+		txt("Car, kids and pets cost " .. cents(up) .. " an hour.")
 	end
 	n += 1
 	kit.section(body, "Garage", n)
 	local c = P.Car(s)
 	if c then
 		local cut, h = P.CarTier(c.p)
-		line("🚗 " .. c.n, ("Mood drains %d%% slower · +%d happiness · insurance and parking %s/hr"):format(math.floor(cut * 100 + 0.5), h, kit.money(r2(c.p * 0.00004 * col))))
+		line("🚗 " .. c.n, ("Mood drains %d%% slower · +%d happiness · insurance and parking %s/hr"):format(math.floor(cut * 100 + 0.5), h, cents(r2(c.p * 0.00004 * col))))
 	else
 		line("🚗 No car", "Buy one in the Travel app. Better cars mean more comfort: up to +15 happiness and mood draining 14% slower.")
 	end
@@ -322,11 +325,11 @@ function P.UI(body, kit)
 		elseif kids < FAM.maxKids then
 			local why = not P.BigHome(s) and "Needs a house." or ""
 			local kc = math.floor(FAM.kid * col + 0.5)
-			line("👶 Have a child · " .. kit.money(kc), ("Each child: mood drains 3%% slower, +4 happiness, costs %s/hr. Up to %d. %s"):format(kit.money(r2(FAM.kidUp * col)), FAM.maxKids, why), why == "" and (s.cash or 0) >= kc and "Welcome" or nil, "solid", act("kid"))
+			line("👶 Have a child · " .. kit.money(kc), ("Each child: mood drains 3%% slower, +4 happiness, costs %s/hr. Up to %d. %s"):format(cents(r2(FAM.kidUp * col)), FAM.maxKids, why), why == "" and (s.cash or 0) >= kc and "Welcome" or nil, "solid", act("kid"))
 		end
 	end
 	if kids > 0 then
-		line("🧒 Children · " .. kids, ("Costs %s/hr for school, food and clothes."):format(kit.money(r2(kids * FAM.kidUp * col))))
+		line("🧒 Children · " .. kids, ("Costs %s/hr for school, food and clothes."):format(cents(r2(kids * FAM.kidUp * col))))
 	end
 	n += 1
 	kit.section(body, "Pets", n)
@@ -335,7 +338,7 @@ function P.UI(body, kit)
 		local pc = math.floor(x.cost * col + 0.5)
 		line(
 			x.e .. " " .. x.n .. (own and " · Yours" or " · " .. kit.money(pc)),
-			("Upkeep %s/hr · mood drains %d%% slower%s"):format(kit.money(r2(x.up * col)), math.floor(x.m * 100 + 0.5), x.h and (" · health %d%% slower"):format(math.floor(x.h * 100 + 0.5)) or ""),
+			("Upkeep %s/hr · mood drains %d%% slower%s"):format(cents(r2(x.up * col)), math.floor(x.m * 100 + 0.5), x.h and (" · health %d%% slower"):format(math.floor(x.h * 100 + 0.5)) or ""),
 			(not own and s.home and (s.cash or 0) >= pc) and "Adopt" or nil,
 			"solid",
 			act("pet", x.k)
