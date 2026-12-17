@@ -47,7 +47,8 @@ function Life.GearDecay(s, k)
 			cut += fx[k]
 		end
 	end
-	return 1 - math.min(k == "h" and 0.15 or 0.25, cut)
+	-- personal life (web plCut): car comfort, partner, kids and pets slow the drain further
+	return (1 - math.min(k == "h" and 0.15 or 0.25, cut)) * (1 - require(script.Parent:WaitForChild("Personal")).Cut(s, k))
 end
 -- Career rank (web rankMult): +12% pay per rank in the job you hold.
 function Life.CareerKey(s)
@@ -136,7 +137,7 @@ end
 function Life.Income(s)
 	local v = 0
 	if s.job and not (s.jail and s.jail["until"] > os.time()) then
-		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * Life.RankMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
+		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * Life.RankMult(s) * require(script.Parent:WaitForChild("Personal")).HappyMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then
 		v -= Life.Rent(Life.HomeByKey[s.home.k], Data.Cities[s.home.city])
