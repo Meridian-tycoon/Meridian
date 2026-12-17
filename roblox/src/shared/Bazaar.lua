@@ -1,7 +1,7 @@
 -- Auction house (web AUCL, aucLots, aucBid, aucMult), item shop (web ISH_DEFS, ishE, ishQuote, ishBuy, ishSell),
 -- weekly world events (web WEVK, WEVFX, WEVR) and the story chapters (web STORYCH, stUnlock, stJournal).
 -- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr};
--- s.evt = {s = {week = score}, paid = {week = true}, log}; s.story = {u = {chapter = day}, j = {{t, d}}}.
+-- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, d}}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
 -- Not ported: item financing, truck speed bonus, event price moves for goods, fuel, property and stocks, the Yellow Sea story arc and its choices.
@@ -350,10 +350,10 @@ end
 B.WEVK = {
 	{ k = "rush", n = "Freight Rush", i = "🚚", goal = 250000, how = "Deliver haulage contracts. Score = what your contract trucks earn.", fx = "Trucking, railways, seaports and airlines +15% income" },
 	{ k = "tour", n = "Tourism Week", i = "🏖️", goal = 400000, how = "Run tourism businesses. Score = what your hotels, restaurants, casinos, airlines, airports, taxis, buses and street carts earn.", fx = "Those businesses +20% income" },
-	{ k = "harvest", n = "Harvest Festival", i = "🌾", goal = 100000, how = "Sell farm goods on the market. Score = sale value of wheat, corn, cattle, flour, beef, bread and burgers.", fx = "Street carts, corner shops and restaurants +10% income" },
+	{ k = "harvest", n = "Harvest Festival", i = "🌾", goal = 100000, how = "Sell farm goods on the market. Score = sale value of wheat, corn, cattle, flour, beef, bread and burgers, minus what you paid on the market for the same good this week or last.", fx = "Street carts, corner shops and restaurants +10% income" },
 	{ k = "build", n = "Construction Boom", i = "🏗️", goal = 150000, how = "Build. Score = what you spend on business upgrades.", fx = "A week for builders" },
 	{ k = "tech", n = "Tech Boom", i = "💻", goal = 50000, how = "Trade on the Stocks app. Score = realised profit when you sell above what you paid.", fx = "A week for traders" },
-	{ k = "oil", n = "Oil Shock", i = "🛢️", goal = 150000, how = "Sell crude oil and fuel on the market. Score = sale value.", fx = "A week for oil sellers" },
+	{ k = "oil", n = "Oil Shock", i = "🛢️", goal = 150000, how = "Sell crude oil and fuel on the market. Score = sale value, minus what you paid on the market for the same good this week or last.", fx = "A week for oil sellers" },
 }
 local TOUR = { hotel = 0.2, rest = 0.2, casino = 0.2, airline = 0.2, airport = 0.2, taxico = 0.2, busline = 0.2 }
 for k in pairs(Retail.CARTS) do
@@ -400,11 +400,40 @@ function B.Score(s, k, v)
 	local key = tostring(c.w)
 	E.s[key] = math.min(B.WEVCAP, (E.s[key] or 0) + v / 1000)
 end
--- server hooks: a market sale and an upgrade
+-- anti-farm ledger (web wevLed/wevBuy/wevSale): market spend per good this week and last offsets Harvest/Oil sale scores,
+-- so buying goods and selling them straight back scores nothing (the 15% buy markup makes the net negative)
+local function evLed(s)
+	local E = B.Evt(s)
+	local w = B.Wk(os.time())
+	local L = type(E.nx) == "table" and E.nx or { w = w, b = {}, pb = {} }
+	E.nx = L
+	if L.w ~= w then
+		L.pb = (L.w == w - 1 and type(L.b) == "table") and L.b or {}
+		L.b, L.w = {}, w
+	end
+	L.b = type(L.b) == "table" and L.b or {}
+	L.pb = type(L.pb) == "table" and L.pb or {}
+	return L
+end
+-- server hooks: a market buy, a market sale and an upgrade
+function B.Bought(s, good, v)
+	if type(v) == "number" and v > 0 and v < math.huge then
+		local L = evLed(s)
+		L.b[good] = (L.b[good] or 0) + v
+	end
+end
 function B.Sale(s, good, v)
 	local c = B.EvCur()
 	local g = c and B.WEVFX[c.e.k].goods
-	if g and g[good] then
+	if g and g[good] and type(v) == "number" and v > 0 then
+		local L = evLed(s)
+		for _, m in ipairs({ L.pb, L.b }) do
+			local o = math.min(v, m[good] or 0)
+			if o > 0 then
+				m[good] -= o
+				v -= o
+			end
+		end
 		B.Score(s, c.e.k, v)
 	end
 end
