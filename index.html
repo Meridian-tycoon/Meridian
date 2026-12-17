@@ -1666,6 +1666,7 @@ function legMs(v,c,d){const t=vcls(v.type),vt=v.type;return distKm(c,d)/(VEH[vt]
 function depart(v,c,d,g,t,esc){t=t||Date.now();const km=distKm(c,d);let pq=0;if(esc)pq=esc.q;else if(g)pq=Math.min(capV(v,g),(S.inv[c.id]||{})[g]||0);
   const fuel=vFuel(v.type,km,pq*(g||esc?tpu(esc?esc.g:g):0),c,d);if(S.cash<fuel)return false;S.cash-=fuel;
   let cargo=null;if(esc)cargo=esc;else if(g){const inv=S.inv[c.id]||{},q=pq;if(q>0){inv[g]-=q;if(inv[g]<1e-6)delete inv[g];cargo={g,q}}}
+  if(cargo&&cargo.g&&!cargo.rc&&typeof wevRushOut==="function"){const n=wevRushOut(c,cargo.g,cargo.q);if(n>0)cargo.ns=(+cargo.ns||0)+n}   // Freight Rush: units that already scored here don't score again
   try{fxMgr(v)}catch(e){}Object.assign(v,{from:c.id,dest:d.id,cargo,dep:t,arr:t+legMs(v,c,d),city:null});try{fxWear(v,km)}catch(e){}return true}
 function routeStep(v,t){const r=v.route;if(!r||v.arr)return;const A=CITIES[r.from],B=CITIES[r.to];let ok=true;if(unhOn(A)||unhOn(B))return; /* paused while an end is uninhabitable */
   if(v.city===r.from){const have=(S.inv[r.from]||{})[r.g]||0;if(have>=Math.min(capV(v,r.g)*.5,{truck:20,ship:200,plane:12.5}[vcls(v.type)]))ok=depart(v,A,B,r.g,t)}
@@ -1675,7 +1676,7 @@ function runFleet(now){for(const v of S.fleet){let guard=0;
   if(!v.arr&&v.cargo&&v.city!=null&&!unhOn(CITIES[v.city])){const d=CITIES[v.city];if(!lxDeliver(v,d)){const lq=lcTake(d,v.cargo.g,v.cargo.q);if(lq>0){ensureWh(d);S.inv[d.id][v.cargo.g]=(S.inv[d.id][v.cargo.g]||0)+lq}S.log.unshift(`${VEH[v.type].n} #${v.id} unloaded ${Math.round(v.cargo.q)} ${G[v.cargo.g][0].toLowerCase()} in ${d.name}`);S.log=S.log.slice(0,3)}v.cargo=null}
   while(v.arr&&now>=v.arr&&guard++<200){const t=v.arr,d=CITIES[v.dest];ensureWh(d);
     if(v.cargo&&unhOn(d)){S.log.unshift(`${VEH[v.type].n} #${v.id} holds ${Math.round(v.cargo.q)} ${G[v.cargo.g][0].toLowerCase()}: ${d.name} is uninhabitable`);S.log=S.log.slice(0,3);v.city=v.dest;v.dest=null;v.dep=null;v.arr=null;routeStep(v,t);continue}
-    if(v.cargo)try{fxTon(v.cargo.g,v.cargo.q,v.cargo.rc);if(!v.cargo.rc&&G[v.cargo.g])wevAdd("rush",v.cargo.q*px(d,v.cargo.g))}catch(e){}
+    if(v.cargo)try{fxTon(v.cargo.g,v.cargo.q,v.cargo.rc);if(!v.cargo.rc&&G[v.cargo.g])wevRushIn(d,v.cargo.g,v.cargo.q,v.cargo.ns)}catch(e){}
     if(v.cargo&&v.cargo.lco)lcoDrop(v,d);else if(v.cargo&&!lxDeliver(v,d)){const lq=lcTake(d,v.cargo.g,v.cargo.q),inLc=v.cargo.q-lq;if(lq>0){ensureWh(d);S.inv[d.id][v.cargo.g]=(S.inv[d.id][v.cargo.g]||0)+lq}S.log.unshift(`${VEH[v.type].n} #${v.id} delivered ${Math.round(v.cargo.q)} ${G[v.cargo.g][0].toLowerCase()} to ${d.name}${inLc>0?` (${Math.round(inLc)} into the logistics center)`:""}`);S.log=S.log.slice(0,3)}
     v.city=v.dest;v.dest=null;v.cargo=null;v.dep=null;v.arr=null;routeStep(v,t);if(v.job)lxVeh(v,t);if(v.lco)lcoStep(v,t)}
   if(!v.arr)routeStep(v,now);if(!v.arr&&v.lco)lcoStep(v,now)}}
@@ -1685,8 +1686,8 @@ const depth=(c,g)=>(G[g][2]==="raw"?3000:G[g][2]==="mid"?800:400)*(.5+.3*c.size)
 function govOK(c){return hasTech("govlic")&&c.size>=4}
 const noSell=g=>g==="launches"; // orbital launches have no buyer: launch them from the Space app
 function sellGood(c,g,q){if(noSell(g))return 0;if(G[g][2]==="gov")return G[g][1]*q;const p=S.px[c.id]=S.px[c.id]||{},m0=p[g]||1,m1=Math.max(.4,m0*Math.exp(-q/depth(c,g)));
-  const v=G[g][1]*cityF(c,g)*(m0+m1)/2*q;p[g]=m1;if(typeof mFill==="function")mFill(c,g,q);const r=v*(typeof siteLaw==="function"?siteLaw(c):1)*(typeof ctSellMult==="function"?ctSellMult(c,g):1);wevAdd(g==="oil"||g==="fuel"?"oil":"harvest",g==="oil"||g==="fuel"||wevHarv(g)?r:0);return r}
-function buyGood(c,g,q){const p=S.px[c.id]=S.px[c.id]||{},m0=p[g]||1,m1=Math.min(1.6,m0*Math.exp(q/depth(c,g)));const v=G[g][1]*cityF(c,g)*(m0+m1)/2*q*1.15;return{v,commit:()=>p[g]=m1}}
+  const v=G[g][1]*cityF(c,g)*(m0+m1)/2*q;p[g]=m1;if(typeof mFill==="function")mFill(c,g,q);const r=v*(typeof siteLaw==="function"?siteLaw(c):1)*(typeof ctSellMult==="function"?ctSellMult(c,g):1);if(typeof wevSale==="function")wevSale(g,r);return r}
+function buyGood(c,g,q,nx){const p=S.px[c.id]=S.px[c.id]||{},m0=p[g]||1,m1=Math.min(1.6,m0*Math.exp(q/depth(c,g)));const v=G[g][1]*cityF(c,g)*(m0+m1)/2*q*1.15;return{v,commit:()=>{p[g]=m1;if(!nx&&typeof wevBuy==="function")wevBuy(c,g,q,v)}}}   // nx: supermarket shelf stock, never resold
 const distKm=(a,b)=>d3.geoDistance([a.lon,a.lat],[b.lon,b.lat])*6371;
 const fmtDur=ms=>{const m=Math.max(0,Math.round(ms/60000));return m>=60?Math.floor(m/60)+"h "+String(m%60).padStart(2,"0")+"m":m+" min"};
 const gq=n=>n>=1e4?(n/1e3).toFixed(1)+"K":n>=100?Math.round(n).toLocaleString():n.toFixed(1);
@@ -2684,13 +2685,13 @@ sheet.addEventListener("click",e=>{const b=e.target.closest("[data-flip],[data-f
   const a=b.dataset.flip,id=+b.dataset.id;
   if(a==="buy"){const l=flipList(c),x=l.find(y=>y.id===id);if(!x)return;const ask=flipAsk(x,c);
     if(f.own.filter(p=>p.city===c.id).length>=FLIP.perCity||f.own.length>=FLIP.max)return toast("No room for another property");if(S.cash<ask)return toast(`Need ${fmt(ask)}`);
-    S.cash-=ask;f.own.push({id:S.nid++,city:c.id,k:x.k,c:x.c,sz:x.sz,paid:ask,day:S.day|0,owe:0,rv:null});l.splice(l.indexOf(x),1);
+    S.cash-=ask;f.own.push({id:S.nid++,city:c.id,k:x.k,c:x.c,sz:x.sz,paid:ask,day:S.day|0,t:Date.now(),owe:0,rv:null});l.splice(l.indexOf(x),1);
     const T=FLIP.T[x.k];toast(`Bought a ${T.n.toLowerCase()} in ${c.name} for ${fmt(ask)}`);bigMove(`${/^[aeiou]/i.test(T.n)?"an":"a"} ${T.n.toLowerCase()} in ${c.name} was bought for ${fmt(ask)}`,ask)}
   else if(a==="rv"){const p=f.own.find(y=>y.id===id),R=FLIP.R[+b.dataset.t];if(!p||!R||p.rv)return;const k=flipRvCost(p,R,c),to=flipRvTo(p,R);if(to-p.c<.01)return;if(S.cash<k)return toast(`Need ${fmt(k)}`);
     S.cash-=k;p.paid+=k;wevAdd("build",k);const ov=Math.random()<FLIP.over.p,x=ov?Math.round(k*(FLIP.over.lo+Math.random()*(FLIP.over.hi-FLIP.over.lo))):0;
     p.rv={t:+b.dataset.t,end:Date.now()+(R.d+(ov?1:0))*DAYMS,c1:+to.toFixed(3),x};toast(`${R.i} ${R.n} renovation started: ready in ${R.d+(ov?1:0)}h${ov?" (the builders found problems)":""}`)}
   else if(a==="sell"){const p=f.own.find(y=>y.id===id);if(!p)return;if(!b.dataset.arm){b.dataset.arm=1;b.textContent=p.rv?"Abandon renovation & sell?":"Confirm sale";return}
-    const sold=Math.round(flipVal(p,c)*(1-FLIP.fee)-p.owe),pr=sold-p.paid;S.cash+=sold;if(pr>0){S.earned=(S.earned||0)+pr;wevAdd("build",pr)}f.own=f.own.filter(y=>y!==p);f.n++;f.pr+=pr;
+    const sold=Math.round(flipVal(p,c)*(1-FLIP.fee)-p.owe),pr=sold-p.paid;S.cash+=sold;if(pr>0){S.earned=(S.earned||0)+pr;if(wevFlipOK(p))wevAdd("build",pr)}f.own=f.own.filter(y=>y!==p);f.n++;f.pr+=pr;
     f.hist.unshift({k:p.k,city:c.id,paid:Math.round(p.paid),sold,pr:Math.round(pr),days:Math.max(0,(S.day|0)-p.day),day:S.day|0});f.hist=f.hist.slice(0,8);
     toast(`Sold for ${fmt(sold)}: ${pr>=0?"profit":"loss"} ${fmt(Math.abs(pr))}`)}
   else return;commit()});
@@ -13690,19 +13691,23 @@ function crtHtml(){const x=crtSt(),now=Date.now(),C=CRTCFG,p=pol(),off=p.r>=0&&p
    first, so it pays once. Cash never moves between saves. Offline / signed out: the event and its effects still run and the score is kept locally;
    the board, goal and rewards need sign-in.
    Save field S.evt = {s:{w:points}, sent:{w:points written}, cl:{w:1}, hist:[{w,k,s,r,ok,tot,goal,pay}], bad:[{w,k,r}], seen:last week announced,
-   gf:goal factor, mg:{w,goal}, ml:{w,...} (master only)}; every field is defaulted by wevS(), so old saves load. */
+   gf:goal factor, mg:{w,goal}, ml:{w,...} (master only), nx:{w,b:{g:$ bought this week},pb:{g:$ bought last week},r:{"cid:g":units that already scored
+   in Freight Rush or were bought there this week}}}; every field is defaulted by wevS()/wevLed(), so old saves load.
+   Anti-farm (2026-12-17): Harvest/Oil score a sale minus market spend on that good this week and last (buy-and-sell loops net ~0); Freight Rush scores
+   each unit once (cargo.ns = units leaving a city that already scored or were bought there); flip profit scores only for homes bought inside the event;
+   the Construction Boom lift (6-18%) and its start (first 72 h) come from a hash of the week, so the old risk-free buy-Sunday/sell-Monday flip is gone. */
 const WEVK=[
- {k:"rush",n:"Freight Rush",i:"🚚",col:"#d97706",goal:250000,how:"Deliver cargo with your own trucks, ships and planes. Score = market value of what arrives.",
+ {k:"rush",n:"Freight Rush",i:"🚚",col:"#d97706",goal:250000,how:"Deliver cargo with your own trucks, ships and planes. Score = market value of what arrives, each unit once a week: cargo that already scored (or that you bought on the market this week) doesn't score again.",
    fx:["Your fleet's fuel costs −25%","Trucking, railways, seaports and airlines +15% income"]},
  {k:"tour",n:"Tourism Week",i:"🏖️",col:"#0891b2",goal:400000,how:"Run tourism businesses. Score = what your hotels, restaurants, casinos, airlines, airports, taxis, buses and street carts earn each hour.",
    fx:["Hotels, restaurants, casinos, airlines, airports, taxis, buses and carts +20% income","Delta Air Lines stock rallies up to +20%"]},
- {k:"harvest",n:"Harvest Festival",i:"🌾",col:"#65a30d",goal:100000,how:"Sell farm goods on the market (also via contracts). Score = sale value of grain, cattle, flour, beef, bread and burgers.",
+ {k:"harvest",n:"Harvest Festival",i:"🌾",col:"#65a30d",goal:100000,how:"Sell farm goods on the market (also via contracts). Score = sale value of grain, cattle, flour, beef, bread and burgers, minus what you paid on the market for the same good this week or last.",
    fx:["Wheat, corn, cattle, flour, beef, bread and burgers +30% price","Street carts, corner shops and restaurants +10% income"]},
- {k:"build",n:"Construction Boom",i:"🏗️",col:"#ea580c",goal:150000,how:"Build. Score = what you spend on business upgrades and renovations, plus profit on property flips.",
-   fx:["Property market +12% in every city","Renovations −15%"]},
+ {k:"build",n:"Construction Boom",i:"🏗️",col:"#ea580c",goal:150000,how:"Build. Score = what you spend on business upgrades and renovations, plus profit on flip homes bought and sold during the event.",
+   fx:["Property market up 6–18% in every city: the boom starts at an unannounced time in the first 3 days and builds over a day","Renovations −15%"]},
  {k:"tech",n:"Tech Boom",i:"💻",col:"#7c3aed",goal:50000,how:"Trade on the Stocks app. Score = realised profit when you sell stocks or crypto above what you paid.",
    fx:["Tech stocks rally up to +25%: Apple, Microsoft, NVIDIA, Alphabet, Amazon, Meta, Shopify"]},
- {k:"oil",n:"Oil Shock",i:"🛢️",col:"#475569",goal:150000,how:"Sell crude oil and fuel: on the market, through contracts or from your oil rigs. Score = sale value.",
+ {k:"oil",n:"Oil Shock",i:"🛢️",col:"#475569",goal:150000,how:"Sell crude oil and fuel: on the market, through contracts or from your oil rigs. Score = sale value, minus what you paid on the market for the same good this week or last.",
    fx:["Crude oil and fuel +40% price","Fuel index +30%: freight costs more","ExxonMobil stock rallies up to +25%"]}];
 const WEVKK=Object.fromEntries(WEVK.map(e=>[e.k,e]));
 const WEVTOUR=["hotel","rest","casino","airline","airport","taxico","busline"].concat(CARTS);
@@ -13724,12 +13729,17 @@ function wevS(){let E=S.evt;if(!E||typeof E!=="object"||Array.isArray(E))E=S.evt
   if(!Array.isArray(E.hist))E.hist=[];if(!Array.isArray(E.bad))E.bad=[];E.hist=E.hist.filter(x=>x&&typeof x==="object"&&WEVKK[x.k]).slice(0,12);E.bad=E.bad.filter(x=>x&&WEVKK[x.k]&&x.r>=1).slice(0,30);
   E.gf=Math.max(.2,Math.min(50,+E.gf||1));for(const k in E.s)if(!(+E.s[k]>=0))delete E.s[k];return E}
 /* effects (cached for a second: these run inside profit() and price loops) */
-function wevFx(){try{const n=Date.now();if(Math.abs(n-WEV.c.t)>1000){const c=wevCur(n);WEV.c={t:n,f:c?WEVFX[c.e.k]:null}}return WEV.c.f}catch(e){return null}}
+function wevFx(){try{const n=Date.now();if(Math.abs(n-WEV.c.t)>1000){const c=wevCur(n),f=c?WEVFX[c.e.k]:null;WEV.c={t:n,f,pf:f&&f.prop?wevPropAt(c,n):1}}return WEV.c.f}catch(e){return null}}
+/* Construction Boom: lift = prop × (0.5..1.5) and start time (0-72 h after Monday 00:00 UTC) from a hash of the week, so neither can be read off the
+   schedule or last week; it builds over 24 h and eases off over the last 24 h. Quadratic mixing mod 65521 stays exact in doubles (same numbers in Luau). */
+function wevRnd(w,n){const m=65521,wm=w%m;let x=(wm+12345)%m;const o=[];for(let i=0;i<n;i++){for(let j=0;j<4;j++)x=(x*x+wm*31+i*977+j*131+7)%m;o.push(x/m)}return o}
+function wevBoom(w){const r=wevRnd(w,2);return{lift:WEVFX.build.prop*(.5+r[0]),at:wevT0(w)+r[1]*72*36e5}}
+function wevPropAt(c,now){const b=wevBoom(c.w),r=Math.max(0,Math.min(1,(now-b.at)/864e5,(c.t1-now)/864e5));return 1+b.lift*r}
 function wevHarv(g){try{return !!WEVFX.harvest.goods[g]}catch(e){return false}}
 function wevGoodF(g){const f=wevFx();return f&&f.goods&&f.goods[g]?1+f.goods[g]:1}
 function wevFuelF(){const f=wevFx();return f&&f.fuel||1}
 function wevBiz(b){const f=wevFx();return f&&f.biz&&f.biz[b.k]?1+f.biz[b.k]:1}
-function wevPropF(){const f=wevFx();return f&&f.prop?1+f.prop:1}
+function wevPropF(){const f=wevFx();return f&&f.prop?WEV.c.pf||1:1}
 function wevRenoF(){const f=wevFx();return f&&f.reno||1}
 /* stock rally: ramps up over the first 24 real hours, holds, eases off over the last 24 */
 function wevStk(now){const c=wevCur(now),f=c&&WEVFX[c.e.k].stk;if(!f)return null;const sec=Object.keys(f)[0],r=Math.max(0,Math.min(1,(now-c.t0)/(24*DAYMS),(c.t1-now)/(24*DAYMS)));return {sec,f:1+f[sec]*r}}
@@ -13739,6 +13749,16 @@ function wevMk(m,now,sh){try{const want=wevStk(now);let x=m.evx;const ap=(sec,k)
   if(want){if(!x)x=m.evx={sec:want.sec,lf:1};ap(x.sec,want.f/x.lf);x.lf=want.f}}catch(e){}}
 /* scoring: v is in dollars; only the running event's own action counts */
 function wevAdd(k,v){try{if(!(v>0)||!isFinite(v))return;const c=wevCur();if(!c||c.e.k!==k)return;const E=wevS();E.s[c.w]=(+E.s[c.w]||0)+v/1000}catch(e){}}
+/* anti-farm ledger for this week (S.evt.nx): market spend per good (this week and last) offsets Harvest/Oil sale scores; units per city that
+   already scored in Freight Rush (or were bought there) don't score again when they ship out */
+function wevLed(now){const E=wevS(),w=wevWk(now);let L=E.nx;if(!L||typeof L!=="object"||Array.isArray(L))L=E.nx={w,b:{},pb:{},r:{}};
+  if(L.w!==w){L.pb=L.w===w-1&&L.b&&typeof L.b==="object"?L.b:{};L.b={};L.r={};L.w=w}for(const k of ["b","pb","r"])if(!L[k]||typeof L[k]!=="object"||Array.isArray(L[k]))L[k]={};return L}
+function wevBuy(c,g,q,v){try{if(!(q>0)||!(v>0)||!c)return;const L=wevLed();L.b[g]=(+L.b[g]||0)+v;const e=wevCur();if(e&&e.e.k==="rush"){const k=c.id+":"+g;L.r[k]=(+L.r[k]||0)+q}}catch(e){}}
+function wevSale(g,r){try{const k=g==="oil"||g==="fuel"?"oil":wevHarv(g)?"harvest":null,c=wevCur();if(!k||!c||c.e.k!==k||!(r>0))return;const L=wevLed();let net=r;
+  for(const m of [L.pb,L.b]){const o=Math.min(net,+m[g]||0);if(o>0){m[g]-=o;net-=o}}wevAdd(k,net)}catch(e){}}
+function wevRushOut(c,g,q){try{const e=wevCur();if(!e||e.e.k!=="rush"||!c||!(q>0))return 0;const L=wevLed(),k=c.id+":"+g,n=Math.min(q,+L.r[k]||0);if(n>0){L.r[k]-=n;if(L.r[k]<1e-6)delete L.r[k]}return n}catch(e){return 0}}
+function wevRushIn(d,g,q,v){try{const e=wevCur();if(!e||e.e.k!=="rush"||!d||!(q>0))return;const ns=Math.min(q,Math.max(0,+v||0));wevAdd("rush",(q-ns)*px(d,g));const L=wevLed(),k=d.id+":"+g;L.r[k]=(+L.r[k]||0)+q}catch(e){}}
+function wevFlipOK(h){const c=wevCur();return !!(c&&h&&+h.t>=c.t0)}
 function wevDay(){const c=wevCur();if(!c||c.e.k!=="tour")return;let t=0;for(const id in S.own){const c2=CITIES[id];if(!c2)continue;for(const k of WEVTOUR){if(!S.own[id][k])continue;const b=BIZ.find(x=>x.k===k);if(b)t+=Math.max(0,cityUnitsP(b,c2))}}wevAdd("tour",t)}
 const wevPts=s=>fmt((+s||0)*1000);
 function wevGoal0(w){return Math.round(wevKind0(w).goal*wevS().gf)}
@@ -13848,7 +13868,7 @@ function wevApp(){const now=Date.now(),w=wevWk(now),c=wevCur(now),e=wevKind(w),E
   <div class="ph-rows"><div><span>Your score</span><b>${wevPts(E.s[w])}</b></div><div><span>Rank</span><b>${on?(rk?"#"+rk:"—"):"offline"}</b></div>${bd?`<div><span>World goal</span><b>${Math.min(100,Math.round(bd.prog/bd.goal*100))}%</b></div>`:""}</div>
   <button class="buy" data-ph="evopen" style="width:100%;margin-top:8px;color:#fff;background:${e.col}!important;border-color:${e.col}">Open the event board</button><p class="ph-sub">${e.how}</p>`}
 every(5000,wevTick);setTimeout(wevTick,1500);every(3000,()=>{if(!document.hidden&&document.getElementById("evpop"))wevRender()});
-window.__evt={S:()=>wevS(),WEV,cur:t=>wevCur(t),wk:t=>wevWk(t),kind:w=>wevKind0(w),tick:()=>{WEV.c.t=0;wevTick()},fx:()=>{WEV.c.t=0;return wevFx()},add:wevAdd,day:wevDay,
+window.__evt={S:()=>wevS(),WEV,cur:t=>wevCur(t),wk:t=>wevWk(t),kind:w=>wevKind0(w),tick:()=>{WEV.c.t=0;wevTick()},fx:()=>{WEV.c.t=0;return wevFx()},add:wevAdd,day:wevDay,led:t=>wevLed(t),boom:wevBoom,sale:wevSale,buy:wevBuy,rout:wevRushOut,rin:wevRushIn,flipok:wevFlipOK,propF:()=>{WEV.c.t=0;return wevPropF()},
   mock:be=>{WEV.be=be;WEV.unsub=null;WEV.doc=null;WEV.all={};WEV.allAt={};WEV.sync={};WEV.cf={};WEV.put=0;WEV.mpub=0;WEV.busy=0;WEV.mbusy=0},reset:()=>{WEV.put=0;WEV.mpub=0;WEV.allAt={};WEV.c.t=0},open:wevOpen,pay:wevPay,gpay:wevGoalPay,board:wevBoard,master:t=>{WEV.mpub=0;wevMaster(t||Date.now())},claim:t=>wevClaim(t||Date.now()),sync:t=>wevSync(t||Date.now())};
 /* ---------- Company IPO (Stocks app > My IPO and Players tabs; design: ipo-design.md) ----------
    Phase 1 (solo): S.ipo is your listing. You sell 10-49% of your company to AI investors for cash now (capped at 50% of net worth); in return the
@@ -15813,13 +15833,13 @@ function smWage(c){if(!S.smkt||!S.smkt[c.id])return 0;const t=S.smkt[c.id],st=t.
 function smMgrPull(c,t){if(!(t.st&&t.st.mgr>0))return 0;let n=0;for(const g of t.ls||[])if(!(+(t.keep||{})[g]>0))n+=smPull(c,t,g);return n}
 function smMgrAll(){if(!S.smkt)return;for(const id in S.smkt){const c=CITIES[id];if(!c||!smLv(c))continue;try{smMgrPull(c,smS(c))}catch(e){}}}
 function smPull(c,t,g){const inv=S.inv[c.id];if(!inv||!(inv[g]>0))return 0;const q=Math.min(inv[g],smCap(c,t)-(t.sh[g]||0));if(q<=0)return 0;inv[g]-=q;if(inv[g]<1e-6)delete inv[g];t.sh[g]=(t.sh[g]||0)+q;return q}
-function smBuy(c,t,g,fee){const q=Math.floor(smCap(c,t)-(t.sh[g]||0));if(q<1)return 0;const b=buyGood(c,g,q),v=b.v*(1+(fee||0));if(S.cash<v)return -1;S.cash-=v;b.commit();t.sh[g]=(t.sh[g]||0)+q;return v}
+function smBuy(c,t,g,fee){const q=Math.floor(smCap(c,t)-(t.sh[g]||0));if(q<1)return 0;const b=buyGood(c,g,q,1),v=b.v*(1+(fee||0));if(S.cash<v)return -1;S.cash-=v;b.commit();t.sh[g]=(t.sh[g]||0)+q;return v}
 /* keep-stocked refill: top good g up to its keep target, depot first (free), then market at +5% if auto-buy is on, within today's cap. Returns spend */
 function smKeepT(c,t,g){return Math.min(smCap(c,t),Math.floor(+t.keep[g]||0))}
 function smFill(c,t,g,buy){const k=smKeepT(c,t,g);let need=k-(t.sh[g]||0);if(need<.01)return 0;const inv=S.inv[c.id];
   if(inv&&inv[g]>0){const q=Math.min(inv[g],need);inv[g]-=q;if(inv[g]<1e-6)delete inv[g];t.sh[g]=(t.sh[g]||0)+q;need-=q}
   if(!buy||!t.ab[g])return 0;let q=Math.floor(need);if(q<1)return 0;if(t.abd.d!==S.day)t.abd={d:S.day,v:0};const left=Math.min(t.cap-t.abd.v,S.cash);if(left<=0)return 0;
-  let b=buyGood(c,g,q),v=b.v*(1+SM_CT_FEE);if(v>left){q=Math.floor(q*left/v);if(q<1)return 0;b=buyGood(c,g,q);v=b.v*(1+SM_CT_FEE);if(v>left)return 0}
+  let b=buyGood(c,g,q,1),v=b.v*(1+SM_CT_FEE);if(v>left){q=Math.floor(q*left/v);if(q<1)return 0;b=buyGood(c,g,q,1);v=b.v*(1+SM_CT_FEE);if(v>left)return 0}
   S.cash-=v;b.commit();t.sh[g]=(t.sh[g]||0)+q;t.abd.v+=v;return v}
 function smHour(quiet){if(!S.smkt)return;for(const id in S.smkt){const c=CITIES[id];if(!c)continue;const lv=smLv(c);if(!lv)continue;if(typeof unhOn==="function"&&unhOn(c))continue;const t=smS(c),tr=SM_TIER[t.tier];if(t.alc)try{smAutoLco(c,t)}catch(e){}
     let ctSp=0;for(const g of t.ls)ctSp+=smFill(c,t,g,1);

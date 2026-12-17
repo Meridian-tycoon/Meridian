@@ -1150,6 +1150,7 @@ function handlers.buy(player, s, good, qty, ci)
 		return false, ("Not enough depot space: %d t free"):format(math.floor(Fleet.Room(s, ci)))
 	end
 	s.cash -= cost
+	More.mods.baz.Bought(s, good, cost)
 	local inv = Fleet.Inv(s, ci)
 	inv[good] = (inv[good] or 0) + qty
 	return true, ("Bought %d %s"):format(qty, g.name)
