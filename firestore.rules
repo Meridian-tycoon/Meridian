@@ -1315,6 +1315,50 @@ service cloud.firestore {
         == cabNew(cabDep(c), k) - cabOld(cabDep(c), k);
     }
     // Shared funds of one country's cabinet: members add money; spending happens in a transaction by the Leader.
+    // Antitrust cases (City Market Leader): one doc per country, atc/{countryKey}. The market leader (uid) files it, addressed
+    // to that country's Leader (by). Only the addressed Leader rules once (st p -> o/w/d); the owner then settles (paid/bribed).
+    // The owner may refile over their own doc, or over anyone's doc older than 48 h. Owner or addressed Leader may delete.
+    function atcOk(d) {
+      return d.keys().hasOnly(['uid', 'name', 'c', 'city', 'share', 'inc', 'fine', 'by', 'st', 'at', 'byName', 'bribe'])
+        && d.keys().hasAll(['uid', 'name', 'c', 'city', 'share', 'inc', 'fine', 'by', 'st', 'at'])
+        && d.name is string && d.name.size() <= 20
+        && d.c is string && d.c.size() <= 40
+        && d.city is int && d.city >= 0
+        && d.share is number && d.inc is number && d.fine is number && d.fine >= 0 && d.fine <= 20000000
+        && d.by is string && d.by.size() <= 128
+        && (!('byName' in d) || (d.byName is string && d.byName.size() <= 20))
+        && (!('bribe' in d) || (d.bribe is number && d.bribe >= 0 && d.bribe <= 20000000));
+    }
+    match /atc/{id} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null && id.matches('[A-Za-z0-9]{1,30}')
+        && atcOk(request.resource.data) && request.resource.data.uid == request.auth.uid
+        && request.resource.data.by != request.auth.uid
+        && request.resource.data.st == 'p' && request.resource.data.at == request.time;
+      allow update: if request.auth != null && atcOk(request.resource.data) && (
+          // owner refiles (new pending case) or settles a ruled case
+          (resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid
+            && ((request.resource.data.st == 'p' && request.resource.data.by != request.auth.uid && request.resource.data.at == request.time
+                 && (resource.data.st in ['w', 'paid', 'bribed'] || resource.data.at.toMillis() < request.time.toMillis() - 259200000))
+              || (resource.data.st == 'o' && request.resource.data.st == 'paid'
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['st', 'fine'])
+                  && request.resource.data.fine <= resource.data.fine)
+              || (resource.data.st == 'd' && request.resource.data.st == 'bribed'
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['st', 'bribe'])
+                  && request.resource.data.get('bribe', 0) <= resource.data.get('bribe', 0))))
+          // someone else's stale case (48 h) is replaced by a new pending one
+          || (resource.data.uid != request.auth.uid && request.resource.data.uid == request.auth.uid
+            && resource.data.at.toMillis() < request.time.toMillis() - 172800000
+            && request.resource.data.st == 'p' && request.resource.data.by != request.auth.uid && request.resource.data.at == request.time)
+          // the addressed Leader rules once
+          || (resource.data.st == 'p' && resource.data.by == request.auth.uid && govLeader(resource.data.c)
+            && request.resource.data.st in ['o', 'w', 'd']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['st', 'byName', 'bribe'])
+            && (request.resource.data.st == 'd'
+              ? ('bribe' in request.resource.data && request.resource.data.bribe <= resource.data.fine * 0.4)
+              : !request.resource.data.diff(resource.data).affectedKeys().hasAny(['bribe']))));
+      allow delete: if request.auth != null && (resource.data.uid == request.auth.uid || resource.data.by == request.auth.uid);
+    }
     match /cab/{c} {
       allow read: if govOf(c);
       allow create, update: if govOf(c)
