@@ -1,7 +1,8 @@
 -- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend with XF_MIN / XF_CAP).
 -- Leaderboard: the server writes each player's net worth to an OrderedDataStore and mirrors the top 25 to ReplicatedStorage attribute "LB" (JSON).
 -- Send money: to a player in the same server, $1 to $500B a transfer (developer $100T), no fee, like the web.
--- Not ported: the player goods market, fuel market, ore exchange, business auctions between players, shared wars and cabinets
+-- Business auctions between players live in Shared/PAuction.lua (phone Biz Auctions).
+-- Not ported: the player goods market, fuel market, ore exchange, shared wars and cabinets
 -- (a Roblox server holds separate worlds per player; those need a shared world first).
 local Shared = script.Parent
 local O = { KEY = "online" }
