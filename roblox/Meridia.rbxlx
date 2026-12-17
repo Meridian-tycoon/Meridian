@@ -19230,13 +19230,17 @@ local function drain(s, ctx, st, A, log)
 	end
 	q = type(q) == "table" and q or {}
 	-- every payout is paid however old it is (a seller may be away for months); a collected id stays in A.done until the
-	-- queue no longer holds it, so a replay is cleared and never paid twice
-	local inq = {}
+	-- queue no longer holds it, so a replay is cleared and never paid twice. A payout older than KEEP is only paid while
+	-- A.mine still holds its listing (Collect, drain and the sold branch clear it), so a replay after its A.done id was
+	-- pruned is cleared from the queue but not paid again
+	local inq, drop = {}, {}
 	local added, n0, clear = {}, #log, false
 	for _, p in ipairs(q) do
 		if type(p) == "table" and p.id then
 			inq[p.id] = true
-			if not A.pay[p.id] and not A.done[p.id] then
+			if not A.pay[p.id] and not A.done[p.id] and ctx.now - (tonumber(p.t) or 0) > P.KEEP and not A.mine[p.a] then
+				drop[p.id] = true
+			elseif not A.pay[p.id] and not A.done[p.id] then
 				table.insert(added, { p.id, p.a, A.mine[p.a] })
 				A.pay[p.id] = p
 				A.mine[p.a] = nil
@@ -19269,7 +19273,7 @@ local function drain(s, ctx, st, A, log)
 			end
 			local keep = {}
 			for _, p in ipairs(cur) do
-				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id])) then
+				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id] or drop[p.id])) then
 					table.insert(keep, p)
 					if type(p) == "table" and p.id then
 						left[p.id] = true

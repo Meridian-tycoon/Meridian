@@ -391,10 +391,10 @@ do
 	b.s.pauc.esc["9_7"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.TTL - 1 }
 	P.Sweep(b.s, b.ctx(), S.st)
 	check("unclaimed vanished listing past TTL: refund", b.s.cash == 5e5)
-	-- a payout older than KEEP is still paid (the seller was away); a collected one older than KEEP is cleared, and its
-	-- id is remembered until the queue no longer holds it
+	-- a payout older than KEEP is still paid when the seller was never paid (A.mine still holds the listing); a collected
+	-- one older than KEEP is cleared, and its id is remembered until the queue no longer holds it
 	local sel = player(61, 0)
-	sel.s.pauc = { done = { ["61_3_5"] = clock - P.KEEP - 5, ["61_4_5"] = clock - P.KEEP - 5 } }
+	sel.s.pauc = { done = { ["61_3_5"] = clock - P.KEEP - 5, ["61_4_5"] = clock - P.KEEP - 5 }, mine = { ["61_1"] = { x = { id = 1, k = "cafe", c = 3, lv = 1 }, min = 1e5, e = clock - P.KEEP - 100, fee = 0, hi = 0, hb = 0, hn = "" } } }
 	S.q[61] = { { id = "61_1_5", a = "61_1", to = 61, amt = 1e6, k = "cafe", c = 3, t = clock - P.KEEP - 1 }, { id = "61_2_5", a = "61_2", to = 61, amt = 2e6, k = "cafe", c = 3, t = clock - 10 }, { id = "61_3_5", a = "61_3", to = 61, amt = 3e6, k = "cafe", c = 3, t = clock - P.KEEP - 9 } }
 	S.down = false
 	local realQ = S.st.qupdate
@@ -405,6 +405,7 @@ do
 	end
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
 	check("payout older than 60 d still paid", sel.s.pauc.pay["61_1_5"] ~= nil and sel.s.pauc.pay["61_2_5"] ~= nil)
+	check("old payout for a never-paid seller paid, listing cleared", sel.s.pauc.pay["61_1_5"] ~= nil and sel.s.pauc.mine["61_1"] == nil)
 	check("old collected payout not paid again", sel.s.pauc.pay["61_3_5"] == nil and sawDone)
 	check("old done id kept while queued", sel.s.pauc.done["61_3_5"] ~= nil)
 	check("old done id not in the queue forgotten", sel.s.pauc.done["61_4_5"] == nil)
@@ -412,6 +413,11 @@ do
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
 	check("queue cleared", #S.q[61] == 0)
 	check("old done id forgotten once cleared", sel.s.pauc.done["61_3_5"] == nil and sel.s.pauc.pay["61_3_5"] == nil)
+	-- the old payout is replayed into the queue after its done id was pruned: A.mine no longer holds the listing -> not paid, cleared
+	S.q[61] = { { id = "61_3_5", a = "61_3", to = 61, amt = 3e6, k = "cafe", c = 3, t = clock - P.KEEP - 9 } }
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	check("replay after done id pruned not paid", sel.s.pauc.pay["61_3_5"] == nil and sel.s.pauc.done["61_3_5"] == nil)
+	check("replay after done id pruned cleared from queue", #S.q[61] == 0)
 	-- a pending listing that finds an old "back" record never landed: business and fee come back
 	local c = player(62, 1e6)
 	local x = addShop(c, "cafe", 1)
