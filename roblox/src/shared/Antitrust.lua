@@ -32,22 +32,77 @@ function AT.S(s)
 	return m
 end
 
--- business types you own in city ci / types open to you there (company-only types need an HQ in the country)
-function AT.Share(s, ci)
-	local own = {}
-	local any = false
-	for _, x in ipairs(s and s.shops or {}) do
-		if x.city == ci then
-			own[x.k] = true
-			any = true
+-- a shop's business type for market share: each custom brand is its own type (web: brands are their own BIZ entry)
+function AT.Kind(x)
+	return x.cn and ("cb:" .. tostring(x.cn)) or x.k
+end
+-- the probe's country, falling back to the city's country if the saved one is unknown (old or bad saves)
+function AT.Country(p)
+	if not p then
+		return nil
+	end
+	if Gov.SCALE[p.n] then
+		return p.n
+	end
+	local c = Data.Cities[tonumber(p.city) or 0]
+	return c and Gov.SCALE[c.country] and c.country or nil
+end
+
+-- Share cache: Retail.Profit asks for the share once per shop, so the owned-types map is built once per
+-- state table and rebuilt when the second, the shop count, the shop list or the HQ count changes.
+local cache = setmetatable({}, { __mode = "k" })
+local function hqCount(s)
+	local n = 0
+	for _ in pairs(type(s.hq) == "table" and s.hq or {}) do
+		n += 1
+	end
+	return n
+end
+local function owned(s)
+	local shops = s.shops or {}
+	local now, n, h = os.time(), #shops, hqCount(s)
+	local e = cache[s]
+	if e and e.t == now and e.n == n and e.h == h and e.ref == shops then
+		return e
+	end
+	e = { t = now, n = n, h = h, ref = shops, own = {}, sh = {} }
+	for _, x in ipairs(shops) do
+		if x.city ~= nil then
+			local o = e.own[x.city]
+			if not o then
+				o = {}
+				e.own[x.city] = o
+			end
+			o[AT.Kind(x)] = true
 		end
 	end
-	if not any then
+	cache[s] = e
+	return e
+end
+
+-- business types you own in city ci / types open to you there (company-only types need an HQ in the country)
+function AT.Share(s, ci)
+	if not s then
+		return 0
+	end
+	local e = owned(s)
+	local v = e.sh[ci]
+	if v then
+		return v
+	end
+	local own = e.own[ci]
+	if not own then
 		return 0
 	end
 	local c = Data.Cities[ci]
 	local hq = nil
 	local n, t = 0, 0
+	for k in pairs(own) do
+		if string.sub(k, 1, 3) == "cb:" then
+			n += 1
+			t += 1
+		end
+	end
 	for _, b in ipairs(Data.Biz) do
 		local o = own[b.key]
 		if not o and b.co and hq == nil then
@@ -60,7 +115,9 @@ function AT.Share(s, ci)
 			end
 		end
 	end
-	return t > 0 and n / t or 0
+	v = t > 0 and n / t or 0
+	e.sh[ci] = v
+	return v
 end
 function AT.Lead(s, ci)
 	return AT.Share(s, ci) >= AT.D.lead
@@ -198,6 +255,45 @@ local function open(s, ci, log, dev)
 	ai(s, ci, fine, log)
 end
 
+-- the business type "Sell weakest business" would sell in city ci: kind, display name, how many shops.
+-- Lowest summed profit wins; ties go to the first in Data.Biz order, then brands by name.
+function AT.Weakest(s, ci)
+	local HQ = require(Shared:WaitForChild("HQ"))
+	local Retail = require(Shared:WaitForChild("Retail"))
+	local sum, cnt, nm, cbs = {}, {}, {}, {}
+	for _, x in ipairs(s.shops or {}) do
+		if x.city == ci then
+			local k = AT.Kind(x)
+			if not sum[k] then
+				sum[k], cnt[k] = 0, 0
+				if x.cn then
+					nm[k] = tostring(x.cn)
+					table.insert(cbs, k)
+				end
+			end
+			sum[k] += HQ.ShopProfit(s, x)
+			cnt[k] += 1
+		end
+	end
+	table.sort(cbs)
+	local k, lo = nil, math.huge
+	for _, b in ipairs(Data.Biz) do
+		if sum[b.key] and sum[b.key] < lo then
+			k, lo = b.key, sum[b.key]
+		end
+	end
+	for _, ck in ipairs(cbs) do
+		if sum[ck] < lo then
+			k, lo = ck, sum[ck]
+		end
+	end
+	if not k then
+		return nil
+	end
+	local b = Retail.ByKey[k]
+	return k, nm[k] or (b and string.lower(b.name)) or k, cnt[k]
+end
+
 -- the owner answers an open probe: "sell" | "fine" | "lobby" (web mlAct). Returns ok, message.
 local function answer(s, a, auto, dev, log)
 	local m = AT.S(s)
@@ -206,23 +302,11 @@ local function answer(s, a, auto, dev, log)
 		return false, "No antitrust probe open"
 	end
 	local ci = tonumber(p.city)
-	local c, n = Data.Cities[ci], p.n
+	local c, n = Data.Cities[ci], AT.Country(p)
 	local Retail = require(Shared:WaitForChild("Retail"))
-	local HQ = require(Shared:WaitForChild("HQ"))
 	local msg
 	if a == "sell" then
-		local sum = {}
-		for _, x in ipairs(s.shops or {}) do
-			if x.city == ci then
-				sum[x.k] = (sum[x.k] or 0) + HQ.ShopProfit(s, x)
-			end
-		end
-		local k, lo = nil, math.huge
-		for _, b in ipairs(Data.Biz) do
-			if sum[b.key] and sum[b.key] < lo then
-				k, lo = b.key, sum[b.key]
-			end
-		end
+		local k, label = AT.Weakest(s, ci)
 		if not k or dev then
 			done(s, ci)
 			msg = "Probe closed"
@@ -231,15 +315,18 @@ local function answer(s, a, auto, dev, log)
 		end
 		for i = #s.shops, 1, -1 do
 			local x = s.shops[i]
-			if x.city == ci and x.k == k then
+			if x.city == ci and AT.Kind(x) == k then
 				-- same sale price as the Business tab's Sell button
 				s.cash += math.floor(Retail.Value(Retail.ByKey[x.k], c, x.level or 1) * (x.cm or 1) + 0.5)
 				table.remove(s.shops, i)
 			end
 		end
-		msg = ("Probe closed: you sold your %s in %s"):format(string.lower(Retail.ByKey[k].name), c.name)
+		msg = ("Probe closed: you sold your %s in %s"):format(label, c.name)
 		note(log, msg)
 	elseif a == "lobby" then
+		if not n then
+			return false, "Can't lobby: unknown country"
+		end
 		local g = Gov.G(s, n)
 		local cost = Gov.LobbyCost(s, n)
 		if s.cash < cost then

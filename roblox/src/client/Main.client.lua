@@ -969,20 +969,24 @@ local function shopPage(parent, ci)
 				.. (cd > os.time() and (" Cleared for %s."):format(AT.Dur(cd - os.time())) or ""), 12, T.muted, SANS, 3)
 			local pr = m.pr
 			if pr and tonumber(pr.city) == ci then
-				local lc = Gov.LobbyCost(state, pr.n)
+				local pn = AT.Country(pr)
+				local lc = pn and Gov.LobbyCost(state, pn) or nil
+				local wk, wname, wn = AT.Weakest(state, ci)
 				local pr2 = row(parent, 0)
 				text(pr2, "⚖️ Antitrust probe", 14, T.bad, BOLD, 1)
 				text(pr2, ("Opened by %s. Answer within %s or the fine is charged."):format(pr.src or "the government", AT.Dur(math.max(0, (pr.at or 0) + AT.D.wait - os.time()))), 12, T.muted, SANS, 2)
 				local br = buttonRow(pr2, 3)
-				pill(br, "Sell weakest business", "solid", function()
+				pill(br, wk and ("Sell weakest: %d× %s"):format(wn, wname) or "Close probe", "solid", function()
 					act("antitrust", "sell")
 				end)
 				pill(br, "Pay fine " .. money(pr.fine or 0), state.cash >= (pr.fine or 0) and "solid" or "ghost", function()
 					act("antitrust", "fine")
 				end)
-				pill(br, "Lobby " .. money(lc), state.cash >= lc and "solid" or "ghost", function()
-					act("antitrust", "lobby")
-				end)
+				if lc then
+					pill(br, "Lobby " .. money(lc), state.cash >= lc and "solid" or "ghost", function()
+						act("antitrust", "lobby")
+					end)
+				end
 			end
 		end
 	end
