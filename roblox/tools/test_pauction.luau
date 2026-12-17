@@ -1,0 +1,321 @@
+-- Stub tests for Shared/PAuction.lua (player business auctions) with in-memory storage standing in for
+-- MemoryStore (listings) and DataStore (payout queues). Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_pauction.luau
+local P = require("../src/shared/PAuction")
+
+local pass, fail = 0, 0
+local function check(name, cond, extra)
+	if cond then
+		pass += 1
+	else
+		fail += 1
+		print("FAIL " .. name .. (extra and (" :: " .. tostring(extra)) or ""))
+	end
+end
+local function deep(v)
+	if type(v) ~= "table" then
+		return v
+	end
+	local o = {}
+	for k, x in pairs(v) do
+		o[k] = deep(x)
+	end
+	return o
+end
+
+-- storage stub: values are deep-copied in and out (like the real services, which serialise them)
+local function newStore()
+	local S = { map = {}, q = {}, down = false, lose = false, calls = 0 }
+	S.st = {
+		get = function(id)
+			if S.down then
+				return false, "down"
+			end
+			return true, deep(S.map[id])
+		end,
+		update = function(id, fn)
+			if S.down then
+				return false, "down"
+			end
+			local v = fn(deep(S.map[id]))
+			if v == nil then
+				return true, nil
+			end
+			S.map[id] = deep(v)
+			if S.lose then -- the write lands but the answer is lost
+				return false, "timeout"
+			end
+			return true, deep(v)
+		end,
+		remove = function(id)
+			if S.down then
+				return false
+			end
+			S.map[id] = nil
+			return true
+		end,
+		qget = function(uid)
+			if S.down then
+				return false
+			end
+			return true, deep(S.q[uid])
+		end,
+		qupdate = function(uid, fn)
+			if S.down then
+				return false
+			end
+			local v = fn(deep(S.q[uid]))
+			if v ~= nil then
+				S.q[uid] = deep(v)
+			end
+			return true
+		end,
+	}
+	return S
+end
+
+local clock = 1e6
+local function player(uid, cash, dev)
+	local s = { cash = cash, shops = {}, nextId = 1 }
+	local p = { s = s, saved = nil }
+	p.ctx = function()
+		return {
+			uid = uid, name = "P" .. uid, dev = dev, now = clock,
+			save = function()
+				p.saved = deep(s)
+			end,
+			value = function(x)
+				return 1e6 * (x.level or 1)
+			end,
+			block = function()
+				return ""
+			end,
+			unh = function()
+				return false
+			end,
+		}
+	end
+	return p
+end
+local function addShop(p, k, lv, extra)
+	local x = { id = p.s.nextId, k = k, city = 3, level = lv }
+	for a, b in pairs(extra or {}) do
+		x[a] = b
+	end
+	table.insert(p.s.shops, x)
+	p.s.nextId += 1
+	return x
+end
+local function money(p)
+	return p.s.cash + P.Held(p.s)
+end
+
+-- ---------- 1. listing ----------
+do
+	local S = newStore()
+	local a = player(101, 1e6)
+	local x = addShop(a, "cafe", 2)
+	local ok, msg = P.List(a.s, a.ctx(), S.st, x.id, 3e6)
+	check("list ok", ok, msg)
+	check("list fee 1% of $2M = $20K", a.s.cash == 1e6 - 2e4, a.s.cash)
+	check("business held while listed", #a.s.shops == 0)
+	check("listing written", S.map["101_1"] and S.map["101_1"].st == "open" and S.map["101_1"].min == 3e6)
+	check("save written before the listing", a.saved and #a.saved.shops == 0)
+	check("already on auction", select(2, P.List(a.s, a.ctx(), S.st, x.id, 1)) == "You don't own it")
+	local y = addShop(a, "kiosk", 1, { cn = "Bean Co" })
+	check("own brand refused", select(2, P.List(a.s, a.ctx(), S.st, y.id, 1)) == "Your own brand can't be sold")
+	-- fee bounds
+	check("fee min $50", P.Fee(100) == 50)
+	check("fee max $250K", P.Fee(1e12) == 25e4)
+	check("fee 1%", P.Fee(123456) == 1234.56)
+	-- max 3 open
+	for i = 1, 2 do
+		local z = addShop(a, "cafe", 1)
+		check("list " .. (i + 1), (P.List(a.s, a.ctx(), S.st, z.id, 1)))
+	end
+	local z = addShop(a, "cafe", 1)
+	check("max 3 open", select(2, P.List(a.s, a.ctx(), S.st, z.id, 1)) == "Up to 3 auctions at a time")
+	-- fee short
+	local b = player(102, 10)
+	local w = addShop(b, "cafe", 1)
+	check("fee unaffordable", select(2, P.List(b.s, b.ctx(), S.st, w.id, 1)) == "The listing fee is $10.00K")
+end
+
+-- ---------- 2. bids, raises, escrow, refund when outbid, claim, payout, collect ----------
+do
+	local S = newStore()
+	local sel, b1, b2, dev = player(1, 1e6), player(2, 1e7), player(3, 1e7), player(4, 1e9, true)
+	local x = addShop(sel, "hotel", 3)
+	P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
+	local id = "1_1"
+	local total0 = money(sel) + money(b1) + money(b2)
+	check("self-bid refused", select(2, P.Bid(sel.s, sel.ctx(), S.st, id, 2e6)) == "That's your own auction")
+	check("dev can't bid", select(2, P.Bid(dev.s, dev.ctx(), S.st, id, 2e6)) == "The developer account can't bid in player auctions")
+	check("below start refused", select(2, P.Bid(b1.s, b1.ctx(), S.st, id, 999999)) == "Bid at least $1.00M")
+	check("over cap refused", select(2, P.Bid(b1.s, b1.ctx(), S.st, id, 6e11)) == "Bids are capped at $500.00B")
+	check("bid 1", (P.Bid(b1.s, b1.ctx(), S.st, id, 1e6)))
+	check("escrow taken", b1.s.cash == 9e6 and P.Held(b1.s) == 1e6)
+	check("top bidder can't bid again", select(2, P.Bid(b1.s, b1.ctx(), S.st, id, 2e6)) == "You're already the top bidder")
+	check("raise under 5% refused", select(2, P.Bid(b2.s, b2.ctx(), S.st, id, 1049999)) == "Bid at least $1.05M")
+	check("bid 2 (+5%)", (P.Bid(b2.s, b2.ctx(), S.st, id, 1050000)))
+	check("listing top is b2", S.map[id].hb == 3 and S.map[id].hi == 1050000)
+	P.Sweep(b1.s, b1.ctx(), S.st)
+	check("outbid refund", b1.s.cash == 1e7 and P.Held(b1.s) == 0)
+	check("b1 rebids over b2", (P.Bid(b1.s, b1.ctx(), S.st, id, 2e6)))
+	P.Sweep(b2.s, b2.ctx(), S.st)
+	check("b2 refunded", b2.s.cash == 1e7)
+	-- sweep before the end changes nothing for the winner
+	P.Sweep(b1.s, b1.ctx(), S.st)
+	check("no claim before end", P.Held(b1.s) == 2e6 and #b1.s.shops == 0)
+	check("seller can't cancel with bids", select(2, P.Cancel(sel.s, sel.ctx(), S.st, id)) == "It already has bids: it sells when the auction ends")
+	check("bid after end refused", (function()
+		clock += P.LEN
+		return select(2, P.Bid(b2.s, b2.ctx(), S.st, id, 5e6)) == "This auction has ended"
+	end)())
+	local log = P.Sweep(b1.s, b1.ctx(), S.st)
+	check("winner gets the business", #b1.s.shops == 1 and b1.s.shops[1].k == "hotel" and b1.s.shops[1].level == 3, #b1.s.shops)
+	check("escrow spent", P.Held(b1.s) == 0 and b1.s.cash == 8e6)
+	check("payout queued for seller", S.q[1] and #S.q[1] == 1 and S.q[1][1].amt == 2e6)
+	check("sold listing removed after payout queued", S.map[id] == nil)
+	check("winner log", log[1] and log[1]:find("You won the auction") ~= nil, log[1])
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	local pid
+	for k in pairs(sel.s.pauc.pay) do
+		pid = k
+	end
+	check("seller sees payout", pid ~= nil and next(sel.s.pauc.mine) == nil)
+	check("queue cleared after pickup", S.q[1] and #S.q[1] == 0)
+	local cash0 = sel.s.cash
+	check("collect", (P.Collect(sel.s, sel.ctx(), S.st, pid)))
+	check("seller gets 95%", sel.s.cash - cash0 == 1.9e6, sel.s.cash - cash0)
+	check("collect twice refused", not P.Collect(sel.s, sel.ctx(), S.st, pid))
+	-- replaying the same payout into the queue is ignored
+	S.q[1] = { { id = pid, a = id, to = 1, amt = 2e6, k = "hotel", c = 3 } }
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	check("replayed payout ignored", next(sel.s.pauc.pay) == nil and #S.q[1] == 0)
+	local total1 = money(sel) + money(b1) + money(b2)
+	check("money conserved except fees", total0 - total1 == 2e6 * P.FEE, total0 - total1)
+end
+
+-- ---------- 3. no bids: seller takes it back at the end; cancel before bids ----------
+do
+	local S = newStore()
+	local sel = player(10, 1e6)
+	local x = addShop(sel, "cafe", 1)
+	P.List(sel.s, sel.ctx(), S.st, x.id, 5e6)
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	check("still listed before the end", #sel.s.shops == 0)
+	clock += P.LEN
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	check("no bids -> back at the end", #sel.s.shops == 1 and next(sel.s.pauc.mine) == nil and S.map["10_1"] == nil)
+	P.List(sel.s, sel.ctx(), S.st, x.id, 5e6)
+	local c0 = sel.s.cash
+	check("cancel before bids", (P.Cancel(sel.s, sel.ctx(), S.st, "10_1")))
+	check("fee not refunded on cancel", sel.s.cash == c0 and #sel.s.shops == 1)
+end
+
+-- ---------- 4. unclaimed 7 days: seller takes it back, winner refunded ----------
+do
+	local S = newStore()
+	local sel, w = player(20, 1e6), player(21, 1e7)
+	local x = addShop(sel, "cafe", 1)
+	P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
+	P.Bid(w.s, w.ctx(), S.st, "20_1", 1e6)
+	clock += P.LEN + 3600
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	check("seller waits during grace", #sel.s.shops == 0)
+	check("early take back refused", not P.Cancel(sel.s, sel.ctx(), S.st, "20_1"))
+	clock += P.GRACE
+	check("take back after grace", (P.Cancel(sel.s, sel.ctx(), S.st, "20_1")))
+	check("seller has business", #sel.s.shops == 1)
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("winner refunded", w.s.cash == 1e7 and #w.s.shops == 0)
+end
+
+-- ---------- 5. failures: services down, lost answers, crashes ----------
+do
+	local S = newStore()
+	local sel, b = player(30, 1e6), player(31, 1e7)
+	local x = addShop(sel, "cafe", 1)
+	-- listing write lands but the answer is lost: stays pending, the sweep confirms it
+	S.lose = true
+	local ok = P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
+	S.lose = false
+	check("lost answer: not ok", not ok)
+	check("lost answer: pending", sel.s.pauc.mine["30_1"].pend == true)
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	check("lost answer: confirmed by sweep", sel.s.pauc.mine["30_1"].pend == nil and #sel.s.shops == 0)
+	-- service down for a bid: nothing changes
+	S.down = true
+	local c0 = b.s.cash
+	check("bid while down refused", select(2, P.Bid(b.s, b.ctx(), S.st, "30_1", 1e6)) == P.BUSY and b.s.cash == c0)
+	local log = P.Sweep(b.s, b.ctx(), S.st)
+	check("sweep while down is a no-op", #log == 0)
+	S.down = false
+	-- bid lands, answer lost: escrow kept, sweep keeps it (top bidder)
+	S.lose = true
+	P.Bid(b.s, b.ctx(), S.st, "30_1", 1e6)
+	S.lose = false
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("lost bid answer: escrow kept", P.Held(b.s) == 1e6 and b.s.cash == 9e6)
+	-- winner crashes right after claiming (save not written): reload the earlier save, sweep resumes the claim
+	clock += P.LEN
+	local before = deep(b.s)
+	local okU = S.st.update("30_1", function(a)
+		a.st = "sold"
+		return a
+	end)
+	check("claim write", okU)
+	b.s = before
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("resumed claim gives business", #b.s.shops == 1 and P.Held(b.s) == 0)
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	local n = 0
+	for _ in pairs(sel.s.pauc.pay) do
+		n += 1
+	end
+	check("seller has exactly one payout", n == 1, n)
+	-- the seller also saw the sold listing (backup path) before the queue: still one payout
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	n = 0
+	for _ in pairs(sel.s.pauc.pay) do
+		n += 1
+	end
+	check("still one payout", n == 1)
+end
+
+-- ---------- 6. a listing that never reached the auction house: business and fee come back ----------
+do
+	local S = newStore()
+	local sel = player(40, 1e6)
+	local x = addShop(sel, "cafe", 1)
+	S.down = true
+	check("list while down", select(2, P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)) == P.BUSY)
+	S.down = false
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	check("never listed: business back", #sel.s.shops == 1)
+	check("never listed: fee back", sel.s.cash == 1e6, sel.s.cash)
+	-- a bid on a listing that vanished (expired) is refunded
+	local b = player(41, 1e6)
+	b.s.pauc = { esc = { ["9_9"] = { amt = 5e5, k = "cafe", c = 3 } } }
+	b.s.cash = 5e5
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("vanished listing: escrow back", b.s.cash == 1e6 and P.Held(b.s) == 0)
+end
+
+-- ---------- 7. old saves and helpers ----------
+do
+	local s = { cash = 1 }
+	check("defaults", type(P.S(s).mine) == "table" and type(s.pauc.done) == "table")
+	check("worth of empty save", P.Worth({ cash = 0 }) == 0)
+	check("min bid with no bids", P.MinBid({ min = 7, hb = 0 }) == 7)
+	check("min bid +5% rounded up", P.MinBid({ hi = 101, hb = 5 }) == 107)
+	check("net 95%", P.Net(1000) == 950)
+	local list = P.Browse({ { key = "a", value = { st = "open", e = clock + 10 } }, { key = "b", value = { st = "sold", e = clock + 10 } }, { key = "c", value = { st = "open", e = clock + 5 } }, { key = "d", value = { st = "open", e = clock - 1 } } }, clock)
+	check("browse filters and sorts", #list == 2 and list[1].e == clock + 5)
+end
+
+print(("PAuction stub tests: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then
+	error("failures")
+end

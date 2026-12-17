@@ -1,0 +1,759 @@
+-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
+-- Sell a whole business to another player: 24 h auctions, 1% listing fee ($50 min, $250K max, not refunded), up to 3 open listings,
+-- one per business, bids rise at least 5%, $500B cap, the bid's cash is held in escrow (returned when outbid), the seller collects 95%
+-- of the top bid, and if the winner doesn't claim within 7 days of the end the seller can take the business back (the winner is refunded).
+--
+-- Rules and flow only: no Roblox services are touched at load, and storage is injected so the luau CLI can test it
+-- (roblox/tools/test_pauction.luau). On Roblox the server passes:
+--   st = { get(id) -> ok, listing|nil                 listings live in a MemoryStore sorted map (shared by every server)
+--          update(id, fn) -> ok, listing|nil          atomic: fn(old) returns the new listing, or nil to leave it (= refused)
+--          remove(id) -> ok
+--          qget(uid) -> ok, {payout}                  each seller's payout queue lives in a DataStore (durable)
+--          qupdate(uid, fn) -> ok }                   atomic: fn(oldList) returns the new list, or nil to leave it
+--   ctx = { uid, name, dev, now, save(), value(shop) -> game sale value, block(k, city) -> "" | why, unh(city) -> bool,
+--           bizName(k), cityName(city) }
+-- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at}: st "open" -> "sold" (winner claimed) | "back" (seller took it back).
+-- Save: s.pauc = { mine = {id = {x = shop, min, e, fee, pend, hi, hb, hn}},  -- my listings (the business is held here while listed)
+--                  esc = {id = {amt, k, c, lv, e, sn}},                       -- my bids: cash held in escrow
+--                  pay = {pid = payout}, out = {pid = payout}, done = {pid = t} } -- payouts to collect / to deliver / collected
+-- Every step writes the player's save before it touches the shared listing, so a crash or a failed call is put right by the next sweep:
+-- a listing that never got written returns the business (and the fee); a bid that didn't land returns its escrow.
+local P = { KEY = "pauc" }
+P.LEN = 24 * 3600 -- BAC.len (one real day)
+P.FEE = 0.05 -- BAC.fee: off the final price
+P.RAISE = 1.05 -- BAC.raise
+P.MAXOPEN = 3 -- BAC.maxOpen
+P.GRACE = 7 * 24 * 3600 -- BAC.grace
+P.LFEE, P.LMIN, P.LMAX = 0.01, 50, 25e4 -- BAC.lfee / lmin / lmax
+P.CAP = 5e11 -- BAC.cap (same as a player transfer)
+P.TTL = 38 * 86400 -- MemoryStore expiry for a listing (reset on every write; the service allows 45 days)
+P.KEEP = 60 * 86400 -- collected payout ids are remembered this long (so a payout can't be collected twice)
+P.DOWN = "Business auctions are unavailable here (they need a live Roblox server with API services on)"
+P.BUSY = "The auction service didn't answer. Nothing is lost: it's put right within a minute"
+
+local function money(v)
+	local a = math.abs(v)
+	for _, u in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+		if a >= u[1] then
+			return ("%s$%.2f%s"):format(v < 0 and "-" or "", a / u[1], u[2])
+		end
+	end
+	if a < 100 and a ~= math.floor(a) then
+		return ("%s$%.2f"):format(v < 0 and "-" or "", a)
+	end
+	return ("%s$%d"):format(v < 0 and "-" or "", math.floor(a + 0.5))
+end
+P.money = money
+
+function P.S(s)
+	local a = type(s.pauc) == "table" and s.pauc or {}
+	for _, k in ipairs({ "mine", "esc", "pay", "out", "done" }) do
+		if type(a[k]) ~= "table" then
+			a[k] = {}
+		end
+	end
+	s.pauc = a
+	return a
+end
+function P.MinBid(a)
+	if (a.hb or 0) ~= 0 then
+		return math.ceil((a.hi or 0) * P.RAISE)
+	end
+	return math.max(1, a.min or 1)
+end
+function P.Fee(v)
+	return math.floor(math.min(P.LMAX, math.max(P.LMIN, (tonumber(v) or 0) * P.LFEE)) * 100 + 0.5) / 100
+end
+function P.Net(amt)
+	return math.floor(math.max(0, math.min(P.CAP, tonumber(amt) or 0)) * (1 - P.FEE) + 0.5)
+end
+function P.Id(uid, shopId)
+	return tostring(uid) .. "_" .. tostring(shopId)
+end
+function P.PayId(a)
+	return tostring(a.id) .. "_" .. tostring(a.e)
+end
+function P.Count(s)
+	local n = 0
+	for _ in pairs(P.S(s).mine) do
+		n += 1
+	end
+	return n
+end
+-- cash held in escrow on my bids
+function P.Held(s)
+	local t = 0
+	for _, e in pairs(P.S(s).esc) do
+		t += tonumber(e.amt) or 0
+	end
+	return t
+end
+-- net worth: escrow is still my cash; a payout waiting to be collected is money owed to me
+function P.Worth(s)
+	if type(s.pauc) ~= "table" then
+		return 0
+	end
+	local t = P.Held(s)
+	for _, p in pairs(s.pauc.pay or {}) do
+		t += P.Net(p.amt)
+	end
+	return t
+end
+-- open listings from a sorted-map range, soonest ending first
+function P.Browse(items, now)
+	local out = {}
+	for _, it in ipairs(items or {}) do
+		local a = it.value or it
+		if type(a) == "table" and a.st == "open" and (a.e or 0) > now then
+			table.insert(out, a)
+		end
+	end
+	table.sort(out, function(x, y)
+		return (x.e or 0) < (y.e or 0)
+	end)
+	return out
+end
+
+-- one action per player at a time (requests yield while the services answer)
+local busy = {}
+local function lock(uid)
+	if busy[uid] then
+		return false
+	end
+	busy[uid] = true
+	return true
+end
+local function unlock(uid)
+	busy[uid] = nil
+end
+local function nm(ctx, k, c)
+	return (ctx.bizName and ctx.bizName(k) or tostring(k)), (ctx.cityName and ctx.cityName(c) or tostring(c))
+end
+local function shopIdx(s, id)
+	for i, x in ipairs(s.shops or {}) do
+		if x.id == id then
+			return i, x
+		end
+	end
+	return nil, nil
+end
+
+-- why this business can't be listed ("" if it can)
+function P.Can(s, ctx, x)
+	if not x then
+		return "You don't own it"
+	end
+	if x.cn then
+		return "Your own brand can't be sold"
+	end
+	if ctx.unh and ctx.unh(x.city) then
+		local _, cn = nm(ctx, x.k, x.city)
+		return cn .. " is uninhabitable"
+	end
+	local A = P.S(s)
+	if A.mine[P.Id(ctx.uid, x.id)] then
+		return "Already on auction"
+	end
+	if P.Count(s) >= P.MAXOPEN then
+		return ("Up to %d auctions at a time"):format(P.MAXOPEN)
+	end
+	local f = P.Fee(ctx.value(x))
+	if (s.cash or 0) < f then
+		return "The listing fee is " .. money(f)
+	end
+	return ""
+end
+
+-- the business comes back to the seller (and the fee, if the listing never reached the auction house)
+local function giveBack(s, A, id, m, refundFee)
+	A.mine[id] = nil
+	s.shops = s.shops or {}
+	local _, have = shopIdx(s, m.x.id)
+	if not have then
+		table.insert(s.shops, m.x)
+	end
+	if refundFee then
+		s.cash += m.fee or 0
+	end
+end
+
+function P.List(s, ctx, st, shopId, min)
+	if not lock(ctx.uid) then
+		return false, "One moment…"
+	end
+	local ok, a, b = pcall(function()
+		local i, x = shopIdx(s, tonumber(shopId))
+		local why = P.Can(s, ctx, x)
+		if why ~= "" then
+			return false, why
+		end
+		min = math.floor((tonumber(min) or 0) + 0.5)
+		if not (min >= 1) then
+			return false, "Enter a starting price"
+		end
+		min = math.min(P.CAP, min)
+		local A, id, fee, e = P.S(s), P.Id(ctx.uid, x.id), P.Fee(ctx.value(x)), ctx.now + P.LEN
+		local bn, cn = nm(ctx, x.k, x.city)
+		-- hold the business and take the fee in the save first
+		table.remove(s.shops, i)
+		s.cash -= fee
+		A.mine[id] = { x = x, min = min, e = e, fee = fee, pend = true, hi = 0, hb = 0, hn = "" }
+		ctx.save()
+		local rec = { id = id, uid = ctx.uid, name = ctx.name, c = x.city, k = x.k, lv = x.level or 1, menu = x.menu, min = min, hi = 0, hb = 0, hn = "", e = e, st = "open", at = ctx.now }
+		local refused
+		local okU, v = st.update(id, function(old)
+			refused = nil
+			if old and old.st ~= "back" then
+				refused = "Already on auction"
+				return nil
+			end
+			return rec
+		end)
+		if okU and v then
+			A.mine[id].pend = nil
+			return true, ("🔨 %s in %s is up for auction for 24 h (from %s). Listing fee %s"):format(bn, cn, money(min), money(fee))
+		elseif okU then
+			giveBack(s, A, id, A.mine[id], true)
+			ctx.save()
+			return false, refused or "Couldn't list"
+		end
+		return false, P.BUSY
+	end)
+	unlock(ctx.uid)
+	if not ok then
+		error(a)
+	end
+	return a, b
+end
+
+function P.Bid(s, ctx, st, id, amt)
+	if ctx.dev then
+		return false, "The developer account can't bid in player auctions"
+	end
+	if not lock(ctx.uid) then
+		return false, "One moment…"
+	end
+	local ok, r1, r2 = pcall(function()
+		amt = math.floor((tonumber(amt) or 0) + 0.5)
+		id = tostring(id)
+		local okG, a = st.get(id)
+		if not okG then
+			return false, P.BUSY
+		end
+		if not a or a.st ~= "open" or ctx.now >= (a.e or 0) then
+			return false, "This auction has ended"
+		end
+		if a.uid == ctx.uid then
+			return false, "That's your own auction"
+		end
+		if a.hb == ctx.uid then
+			return false, "You're already the top bidder"
+		end
+		local mb = P.MinBid(a)
+		if not (amt >= mb) then
+			return false, "Bid at least " .. money(mb)
+		end
+		if amt > P.CAP then
+			return false, "Bids are capped at " .. money(P.CAP)
+		end
+		local blk = ctx.block and ctx.block(a.k, a.c) or ""
+		if blk ~= "" then
+			return false, blk
+		end
+		local A = P.S(s)
+		local old = A.esc[id]
+		local held = old and tonumber(old.amt) or 0
+		if (s.cash or 0) < amt - held then
+			return false, "Needs " .. money(amt - held)
+		end
+		-- escrow: the cash leaves the bidder's cash in the save before the bid is placed
+		s.cash -= amt - held
+		A.esc[id] = { amt = amt, k = a.k, c = a.c, lv = a.lv, e = a.e, sn = a.name }
+		ctx.save()
+		local refused
+		local okU, v = st.update(id, function(cur)
+			refused = nil
+			if not cur or cur.st ~= "open" or ctx.now >= (cur.e or 0) then
+				refused = "This auction has ended"
+				return nil
+			end
+			if cur.uid == ctx.uid or cur.hb == ctx.uid then
+				refused = "You're already the top bidder"
+				return nil
+			end
+			if amt < P.MinBid(cur) then
+				refused = "Someone bid higher first. Try again"
+				return nil
+			end
+			cur.hi, cur.hb, cur.hn = amt, ctx.uid, ctx.name
+			return cur
+		end)
+		local bn, cn = nm(ctx, a.k, a.c)
+		if okU and v then
+			return true, ("🔨 You bid %s on %s in %s. It's held in escrow until you're outbid"):format(money(amt), bn, cn)
+		elseif okU then
+			s.cash += amt - held
+			A.esc[id] = old
+			ctx.save()
+			return false, refused or "Couldn't bid"
+		end
+		return false, P.BUSY
+	end)
+	unlock(ctx.uid)
+	if not ok then
+		error(r1)
+	end
+	return r1, r2
+end
+
+-- seller's payout queue -> s.pauc.pay (deduplicated by payout id), then the delivered ids are cleared from the queue
+local function drain(s, ctx, st, A, log)
+	local okQ, q = st.qget(ctx.uid)
+	if not okQ then
+		return false
+	end
+	q = type(q) == "table" and q or {}
+	local got = false
+	for _, p in ipairs(q) do
+		if type(p) == "table" and p.id and not A.pay[p.id] and not A.done[p.id] then
+			A.pay[p.id] = p
+			A.mine[p.a] = nil
+			got = true
+			local bn, cn = nm(ctx, p.k, p.c)
+			table.insert(log, ("🔨 %s bought your %s in %s for %s. Collect %s in Biz Auctions"):format(tostring(p.fn or "A player"), bn, cn, money(tonumber(p.amt) or 0), money(P.Net(p.amt))))
+		end
+	end
+	if #q > 0 then
+		if got then
+			ctx.save()
+		end
+		st.qupdate(ctx.uid, function(cur)
+			if type(cur) ~= "table" then
+				return nil
+			end
+			local keep = {}
+			for _, p in ipairs(cur) do
+				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id])) then
+					table.insert(keep, p)
+				end
+			end
+			if #keep == #cur then
+				return nil
+			end
+			return keep
+		end)
+	end
+	return true
+end
+
+-- a listing that is no longer in the auction house: sold (the payout is in the queue) or never written / expired (take it back)
+local function settleGone(s, ctx, st, A, id, m, log)
+	if not drain(s, ctx, st, A, log) then
+		return false
+	end
+	if not A.mine[id] then
+		return true
+	end
+	local bn, cn = nm(ctx, m.x.k, m.x.city)
+	giveBack(s, A, id, m, m.pend)
+	table.insert(log, ("🔨 %s in %s is back with you%s"):format(bn, cn, m.pend and (" (listing fee " .. money(m.fee or 0) .. " refunded)") or ""))
+	return true
+end
+
+-- deliver payouts the winner owes (kept in the winner's save until the seller's queue has them); then the sold listing can go
+local function pushOut(s, ctx, st, A)
+	local any = false
+	for pid, p in pairs(A.out) do
+		local okQ = st.qupdate(p.to, function(q)
+			q = type(q) == "table" and q or {}
+			for _, y in ipairs(q) do
+				if type(y) == "table" and y.id == pid then
+					return nil
+				end
+			end
+			table.insert(q, p)
+			return q
+		end)
+		if okQ then
+			A.out[pid] = nil
+			any = true
+			st.remove(p.a)
+		end
+	end
+	return any
+end
+
+-- winner: the listing is "sold" to me; take the business, the escrow becomes the seller's payout
+local function finish(s, ctx, st, A, id, a, e, log)
+	local paid = tonumber(e.amt) or 0
+	local hi = tonumber(a.hi) or 0
+	s.cash += paid - hi -- any extra escrow comes back (and a shortfall is charged)
+	A.esc[id] = nil
+	s.shops = s.shops or {}
+	s.nextId = s.nextId or (#s.shops + 1)
+	table.insert(s.shops, { id = s.nextId, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu })
+	s.nextId += 1
+	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
+	A.out[p.id] = p
+	local bn, cn = nm(ctx, a.k, a.c)
+	table.insert(log, ("🔨 You won the auction: %s Lv %d in %s for %s"):format(bn, a.lv or 1, cn, money(hi)))
+	ctx.save()
+	if pushOut(s, ctx, st, A) then
+		ctx.save()
+	end
+end
+
+-- seller takes the business back (st "back"): before any bid, after an end with no bids, or 7 days after an unclaimed end
+local function takeBack(s, ctx, st, A, id, m, log)
+	local why
+	local okU, v = st.update(id, function(a)
+		why = nil
+		if not a then
+			why = "gone"
+			return nil
+		end
+		if a.st ~= "open" then
+			why = a.st == "back" and "gone" or "sold"
+			return nil
+		end
+		if (a.hb or 0) ~= 0 and ctx.now < (a.e or 0) + P.GRACE then
+			why = "bids"
+			return nil
+		end
+		a.st = "back"
+		return a
+	end)
+	if not okU then
+		return false, P.BUSY
+	end
+	local bn, cn = nm(ctx, m.x.k, m.x.city)
+	if v then
+		giveBack(s, A, id, m, false)
+		st.remove(id)
+		table.insert(log, ("🔨 %s in %s is back with you"):format(bn, cn))
+		return true, log[#log]
+	elseif why == "gone" then
+		if settleGone(s, ctx, st, A, id, m, log) then
+			return true, log[#log]
+		end
+		return false, P.BUSY
+	elseif why == "bids" then
+		return false, "It already has bids: it sells when the auction ends"
+	end
+	return false, "It has been sold: the payout appears here shortly"
+end
+
+function P.Cancel(s, ctx, st, id)
+	id = tostring(id)
+	local A = P.S(s)
+	local m = A.mine[id]
+	if not m then
+		return false, "Not your listing"
+	end
+	if not lock(ctx.uid) then
+		return false, "One moment…"
+	end
+	local ok, r1, r2 = pcall(function()
+		local log = {}
+		local a, b = takeBack(s, ctx, st, A, id, m, log)
+		ctx.save()
+		return a, b
+	end)
+	unlock(ctx.uid)
+	if not ok then
+		error(r1)
+	end
+	return r1, r2
+end
+
+-- seller collects a payout: 95% of the top bid. It is already in the save, so this can't be collected twice.
+function P.Collect(s, ctx, st, pid)
+	local A = P.S(s)
+	pid = tostring(pid)
+	local p = A.pay[pid]
+	if not p then
+		return false, "Nothing to collect"
+	end
+	local net = P.Net(p.amt)
+	A.pay[pid] = nil
+	A.done[pid] = ctx.now
+	A.mine[p.a] = nil
+	s.cash += net
+	s.earned = (s.earned or 0) + net
+	ctx.save()
+	local bn, cn = nm(ctx, p.k, p.c)
+	return true, ("🔨 +%s for your %s in %s (after the %d%% fee)"):format(money(net), bn, cn, math.floor(P.FEE * 100 + 0.5))
+end
+
+-- every 30 s per player online: deliver owed payouts, pick up my payouts, settle my listings, refund or claim my bids
+function P.Sweep(s, ctx, st, opts)
+	local log = {}
+	if not lock(ctx.uid) then
+		return log
+	end
+	local ok, err = pcall(function()
+		local A = P.S(s)
+		local ch = false
+		if next(A.out) and pushOut(s, ctx, st, A) then
+			ch = true
+		end
+		if next(A.mine) or (opts and opts.queue) then
+			drain(s, ctx, st, A, log)
+		end
+		for id, m in pairs(A.mine) do
+			local okG, a = st.get(id)
+			if okG then
+				if not a then
+					settleGone(s, ctx, st, A, id, m, log)
+				elseif a.st == "sold" then
+					-- the winner claimed; their payout may not be in my queue yet: book it from the listing (same id, so never twice)
+					local pid = P.PayId(a)
+					if not A.pay[pid] and not A.done[pid] then
+						A.pay[pid] = { id = pid, a = id, to = a.uid, from = a.hb, fn = a.hn, amt = a.hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
+						local bn, cn = nm(ctx, a.k, a.c)
+						table.insert(log, ("🔨 %s won your %s in %s. Collect %s in Biz Auctions"):format(tostring(a.hn), bn, cn, money(P.Net(a.hi))))
+					end
+					A.mine[id] = nil
+				elseif a.st == "back" then
+					giveBack(s, A, id, m, false)
+					st.remove(id)
+				else
+					m.pend, m.hi, m.hb, m.hn, m.e = nil, a.hi, a.hb, a.hn, a.e
+					local hb = (a.hb or 0) ~= 0
+					if (not hb and ctx.now >= a.e) or (hb and ctx.now >= a.e + P.GRACE) then
+						takeBack(s, ctx, st, A, id, m, log)
+					end
+				end
+				ch = true
+			end
+		end
+		for id, e in pairs(A.esc) do
+			local okG, a = st.get(id)
+			if okG then
+				local top = a and a.hb == ctx.uid
+				if not a or a.st == "back" or not top then
+					local amt = tonumber(e.amt) or 0
+					A.esc[id] = nil
+					s.cash += amt
+					local bn, cn = nm(ctx, e.k, e.c)
+					table.insert(log, (a and a.st == "open") and ("🔨 Outbid on %s in %s: %s back from escrow"):format(bn, cn, money(amt)) or ("🔨 Auction for %s in %s closed: %s back from escrow"):format(bn, cn, money(amt)))
+				elseif a.st == "sold" then
+					finish(s, ctx, st, A, id, a, e, log)
+				else
+					if (tonumber(e.amt) or 0) > (a.hi or 0) then
+						-- a raise that never landed
+						s.cash += e.amt - a.hi
+						e.amt = a.hi
+					end
+					e.e = a.e
+					if ctx.now >= (a.e or 0) then
+						local okU, v = st.update(id, function(cur)
+							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
+								return nil
+							end
+							cur.st = "sold"
+							return cur
+						end)
+						if okU and v then
+							finish(s, ctx, st, A, id, v, e, log)
+						end
+					end
+				end
+				ch = true
+			end
+		end
+		for pid, t in pairs(A.done) do
+			if ctx.now - (tonumber(t) or 0) > P.KEEP then
+				A.done[pid] = nil
+			end
+		end
+		if ch or #log > 0 then
+			ctx.save()
+		end
+	end)
+	unlock(ctx.uid)
+	if not ok then
+		error(err)
+	end
+	return log
+end
+
+-- ---------- phone app (client only; game services are used only while drawing) ----------
+local ui = { sel = nil, more = nil, arm = nil }
+local function left(t)
+	local sec = math.max(0, (t or 0) - os.time())
+	if sec >= 3600 then
+		return ("%d h %d min"):format(math.floor(sec / 3600), math.floor(sec % 3600 / 60))
+	end
+	return ("%d min"):format(math.ceil(sec / 60))
+end
+local function appUI(body, kit)
+	local s, T = kit.state, kit.T
+	local RS = game:GetService("ReplicatedStorage")
+	local Shared = RS:WaitForChild("Shared")
+	local Data = require(Shared:WaitForChild("GameData"))
+	local Retail = require(Shared:WaitForChild("Retail"))
+	local me = game:GetService("Players").LocalPlayer.UserId
+	local now = os.time()
+	local n = 0
+	local function txt(t, col, size, font)
+		n += 1
+		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, n)
+	end
+	local function bn(k)
+		local b = Retail.ByKey[k]
+		return b and b.name or tostring(k)
+	end
+	local function cn(c)
+		local x = Data.Cities[c]
+		return x and x.name or "?"
+	end
+	local A = type(s.pauc) == "table" and s.pauc or {}
+	txt("🔨 Business auctions", T.ink, 15, kit.BOLD)
+	txt(("Players selling to players · 24 h · %d%% listing fee (%s–%s) · %d%% sale fee · bids rise %d%%"):format(math.floor(P.LFEE * 100 + 0.5), money(P.LMIN), money(P.LMAX), math.floor(P.FEE * 100 + 0.5), math.floor((P.RAISE - 1) * 100 + 0.5)))
+	local up = RS:GetAttribute("PAucOk")
+	if up ~= true then
+		txt(up == false and P.DOWN or "Connecting to the auction house…", T.bad or T.muted)
+	end
+	-- payouts to collect
+	local pays = {}
+	for pid, p in pairs(A.pay or {}) do
+		table.insert(pays, { pid, p })
+	end
+	if #pays > 0 then
+		n += 1
+		kit.section(body, "Payouts", n)
+		for _, q in ipairs(pays) do
+			local p = q[2]
+			n += 1
+			local r = kit.row(body, n)
+			kit.text(r, ("Payout: %s · %s"):format(bn(p.k), cn(p.c)), 13, T.ink, kit.BOLD, 1)
+			kit.text(r, ("%s paid %s · you get %s after the %d%% fee"):format(tostring(p.fn or "A player"), money(tonumber(p.amt) or 0), money(P.Net(p.amt)), math.floor(P.FEE * 100 + 0.5)), 12, T.muted, kit.SANS, 2)
+			kit.pill(kit.buttons(r, 3), "Collect " .. money(P.Net(p.amt)), "solid", function()
+				kit.act("pauc", "collect", q[1])
+			end)
+		end
+	end
+	-- my listings
+	local mine = {}
+	for id, m in pairs(A.mine or {}) do
+		table.insert(mine, { id, m })
+	end
+	n += 1
+	kit.section(body, ("Your listings (%d/%d)"):format(#mine, P.MAXOPEN), n)
+	if #mine == 0 then
+		txt("None. Put a business up below.")
+	end
+	for _, q in ipairs(mine) do
+		local m, x = q[2], q[2].x or {}
+		local hb, ended = (m.hb or 0) ~= 0, now >= (m.e or 0)
+		n += 1
+		local r = kit.row(body, n)
+		kit.text(r, ("%s · %s · Lv %d"):format(bn(x.k), cn(x.city), x.level or 1), 13, T.ink, kit.BOLD, 1)
+		kit.text(r, (m.pend and "Listing… · " or "") .. (hb and ("top bid %s by %s"):format(money(m.hi or 0), tostring(m.hn)) or ("starts at %s, no bids yet"):format(money(m.min or 0))) .. " · " .. (ended and (hb and ("ended, waiting for %s to claim"):format(tostring(m.hn)) or "ended") or (left(m.e) .. " left")), 12, T.muted, kit.SANS, 2)
+		if not m.pend and (not hb or now >= (m.e or 0) + P.GRACE) then
+			kit.pill(kit.buttons(r, 3), ended and "Take back" or "Cancel", "ghost", function()
+				kit.act("pauc", "cancel", q[1])
+			end)
+		end
+	end
+	-- open auctions (mirrored by the server into ReplicatedStorage.PAUC)
+	local list = {}
+	pcall(function()
+		list = game:GetService("HttpService"):JSONDecode(RS:GetAttribute("PAUC") or "[]")
+	end)
+	local held = P.Held(s)
+	n += 1
+	kit.section(body, "Open auctions", n)
+	if held > 0 then
+		txt(("You hold %s in escrow on your bids"):format(money(held)), T.ink)
+	end
+	local shown = 0
+	for _, a in ipairs(type(list) == "table" and list or {}) do
+		if a.uid ~= me and a.st == "open" and (a.e or 0) > now then
+			shown += 1
+			local top = a.hb == me
+			local mb = P.MinBid(a)
+			local need = mb - ((A.esc or {})[a.id] and tonumber(A.esc[a.id].amt) or 0)
+			n += 1
+			local r = kit.row(body, n)
+			kit.text(r, ("%s · %s · Lv %d%s"):format(bn(a.k), cn(a.c), a.lv or 1, top and "  ·  Top bid: you" or ""), 13, top and (T.good or T.ink) or T.ink, kit.BOLD, 1)
+			local inc = 0
+			pcall(function()
+				inc = Retail.Profit({ k = a.k, city = a.c, level = a.lv or 1 }, s)
+			end)
+			kit.text(r, ("From %s · %s · %s left%s"):format(tostring(a.name), (a.hb or 0) ~= 0 and ("top bid %s by %s"):format(money(a.hi or 0), tostring(a.hn)) or ("starts at %s"):format(money(a.min or 1)), left(a.e), inc > 0 and (" · earns about %s/hr"):format(money(inc)) or ""), 12, T.muted, kit.SANS, 2)
+			if not top then
+				local b = kit.buttons(r, 3)
+				if ui.more == a.id then
+					for _, f in ipairs({ 1.1, 1.25, 1.5, 2, 3 }) do
+						local v = math.min(P.CAP, math.ceil(mb * f))
+						if v - (mb - need) <= (s.cash or 0) then -- mb - need = cash already held on this auction
+							kit.pill(b, money(v), "chip", function()
+								ui.more = nil
+								kit.act("pauc", "bid", a.id, v)
+							end)
+						end
+					end
+					kit.pill(b, "Cancel", "ghost", function()
+						ui.more = nil
+						kit.repaint()
+					end)
+				else
+					kit.pill(b, ui.arm == a.id and "Tap again to bid" or ("Bid " .. money(mb)), (s.cash or 0) >= need and "solid" or "ghost", function()
+						if ui.arm ~= a.id then
+							ui.arm = a.id
+							kit.repaint()
+							return
+						end
+						ui.arm = nil
+						kit.act("pauc", "bid", a.id, mb)
+					end)
+					kit.pill(b, "Bid more…", "chip", function()
+						ui.more = a.id
+						kit.repaint()
+					end)
+				end
+			end
+		end
+	end
+	if shown == 0 then
+		txt("No other auctions open right now.")
+	end
+	-- put a business up
+	n += 1
+	kit.section(body, "Auction a business", n)
+	txt(("The business leaves your empire while it's listed. Listing costs %d%% of its sale value (not refunded); the auction runs 24 h."):format(math.floor(P.LFEE * 100 + 0.5)))
+	for _, x in ipairs(s.shops or {}) do
+		local b = Retail.ByKey[x.k]
+		if b and not x.cn then
+			local v = Retail.Value(b, Data.Cities[x.city], x.level or 1) * (x.cm or 1)
+			local fee = P.Fee(v)
+			n += 1
+			local r = kit.row(body, n)
+			kit.text(r, ("%s · %s · Lv %d"):format(b.name, cn(x.city), x.level or 1), 13, T.ink, kit.BOLD, 1)
+			kit.text(r, ("Sells to the game for %s · listing fee %s"):format(money(v), money(fee)), 12, T.muted, kit.SANS, 2)
+			local bt = kit.buttons(r, 3)
+			if ui.sel == x.id then
+				for _, f in ipairs({ 0.5, 1, 1.5, 2, 3 }) do
+					local p = math.max(1, math.floor(v * f + 0.5))
+					kit.pill(bt, "From " .. money(p), "chip", function()
+						ui.sel = nil
+						kit.act("pauc", "list", x.id, p)
+					end)
+				end
+				kit.pill(bt, "Cancel", "ghost", function()
+					ui.sel = nil
+					kit.repaint()
+				end)
+			else
+				kit.pill(bt, "Auction", "solid", function()
+					ui.sel = x.id
+					kit.repaint()
+				end)
+			end
+		end
+	end
+end
+P.APPS = { bauc = { { "bauc", "Biz Auctions", "9a3412", "🔨" }, appUI } }
+return P

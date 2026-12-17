@@ -2038,6 +2038,177 @@ task.spawn(function()
 	end
 end)
 
+-- Player business auctions (Shared/PAuction.lua): listings in a MemoryStore sorted map shared by every server (UpdateAsync makes bids
+-- atomic), each seller's payout queue in a DataStore. The open list is mirrored to ReplicatedStorage.PAUC (JSON), availability to PAucOk.
+-- Studio without API services: every call is pcall'd and the app says auctions are unavailable here.
+local PA = { ok = false, R = require(Shared:WaitForChild("PAuction")), dirty = true }
+do
+	local okM, map = pcall(function()
+		return game:GetService("MemoryStoreService"):GetSortedMap("meridia_pauc_v1")
+	end)
+	local okD, qs = pcall(function()
+		return DataStoreService:GetDataStore("meridia_pauc_v1")
+	end)
+	PA.map, PA.qs = okM and map or nil, okD and qs or nil
+	local function noCache()
+		local ok, o = pcall(function()
+			local x = Instance.new("DataStoreGetOptions")
+			x.UseCache = false
+			return x
+		end)
+		return ok and o or nil
+	end
+	PA.st = {
+		get = function(id)
+			return pcall(function()
+				return (PA.map:GetAsync(id))
+			end)
+		end,
+		update = function(id, fn)
+			return pcall(function()
+				return PA.map:UpdateAsync(id, function(old)
+					return fn(old)
+				end, PA.R.TTL)
+			end)
+		end,
+		remove = function(id)
+			return (pcall(function()
+				PA.map:RemoveAsync(id)
+			end))
+		end,
+		qget = function(uid)
+			return pcall(function()
+				local o = noCache()
+				if o then
+					return (PA.qs:GetAsync("q" .. uid, o))
+				end
+				return (PA.qs:GetAsync("q" .. uid))
+			end)
+		end,
+		qupdate = function(uid, fn)
+			return (pcall(function()
+				PA.qs:UpdateAsync("q" .. uid, function(old)
+					return fn(old)
+				end)
+			end))
+		end,
+	}
+	PA.ctx = function(player, s)
+		return {
+			uid = player.UserId,
+			name = string.sub(player.Name, 1, 20),
+			dev = Economy.IsDev(player),
+			now = os.time(),
+			save = function()
+				if store then
+					local ok, err = pcall(function()
+						store:SetAsync("u" .. player.UserId, s)
+					end)
+					if not ok then
+						warn("Meridia: auction save failed for", player.Name, err)
+					end
+				end
+			end,
+			value = function(x)
+				local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+				return (b and c) and Retail.Value(b, c, x.level or 1) * (x.cm or 1) or 0
+			end,
+			block = function(k, ci)
+				local b, c = Retail.ByKey[k], Data.Cities[ci]
+				if not (b and c) then
+					return "That business isn't on Roblox"
+				end
+				return Retail.Block(b, c, ci, s)
+			end,
+			unh = function(ci)
+				return require(Shared:WaitForChild("Civil")).Unh(s, ci)
+			end,
+			bizName = function(k)
+				return Retail.ByKey[k] and Retail.ByKey[k].name or tostring(k)
+			end,
+			cityName = function(ci)
+				return Data.Cities[ci] and Data.Cities[ci].name or "?"
+			end,
+		}
+	end
+	function handlers.pauc(player, s, a, x, y)
+		if not (PA.ok and PA.map and PA.qs) then
+			return false, PA.R.DOWN
+		end
+		local ctx, ok, msg = PA.ctx(player, s), false, "Unknown action"
+		if a == "list" then
+			ok, msg = PA.R.List(s, ctx, PA.st, x, y)
+		elseif a == "bid" then
+			ok, msg = PA.R.Bid(s, ctx, PA.st, x, y)
+		elseif a == "cancel" then
+			ok, msg = PA.R.Cancel(s, ctx, PA.st, x)
+		elseif a == "collect" then
+			ok, msg = PA.R.Collect(s, ctx, PA.st, x)
+		end
+		PA.dirty = true
+		return ok, msg
+	end
+	-- availability probe, then the open list every 30 s (5 s after an action) and each player's sweep every 30 s
+	task.spawn(function()
+		local okP = PA.map and PA.qs and pcall(function()
+			PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 1)
+		end)
+		PA.ok = okP and true or false
+		RS:SetAttribute("PAucOk", PA.ok)
+		if not PA.ok then
+			warn("Meridia: business auctions unavailable (MemoryStore/DataStore not reachable; turn on Studio API access to test)")
+			return
+		end
+		local last, sweepAt, qAt = 0, 0, {}
+		while true do
+			task.wait(5)
+			local t = os.clock()
+			if PA.dirty or t - last >= 30 then
+				PA.dirty, last = false, t
+				local okR, items = pcall(function()
+					return PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 200)
+				end)
+				if okR then
+					local out = {}
+					for i, l in ipairs(PA.R.Browse(items, os.time())) do
+						if i > 60 then
+							break
+						end
+						table.insert(out, { id = l.id, uid = l.uid, name = l.name, c = l.c, k = l.k, lv = l.lv, min = l.min, hi = l.hi, hb = l.hb, hn = l.hn, e = l.e, st = l.st })
+					end
+					RS:SetAttribute("PAUC", HttpService:JSONEncode(out))
+				end
+			end
+			if t - sweepAt >= 30 then
+				sweepAt = t
+				for player, s in pairs(states) do
+					task.spawn(function()
+						local uid = player.UserId
+						-- the payout queue is read every 30 s while I have listings, otherwise every 5 min
+						local q = not qAt[uid] or t - qAt[uid] >= 300
+						if q then
+							qAt[uid] = t
+						end
+						local okS, log = pcall(PA.R.Sweep, s, PA.ctx(player, s), PA.st, { queue = q })
+						if not okS then
+							warn("Meridia: auction sweep failed for", player.Name, log)
+							return
+						end
+						for _, line in ipairs(log) do
+							logLine(s, line)
+							notice(player, line)
+						end
+						if #log > 0 and states[player] then
+							PA.dirty = true
+							push(player)
+						end
+					end)
+				end
+			end
+		end
+	end)
+end
+
 Players.PlayerRemoving:Connect(function(player)
 	save(player)
 	states[player] = nil
