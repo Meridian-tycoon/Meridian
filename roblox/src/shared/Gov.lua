@@ -313,9 +313,9 @@ function Gov.Act(s, a, n, x, y, isDev)
 		local pl = Gov.PARTIES[g.party].pl[x]
 		local toward = (pl - g.laws[x] > 0 and 1 or pl - g.laws[x] < 0 and -1 or 0) == dir
 		local ch = (toward and 0.65 or 0.3) + (g.favor or 0) + (hasHqIn(s, n) and 0.05 or 0)
-		if not isDev and math.random() < 0.08 + (hasHqIn(s, n) and 0 or 0.07) then
-			local fine = cost * 2
-			s.cash -= fine
+		local AT = require(Shared:WaitForChild("Antitrust"))
+		if not isDev and math.random() < AT.LobbyScan(s, n) then
+			local fine = AT.Fine(s, cost * 2, n, false, isDev)
 			g.appr = math.max(5, g.appr - 6)
 			return false, ("Lobbying scandal in %s: fined %s"):format(n, money(fine))
 		end

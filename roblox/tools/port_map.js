@@ -22,6 +22,7 @@ const SYSTEMS = [
   ["Real estate developments", ["SKY", "skyQuote", "skyStep", "skyDay", "skyRent"], "Shared/RealEstate.lua, Business tab", "partial"],
   ["Disasters, insurance, seasons, lottery, sports clubs", ["GXCFG", "dzHit", "dzDay", "ssnMult", "ltDraw", "spSeason", "gxAct"], "Shared/WorldExtras.lua, phone Weather/Lottery/Sports", "partial"],
   ["Governments, laws, elections, lobbying, strikes, research licence", ["PARTIES", "LAWS", "lawMult", "govHour", "election", "lobby"], "Shared/Gov.lua, city Gov tab, phone Government", "partial"],
+  ["City Market Leader and antitrust probes", ["MLD", "mlShare", "mlMult", "atFine", "lobbyScan", "mlFine", "mlAi", "mlCourt", "mlOpen", "mlHour", "mlAct", "mlLine"], "Shared/Antitrust.lua, city Business tab (share bar, probe answers). Every case is decided by the AI government (or the courts when you lead the country): the player-Leader case card (Firestore atc docs) and cartel turf are not ported", "partial"],
   ["Conflicts between countries, war damage, talks, arms, supply contracts", ["WARL", "warHour", "warAct", "wsupDay"], "Shared/War.lua, Gov tab + phone Government", "partial"],
   ["Player offices and military base", ["GOVCFG", "polRun", "polHour", "polSetTax", "MBACFG"], "Shared/Office.lua, Gov tab + phone Government", "partial"],
   ["Presidential computer government apps", ["PRESCFG", "presEo", "presBud", "presInvest", "presDip", "presRed", "PCW.eo", "PCW.nuke", "PCW.cc"], "Shared/Pres.lua, Shared/GovApps.lua, presidential computer", "partial"],
