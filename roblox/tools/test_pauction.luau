@@ -332,12 +332,23 @@ do
 	P.Sweep(b.s, b.ctx(), S.st)
 	check("bid crash: cash intact", b.s.cash == 1e7 and P.Held(b.s) == 0)
 	check("bid lands after", (P.Bid(b.s, b.ctx(), S.st, "50_1", 1e6)))
-	-- the claim: listing marked sold, but my save fails -> undone, payout not delivered, listing kept
+	-- the claim: my save fails -> the claim flag isn't saved, so "sold" is never written; nothing changes
 	clock += P.LEN
 	b.failSave = true
 	P.Sweep(b.s, b.ctx(), S.st)
-	check("claim with failed save: listing sold", S.map["50_1"] and S.map["50_1"].st == "sold")
+	check("claim with failed save: listing not sold", S.map["50_1"] and S.map["50_1"].st == "open")
 	check("claim with failed save: undone", #b.s.shops == 0 and P.Held(b.s) == 1e6 and next(b.s.pauc.out) == nil)
+	-- the flag saves but the save after the "sold" write fails -> undone, payout not delivered, listing kept "sold"
+	b.failSave = false
+	local realU = S.st.update
+	S.st.update = function(id, fn)
+		b.failSave = true
+		return realU(id, fn)
+	end
+	P.Sweep(b.s, b.ctx(), S.st)
+	S.st.update = realU
+	check("claim with failed final save: listing sold", S.map["50_1"] and S.map["50_1"].st == "sold")
+	check("claim with failed final save: undone", #b.s.shops == 0 and P.Held(b.s) == 1e6 and next(b.s.pauc.out) == nil)
 	check("claim with failed save: no payout queued", S.q[50] == nil)
 	-- crash, reload, the sweep claims again
 	b.s = deep(b.saved)
@@ -366,21 +377,41 @@ end
 -- ---------- 8. expired records, old payouts, stale "back" records, escrow cap ----------
 do
 	local S = newStore()
-	-- my bid's listing vanished long after its end: it may have been sold to me (record expired), so no refund
+	-- a claimed bid whose listing vanished long after the claim: it may have been sold to me (record expired), so no refund
 	local b = player(60, 0)
-	b.s.pauc = { esc = { ["9_8"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.TTL - 1 } } }
+	b.s.pauc = { esc = { ["9_8"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.TTL - 10, claim = clock - P.TTL - 1 } } }
 	local log = P.Sweep(b.s, b.ctx(), S.st)
-	check("expired sold listing: no refund", b.s.cash == 0 and P.Held(b.s) == 0 and #log == 1)
-	-- ... but one that vanished soon after its end is refunded
-	b.s.pauc.esc["9_7"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.GRACE - 1 }
+	check("claimed escrow, record missing: spent, no refund", b.s.cash == 0 and P.Held(b.s) == 0 and #log == 1)
+	-- ... a claimed one whose record vanished before a "sold" write could expire was never sold: refunded
+	b.s.pauc.esc["9_6"] = { amt = 3e5, k = "cafe", c = 3, e = clock - P.TTL - 10, claim = clock - 3600 }
 	P.Sweep(b.s, b.ctx(), S.st)
-	check("recent vanished listing: refund", b.s.cash == 5e5)
-	-- a payout older than KEEP (its collected id may be forgotten) is ignored and cleared
+	check("claimed escrow, record missing too soon: refund", b.s.cash == 3e5 and P.Held(b.s) == 0, b.s.cash)
+	b.s.cash = 0
+	-- ... an unclaimed one is refunded however long ago it ended
+	b.s.pauc.esc["9_7"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.TTL - 1 }
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("unclaimed vanished listing past TTL: refund", b.s.cash == 5e5)
+	-- a payout older than KEEP is still paid (the seller was away); a collected one older than KEEP is cleared, and its
+	-- id is remembered until the queue no longer holds it
 	local sel = player(61, 0)
-	S.q[61] = { { id = "61_1_5", a = "61_1", to = 61, amt = 1e6, k = "cafe", c = 3, t = clock - P.KEEP - 1 }, { id = "61_2_5", a = "61_2", to = 61, amt = 2e6, k = "cafe", c = 3, t = clock - 10 } }
+	sel.s.pauc = { done = { ["61_3_5"] = clock - P.KEEP - 5, ["61_4_5"] = clock - P.KEEP - 5 } }
+	S.q[61] = { { id = "61_1_5", a = "61_1", to = 61, amt = 1e6, k = "cafe", c = 3, t = clock - P.KEEP - 1 }, { id = "61_2_5", a = "61_2", to = 61, amt = 2e6, k = "cafe", c = 3, t = clock - 10 }, { id = "61_3_5", a = "61_3", to = 61, amt = 3e6, k = "cafe", c = 3, t = clock - P.KEEP - 9 } }
+	S.down = false
+	local realQ = S.st.qupdate
+	local sawDone
+	S.st.qupdate = function(uid, fn) -- the queue clear fails once: the collected id must be kept
+		sawDone = sel.s.pauc.done["61_3_5"] ~= nil
+		return false
+	end
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
-	check("old payout ignored", sel.s.pauc.pay["61_1_5"] == nil and sel.s.pauc.pay["61_2_5"] ~= nil)
-	check("old payout cleared from queue", #S.q[61] == 0)
+	check("payout older than 60 d still paid", sel.s.pauc.pay["61_1_5"] ~= nil and sel.s.pauc.pay["61_2_5"] ~= nil)
+	check("old collected payout not paid again", sel.s.pauc.pay["61_3_5"] == nil and sawDone)
+	check("old done id kept while queued", sel.s.pauc.done["61_3_5"] ~= nil)
+	check("old done id not in the queue forgotten", sel.s.pauc.done["61_4_5"] == nil)
+	S.st.qupdate = realQ
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	check("queue cleared", #S.q[61] == 0)
+	check("old done id forgotten once cleared", sel.s.pauc.done["61_3_5"] == nil and sel.s.pauc.pay["61_3_5"] == nil)
 	-- a pending listing that finds an old "back" record never landed: business and fee come back
 	local c = player(62, 1e6)
 	local x = addShop(c, "cafe", 1)
@@ -409,6 +440,76 @@ do
 	P.Sweep(d.s, d.ctx(), S.st)
 	P.Sweep(d.s, d.ctx(), S.st)
 	check("escrow checked in turn", P.Held(d.s) == 1 and d.s.pauc.esc["70_13"] ~= nil, P.Held(d.s))
+end
+
+-- ---------- 8b. outbid bidder away for weeks; claim flag saved before "sold"; pend saved before "back" ----------
+do
+	local S = newStore()
+	local sel, b1, b2 = player(80, 1e6), player(81, 1e7), player(82, 1e7)
+	local x = addShop(sel, "cafe", 1)
+	P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
+	P.Bid(b1.s, b1.ctx(), S.st, "80_1", 1e6)
+	P.Bid(b2.s, b2.ctx(), S.st, "80_1", 2e6)
+	-- b2 never claims; the seller takes it back after the grace; b1 (outbid) is away 20 days
+	clock += P.LEN + P.GRACE
+	check("seller takes back unclaimed", (P.Cancel(sel.s, sel.ctx(), S.st, "80_1")))
+	check("record gone", S.map["80_1"] == nil)
+	clock += 20 * 86400
+	check("past e + TTL", clock >= b1.s.pauc.esc["80_1"].e + P.TTL)
+	P.Sweep(b1.s, b1.ctx(), S.st)
+	check("outbid bidder away 20 days refunded", b1.s.cash == 1e7 and P.Held(b1.s) == 0, b1.s.cash)
+	P.Sweep(b2.s, b2.ctx(), S.st)
+	check("unclaimed winner away refunded", b2.s.cash == 1e7 and P.Held(b2.s) == 0, b2.s.cash)
+
+	-- the claim flag is in the saved game before "sold" is written; a failed save stops the claim
+	local sel2, w = player(83, 1e6), player(84, 1e7)
+	local y = addShop(sel2, "cafe", 1)
+	P.List(sel2.s, sel2.ctx(), S.st, y.id, 1e6)
+	P.Bid(w.s, w.ctx(), S.st, "83_1", 1e6)
+	clock += P.LEN
+	w.failSave = true
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("claim flag save fails: no sold write", S.map["83_1"].st == "open" and w.s.pauc.esc["83_1"].claim == nil)
+	w.failSave = false
+	local realU = S.st.update
+	local flagged
+	S.st.update = function(id, fn)
+		flagged = w.saved and w.saved.pauc.esc[id] and w.saved.pauc.esc[id].claim ~= nil
+		return realU(id, fn)
+	end
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.st.update = realU
+	check("claim flag saved before sold", flagged == true)
+	check("claim completes", #w.s.shops == 1 and P.Held(w.s) == 0)
+
+	-- a pending listing that landed: pend=false is saved before "back" is written (sweep, then cancel)
+	for _, viaCancel in ipairs({ false, true }) do
+		local s3 = player(viaCancel and 86 or 85, 1e6)
+		local z = addShop(s3, "cafe", 1)
+		S.lose = true
+		P.List(s3.s, s3.ctx(), S.st, z.id, 1e6)
+		S.lose = false
+		local lid = P.Id(s3.ctx().uid, z.id)
+		check("pending listing", s3.s.pauc.mine[lid].pend == true and s3.saved.pauc.mine[lid].pend == true)
+		if not viaCancel then
+			clock += P.LEN
+		end
+		local savedPend
+		S.st.update = function(id, fn)
+			savedPend = s3.saved.pauc.mine[id] and s3.saved.pauc.mine[id].pend
+			return realU(id, fn)
+		end
+		local c0 = s3.s.cash
+		if viaCancel then
+			P.Cancel(s3.s, s3.ctx(), S.st, lid)
+		else
+			P.Sweep(s3.s, s3.ctx(), S.st)
+		end
+		S.st.update = realU
+		local tag = viaCancel and "cancel" or "sweep"
+		check("pend cleared in save before back (" .. tag .. ")", savedPend == nil)
+		check("taken back, fee not refunded (" .. tag .. ")", #s3.s.shops == 1 and s3.s.cash == c0 and S.map[lid] == nil)
+	end
 end
 
 -- ---------- 9. old saves and helpers ----------

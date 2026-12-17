@@ -14,7 +14,7 @@
 --           bizName(k), cityName(city) }
 -- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at}: st "open" -> "sold" (winner claimed) | "back" (seller took it back).
 -- Save: s.pauc = { mine = {id = {x = shop, min, e, fee, pend, hi, hb, hn}},  -- my listings (the business is held here while listed)
---                  esc = {id = {amt, k, c, lv, e, sn}},                       -- my bids: cash held in escrow
+--                  esc = {id = {amt, k, c, lv, e, sn, claim}},                -- my bids: cash held in escrow (claim: when I first tried to claim it)
 --                  pay = {pid = payout}, out = {pid = payout}, done = {pid = t} } -- payouts to collect / to deliver / collected
 -- Every step writes the player's save before it touches the shared listing or a payout queue (and stops, undoing its change, if the save
 -- fails), so a crash or a failed call is put right by the next sweep: a listing that never got written returns the business (and the
@@ -28,7 +28,7 @@ P.GRACE = 7 * 24 * 3600 -- BAC.grace
 P.LFEE, P.LMIN, P.LMAX = 0.01, 50, 25e4 -- BAC.lfee / lmin / lmax
 P.CAP = 5e11 -- BAC.cap (same as a player transfer)
 P.TTL = P.LEN + P.GRACE + 7 * 86400 -- MemoryStore expiry for a listing (reset on every write): the auction, the claim window and a week
-P.KEEP = 60 * 86400 -- collected payout ids are remembered this long; payouts older than this are ignored (so one can't be collected twice)
+P.KEEP = 60 * 86400 -- collected payout ids are remembered at least this long, and until the payout queue no longer holds them (so one can't be collected twice)
 P.ESCMAX = 10 -- escrowed bids checked per sweep (the rest wait for the next sweeps, in turn)
 P.DOWN = "Business auctions are unavailable here (they need a live Roblox server with API services on)"
 P.BUSY = "The auction service didn't answer. Nothing is lost: it's put right within a minute"
@@ -329,14 +329,14 @@ local function drain(s, ctx, st, A, log)
 		return false
 	end
 	q = type(q) == "table" and q or {}
-	-- a payout older than KEEP is a replay whose collected id may already be forgotten: ignored (and cleared)
-	local function stale(p)
-		return (tonumber(p.t) or ctx.now) < ctx.now - P.KEEP
-	end
+	-- every payout is paid however old it is (a seller may be away for months); a collected id stays in A.done until the
+	-- queue no longer holds it, so a replay is cleared and never paid twice
+	local inq = {}
 	local added, n0, clear = {}, #log, false
 	for _, p in ipairs(q) do
 		if type(p) == "table" and p.id then
-			if not A.pay[p.id] and not A.done[p.id] and not stale(p) then
+			inq[p.id] = true
+			if not A.pay[p.id] and not A.done[p.id] then
 				table.insert(added, { p.id, p.a, A.mine[p.a] })
 				A.pay[p.id] = p
 				A.mine[p.a] = nil
@@ -361,14 +361,19 @@ local function drain(s, ctx, st, A, log)
 			end
 			return false
 		end
-		st.qupdate(ctx.uid, function(cur)
+		local left
+		local okU = st.qupdate(ctx.uid, function(cur)
+			left = {}
 			if type(cur) ~= "table" then
 				return nil
 			end
 			local keep = {}
 			for _, p in ipairs(cur) do
-				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id] or stale(p))) then
+				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id])) then
 					table.insert(keep, p)
+					if type(p) == "table" and p.id then
+						left[p.id] = true
+					end
 				end
 			end
 			if #keep == #cur then
@@ -376,8 +381,19 @@ local function drain(s, ctx, st, A, log)
 			end
 			return keep
 		end)
+		if okU and left then
+			inq = left
+		end
 	end
-	return true
+	-- collected ids older than KEEP are forgotten once the queue doesn't hold them
+	local ch = false
+	for pid, t in pairs(A.done) do
+		if ctx.now - (tonumber(t) or 0) > P.KEEP and not inq[pid] then
+			A.done[pid] = nil
+			ch = true
+		end
+	end
+	return true, ch
 end
 
 -- a listing that is no longer in the auction house: sold (the payout is in the queue) or never written / expired (take it back)
@@ -458,6 +474,21 @@ end
 
 -- seller takes the business back (st "back"): before any bid, after an end with no bids, or 7 days after an unclaimed end
 local function takeBack(s, ctx, st, A, id, m, log)
+	if m.pend then
+		-- the listing may have landed: if it is open, the save must stop saying "listing…" before "back" is written
+		-- (a reload would otherwise refund the fee); if it never landed, the update below finds it gone and refunds
+		local okG, cur = st.get(id)
+		if not okG then
+			return false, P.BUSY
+		end
+		if cur and cur.st == "open" then
+			m.pend = nil
+			if not ctx.save() then
+				m.pend = true
+				return false, P.BUSY
+			end
+		end
+	end
 	local why
 	local okU, v = st.update(id, function(a)
 		why = nil
@@ -553,7 +584,10 @@ function P.Sweep(s, ctx, st, opts)
 			ch = true
 		end
 		if next(A.mine) or (opts and opts.queue) then
-			drain(s, ctx, st, A, log)
+			local _, pruned = drain(s, ctx, st, A, log)
+			if pruned then
+				ch = true
+			end
 		end
 		local ids = {}
 		for id in pairs(A.mine) do
@@ -592,13 +626,19 @@ function P.Sweep(s, ctx, st, opts)
 						ch = true
 					end
 				else
+					local wasPend = m.pend
 					if m.pend or m.hi ~= a.hi or m.hb ~= a.hb or m.hn ~= a.hn or m.e ~= a.e then
 						m.pend, m.hi, m.hb, m.hn, m.e = nil, a.hi, a.hb, a.hn, a.e
 						ch = true
 					end
 					local hb = (a.hb or 0) ~= 0
 					if (not hb and ctx.now >= a.e) or (hb and ctx.now >= a.e + P.GRACE) then
-						takeBack(s, ctx, st, A, id, m, log)
+						-- the saved game must stop saying "listing…" before "back" is written, or a reload would refund the fee
+						if wasPend and not ctx.save() then
+							m.pend = true
+						else
+							takeBack(s, ctx, st, A, id, m, log)
+						end
 						if A.mine[id] ~= m then
 							ch = true
 						end
@@ -625,9 +665,10 @@ function P.Sweep(s, ctx, st, opts)
 			if e and okG and A.esc[id] == e then
 				local top = a and a.hb == ctx.uid
 				local bn, cn = nm(ctx, e.k, e.c)
-				if not a and tonumber(e.e) and ctx.now >= e.e + P.TTL then
-					-- gone long after the end: it may have been sold to me before a crash lost my claim, and the record has since
-					-- expired (the seller was paid from it). Refunding could pay twice, so the escrow is settled as spent.
+				if not a and e.claim and ctx.now >= math.max(tonumber(e.e) or 0, tonumber(e.claim) or 0) + P.TTL then
+					-- I started claiming it (the flag is saved before "sold" is written) and the record has expired since: it may
+					-- have been sold to me before a crash lost my claim (the seller was paid from it). Refunding could pay twice,
+					-- so the escrow is settled as spent. A missing record I never claimed was never sold to me: refunded below.
 					A.esc[id] = nil
 					table.insert(log, ("🔨 The auction for %s in %s ended long ago and its record has expired: the %s escrow can't be returned"):format(bn, cn, money(tonumber(e.amt) or 0)))
 					ch = true
@@ -650,7 +691,16 @@ function P.Sweep(s, ctx, st, opts)
 						e.e = a.e
 						ch = true
 					end
-					if ctx.now >= (a.e or 0) then
+					local claim = ctx.now >= (a.e or 0)
+					if claim and not e.claim then
+						-- the claim flag (when I first tried) is in the saved game before "sold" can be written
+						e.claim = ctx.now
+						if not ctx.save() then
+							e.claim = nil
+							claim = false
+						end
+					end
+					if claim then
 						local okU, v = st.update(id, function(cur)
 							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
 								return nil
@@ -663,12 +713,6 @@ function P.Sweep(s, ctx, st, opts)
 						end
 					end
 				end
-			end
-		end
-		for pid, t in pairs(A.done) do
-			if ctx.now - (tonumber(t) or 0) > P.KEEP then
-				A.done[pid] = nil
-				ch = true
 			end
 		end
 		if ch then

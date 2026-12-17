@@ -2185,6 +2185,9 @@ do
 					okR, items = pcall(function()
 						return PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100, { sortKey = os.time() })
 					end)
+					if okR then
+						PA.noBound = 0 -- only consecutive failures count
+					end
 				end
 				if not okR then
 					okR, items = pcall(function()
