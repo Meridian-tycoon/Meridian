@@ -7,9 +7,18 @@
 -- Players trading through the exchange (owner's stock, Buy/Sell with the 0.4% fee, exchange accounts and pool, "Where your trades go"
 -- routing and commissions): Shared/ExStock.lua. Buying the exchange claims world_nyse atomically (web exClaim, Main.server.lua).
 -- Not ported: selling the exchange to another player (web exOffer / exAccept / exPaid).
--- s.exch = {name, at, mgr, mat (manager hired at), cap, tot, t}
+-- Dashboard day stats (web exDay / exTick): s.exch.d = {day, vol, fee, com, n, ai} for the current exchange day (web DAYMS = one real
+-- hour, X.DAY) and s.exch.h = the last 14 days {vol, fee}; lfee / lst = listing fees (web exListFee, 1% of every IPO), cl = the last
+-- player commissions. Shown by the exchange dashboard (Shared/ExDash.lua, Shared/Dash.lua D.exch).
+-- s.exch = {name, at, mgr, mat (manager hired at), cap, tot, t, d, h, lfee, lst, cl}
 local X = {}
-X.C = { city = "New York", cost = 2e9, base = 15e6, com = 0.001, mgrHire = 100e6, mgrSal = 750e3, mgrBoost = 1.25, ai = 15e9 }
+X.C = { city = "New York", cost = 2e9, base = 15e6, take = 0.0005, com = 0.001, mgrHire = 100e6, mgrSal = 750e3, mgrBoost = 1.25, ai = 15e9, lfee = 0.01 }
+X.DAY = 3600 -- web DAYMS: one exchange day
+X.HIST = 14
+local function num(v)
+	v = tonumber(v)
+	return (v and v == v and v > -math.huge and v < math.huge) and v or 0
+end
 function X.Own(s)
 	return type(s.exch) == "table" and s.exch.name ~= nil
 end
@@ -50,12 +59,49 @@ function X.MgrSal(s)
 	end
 	return math.floor(0.95 * X.C.mgrSal * (1 + 0.1 * (lv - 1)) * (staff().Has(s, "hr") and 0.85 or 1) + 0.5)
 end
+-- web exAiVol: AI funds' volume an hour through your exchange (the web's hourly x0.85-1.15 wobble is not ported: Gross stays as before)
+function X.AiVol(s, act)
+	if not X.Own(s) then
+		return 0
+	end
+	return X.C.ai * act * X.Boost(s)
+end
 function X.Gross(s, act)
 	if not X.Own(s) then
 		return 0
 	end
-	local b = X.Boost(s)
-	return X.C.base * act * b + X.C.ai * act * b * X.C.com
+	return X.C.base * act * X.Boost(s) + X.AiVol(s, act) * X.C.com
+end
+-- web exDay: today's stats; a new day moves yesterday into the 14-day history. Old saves get the fields here.
+function X.Day(s, now)
+	if not X.Own(s) then
+		return nil
+	end
+	local x = s.exch
+	local day = math.floor(num(now or os.time()) / X.DAY)
+	local h = {}
+	for _, e in ipairs(type(x.h) == "table" and x.h or {}) do
+		if type(e) == "table" then
+			table.insert(h, { vol = num(e.vol), fee = num(e.fee) })
+		end
+	end
+	x.h = h
+	local d = type(x.d) == "table" and x.d or {}
+	if num(d.day) ~= day then
+		if num(d.day) > 0 then
+			table.insert(x.h, { vol = math.floor(num(d.vol) + 0.5), fee = math.floor(num(d.fee) + num(d.com) + 0.5) })
+		end
+		d = { day = day, vol = 0, fee = 0, com = 0, n = 0, ai = 0 }
+	else
+		for _, f in ipairs({ "vol", "fee", "com", "n", "ai" }) do
+			d[f] = num(d[f])
+		end
+	end
+	while #x.h > X.HIST do
+		table.remove(x.h, 1)
+	end
+	x.d = d
+	return x
 end
 function X.Hr(s, act)
 	if not X.Own(s) then
@@ -63,7 +109,7 @@ function X.Hr(s, act)
 	end
 	return X.Gross(s, act) - X.MgrSal(s)
 end
-function X.Tick(s, hours, act)
+function X.Tick(s, hours, act, now)
 	if not X.Own(s) then
 		return
 	end
@@ -71,8 +117,25 @@ function X.Tick(s, hours, act)
 		s.exch.mat = os.time() -- old saves: the manager's levels count from now
 	end
 	local v = X.Hr(s, act) * hours
-	s.exch.cap = (s.exch.cap or 0) + v
-	s.exch.tot = (s.exch.tot or 0) + math.max(0, v)
+	s.exch.cap = num(s.exch.cap) + v
+	s.exch.tot = num(s.exch.tot) + math.max(0, v)
+	-- web exTick: fee income, volume (base fees / EXC.take + AI volume) and AI volume of the period go to today's stats
+	local x = X.Day(s, now)
+	local hr = math.max(0, num(hours))
+	local g, ai = X.Gross(s, act) * hr, X.AiVol(s, act) * hr
+	x.d.fee += g
+	x.d.vol += (g - ai * X.C.com) / X.C.take + ai
+	x.d.ai += ai
+end
+-- add a player trade / commission / listing fee to today's stats (web exOnTrade "me", exCollect)
+function X.Rec(s, now, vol, com)
+	local x = X.Day(s, now)
+	if not x then
+		return
+	end
+	x.d.vol += math.max(0, num(vol))
+	x.d.com += math.max(0, num(com))
+	x.d.n += 1
 end
 local function money(n)
 	n = math.floor(n + 0.5)

@@ -357,6 +357,11 @@ local function list(s, ctx, log)
 	o.st, o.E, o.E72, o.bk, o.pub = "live", m.E, m.E72, m.bk, pub
 	o.sent, o.sentAt, o.at, o.ipx, o.sg, o.sq, o.raised = 1 + math.random() * 0.15, now, now, px, gross, pub, net
 	o.fees = (o.fees or 0) + uw
+	-- web exListFee: 1% of the money raised goes to the stock exchange owner, out of the underwriting fee (paid by ExStock.ListFee)
+	s.exlf = type(s.exlf) == "table" and s.exlf or {}
+	if #s.exlf < 8 then
+		table.insert(s.exlf, { tk = o.tk, g = gross, t = now })
+	end
 	o.paid, o.skips, o.sk, o.rep, o.hist, o.bb0, o.bbq, o.soAt = 0, 0, false, { t = now, E = m.E }, { px }, 0, 0, 0
 	o.pool, o.dps, o.key, o.pubd, o.perr, o.halt, o.held = pub, 0, nil, nil, nil, nil, nil
 	news(s, o, ("%s lists at %s: you raised %s for %s of your company"):format(o.tk, fp(px), big(net), pct(pub / o.N)), log)

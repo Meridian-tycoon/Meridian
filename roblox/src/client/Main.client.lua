@@ -383,7 +383,7 @@ Remotes:WaitForChild("Notice").OnClientEvent:Connect(function(str)
 end)
 
 local render -- forward
-local openBizDash, openPresPC -- forward: Desk business dashboard for a city (set in the Desk block)
+local openBizDash, openPresPC -- forward: Desk business dashboard for a city, or "desk:<page>" / "app:<phone app>" (set in the Desk block)
 local cityIncome = {}
 local devWipeArm
 local function act(kind, ...)
@@ -1038,6 +1038,18 @@ local function shopPage(parent, ci)
 		end)
 		db.BackgroundColor3 = Color3.fromHex("7c3aed")
 		db.TextColor3 = Color3.new(1, 1, 1)
+		-- web exRow (New York only): the stock exchange, its owner and its dashboard (web ex-dash button)
+		if c.name == Exchange.C.city then
+			local own = Exchange.Own(state)
+			local ow = RS:GetAttribute("NyseOwner") or 0
+			local nm = require(Shared:WaitForChild("ExStock")).Board().nm
+			local er = row(parent, 0)
+			text(er, own and ("🏛 %s <font color=\"#4ade80\">Yours</font>"):format(state.exch.name) or ("🏛 %s"):format(ow ~= 0 and type(nm) == "string" and nm or "Stock trading office"), 14, T.ink, BOLD, 1)
+			text(er, own and ("Earns about %s/hr in trading fees."):format(money(Exchange.Hr(state, exActC()))) or ow ~= 0 and "Owned by another player. There is only one stock exchange on the server. You can still trade through it from the Exchange app." or ("Open your own exchange on Wall Street for %s: about %s/hr in trading fees (more on busy market days)."):format(money(Exchange.C.cost), money(Exchange.C.base)), 12, T.muted, SANS, 2)
+			pill(buttonRow(er, 3), "📊 Open exchange dashboard", "solid", function()
+				openBizDash("desk:exch")
+			end)
+		end
 	end
 	local nShops = shopRows(parent, ci, 1)
 	local t = Supermarket.Lv(state, ci) > 0 and state.smkt and state.smkt[tostring(ci)]
@@ -2656,6 +2668,9 @@ local function renderPhone(target, appKey, plain)
 			act = act,
 			isDev = isDev,
 			exAct = exActC,
+			go = function(w)
+				openBizDash(w) -- "desk:<page>" / "app:<phone app>"
+			end,
 			repaint = function()
 				render()
 			end,
@@ -3831,6 +3846,12 @@ local function renderPhone(target, appKey, plain)
 	elseif app == "exch" then
 		local x = state.exch
 		local ow = RS:GetAttribute("NyseOwner") or 0
+		-- web exApp "📊 Open exchange dashboard" (exOpen): the full dashboard on the Desk (Shared/Dash.lua D.exch)
+		local dbb = pill(buttonRow(body, 0), "📊 Open exchange dashboard", "solid", function()
+			openBizDash("desk:exch")
+		end)
+		dbb.BackgroundColor3 = Color3.fromHex("1e3a8a")
+		dbb.TextColor3 = Color3.new(1, 1, 1)
 		if not Exchange.Own(state) then
 			text(body, ow ~= 0 and ow ~= player.UserId and "🏛 The stock exchange already belongs to another player on this server." or ("🏛 One stock exchange per server, in New York. It costs %s and earns fees from every trade on the market."):format(money(Exchange.C.cost)), 13, T.ink, SANS, 1)
 			if ow == 0 or ow == player.UserId then
@@ -5469,8 +5490,28 @@ function renderDesk()
 	deskBody.CanvasPosition = y
 end
 openBizDash = function(ci)
-	BD.city = ci
-	deskGroup, deskPage = 1, "bdash"
+	if type(ci) == "string" and ci:sub(1, 4) == "app:" then
+		-- a phone app (dashboards' Trade / Open buttons)
+		desk.Visible = false
+		phone.Visible = true
+		phoneApp = ci:sub(5)
+		render()
+		return
+	end
+	if type(ci) == "string" and ci:sub(1, 5) == "desk:" then
+		-- a Desk page, e.g. "desk:exch" = the stock exchange dashboard (web exOpen)
+		local pg = ci:sub(6)
+		for gi, g in ipairs(DESK) do
+			for _, p in ipairs(g[3]) do
+				if p[1] == pg then
+					deskGroup, deskPage = gi, pg
+				end
+			end
+		end
+	else
+		BD.city = ci
+		deskGroup, deskPage = 1, "bdash"
+	end
 	if phone then
 		phone.Visible = false
 	end

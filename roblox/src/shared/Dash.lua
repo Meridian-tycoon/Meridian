@@ -1,6 +1,7 @@
 -- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
 -- lxRender logistics overview, redOpen developments dashboard, parts/exchange.js). Client only.
--- Dash.Render(body, key, ctx) fills a scrolling window body; ctx = {state, act(kind, ...), repaint(), open(key), isDev, exAct()}.
+-- Dash.Render(body, key, ctx) fills a scrolling window body; ctx = {state, act(kind, ...), repaint(), open(key), isDev, exAct(),
+-- go("desk:<page>" | "app:<phone app>")}.
 local Shared = script.Parent
 local GA = require(Shared:WaitForChild("GovApps"))
 local Data = require(Shared:WaitForChild("GameData"))
@@ -556,49 +557,230 @@ function D.props(body, ctx)
 	lbl(body, "Rent includes occupancy, upgrades, local rent laws and demand. Selling an open building gets 90% of its build cost plus 60% of upgrades; an unfinished site sells for 60% of what you paid.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 end
 
--- EXCHANGE (web parts/exchange.js) ---------------------------------------------------
+-- EXCHANGE (web parts/exchange.js exDraw): stat cards, holdings, futures, live trades, account, top movers, player companies,
+-- fee history, manager, listing fees and player commissions. Data from Shared/ExDash.lua (stub-tested); this only draws.
+-- ctx.go(where): "desk:<page>" or "app:<phone app>" (Main.client.lua openBizDash).
+local ExDash = require(Shared:WaitForChild("ExDash"))
+local function pct(v)
+	return ("%s%.2f%%"):format(v >= 0 and "+" or "", v)
+end
+local function pl(v)
+	return ('<font color="#%s">%s%s</font>'):format(v >= 0 and "16a34a" or "dc2626", v >= 0 and "+" or "−", money(math.abs(v)))
+end
+local function esc(t)
+	return (tostring(t):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+local function go(ctx, where)
+	if ctx.go then
+		ctx.go(where)
+	end
+end
+local function exMovers(L, ctx, px, op, hist)
+	local XS = require(Shared:WaitForChild("ExStock"))
+	local c = card(L, "Top movers", "today · last 30 ticks")
+	local hd = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = nx() }, c)
+	for _, h in ipairs({ { "Asset", 0, 0.34, false }, { "Price", 0.34, 0.14, true }, { "Today", 0.48, 0.12, true }, { "30 ticks", 0.63, 0.2, false } }) do
+		lbl(hd, h[1], 11, C.mut, BOLD, { Position = UDim2.new(h[2], 0, 0, 0), Size = UDim2.new(h[3], 0, 1, 0), TextXAlignment = h[4] and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left })
+	end
+	for _, r in ipairs((ExDash.Movers(px, op, hist))) do
+		local row = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), LayoutOrder = nx() }, c)
+		lbl(row, ('<b>%s</b>  <font color="#9aa8bd">%s</font>'):format(r.s, esc(r.a.n)), 13, Color3.new(1, 1, 1), SANS, { Size = UDim2.new(0.34, 0, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false })
+		lbl(row, fmtPx(r.p), 13, Color3.new(1, 1, 1), MONO, { Position = UDim2.new(0.34, 0, 0, 0), Size = UDim2.new(0.14, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+		lbl(row, pct(r.c), 12, r.c >= 0 and C.good or C.redl, MONO, { Position = UDim2.new(0.48, 0, 0, 0), Size = UDim2.new(0.12, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+		local sp = spark(row, r.h, 26)
+		sp.Position = UDim2.new(0.63, 0, 0, 9)
+		sp.Size = UDim2.new(0.2, 0, 0, 26)
+		local sym = r.s
+		local b = rnd(mk("TextButton", { Text = "Trade", TextSize = 12, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("475569"), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.14, 0, 0, 28) }, row), 999)
+		b.Activated:Connect(function()
+			-- the Exchange app's trade card (Shared/ExStock.lua), with this asset picked
+			XS.ui.sel, XS.ui.amt, XS.ui.sm = sym, "", nil
+			go(ctx, "app:exch")
+		end)
+		mk("Frame", { BackgroundColor3 = H("22304a"), BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 1) }, row)
+	end
+end
+local function exIpos(s, now)
+	local IT = require(Shared:WaitForChild("IPOTrade"))
+	local ok, raw = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(RS:GetAttribute(IT.ATTR) or "[]")
+	end)
+	local list = {}
+	for _, v in ipairs(ok and type(raw) == "table" and raw or {}) do
+		local x = type(v) == "table" and IT.Clean(v, v.id)
+		if x then
+			table.insert(list, x)
+		end
+	end
+	return ExDash.Listed(list, IT.Px, now), ExDash.IpoLive(s, list, IT.Stat, now), RS:GetAttribute(IT.OKATTR)
+end
 function D.exch(body, ctx)
 	local s = ctx.state
 	local x = s.exch
+	local now = os.time()
+	local px, op, hist = prices()
 	local a = ctx.exAct and ctx.exAct() or 0
-	if not Exchange.Own(s) then
-		title(body, "Stock exchange 🏛", "One per server · New York")
-		local c = card(body, "Open the exchange")
-		lbl(c, ("Costs %s and earns fees from every trade on the market. You must be in New York to open it."):format(money(Exchange.C.cost)), 13, C.mut, SANS, { AutomaticSize = Enum.AutomaticSize.Y })
-		item(c, "🏛 Meridia Stock Exchange", "Sole owner", "Open · " .. money(Exchange.C.cost), function()
-			ctx.act("exch", "buy", "Meridia Stock Exchange")
-		end, "go", s.cash < Exchange.C.cost)
-		return
-	end
-	title(body, x.name .. " 🏛", "Trading floor open")
-	kpis(body, {
-		{ "📈", "1e3a34", "Market activity", math.floor(a * 100) .. "%", "moves today" },
-		{ "💵", "3a321e", "Fees per hour", money(Exchange.Hr(s, a)), x.mgr == 1 and "manager +25%" or "no manager" },
-		{ "🏦", "1e2a4a", "Exchange account", money(x.cap or 0), "withdraw any time" },
-		{ "🏆", "1e2a4a", "Earned so far", money(x.tot or 0), "" },
-	})
-	local L, R = cols(body, 0.6)
-	local ac = card(L, "Account")
-	item(ac, "Withdraw everything", "Moves the account to your cash", "Withdraw all", function()
-		ctx.act("exch", "out", math.floor(x.cap or 0))
-	end, "go", (x.cap or 0) <= 0)
-	item(ac, "Deposit", "Top up the exchange account", "Deposit $1B", function()
-		ctx.act("exch", "in", 1e9)
-	end, nil, s.cash < 1e9)
-	local st = card(R, "Staff")
-	if x.mgr == 1 then
-		item(st, "👔 Exchange manager", ("On duty · %s/hr salary"):format(money(Exchange.C.mgrSal)), "Let go", function()
-			ctx.act("exch", "fire")
-		end, "warn")
+	local own = Exchange.Own(s)
+	local st = ExDash.Stats(s, { now = now, act = a, px = px, open = op })
+	local bd = require(Shared:WaitForChild("ExStock")).Board()
+	local owner = RS:GetAttribute("NyseOwner") or 0
+	title(body, (own and esc(x.name) or type(bd.nm) == "string" and owner ~= 0 and esc(bd.nm) or "Stock exchange") .. " 🏛", "Wall Street, " .. Exchange.C.city .. " · market open")
+	local ipos, live, ipoOk = exIpos(s, now)
+	if own then
+		kpis(body, {
+			{ "📈", "1e2a4a", "Volume today", money(st.vol), ("%d player trade%s"):format(st.n, st.n == 1 and "" or "s") },
+			{ "💵", "1e3a34", "Fee income today", money(st.fee), ("%s/hr now · %s all time"):format(money(st.hr), money(st.tot)) },
+			{ "📊", "3a321e", "Meridian 30 index", Rigs.Num(st.ix), ("%s today · activity ×%.2f"):format(pct(st.ich), st.act), st.ich >= 0 and C.good or C.redl },
+			{ "🏦", "3a361e", "Account", money(st.acct), "capital held by the exchange" },
+		})
+		kpis(body, {
+			{ "🤝", "1e293b", "Commissions", money(st.com), "paid into the exchange account today" },
+			{ "🤖", "2e1e4a", "AI investors", money(st.ai), ("volume today · %s/hr in fees"):format(money(st.aiHr)) },
+		})
 	else
-		item(st, "👔 Exchange manager", "+25% fee income", "Hire · " .. money(Exchange.C.mgrHire), function()
-			ctx.act("exch", "mgr")
+		local c = card(body, "🏛 The exchange")
+		if owner ~= 0 then
+			lbl(c, ("%s is owned by <b>%s</b>. There is only one stock exchange on the server: buy from its stock and sell back in the Exchange app, or route your Stocks app trades through it (0.4%% fee per trade, paid to its owner)."):format(esc(type(bd.nm) == "string" and bd.nm or "The exchange"), esc(type(bd.on) == "string" and bd.on or "another player")), 13, C.mut, SANS, { AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nx() })
+		else
+			lbl(c, ("Own the trading floor: open your own exchange in %s (only one on the server, %s). It earns fees from every trade on it, and other players can route their trades through it."):format(Exchange.C.city, money(Exchange.C.cost)), 13, C.mut, SANS, { AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nx() })
+			item(c, "🏛 Meridia Stock Exchange", "Sole owner · you must be in New York", "Open · " .. money(Exchange.C.cost), function()
+				ctx.act("exch", "buy", "Meridia Stock Exchange")
+			end, "go", s.cash < Exchange.C.cost)
+		end
+		item(c, "Exchange app", "Buy, sell back, where your trades go", "Open", function()
+			go(ctx, "app:exch")
+		end)
+		kpis(body, { { "📊", "3a321e", "Meridian 30 index", Rigs.Num(st.ix), ("%s today · activity ×%.2f"):format(pct(st.ich), st.act), st.ich >= 0 and C.good or C.redl } })
+	end
+	-- Your holdings
+	do
+		local rows, tv, tc = ExDash.Holdings(s, px)
+		local c = card(body, "Your holdings · " .. money(tv), "P/L " .. pl(tv - tc))
+		if #rows == 0 then
+			kv(c, "No holdings yet. Buy shares in the Exchange app.", "")
+		end
+		for _, r in ipairs(rows) do
+			kv(c, ('<b>%s</b> <font color="#9aa8bd">%s · %s</font>'):format(esc(r.n), esc(r.d), r.q >= 1e3 and Rigs.Num(r.q) or (("%.4f"):format(r.q):gsub("0+$", ""):gsub("%.$", ""))), money(r.v) .. "  " .. pl(r.v - r.c))
+		end
+	end
+	-- Commodity futures (web futExCard; trading is the Futures phone app)
+	do
+		local F = require(Shared:WaitForChild("Futures"))
+		local rows, oi, np = ExDash.Fut(s, F, now)
+		local c = card(body, "Commodity futures", table.concat(F.C.exp, " / ") .. "-day contracts · cash-settled")
+		local function fpx(v)
+			return v >= 100 and money(v) or ("$%.2f"):format(v)
+		end
+		for _, r in ipairs(rows) do
+			kv(c, r.ico .. " " .. r.n, ("spot %s · 14d %s"):format(fpx(r.spot), fpx(r.p14)))
+		end
+		kv(c, ("Your open interest · %d position%s"):format(np, np == 1 and "" or "s"), money(oi))
+		item(c, "Trade futures", "Long or short in the Futures app (20% margin, 0.1% fee)", "Open", function()
+			go(ctx, "app:fut")
+		end)
+	end
+	-- Live trades (AI funds and rival companies; web exAiTrades)
+	local feed = { list = {}, tn = 0, tr = {}, ipo = 0 }
+	if own then
+		local F = require(Shared:WaitForChild("Futures"))
+		local fut = {}
+		for _, k in ipairs(F.ORDER) do
+			table.insert(fut, F.K[k].n)
+		end
+		local riv = {}
+		for _, r in ipairs(require(Shared:WaitForChild("Retail")).RIVALS) do
+			table.insert(riv, r.n)
+		end
+		feed = ExDash.Feed(s, { now = now, act = a, px = px, open = op, ipo = live, fut = fut, exps = F.C.exp, rivals = riv })
+		if #feed.list > 0 then
+			local c = card(body, "Live trades", ("%d AI trades today · %s volume · %s commission"):format(feed.tn, money(st.ai), money(st.ai * Exchange.C.com)))
+			lbl(c, "⭐ = a stock you own · 🆕 = a player company (IPO)", 11, C.mut, SANS, { LayoutOrder = nx() })
+			for _, e in ipairs(feed.list) do
+				item(c, ('%s %s %s %s%s%s   <font color="#%s">%s</font>'):format(e.r == 1 and "🏢" or "🤖", esc(e.f), e.sell == 1 and "sold" or "bought", esc(e.s), e.me == 1 and " ⭐" or "", e.ipo == 1 and " 🆕" or "", e.sell == 1 and "dc2626" or "16a34a", money(e.v)), "you earned " .. money(e.c))
+			end
+			if #feed.tr > 0 then
+				local t = {}
+				for _, r in ipairs(feed.tr) do
+					table.insert(t, esc(r.f) .. " " .. money(r.v))
+				end
+				lbl(c, "Top traders today: " .. table.concat(t, " · "), 12, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+			end
+		end
+	end
+	local L, R = cols(body, 0.62)
+	if own then
+		local ac = card(L, "🏦 Exchange account")
+		kv(ac, "Balance", money(st.acct))
+		kv(ac, "Flowing in", money(st.hr) .. "/hr")
+		item(ac, "Withdraw everything", "Moves the account to your cash", "Withdraw all", function()
+			ctx.act("exch", "out", math.floor(x.cap or 0))
+		end, "go", st.acct <= 0)
+		item(ac, "Deposit", "Top up the exchange account", "Deposit $1B", function()
+			ctx.act("exch", "in", 1e9)
+		end, nil, s.cash < 1e9)
+		local tc = card(L, "Trade on " .. esc(x.name))
+		lbl(tc, "Stock up the exchange, and see what players buy and sell back, in the Exchange app. Tap Trade on any mover to open its trade card.", 12, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		item(tc, "Exchange app", "Stock up · Move my shares in · Unstock · accounts", "Open", function()
+			go(ctx, "app:exch")
 		end, "go")
 	end
-	local op = card(R, "Operations")
-	kv(op, "City", Exchange.C.city)
-	kv(op, "AI fund commission", ("%.1f%%"):format(Exchange.C.com * 100))
-	kv(op, "Cash", money(s.cash))
+	exMovers(L, ctx, px, op, hist)
+	do
+		local c = card(L, "Listed player companies")
+		if #ipos == 0 then
+			empty(c, ipoOk == false and "The player stock market is unavailable here." or "No player company is listed yet.")
+		end
+		for _, y in ipairs(ipos) do
+			item(c, ("<b>%s</b>  %s"):format(esc(y.tk), esc(y.name)), ("%s · market cap %s"):format(fmtPx(y.px), money(y.cap)), "Trade", function()
+				go(ctx, "app:pstk")
+			end)
+		end
+	end
+	if own then
+		local fc = card(R, "Fee income · 14 days")
+		if #st.hist > 1 then
+			spark(fc, st.hist, 60)
+		else
+			empty(fc, "History builds up day by day.")
+		end
+		lbl(fc, ("Base fees: %s/hr × market activity (busier on big-move days)."):format(money(Exchange.C.base)), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		local mc = card(R, "Manager")
+		if st.mgr then
+			item(mc, "👔 On duty", ("+25%% fee income · salary %s/hr"):format(money(st.mgrSal)), "Let go", function()
+				ctx.act("exch", "fire")
+			end, "red")
+		else
+			item(mc, "No manager", ("+25%% fee income · salary %s/hr"):format(money(Exchange.C.mgrSal)), "Hire " .. money(Exchange.C.mgrHire), function()
+				ctx.act("exch", "mgr")
+			end, "go", s.cash < Exchange.C.mgrHire)
+		end
+		local lc = card(R, "Listed companies")
+		kv(lc, 'Player companies listed <font color="#9aa8bd">· AI funds trade them here</font>', tostring(#live))
+		kv(lc, "Listing fees earned · 1% of every IPO", money(st.lfee))
+		kv(lc, "AI volume in player stocks today", money(feed.ipo))
+		for i, l in ipairs(st.lst) do
+			if i > 5 then
+				break
+			end
+			kv(lc, ("🆕 %s listed · by %s"):format(esc(l.tk or "IPO"), esc(l.by or "a player")), money(tonumber(l.v) or 0))
+		end
+		if #live > 0 then
+			local t = {}
+			for i = 1, math.min(12, #live) do
+				table.insert(t, esc(live[i]))
+			end
+			lbl(lc, table.concat(t, " · "), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		end
+		lbl(lc, "When a player takes their company public (IPO), 1% of the money they raise is paid to you as a listing fee. It comes out of their underwriting fee and lands in the exchange account.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		local pc = card(R, "Player commissions")
+		if #st.cl == 0 then
+			kv(pc, "No commissions yet.", "")
+		end
+		for _, o in ipairs(st.cl) do
+			kv(pc, ('%s <font color="#9aa8bd">on %s traded</font>'):format(esc(o.bn or "Trader"), money(tonumber(o.vol) or 0)), money(tonumber(o.amt) or 0))
+		end
+		lbl(pc, "Other players pick your exchange in their Exchange app (Where your trades go). The 0.4% fee on every trade they make lands in the exchange account automatically; withdraw it any time.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+	end
 end
 
 -- TRUCKING (web txRender: KPIs, hubs, contract board, active jobs, fleet, history) ---------------

@@ -215,6 +215,7 @@ function E.OnTrade(s, ctx, v)
 		local x = s.exch
 		x.cap = num(x.cap) + c
 		x.tot = num(x.tot) + c
+		Exchange.Rec(s, ctx.now, v, c) -- dashboard: today's volume, trades and commissions
 		return
 	end
 	local amt = math.floor(c)
@@ -223,6 +224,56 @@ function E.OnTrade(s, ctx, v)
 	end
 	local id = ctx.id()
 	s.exo[id] = { id = id, to = ctx.owner, k = "c", by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, amt), vol = math.min(E.AMTMAX, math.max(amt * 250, math.floor(v))), t = ctx.now, u = 1 }
+end
+
+-- web exListFee: when a player lists their company (IPO.lua list), 1% of the money raised goes to the exchange owner. It comes out of
+-- the 4% underwriting fee (the lister pays nothing extra). IPO.lua queues {tk, g = gross, t} in s.exlf; the sweep (which knows the
+-- owner) pays it: to my own exchange account if I own the exchange, else as a commission entry (k "c", ipo 1) in my outbox for the
+-- owner's inbox. With no owner known the entry waits up to LFWAIT, then lapses (web: no owner, no fee).
+E.LFWAIT = 600
+function E.LfeeAdd(s, now, tk, v, by)
+	local x = Exchange.Day(s, now)
+	if not x then
+		return
+	end
+	x.d.com += v
+	x.lfee = num(x.lfee) + v
+	x.lst = type(x.lst) == "table" and x.lst or {}
+	table.insert(x.lst, 1, { tk = tk, t = now, v = v, by = by })
+	while #x.lst > 8 do
+		table.remove(x.lst)
+	end
+end
+function E.ListFee(s, ctx)
+	local q = s.exlf
+	s.exlf = nil
+	if type(q) ~= "table" then
+		return
+	end
+	local keep = {}
+	for _, l in ipairs(q) do
+		if type(l) == "table" then
+			local g = math.clamp(num(l.g), 0, E.AMTMAX)
+			local fee = math.floor(g * Exchange.C.lfee)
+			local tk = string.sub(tostring(l.tk or "IPO"), 1, 5)
+			if fee >= 1 then
+				if E.IsOwner(s, ctx.owner, ctx.uid) then
+					local x = s.exch
+					x.cap = num(x.cap) + fee
+					x.tot = num(x.tot) + fee
+					E.LfeeAdd(s, ctx.now, tk, fee, "you")
+				elseif ctx.owner and ctx.owner ~= 0 and ctx.owner ~= ctx.uid then
+					local id = ctx.id()
+					s.exo[id] = { id = id, to = ctx.owner, k = "c", ipo = 1, tk = tk, by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, fee), vol = math.min(E.AMTMAX, math.floor(g)), t = ctx.now, u = 1 }
+				elseif ctx.now - num(l.t) < E.LFWAIT then
+					table.insert(keep, l)
+				end
+			end
+		end
+	end
+	if #keep > 0 then
+		s.exlf = keep
+	end
 end
 
 -------------------------------------------------------------------------------------------------------------------------------
@@ -787,8 +838,23 @@ local function collect(s, ctx, st, log)
 						local v = math.clamp(math.floor(num(e.amt)), 0, E.COMMAX)
 						x.cap = num(x.cap) + v
 						x.tot = num(x.tot) + v
-						if v > 0 then
-							table.insert(log, ("🏛 %s commission added to the exchange account from %s"):format(money(v), who))
+						local vol = math.clamp(math.floor(num(e.vol)), 0, E.AMTMAX)
+						if e.ipo == 1 then
+							-- web exCollect k "ipo": a listing fee (1% of an IPO) from another player
+							E.LfeeAdd(s, ctx.now, string.sub(tostring(e.tk or "IPO"), 1, 5), v, who)
+							if v > 0 then
+								table.insert(log, ("🏛 %s listing fee added to the exchange account: %s listed %s"):format(money(v), who, string.sub(tostring(e.tk or "IPO"), 1, 5)))
+							end
+						else
+							Exchange.Rec(s, ctx.now, vol, v)
+							x.cl = type(x.cl) == "table" and x.cl or {}
+							table.insert(x.cl, 1, { bn = who, amt = v, vol = vol, t = ctx.now })
+							while #x.cl > 8 do
+								table.remove(x.cl)
+							end
+							if v > 0 then
+								table.insert(log, ("🏛 %s commission added to the exchange account from %s"):format(money(v), who))
+							end
 						end
 					else
 						local pr = math.clamp(math.floor(num(e.pr) + 0.5), -E.AMTMAX, E.AMTMAX)
@@ -886,6 +952,7 @@ function E.Sweep(s, ctx, st)
 		if any then
 			ctx.save()
 		end
+		E.ListFee(s, ctx)
 		flush(s, ctx, st)
 		pubAcct(s, ctx, st)
 		if E.IsOwner(s, ctx.owner, ctx.uid) then
@@ -896,7 +963,7 @@ function E.Sweep(s, ctx, st)
 end
 -- does this player need a sweep (open trade, waiting fills, unpublished account, or they own the exchange)?
 function E.Due(s, owner, uid)
-	return type(s) == "table" and ((type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or E.IsOwner(s, owner, uid))
+	return type(s) == "table" and ((type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or (type(s.exlf) == "table" and #s.exlf > 0) or E.IsOwner(s, owner, uid))
 end
 
 -- web exiOwed: every account's shares at today's prices
