@@ -799,6 +799,7 @@ for _, a in ipairs(require(game:GetService("ReplicatedStorage"):WaitForChild("Sh
 end
 local APP_BY_KEY = {}
 local tvDest = nil
+local tvQ = ""
 local adCity = nil
 for _, a in ipairs(APPS) do
 	APP_BY_KEY[a[1]] = a
@@ -3760,15 +3761,48 @@ local function renderPhone(target, appKey, plain)
 		section(body, "Destinations", n)
 		n += 1
 		local r = row(body, n)
-		local br = buttonRow(r, 1)
+		local qbox = corner(make("TextBox", {
+			Text = tvQ,
+			PlaceholderText = "🔍 Search city or country…",
+			ClearTextOnFocus = false,
+			TextColor3 = T.ink,
+			PlaceholderColor3 = T.muted,
+			BackgroundColor3 = T.space,
+			Font = SANS,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(1, 0, 0, 34),
+			LayoutOrder = 1,
+		}, r), 8)
+		pad(qbox, 10, 0)
+		local none = text(r, "", 12, T.muted, SANS, 3)
+		local br = buttonRow(r, 2)
+		local chips = {}
 		for i, c in ipairs(Data.Cities) do
 			if i ~= here then
-				pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tvDest == i and "chipOn" or "chip", function()
+				local b = pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tvDest == i and "chipOn" or "chip", function()
 					tvDest = i
 					render()
 				end)
+				chips[#chips + 1] = { b, (c.name .. " " .. tostring(c.country)):lower() }
 			end
 		end
+		local function filter()
+			local q = qbox.Text:lower():gsub("^%s+", ""):gsub("%s+$", "")
+			local shown = 0
+			for _, ch in ipairs(chips) do
+				local ok = q == "" or ch[2]:find(q, 1, true) ~= nil
+				ch[1].Visible = ok
+				if ok then shown += 1 end
+			end
+			none.Text = shown == 0 and ('No city or country matches "' .. q .. '".') or ""
+			none.Visible = shown == 0
+		end
+		qbox:GetPropertyChangedSignal("Text"):Connect(function()
+			tvQ = qbox.Text
+			filter()
+		end)
+		filter()
 		n += 1
 		section(body, "🚗 Cars", n)
 		for _, c in ipairs(Travel.CARS) do
