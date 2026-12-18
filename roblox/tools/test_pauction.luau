@@ -822,6 +822,79 @@ do
 	check("stale sold: seller gets no payout", next(sel6.s.pauc.pay) == nil and pays(S.q[123]) == 0)
 	check("stale sold: no money created", t6 - (money(sel6) + money(a6) + money(b6)) == 0, t6 - (money(sel6) + money(a6) + money(b6)))
 
+	-- (4d) race: the real top bidder's "sold" tombstone lands between the seller's drain (which saw the stale one) and its
+	-- conversion to "back". The seller must book the sale, not take the business back (b finishes from its tombstone)
+	local sel9, a9, b9 = player(131, 1e6), player(132, 1e7), player(133, 1e7)
+	local q9 = addShop(sel9, "cafe", 1)
+	P.List(sel9.s, sel9.ctx(), S.st, q9.id, 1e6)
+	local id9 = "131_1"
+	local E9 = S.map[id9].e
+	P.Bid(a9.s, a9.ctx(), S.st, id9, 1e6)
+	P.Bid(b9.s, b9.ctx(), S.st, id9, 2e6)
+	local t9 = money(sel9) + money(a9) + money(b9)
+	P.Sweep(sel9.s, sel9.ctx(), S.st)
+	P.S(a9.s).esc[id9] = { amt = 1e6, k = "cafe", c = 3, lv = 1, e = E9, claim = E9, tb = true }
+	S.q[131] = { { tb = id9, st = "sold", w = 132, wn = "P132", uid = 131, hi = 1e6, k = "cafe", c = 3, lv = 1, e = E9, t = E9 } }
+	S.map[id9] = nil
+	clock = E9 + P.TTL + 86400
+	local inj9 = false
+	S.st.qupdate = function(uid, fn)
+		if uid == 131 and not inj9 then
+			-- b's claim (made while it still saw the record) replaces the stale tombstone; b's server then stopped
+			inj9 = true
+			P.S(b9.s).esc[id9].claim, P.S(b9.s).esc[id9].tb = E9 + P.SKEW, true
+			S.q[131] = { { tb = id9, st = "sold", w = 133, wn = "P133", uid = 131, hi = 2e6, k = "cafe", c = 3, lv = 1, e = E9, t = E9 + P.SKEW } }
+		end
+		return realQ(uid, fn)
+	end
+	P.Sweep(sel9.s, sel9.ctx(), S.st)
+	S.st.qupdate = realQ
+	check("race drain/convert: injected, business not back", inj9 and #sel9.s.shops == 0 and next(sel9.s.pauc.mine) == nil and tombOf(S, 131, id9).w == 133)
+	P.Sweep(b9.s, b9.ctx(), S.st)
+	P.Sweep(a9.s, a9.ctx(), S.st)
+	P.Sweep(sel9.s, sel9.ctx(), S.st, { queue = true })
+	for pid in pairs(sel9.s.pauc.pay) do
+		P.Collect(sel9.s, sel9.ctx(), S.st, pid)
+	end
+	check("race drain/convert: b gets it, a refunded", #b9.s.shops == 1 and P.Held(b9.s) == 0 and #a9.s.shops == 0 and P.Held(a9.s) == 0 and a9.s.cash == 1e7)
+	check("race drain/convert: one business", #sel9.s.shops + #a9.s.shops + #b9.s.shops == 1)
+	check("race drain/convert: seller paid b's bid once", sel9.s.cash == 1e6 - P.Fee(1e6) + P.Net(2e6), sel9.s.cash)
+	check("race drain/convert: no money created", t9 - (money(sel9) + money(a9) + money(b9)) == 2e6 * P.FEE, t9 - (money(sel9) + money(a9) + money(b9)))
+
+	-- (4e) race: the stale winner a reads its "sold" tombstone, then the seller turns it into "back" and takes the business
+	-- back, then a would finish from what it read. a must not finish (no copy, the seller unpaid, a refunded)
+	local sel10, a10, b10 = player(134, 1e6), player(135, 1e7), player(136, 1e7)
+	local q10 = addShop(sel10, "cafe", 1)
+	P.List(sel10.s, sel10.ctx(), S.st, q10.id, 1e6)
+	local id10 = "134_1"
+	local E10 = S.map[id10].e
+	P.Bid(a10.s, a10.ctx(), S.st, id10, 1e6)
+	P.Bid(b10.s, b10.ctx(), S.st, id10, 2e6)
+	local t10 = money(sel10) + money(a10) + money(b10)
+	P.Sweep(sel10.s, sel10.ctx(), S.st)
+	P.S(a10.s).esc[id10] = { amt = 1e6, k = "cafe", c = 3, lv = 1, e = E10, claim = E10, tb = true }
+	S.q[134] = { { tb = id10, st = "sold", w = 135, wn = "P135", uid = 134, hi = 1e6, k = "cafe", c = 3, lv = 1, e = E10, t = E10 } }
+	S.map[id10] = nil
+	clock = E10 + P.TTL + 86400
+	local inj10 = false
+	local realG10 = S.st.qget
+	S.st.qget = function(uid)
+		local r1, r2 = realG10(uid)
+		if uid == 134 and not inj10 then
+			inj10 = true
+			P.Sweep(sel10.s, sel10.ctx(), S.st)
+		end
+		return r1, r2
+	end
+	P.Sweep(a10.s, a10.ctx(), S.st)
+	S.st.qget = realG10
+	check("race read/finish: seller took it back meanwhile", inj10 and #sel10.s.shops == 1 and tombOf(S, 134, id10).st == "back")
+	check("race read/finish: a gets no copy and is refunded", #a10.s.shops == 0 and P.Held(a10.s) == 0 and a10.s.cash == 1e7, a10.s.cash)
+	P.Sweep(b10.s, b10.ctx(), S.st)
+	P.Sweep(sel10.s, sel10.ctx(), S.st, { queue = true })
+	check("race read/finish: one business, no payout", #sel10.s.shops + #a10.s.shops + #b10.s.shops == 1 and next(sel10.s.pauc.pay) == nil and pays(S.q[134]) == 0)
+	check("race read/finish: no money created", t10 - (money(sel10) + money(a10) + money(b10)) == 0, t10 - (money(sel10) + money(a10) + money(b10)))
+
 	-- (4c) taking back after the grace: a stale "sold" tombstone (bid under the listing's top) doesn't lock the seller out
 	local sel7, a7, b7 = player(126, 1e6), player(127, 1e7), player(128, 1e7)
 	local q7 = addShop(sel7, "cafe", 1)

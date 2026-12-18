@@ -18,6 +18,8 @@
 --   relisted). A "sold" one also binds to the winner and the top bid hi: the winner claims only P.SKEW after the end (no bid can
 --   land then, whatever the server clocks say), takes its "sold" tombstone out again if the listing turns out not to be its own,
 --   a higher top bidder replaces a "sold" one with a lower hi, and the seller never books one whose hi is under a bid it has seen.
+--   A winner finishing from a "sold" tombstone first marks it fin = winner (atomically, while still "sold" to it); a marked
+--   one is a real sale that nothing turns into "back" or replaces.
 --   ctx = { uid, name, dev, now, save() -> ok, value(shop) -> game sale value, block(k, city) -> "" | why, unh(city) -> bool,
 --           bizName(k), cityName(city) }
 -- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at}: st "open" -> "sold" (winner claimed) | "back" (seller took it back).
@@ -111,7 +113,8 @@ local function tomb(st, su, rec)
 		local i
 		have, i = P.FindTomb(q, rec.tb, rec.e)
 		-- a "back" rec (seller, listing still has a later top bid) replaces such a stale "sold" one too
-		local stale = have and have.st == "sold" and (tonumber(have.hi) or 0) < (tonumber(rec.hi) or 0)
+		-- (a "sold" one the winner has marked fin is a real sale the winner is finishing: never replaced)
+		local stale = have and have.st == "sold" and not have.fin and (tonumber(have.hi) or 0) < (tonumber(rec.hi) or 0)
 			and ((rec.st == "sold" and have.w ~= rec.w) or rec.st == "back")
 		if have and not stale then
 			return nil
@@ -143,6 +146,34 @@ local function untomb(st, id, e, me)
 		table.remove(q, i)
 		return q
 	end) and true or false
+end
+-- winner, before finishing from a "sold" tombstone: mark it fin = me in the seller's queue, atomically, only while it is
+-- still "sold" to me. A marked one is a real sale: the seller's settleGone and tomb() never turn it into "back" or replace
+-- it, so the business can't come back to the seller while I take it. Returns ok (false: the queue can't be written now),
+-- and the marked tombstone (nil: it is no longer "sold" to me, so I must not finish from it)
+local function markTomb(st, id, e, me)
+	local su = P.Seller(id)
+	if not su then
+		return false, nil
+	end
+	local got
+	local ok = st.qupdate(su, function(q)
+		got = nil
+		local y = P.FindTomb(q, id, e)
+		if not y or y.st ~= "sold" or y.w ~= me then
+			return nil
+		end
+		got = y
+		if y.fin == me then
+			return nil -- marked already (a crash after marking): finish from it
+		end
+		y.fin = me
+		return q
+	end)
+	if not ok then
+		return false, nil
+	end
+	return true, got
 end
 -- a listing rebuilt from a "sold" tombstone (once the listing record has expired)
 local function fromTomb(id, t)
@@ -489,23 +520,33 @@ local function settleGone(s, ctx, st, A, id, m, log)
 		return true
 	end
 	local t = P.FindTomb(tombs, id, m.e)
-	if t and t.st == "sold" and (tonumber(m.hi) or 0) > (tonumber(t.hi) or 0) then
+	if t and t.st == "sold" and not t.fin and (tonumber(m.hi) or 0) > (tonumber(t.hi) or 0) then
 		-- a bid above the tombstone's landed after it was written (I saw it): that winner lost and the real top bidder never
 		-- claimed (their claim would have replaced it), so it was never sold. Before the business comes back, a "back"
 		-- tombstone replaces the stale one, else that winner (claimed, untomb failed) could later finish from it and get a copy
+		-- The queue may have changed since drain read it: the real top bidder's "sold" tombstone (hi at least mine) may have
+		-- replaced the stale one, or the winner may have marked it fin. fn reports what it found; the business comes back
+		-- only if the stale one really became "back" or no "sold" tombstone is left.
 		local mhi = tonumber(m.hi) or 0
+		local found, conv
 		local okR = st.qupdate(ctx.uid, function(q)
 			local y, i = P.FindTomb(q, id, m.e)
-			if not y or y.st ~= "sold" or (tonumber(y.hi) or 0) >= mhi then
+			found, conv = y, false
+			if not y or y.st ~= "sold" or y.fin or (tonumber(y.hi) or 0) >= mhi then
 				return nil
 			end
 			q[i] = { tb = id, st = "back", e = m.e, w = m.hb, hi = mhi, t = ctx.now }
+			conv = true
 			return q
 		end)
 		if not okR then
 			return false -- try again next sweep
 		end
-		t = nil
+		if not conv and found and found.st == "sold" then
+			t = found -- a real sale after all (a valid or marked "sold" tombstone): book it below
+		else
+			t = nil
+		end
 	end
 	if t and t.st == "sold" then
 		-- sold (the winner wrote this before the listing became "sold") and the record has expired since: the business stays
@@ -808,8 +849,20 @@ function P.Sweep(s, ctx, st, opts)
 				if not okT then
 					-- the tombstone can't be read now: try again next sweep
 				elseif t and t.st == "sold" and t.w == ctx.uid then
-					-- sold to me, but a crash or a failed call stopped my claim and the record has expired since: finish it
-					finish(s, ctx, st, A, id, fromTomb(id, t), e, log)
+					-- sold to me, but a crash or a failed call stopped my claim and the record has expired since: finish it, once
+					-- the tombstone is marked mine (what I read may since have become "back": the seller took the business back)
+					local okM, mt = markTomb(st, id, e.e, ctx.uid)
+					if okM and mt then
+						finish(s, ctx, st, A, id, fromTomb(id, mt), e, log)
+					elseif okM then
+						-- no longer "sold" to me: not mine, the escrow comes back
+						local amt = tonumber(e.amt) or 0
+						A.esc[id] = nil
+						s.cash += amt
+						table.insert(log, ("🔨 Auction for %s in %s closed: %s back from escrow"):format(bn, cn, money(amt)))
+						ch = true
+					end
+					-- (the mark can't be written now: try again next sweep)
 				elseif not a and e.claim and not t and ctx.now >= (e.tb and (claimT + P.TOMB) or (math.max(tonumber(e.e) or 0, claimT) + P.TTL)) then
 					-- no tombstone and too old to tell (a claim from before tombstones, or one past P.TOMB): it may have been
 					-- sold to me before a crash lost my claim (the seller was paid from it). Refunding could pay twice, so the
@@ -878,7 +931,12 @@ function P.Sweep(s, ctx, st, opts)
 							elseif okU and v then
 								finish(s, ctx, st, A, id, v, e, log)
 							elseif okU and seen == nil then
-								finish(s, ctx, st, A, id, fromTomb(id, tw), e, log) -- the record expired meanwhile
+								-- the record expired meanwhile: finish from my tombstone only once it is marked mine (the seller
+								-- may have turned it into "back" since); otherwise the next sweep sees the record gone and settles
+								local okM, mt = markTomb(st, id, tw.e, ctx.uid)
+								if okM and mt then
+									finish(s, ctx, st, A, id, fromTomb(id, mt), e, log)
+								end
 							elseif okU and seen.st == "sold" and seen.hb == ctx.uid then
 								finish(s, ctx, st, A, id, seen, e, log)
 							end
