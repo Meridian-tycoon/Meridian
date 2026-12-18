@@ -1284,7 +1284,7 @@ local function fleetSection(parent, ci, order)
 		local nx = Fleet.FXT[tr.i + 1]
 		local tons = tonumber(fx.tons) or 0
 		local W = Fleet.FuelWalk(Fleet.GameDay())
-		local fm = W.fuel
+		local fm = Fleet.FuelM()
 		local up, wn = 0, 0
 		for _, v in ipairs(state.fleet or {}) do
 			up += Fleet.Upkeep(v)

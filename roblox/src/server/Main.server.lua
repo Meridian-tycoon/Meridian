@@ -1070,7 +1070,7 @@ function handlers.hubpol(player, s, ci, p)
 end
 function handlers.logiauto(player, s)
 	local l = Logistics.LG(s)
-	l.auto = not l.auto
+	l.auto = l.auto == false
 	return true, l.auto and "Auto-dispatch on" or "Auto-dispatch off"
 end
 function handlers.space(player, s, a, x, y)
