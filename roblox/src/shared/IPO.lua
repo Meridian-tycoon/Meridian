@@ -2,10 +2,13 @@
 -- (web BDQ, BDPOL, BDTG, bdDay, bdVote). Solo listing: AI investors hold the float (web "Solo listing").
 -- s.ipo = {st = none|road|live, tk, N, fl, t0, pub, E, E72, bk, sent, sentAt, at, ipx, sg, sq, raised, fees, paid, skips, sk,
 --          rep = {t, E}, hist, bb0, bbq, soAt, ban, nws, last}; s.ipoE = {h = hourly income, t}; s.brd = {n, at, miss, lid, pol, tg, pend, log}
--- Not ported: other players trading the shares, sector mix (mx = 1), market mood.
+-- Other players trading the shares (web Phase 2/3: ipo listing docs, ipoTrade, ipoDiv, ipoSync): Shared/IPOTrade.lua. Once a listing is
+-- online (o.key set) buybacks, secondary offerings and delisting go through IPOTrade (the server routes them), o.dps accumulates the
+-- dividend per public share (web ipoAcc) and the listing's sentiment replaces the local drift (web ipoDay skips it when o.pubd).
+-- Not ported: sector mix (mx = 1), market mood.
 local I = { KEY = "ipo", APP = { "ipo", "Go Public", "16a34a", "🔔" } }
 local DAY = 3600
-local Bank = require(script.Parent:WaitForChild("Bank"))
+local Bank -- Shared/Bank, loaded by the phone screen only (so the rules load in the luau CLI tests)
 I.C = { nw = 10e6, inc = 25e3, cities = 5, fee = 1e6, uw = 0.04, fmin = 0.1, fmax = 0.49, cap = 0.5, ban = 168 * DAY, road = DAY, bb = 0.05, bbp = 1.05, so = 0.1, soGap = 168 * DAY, spr = 0.015 }
 I.BDQ, I.BDWAIT = 30 * DAY, 3 * DAY
 I.POL = {
@@ -88,6 +91,7 @@ local function noise(tk, now)
 	local a, b = hash(tk .. ":" .. h), hash(tk .. ":" .. (h + 1))
 	return 1 + 0.06 * (a + (b - a) * u - 0.5)
 end
+I.Noise = noise
 function I.Px(o, now)
 	return I.Fair(o) * noise(o.tk or "", now) * I.Sent(o, now)
 end
@@ -125,6 +129,10 @@ local function big(v)
 end
 local function pct(v)
 	return ("%.1f%%"):format(v * 100)
+end
+function I.News(o, m, log)
+	o.nws = o.nws or {}
+	news(nil, o, m, log)
 end
 -- {label, ok, value}
 function I.Req(s, ctx)
@@ -350,6 +358,7 @@ local function list(s, ctx, log)
 	o.sent, o.sentAt, o.at, o.ipx, o.sg, o.sq, o.raised = 1 + math.random() * 0.15, now, now, px, gross, pub, net
 	o.fees = (o.fees or 0) + uw
 	o.paid, o.skips, o.sk, o.rep, o.hist, o.bb0, o.bbq, o.soAt = 0, 0, false, { t = now, E = m.E }, { px }, 0, 0, 0
+	o.pool, o.dps, o.key, o.pubd, o.perr, o.halt, o.held = pub, 0, nil, nil, nil, nil, nil
 	news(s, o, ("%s lists at %s: you raised %s for %s of your company"):format(o.tk, fp(px), big(net), pct(pub / o.N)), log)
 end
 local function day(s, ctx, log)
@@ -367,13 +376,15 @@ local function day(s, ctx, log)
 	o.E = math.min(E, o.E * 1.1 + 1000)
 	o.E72 = E72
 	o.bk = math.max(0, (ctx.nw or 0) + I.Owed(s))
-	local sn = I.Sent(o, now)
-	local g = o.E72 > 0 and o.E / o.E72 - 1 or 0
-	sn += (math.random() - 0.5) * 0.03 + (g > 0.02 and 0.004 or g < -0.02 and -0.004 or 0)
-	if o.sk then
-		sn *= 0.9
+	if not o.pubd then -- web ipoDay: online, sentiment lives on the listing (moved by trades)
+		local sn = I.Sent(o, now)
+		local g = o.E72 > 0 and o.E / o.E72 - 1 or 0
+		sn += (math.random() - 0.5) * 0.03 + (g > 0.02 and 0.004 or g < -0.02 and -0.004 or 0)
+		if o.sk then
+			sn *= 0.9
+		end
+		o.sent, o.sentAt = cl(sn, 0.8, 1.25), now
 	end
-	o.sent, o.sentAt = cl(sn, 0.8, 1.25), now
 	if o.sk then
 		o.sk = false
 		o.skips = (o.skips or 0) + 1
@@ -382,7 +393,9 @@ local function day(s, ctx, log)
 	if now - ((o.rep and o.rep.t) or 0) >= 24 * DAY then
 		local r = (o.rep and o.rep.E > 0) and o.E / o.rep.E - 1 or 0
 		if math.abs(r) > 0.1 then
-			o.sent = cl(I.Sent(o, now) + (r > 0 and 0.05 or -0.05), 0.8, 1.25)
+			if not o.pubd then
+				o.sent = cl(I.Sent(o, now) + (r > 0 and 0.05 or -0.05), 0.8, 1.25)
+			end
 			news(s, o, ("%s %s: earnings %s %d%% on the day"):format(o.tk, r > 0 and "beats" or "misses", r > 0 and "up" or "down", math.floor(math.abs(r * 100) + 0.5)), nil)
 		end
 		o.rep = { t = now, E = o.E }
@@ -405,6 +418,7 @@ function I.Tick(s, log, ctx)
 		local pay = math.min(due, math.max(0, s.cash))
 		s.cash -= pay
 		o.paid = (o.paid or 0) + pay
+		o.dps = (o.dps or 0) + pay / o.pub -- web ipoAcc: cumulative dividend per public share (published for player holders)
 		if pay < due - 0.005 then
 			o.sk = true
 		end
@@ -466,6 +480,9 @@ function I.Act(s, ctx, a, x, y, z)
 	if o.st ~= "live" then
 		return false, "Your company is not listed"
 	end
+	if o.key and (a == "bb" or a == "so" or a == "delist") then
+		return false, "Your shares trade online: the player stock market is unavailable here"
+	end
 	if a == "bb" then
 		local f = tonumber(x) or 0
 		if not (f > 0 and f <= I.C.bb) then
@@ -523,6 +540,7 @@ function I.UI(body, kit)
 	local s, T = kit.state, kit.T
 	local now = os.time()
 	local o = type(s.ipo) == "table" and s.ipo or { st = "none" }
+	Bank = Bank or require(script.Parent:WaitForChild("Bank"))
 	local ctx = { now = now, nw = kit.nw and kit.nw() or s.cash, inc = Bank.IncomeHr(s), dev = kit.dev }
 	local n = 0
 	local function line(a, b, col)
@@ -602,6 +620,9 @@ function I.UI(body, kit)
 		line("Market cap", kit.money(p * o.N))
 		line("Your stake", pct(1 - o.pub / o.N) .. " · " .. kit.money(p * (o.N - o.pub)))
 		line("Public float", pct(o.pub / o.N))
+		if o.pubd and (o.held or 0) > 0 then
+			line("Held by players", ("%d sh"):format(o.held))
+		end
 		line("Owed to shareholders", kit.money(I.Owed(s)), T.accent)
 		line("Dividend you pay", kit.money(math.max(0, ctx.inc) * o.pub / o.N * I.Pay(s)) .. "/hr")
 		line("Dividends paid", kit.money(o.paid or 0))
@@ -612,6 +633,7 @@ function I.UI(body, kit)
 		line("Fair price", fp(I.Fair(o)))
 		line("Investor mood", ("%+.1f%%"):format(I.Sent(o, now) * 100 - 100))
 		line("Raised in total", kit.money(o.raised or 0))
+		note(o.pubd and (o.halt and "Trading is halted by the developer." or "Trading online: other players can buy your shares from the public pool (Player Stocks app).") or o.perr and ("⚠ " .. o.perr .. " (rename in the Player Stocks app)") or "Solo listing: AI investors hold the float. It goes online for other players once the player stock market is reachable.", o.perr and not o.pubd and T.accent or nil)
 		local bbl, bbp = I.BBLeft(o, now), I.BBPx(o, now)
 		n += 1
 		kit.section(body, ("Buy back shares at %s · %s left today"):format(fp(bbp), pct(bbl / o.N)), n)
