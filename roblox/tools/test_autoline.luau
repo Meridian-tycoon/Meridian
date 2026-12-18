@@ -320,6 +320,8 @@ do
 		check("truck never crosses an ocean", s2.fleet[1].arr == nil)
 	end
 end
+check("AutoLine exposes no Worth(s): More.Worth calls m.Worth(s) on every module", AL.Worth == nil)
+check("trip worth helper exists", type(AL.TripWorth) == "function")
 
 print(("autoline: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
