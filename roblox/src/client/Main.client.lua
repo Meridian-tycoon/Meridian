@@ -3096,7 +3096,7 @@ local function renderPhone(target, appKey, plain)
 			end)
 			if o.mg and o.mg.on then
 				pill(br, "Margin rate", "ghost", function()
-					act("ob", "mgr")
+					act("ob", "mgrate")
 				end)
 			end
 			pill(br, "Dividend · " .. money(OB.Free(o)), "ghost", function()
@@ -3136,11 +3136,33 @@ local function renderPhone(target, appKey, plain)
 					act("ob", "emerg", -1)
 				end)
 			end
-			section(body, ("Loan applications (%d)"):format(#o.apps), 8)
-			pill(buttonRow(body, 9), "Approve all eligible", "solid", function()
+			-- web obMgrPrice / OBMAP (needs a manager) and the deposit auto-tracker (o.at, BANKCFG.atR)
+			if o.mgr then
+				text(body, ("Auto-pricing: %s · Match market sets loan and card margins to the fair %+.1f%% and the deposit rate to the market rate; Keep customers keeps margins between +1.5%% and fair and the deposit rate at or above market. Applied at the start of each bank month."):format(OB.MAP[(o.map or 0) + 1], OB.C.lmFair * 100), 12, T.muted, SANS, 8)
+				local ar = buttonRow(body, 9)
+				for i, nm in ipairs(OB.MAP) do
+					pill(ar, nm, (o.map or 0) == i - 1 and "chipOn" or "chip", function()
+						act("ob", "obmap", i - 1)
+					end)
+				end
+			end
+			text(body, (o.at or 0) > 0 and ("Deposit rate auto-tracks: base × %s = %.2f%%, reset every month"):format(tostring(o.at), E.base * o.at * 100) or "Deposit rate auto-track: off (manual)", 12, T.muted, SANS, 10)
+			do
+				local tr = buttonRow(body, 11)
+				pill(tr, "Off", (o.at or 0) == 0 and "chipOn" or "chip", function()
+					act("ob", "obat", 0)
+				end)
+				for _, r in ipairs(OB.C.atR) do
+					pill(tr, "×" .. tostring(r), o.at == r and "chipOn" or "chip", function()
+						act("ob", "obat", r)
+					end)
+				end
+			end
+			section(body, ("Loan applications (%d)"):format(#o.apps), 12)
+			pill(buttonRow(body, 13), "Approve all eligible", "solid", function()
 				act("ob", "approveall")
 			end)
-			local n = 9
+			local n = 13
 			for i, a in ipairs(o.apps) do
 				if i > 15 then
 					break
@@ -3216,13 +3238,19 @@ local function renderPhone(target, appKey, plain)
 				end)
 			end
 			n += 1
-			section(body, ("Loan book (%d / %d)"):format(#o.loans, t.lcap), n)
+			section(body, ("Loan book (%d / %d) · recent payments oldest → newest"):format(#o.loans, t.lcap), n)
+			local cmap = OB.CustMap(o)
 			for i, x in ipairs(o.loans) do
 				if i > 12 then
 					break
 				end
 				n += 1
-				text(body, ("%s · %s left · %.2f%%%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
+				-- web obPH dots: green paid, amber late, red default
+				local ph, dots = cmap[x.cid] and cmap[x.cid].ph, {}
+				for _, v in ipairs(ph and ph.h or {}) do
+					table.insert(dots, ('<font color="#%s">▮</font>'):format(v > 0 and "4ade80" or v == 0 and "fbbf24" or "f87171"))
+				end
+				text(body, ("%s · %s left · %.2f%%%s%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or "", #dots > 0 and ("  " .. table.concat(dots)) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
 			end
 		end
 	elseif app == "ug" then
