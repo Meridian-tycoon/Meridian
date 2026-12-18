@@ -26,6 +26,15 @@ end
 D.num = num
 
 -- web ipoHash: FNV-1a, 0..0.99999
+-- money with cents under $100 (a fund's 0.1% commission on a small volume is cents, never shown as $0); money(v) from $100 up
+function D.MoneyC(v, money)
+	v = tonumber(v) or 0
+	if v ~= v or math.abs(v) >= 100 then
+		return money(v ~= v and 0 or v)
+	end
+	local c = math.floor(math.abs(v) * 100 + 0.5)
+	return ("%s$%d.%02d"):format(v < 0 and c > 0 and "-" or "", c // 100, c % 100)
+end
 function D.Hash(str)
 	local h = 2166136261
 	for i = 1, #str do

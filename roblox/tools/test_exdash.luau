@@ -550,6 +550,18 @@ do
 	D.Forget()
 end
 
+-- per-fund commission shown with cents under $100 (never floored to $0)
+do
+	local function m(v)
+		return "$" .. math.floor(v + 0.5)
+	end
+	check("MoneyC cents", D.MoneyC(0.37, m) == "$0.37" and D.MoneyC(0.004, m) == "$0.00" and D.MoneyC(12.5, m) == "$12.50" and D.MoneyC(99.994, m) == "$99.99", D.MoneyC(0.37, m))
+	check("MoneyC big uses money", D.MoneyC(150.4, m) == "$150" and D.MoneyC(-250, m) == "$-250")
+	check("MoneyC negative / junk", D.MoneyC(-0.5, m) == "-$0.50" and D.MoneyC(nil, m) == "$0.00" and D.MoneyC(0 / 0, m) == "$0")
+	-- a small fund volume's 0.1% commission is cents, not $0
+	check("MoneyC on a fund commission", D.MoneyC(250 * X.C.com, m) == "$0.25")
+end
+
 print(("test_exdash: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

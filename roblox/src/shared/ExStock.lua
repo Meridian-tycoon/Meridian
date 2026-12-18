@@ -849,7 +849,8 @@ end
 -- accounts (s.exb) stay with them and sell back to the new owner, like any change of owner.
 -- ny(fn) -> ok: one UpdateAsync on world_nyse (fn(old) -> new value or nil = no write).
 E.SALEMAX = 1e15
-E.EXOFFWAIT = 2 * E.KEEP -- an ex-owner's sweep keeps looking for the sale payment this long
+E.EXOFFWAIT = 2 * E.KEEP -- an ex-owner's sweep keeps looking for the sale payment this long (wall clock and days played, see Sweep)
+E.EXOFFDAYS = E.EXOFFWAIT // 86400 -- ...counted as days on which the ex-owner played (a sweep ran), not just days passed
 function E.NyseOffer(old, uid, rec)
 	if E.NyseOf(old) ~= uid then
 		return nil
@@ -1014,17 +1015,66 @@ function E.Lost(s, now)
 	-- buyer's server delivers it), even if this save never recorded the offer
 	s.exoff = s.exoff or {}
 	s.exoff.w = num(now) > 0 and num(now) or num(s.exoff.w)
+	s.exoff.dp, s.exoff.ld, s.exoff.ec = 0, nil, 0 -- days present, last day seen, empty inbox reads (the wait starts again)
 	return v
+end
+
+-- the tick saw world_nyse name another owner. One stale read must never take the exchange away: l = what this server noted at the
+-- first sighting ({t, rn} or nil), clock = os.clock(), rn = confirmed views of world_nyse so far (reads kept + writes done).
+-- Returns "first" (note {t, rn} and re-read now), "wait", "retry" (5 s on and still no newer view: re-read once more) or "lost"
+-- (a second, newer view >= 5 s later agrees). always = no DataStore (one server, nothing to re-read).
+function E.LostCheck(l, clock, rn, always)
+	if type(l) ~= "table" then
+		return "first"
+	elseif clock - num(l.t) < 5 then
+		return "wait"
+	elseif rn > num(l.rn) or always then
+		return "lost"
+	elseif not l.re then
+		return "retry"
+	end
+	return "wait"
+end
+
+-- offer target by name (web exOffer toName): here = {{uid, name, dn (display name), cash}} the other players in this server,
+-- look(name) -> uid, user name (any Roblox user) or nil. An exact user name here wins; a display name counts only when exactly one
+-- player here has it and it isn't someone else's user name; otherwise the exact user name is asked for. Returns {uid, name, cash?}
+-- (cash only for a player here) or nil, message.
+function E.PickTo(here, x, look)
+	local want = string.lower(tostring(x))
+	local dn = {}
+	for _, c in ipairs(here) do
+		if string.lower(tostring(c.name)) == want then
+			return c
+		elseif string.lower(tostring(c.dn or "")) == want then
+			table.insert(dn, c)
+		end
+	end
+	if #dn > 1 then
+		return nil, ("%d players here go by %s: type the exact user name of the one you mean"):format(#dn, x)
+	end
+	local uid, nm = look(x)
+	if dn[1] then
+		if uid and uid ~= dn[1].uid then
+			return nil, ("%s is %s's display name and another player's user name: type the exact user name"):format(x, dn[1].name)
+		end
+		return dn[1]
+	end
+	if not uid then
+		return nil, "No player called " .. x
+	end
+	return { uid = uid, name = nm or x }
 end
 
 -- owner: credit the fills and commissions in my inbox once (web exiCollect / exCollect), save, then tombstone them.
 -- s.exfd only guards ids still in the inbox queue (credited, tombstone not written yet); once an id has left the queue the
 -- inbox tombstone (box.done) stops it being queued again, so s.exfd drops it. The inbox is read uncached (st.qget): a stale
 -- read could miss an id that is still queued.
+-- Returns read (the inbox was read), any (it held something this collect handles: with saleOnly, a sale payment)
 local function collect(s, ctx, st, log, saleOnly)
 	local okQ, box = st.qget(ctx.uid)
 	if not okQ then
-		return
+		return false, false
 	end
 	local q = type(box) == "table" and type(box.q) == "table" and box.q or {}
 	local inq, claim, any = {}, {}, false
@@ -1129,7 +1179,7 @@ local function collect(s, ctx, st, log, saleOnly)
 		end
 	end
 	if saleOnly and not any then
-		return
+		return true, false
 	end
 	for id in pairs(s.exfd) do
 		if not inq[id] then
@@ -1137,6 +1187,7 @@ local function collect(s, ctx, st, log, saleOnly)
 		end
 	end
 	E.FdCap(s.exfd)
+	return true, any
 end
 
 -- every 30 s (and on join after the join window): settle my open trade, send waiting fills, publish my account, and as owner
@@ -1180,10 +1231,21 @@ function E.Sweep(s, ctx, st)
 		if E.IsOwner(s, ctx.owner, ctx.uid) then
 			collect(s, ctx, st, log)
 		elseif type(s.exoff) == "table" then
-			if ctx.now - num(s.exoff.w or s.exoff.t) > E.EXOFFWAIT then
-				s.exoff = nil
-			else
-				collect(s, ctx, st, log, true)
+			-- ex-owner waiting for the sale payment: always look first (a seller back after a long break still gets paid), and stop
+			-- looking only after EXOFFWAIT on the clock AND EXOFFDAYS days played since the wait began AND an empty inbox read
+			local read, got = collect(s, ctx, st, log, true)
+			local o = s.exoff
+			if type(o) == "table" then
+				local day = math.floor(num(ctx.now) / 86400)
+				if num(o.ld) ~= day then
+					o.ld, o.dp = day, num(o.dp) + 1
+				end
+				if read and not got then
+					o.ec = num(o.ec) + 1
+				end
+				if ctx.now - num(o.w or o.t) > E.EXOFFWAIT and num(o.dp) >= E.EXOFFDAYS and num(o.ec) >= 1 then
+					s.exoff = nil
+				end
 			end
 		end
 		return log

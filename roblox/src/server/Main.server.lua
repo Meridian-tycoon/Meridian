@@ -101,7 +101,10 @@ end
 -- One stock exchange per server (web world/nyse): owner's user id in the DataStore, mirrored to ReplicatedStorage.NyseOwner.
 -- known = this server has read (or atomically written) world_nyse at least once; until then it never claims or takes the exchange
 -- from anyone on its local view. Every write is an atomic UpdateAsync (web exClaim), never a plain SetAsync.
-local NYSE = { owner = nil, known = store == nil, XS = require(Shared:WaitForChild("ExStock")) }
+-- wv = write counter (bumped before and after every world_nyse write: a GetAsync that straddles one is dropped, its value may predate
+-- the write); rn = confirmed views (every read kept or write done); ls[uid] = when this server first saw uid lose the exchange and
+-- the rn then (the Lost path in the tick needs a second, newer view >= 5 s later before it runs)
+local NYSE = { owner = nil, known = store == nil, XS = require(Shared:WaitForChild("ExStock")), wv = 0, rn = 0, ls = {} }
 local function nyseShow(uid)
 	if NYSE.owner ~= uid then
 		NYSE.owner = uid
@@ -124,6 +127,7 @@ function NYSE.ny(fn)
 		return false
 	end
 	local seen
+	NYSE.wv += 1
 	local ok = pcall(function()
 		store:UpdateAsync("world_nyse", function(old)
 			local v = fn(old)
@@ -135,8 +139,10 @@ function NYSE.ny(fn)
 			return v
 		end)
 	end)
+	NYSE.wv += 1
 	if ok then
 		NYSE.known = true
+		NYSE.rn += 1
 		NYSE.set(seen)
 	end
 	return ok
@@ -146,11 +152,13 @@ function NYSE.read()
 	if not store then
 		return false
 	end
+	local wv = NYSE.wv
 	local ok, v = pcall(store.GetAsync, store, "world_nyse")
-	if not ok then
-		return false
+	if not ok or NYSE.wv ~= wv then
+		return false -- failed, or a write (claim / release / offer / accept) ran meanwhile: its answer is newer than this read
 	end
 	NYSE.known = true
+	NYSE.rn += 1
 	NYSE.set(v)
 	return true
 end
@@ -165,6 +173,7 @@ function NYSE.claim(uid)
 		return "ok"
 	end
 	local other
+	NYSE.wv += 1
 	local ok = pcall(function()
 		store:UpdateAsync("world_nyse", function(old)
 			local v, o = NYSE.XS.NyseClaim(old, uid)
@@ -172,21 +181,25 @@ function NYSE.claim(uid)
 			return v
 		end)
 	end)
+	NYSE.wv += 1
 	if not ok then
 		return "err"
 	end
 	NYSE.known = true
+	NYSE.rn += 1
 	nyseShow(other or uid)
 	return other and "other" or "ok"
 end
 -- give a claim back (only if uid still holds it)
 function NYSE.release(uid)
 	if store then
+		NYSE.wv += 1
 		pcall(function()
 			store:UpdateAsync("world_nyse", function(old)
 				return NYSE.XS.NyseRelease(old, uid)
 			end)
 		end)
+		NYSE.wv += 1
 	end
 	if NYSE.owner == uid then
 		nyseShow(nil)
@@ -1240,7 +1253,7 @@ function handlers.more(player, s, key, a, ...)
 		-- web futOpen / futClose exOnTrade: futures through the exchange pay its owner the 0.1% futures fee (ExStock.OnTrade)
 		NYSE.XS.OnTrade(s, { uid = player.UserId, name = player.Name, owner = NYSE.owner, now = os.time(), id = function()
 			return player.UserId .. "-" .. HttpService:GenerateGUID(false)
-		end }, v, Exchange.C.com, 1)
+		end }, v, require(Shared:WaitForChild("Futures")).C.fee, 1) -- the trader's own futures fee, moved (never a different rate)
 	end, peer = function(uid)
 		for p, st in pairs(states) do
 			if p.UserId == uid then
@@ -1718,8 +1731,26 @@ task.spawn(function()
 				Rigs.Tick(s, cl)
 				Rigs.Contracts(s, cl, Economy.IsDev(player))
 				Galaxy.Tick(s)
-				if Exchange.Own(s) then
-					if NYSE.owner and NYSE.owner ~= player.UserId then
+				-- lost it? Only when two views of world_nyse >= 5 s apart (the second a fresh read or write) both name someone else
+				local lostNow = false
+				if Exchange.Own(s) and NYSE.owner and NYSE.owner ~= player.UserId then
+					local l = NYSE.ls[player.UserId]
+					local r = NYSE.XS.LostCheck(l, os.clock(), NYSE.rn, not store)
+					if r == "first" then
+						NYSE.ls[player.UserId] = { t = os.clock(), rn = NYSE.rn }
+						task.spawn(NYSE.read)
+					elseif r == "lost" then
+						lostNow = true
+						NYSE.ls[player.UserId] = nil
+					elseif r == "retry" then
+						l.re = true
+						task.spawn(NYSE.read) -- the first re-read failed or was dropped: try once more (then the minute refresh)
+					end
+				else
+					NYSE.ls[player.UserId] = nil
+				end
+				if Exchange.Own(s) and not (NYSE.owner and NYSE.owner ~= player.UserId and not lostNow) then
+					if lostNow then
 						-- lost it: the exchange account (cap) and the account pool (s.expool, ExStock.Lost) come back once
 						local back = math.max(0, s.exch.cap or 0)
 						s.cash += back
@@ -3969,20 +4000,27 @@ do
 			if type(x) ~= "string" or #x < 1 or #x > 40 or type(y) ~= "number" then
 				return false, "Pick a player to sell to"
 			end
-			local want = string.lower(x)
+			-- an exact user name wins; a display name only when one player here has it and it isn't someone else's user name
+			local here = {}
 			for p, ps in pairs(states) do
-				if p ~= player and (string.lower(p.Name) == want or string.lower(p.DisplayName) == want) then
-					local okO, msg = XS.Offer(s, ctx, EXS.st.ny, p.UserId, p.Name, y, ps.cash)
-					EXS.dirty = EXS.dirty or okO -- the buyer here hears about it at the next refresh (5 s)
-					return okO, msg
+				if p ~= player then
+					table.insert(here, { uid = p.UserId, name = p.Name, dn = p.DisplayName, cash = ps.cash })
 				end
 			end
-			local okU, to = pcall(Players.GetUserIdFromNameAsync, Players, x)
-			if not okU or not tonumber(to) then
-				return false, "No player called " .. x
+			local c, why = XS.PickTo(here, x, function(n)
+				local okU, to = pcall(Players.GetUserIdFromNameAsync, Players, n)
+				if not okU or not tonumber(to) then
+					return nil
+				end
+				local okN, nm = pcall(Players.GetNameFromUserIdAsync, Players, to)
+				return tonumber(to), okN and nm or n
+			end)
+			if not c then
+				return false, why
 			end
-			local okN, nm = pcall(Players.GetNameFromUserIdAsync, Players, to)
-			return XS.Offer(s, EXS.ctx(player, s), EXS.st.ny, to, okN and nm or x, y, nil)
+			local okO, msg = XS.Offer(s, EXS.ctx(player, s), EXS.st.ny, c.uid, c.name, y, c.cash)
+			EXS.dirty = EXS.dirty or (okO and c.cash ~= nil) -- a buyer here hears about it at the next refresh (5 s)
+			return okO, msg
 		elseif a == "unoffer" then
 			return XS.Unoffer(s, ctx, EXS.st.ny)
 		elseif a == "accept" then

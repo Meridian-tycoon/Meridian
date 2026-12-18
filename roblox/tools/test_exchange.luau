@@ -749,11 +749,125 @@ do
 	local c3 = s3.s.cash
 	E.Sweep(s3.s, s3.ctx(), S2.st)
 	check("E: ex-owner collects only the sale", s3.s.cash == c3 + 1000 and qlen(S2, OWNER) == 1 and S2.box[OWNER].q[1].id == "fill-x")
-	-- the wait for a payment ends after EXOFFWAIT
+	-- the wait for a payment: not on wall clock alone (an old save away 60+ days keeps waiting until it has played EXOFFDAYS days
+	-- and read an empty inbox)
 	local s4 = { cash = 0, exoff = { w = clock - E.EXOFFWAIT - 1 } }
-	E.Sweep(s4, player(55, 0).ctx(), S2.st)
-	check("E: payment wait expires", s4.exoff == nil)
+	local p4 = player(55, 0)
+	E.Sweep(s4, p4.ctx(), S2.st)
+	check("E: 60 days on the clock alone don't end the wait", s4.exoff ~= nil and s4.exoff.dp == 1 and s4.exoff.ec == 1)
+	local c0 = clock
+	for d = 1, E.EXOFFDAYS - 2 do
+		clock = c0 + d * 86400
+		E.Sweep(s4, p4.ctx(), S2.st)
+	end
+	check("E: still waiting after 59 days played", s4.exoff ~= nil and s4.exoff.dp == E.EXOFFDAYS - 1, s4.exoff and s4.exoff.dp)
+	E.Sweep(s4, p4.ctx(), S2.st) -- same day again: not a new day played
+	check("E: one day counted once", s4.exoff ~= nil and s4.exoff.dp == E.EXOFFDAYS - 1)
+	clock = c0 + (E.EXOFFDAYS - 1) * 86400
+	s4.exoff.ec = 0 -- as if no inbox read had ever worked
+	S2.down = true
+	E.Sweep(s4, p4.ctx(), S2.st)
+	check("E: day 60 played but no empty inbox read yet: still waiting", s4.exoff ~= nil and s4.exoff.dp == E.EXOFFDAYS and s4.exoff.ec == 0)
+	S2.down = false
+	E.Sweep(s4, p4.ctx(), S2.st)
+	check("E: wait ends after 60 days played + an empty inbox read", s4.exoff == nil)
+	clock = c0
 	world.owner = OWNER
+end
+
+-- F. the seller leaves right after the sale and comes back after 60+ days: the payment still arrives (collected before any
+-- expiry); a buyer whose world_nyse answer was lost and who retries late ("dup") pays exactly once
+do
+	local S = newStore()
+	S.kv.nyse = OWNER
+	S.st.ny = function(fn)
+		fn(deep(S.kv.nyse))
+		local v = fn(deep(S.kv.nyse))
+		if v ~= nil then
+			S.kv.nyse = deep(v)
+		end
+		local o = E.NyseOf(S.kv.nyse)
+		world.owner = o > 0 and o or nil
+		return not S.lose
+	end
+	world.owner = OWNER
+	local c0 = clock
+	local sel = owner(0)
+	E.Offer(sel.s, sel.ctx(), S.st.ny, 60, "P60", 5000)
+	local _, of = E.NyseOf(S.kv.nyse)
+	local buy = player(60, 9000)
+	-- seller's server sees the new owner and drops the exchange; the seller leaves before any payment is in
+	S.lose = true
+	local ok = E.Accept(buy.s, buy.ctx(), S.st.ny, of, of.id, of.p)
+	S.lose = false
+	check("F: lost answer, buyer's cash held", ok and buy.s.cash == 4000 and buy.s.exbuy ~= nil and world.owner == 60)
+	buy.crash()
+	E.Lost(sel.s, clock)
+	sel.s.exch = nil
+	E.Sweep(sel.s, sel.ctx(), S.st)
+	check("F: no payment yet, still waiting", sel.s.cash == 0 and sel.s.exoff ~= nil and sel.s.exoff.ec == 1)
+	-- the buyer comes back 70 days later: the retry finds world_nyse already theirs ("dup") and sends the payment
+	clock = c0 + 70 * 86400
+	E.Sweep(buy.s, buy.ctx(), S.st)
+	check("F: late dup retry -> owner, payment queued once", buy.s.exbuy == nil and buy.s.exch ~= nil and qlen(S, OWNER) == 1 and buy.s.cash == 4000)
+	-- a crash before the buyer's save resends the same payment id later: still one entry
+	E.Deliver(S.st, { id = of.id, to = OWNER, k = "sale", by = 60, bn = "P60", amt = 5000, t = clock })
+	check("F: resent late payment not queued twice", qlen(S, OWNER) == 1)
+	-- the seller returns 75 days after the sale (past EXOFFWAIT on the clock): collected, not expired
+	clock = c0 + 75 * 86400
+	E.Sweep(sel.s, sel.ctx(), S.st)
+	check("F: seller back after 60+ days is paid", sel.s.cash == 5000 and sel.s.exoff == nil and qlen(S, OWNER) == 0, sel.s.cash)
+	E.Deliver(S.st, { id = of.id, to = OWNER, k = "sale", by = 60, bn = "P60", amt = 5000, t = clock })
+	sel.s.exoff = { w = clock }
+	E.Sweep(sel.s, sel.ctx(), S.st)
+	check("F: a dup payment after collecting is never paid twice", sel.s.cash == 5000)
+	check("F: no cash made or lost", sel.s.cash + buy.s.cash == 9000)
+	-- the payment lands while the seller's wait would otherwise have ended (60 days played, empty reads): still collected first
+	local S2 = newStore()
+	local s5 = owner(0)
+	E.Lost(s5.s, c0)
+	s5.s.exch = nil
+	s5.s.exoff.dp, s5.s.exoff.ec, s5.s.exoff.ld = E.EXOFFDAYS + 5, 9, 0
+	E.Deliver(S2.st, { id = "late-pay", to = OWNER, k = "sale", by = 61, bn = "P61", amt = 777, t = clock })
+	E.Sweep(s5.s, s5.ctx(), S2.st)
+	check("F: payment found on the expiry sweep is collected", s5.s.cash == 777 and s5.s.exoff == nil)
+	clock = c0
+	world.owner = OWNER
+end
+
+-- G. LostCheck: a stale world_nyse view can't take the exchange; offer target by name (PickTo)
+do
+	check("G: first sighting -> note + re-read", E.LostCheck(nil, 100, 3) == "first")
+	local l = { t = 100, rn = 3 }
+	check("G: under 5 s -> wait", E.LostCheck(l, 104, 9) == "wait")
+	check("G: 5 s on, no newer view -> retry once", E.LostCheck(l, 105, 3) == "retry")
+	l.re = true
+	check("G: retried, still no newer view -> wait", E.LostCheck(l, 120, 3) == "wait")
+	check("G: 5 s on with a newer view -> lost", E.LostCheck(l, 106, 4) == "lost")
+	check("G: no DataStore -> lost after 5 s", E.LostCheck({ t = 100, rn = 0 }, 105, 0, true) == "lost" and E.LostCheck({ t = 100, rn = 0 }, 101, 0, true) == "wait")
+	local here = { { uid = 2, name = "Bob", dn = "Ace", cash = 10 }, { uid = 3, name = "Cat", dn = "Ace", cash = 20 }, { uid = 4, name = "Dan", dn = "Zed", cash = 30 }, { uid = 5, name = "Eve", dn = "Bob", cash = 40 } }
+	local looked = 0
+	local function look(n)
+		looked += 1
+		local db = { bob = { 2, "Bob" }, zed = { 77, "Zed" }, far = { 88, "Far" }, cat = { 3, "Cat" } }
+		local r = db[string.lower(n)]
+		if r then
+			return r[1], r[2]
+		end
+		return nil
+	end
+	local c = E.PickTo(here, "bob", look)
+	check("G: exact user name wins over a display name", c and c.uid == 2 and c.cash == 10 and looked == 0)
+	local c2, why = E.PickTo(here, "ace", look)
+	check("G: two display names match -> ask for the user name", c2 == nil and why:find("exact user name") ~= nil, why)
+	c, why = E.PickTo(here, "Zed", look)
+	check("G: display name that is another user's user name -> refused", c == nil and why:find("exact user name") ~= nil, why)
+	c = E.PickTo({ { uid = 4, name = "Dan", dn = "Dandy", cash = 30 } }, "dandy", look)
+	check("G: unique display name here -> that player", c and c.uid == 4 and c.cash == 30)
+	c = E.PickTo(here, "far", look)
+	check("G: user name of someone not here -> looked up, no cash", c and c.uid == 88 and c.name == "Far" and c.cash == nil)
+	c, why = E.PickTo(here, "nobody", look)
+	check("G: unknown name", c == nil and why == "No player called nobody", why)
 end
 
 print(("test_exchange: %d passed, %d failed"):format(pass, fail))

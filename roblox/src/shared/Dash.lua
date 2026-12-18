@@ -820,7 +820,7 @@ function D.exch(body, ctx)
 		if feed.tn > 0 then
 			local fc = card(body, "🤖 AI funds", ("%d funds · %s/hr of volume at today's activity"):format(#feed.funds, money(st.aiVol)))
 			for _, r in ipairs(feed.funds) do
-				kv(fc, ('%s <font color="#9aa8bd">· you earned %s</font>'):format(esc(r.f), money(r.c)), money(r.v))
+				kv(fc, ('%s <font color="#9aa8bd">· you earned %s</font>'):format(esc(r.f), ExDash.MoneyC(r.c, money)), money(r.v))
 			end
 			lbl(fc, "AI investors trade through your exchange all day and pay the 0.1% commission on every trade. Rival companies trade here too (Top traders today).", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 		end
