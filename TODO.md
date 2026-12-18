@@ -208,3 +208,6 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [x] [meridian-roblox-porter] (medium, roblox/item-shop) Review follow-up: B.Ish dropped finance deals with left >= 1e15 (debt forgiven, item kept) — done 2026-12-18: left clamped to 1e15 instead; test_ishop
 - [x] [meridian-roblox-porter] (medium, roblox/offices) Review follow-up: old military bases (8 free plots) migrated with pl = built count, adding a new paid gate — done 2026-12-18: Office.MBase and the GovApps mba old-save branch set pl = cap (8); test_office
 - [x] [meridian-roblox-porter] (low, roblox/item-shop) Review follow-up: isell with fewer shop trucks in the pool than the item adds sold anyway — done 2026-12-18: refused with "Its trucks are busy" like web ishSell (fromP > s.pl); test_ishop
+- [ ] [meridian-roblox-porter] (low, roblox/stocks) Main.server.lua:2595 + Market.lua:1060 an adopted remote rally jumps RPL straight to f with no ramp and logs news first; log from the first RplStep
+- [ ] [meridian-roblox-porter] (low, roblox/vehicles) AutoLine.lua:709-761 push/fetch scan all depots x fleet each 5 s even with no idle vehicle; build the idle list once per tick
+- [ ] [meridian-roblox-porter] (low, roblox/vehicles) AutoLine.lua:140 a fetch vehicle redirected by hand still counts as inbound until arrival
