@@ -1,6 +1,7 @@
 -- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
--- A Luau copy of index.html cost(), upCost(), uVal(), bonus(), profit() and bizWage().
--- Not ported yet: menus, supplies, managers, staff hiring, rivals, events, laws, licences.
+-- A Luau copy of index.html cost(), upCost(), uVal(), bonus(), profit() / _profitM() and bizWage(), with menus (MENUS, menuG), city
+-- managers, rivals (compMult, buyouts), depot supplies, events (World.EvMult), laws (Gov.Mult), pandemics (Civil.BizMult),
+-- marketing campaigns and burnout (Marketing.Mult / Marketing.Burnout, web mktMult / burnout).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local World = require(Shared:WaitForChild("World"))
@@ -326,6 +327,11 @@ function Retail.Profit(x, s, hqMult)
 	end
 	local mgr = ((s and s.mgr or {})[tostring(x.city)] and 1.2 or 1) * (x.opf or 1) * Retail.CompMult(s, x.city)
 	local m = b.gross * (x.gm or 1) * require(Shared:WaitForChild("Civil")).BizMult(s, x.k) * require(Shared:WaitForChild("Bazaar")).ShopMult(s, x.k, x.city) * require(Shared:WaitForChild("Staff")).ShopMult(s, x) * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (x.k == "smkt" and s and Supermarket.Mult(s, x.city) or 1) * (s and WX.Mult(s, x.city, x.k) * Gov.Mult(s, c, x.k) * (1 + math.min(0.5, (s.sats or 0) * 0.005)) or 1) * (hqMult or 1) * (s and require(Shared:WaitForChild("Council")).Biz(s, x.k) or 1) * (s and require(Shared:WaitForChild("Antitrust")).Mult(s, x.city) or 1)
+	-- web mktMult (marketing campaigns) and burnout (mood need under 15)
+	if s then
+		local MK = require(Shared:WaitForChild("Marketing"))
+		m *= MK.Mult(s, x.city) * MK.Burnout(s)
+	end
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) * (x.um or 1) * require(Shared:WaitForChild("Staff")).WageMult(x) - (x.k == "smkt" and s and Supermarket.Wage(s, x.city) or 0) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).
