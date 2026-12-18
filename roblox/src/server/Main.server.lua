@@ -1236,7 +1236,12 @@ function handlers.gov(player, s, a, n, x, y)
 	return Gov.Act(s, a, n, x, y, Economy.IsDev(player))
 end
 function handlers.more(player, s, key, a, ...)
-	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s), peer = function(uid)
+	return More.Act(s, { dev = Economy.IsDev(player), now = os.time(), player = player, nw = netWorth(s), inc = Bank.IncomeHr(s), exTrade = function(v)
+		-- web futOpen / futClose exOnTrade: futures through the exchange pay its owner the 0.1% futures fee (ExStock.OnTrade)
+		NYSE.XS.OnTrade(s, { uid = player.UserId, name = player.Name, owner = NYSE.owner, now = os.time(), id = function()
+			return player.UserId .. "-" .. HttpService:GenerateGUID(false)
+		end }, v, Exchange.C.com, 1)
+	end, peer = function(uid)
 		for p, st in pairs(states) do
 			if p.UserId == uid then
 				return st, p.Name

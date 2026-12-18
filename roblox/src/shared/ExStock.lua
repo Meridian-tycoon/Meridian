@@ -211,13 +211,17 @@ end
 
 -- web exOnTrade: called after every public market trade of value v. "me": the fee lands in your own exchange account;
 -- "ny": a commission entry for the owner goes into the outbox (u = 1: not saved yet, so the flush saves before delivering it)
-function E.OnTrade(s, ctx, v)
+-- Futures (web futOpen / futClose call exOnTrade with the contract value): rate = Exchange.C.com (0.1%) and fu = 1. Roblox pays the
+-- owner the trader's own 0.1% futures fee (moved from the game to the owner) instead of the web's extra 0.4% of the contract value:
+-- futures fees don't change with the route, so the web amount would be new money, and opening and closing futures on your own
+-- exchange would earn 0.8% for 0.2% in fees (an endless money loop).
+function E.OnTrade(s, ctx, v, rate, fu)
 	E.S(s)
 	local via = E.Via(s, ctx.owner, ctx.uid)
 	if via == "" or not (finite(v) and v > 0) then
 		return
 	end
-	local c = v * E.EXFEE
+	local c = v * (finite(rate) and rate > 0 and rate <= E.EXFEE and rate or E.EXFEE)
 	if via == "me" then
 		local x = s.exch
 		x.cap = num(x.cap) + c
@@ -230,7 +234,7 @@ function E.OnTrade(s, ctx, v)
 		return
 	end
 	local id = ctx.id()
-	s.exo[id] = { id = id, to = ctx.owner, k = "c", by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, amt), vol = math.min(E.AMTMAX, math.max(amt * 250, math.floor(v))), t = ctx.now, u = 1 }
+	s.exo[id] = { id = id, to = ctx.owner, k = "c", fu = fu == 1 and 1 or nil, by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, amt), vol = math.min(E.AMTMAX, math.max(amt * 250, math.floor(v))), t = ctx.now, u = 1 }
 end
 
 -- web exListFee: when a player lists their company (IPO.lua list), 1% of the money raised goes to the exchange owner. It comes out of
@@ -1054,7 +1058,7 @@ local function collect(s, ctx, st, log, saleOnly)
 						else
 							Exchange.Rec(s, ctx.now, vol, v)
 							x.cl = type(x.cl) == "table" and x.cl or {}
-							table.insert(x.cl, 1, { bn = who, amt = v, vol = vol, t = ctx.now })
+							table.insert(x.cl, 1, { bn = who, amt = v, vol = vol, t = ctx.now, fu = e.fu == 1 and 1 or nil })
 							while #x.cl > 8 do
 								table.remove(x.cl)
 							end

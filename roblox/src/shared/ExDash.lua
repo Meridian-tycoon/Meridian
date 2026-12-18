@@ -213,7 +213,7 @@ function D.Listed(list, pxf, now)
 	return out
 end
 
--- web futExCard: spot and 14-day price per commodity, my open interest. F = Shared/Futures (injected: it needs GameData)
+-- web futExCard: spot and 14-day price per commodity, my open interest and futures volume today. F = Shared/Futures (injected: it needs GameData)
 function D.Fut(s, F, now)
 	local rows, ex = {}, F.Exps(now)
 	for _, k in ipairs(F.ORDER) do
@@ -227,7 +227,9 @@ function D.Fut(s, F, now)
 			np += 1
 		end
 	end
-	return rows, oi, np
+	-- web futExCard "Your futures volume today" (Futures.VolToday: f.d, web futVol)
+	local vol = F.VolToday and num(F.VolToday(s, now)) or 0
+	return rows, oi, np, vol
 end
 
 -- web exAiTrades, worked out per 10 s slot of today (see the header). c = {now, act, px, open, ipo = {tickers}, fut = {names},

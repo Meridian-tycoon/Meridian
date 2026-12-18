@@ -674,7 +674,7 @@ function D.exch(body, ctx)
 	-- Commodity futures (web futExCard; trading is the Futures phone app)
 	do
 		local F = require(Shared:WaitForChild("Futures"))
-		local rows, oi, np = ExDash.Fut(s, F, now)
+		local rows, oi, np, fvol = ExDash.Fut(s, F, now)
 		local c = card(body, "Commodity futures", table.concat(F.C.exp, " / ") .. "-day contracts · cash-settled")
 		local function fpx(v)
 			return v >= 100 and money(v) or ("$%.2f"):format(v)
@@ -683,6 +683,7 @@ function D.exch(body, ctx)
 			kv(c, r.ico .. " " .. r.n, ("spot %s · 14d %s"):format(fpx(r.spot), fpx(r.p14)))
 		end
 		kv(c, ("Your open interest · %d position%s"):format(np, np == 1 and "" or "s"), money(oi))
+		kv(c, "Your futures volume today", money(fvol))
 		item(c, "Trade futures", "Long or short in the Futures app (20% margin, 0.1% fee)", "Open", function()
 			go(ctx, "app:fut")
 		end)
@@ -799,9 +800,9 @@ function D.exch(body, ctx)
 			kv(pc, "No commissions yet.", "")
 		end
 		for _, o in ipairs(st.cl) do
-			kv(pc, ('%s <font color="#9aa8bd">on %s traded</font>'):format(esc(o.bn or "Trader"), money(tonumber(o.vol) or 0)), money(tonumber(o.amt) or 0))
+			kv(pc, ('%s <font color="#9aa8bd">on %s %s</font>'):format(esc(o.bn or "Trader"), money(tonumber(o.vol) or 0), o.fu == 1 and "of futures" or "traded"), money(tonumber(o.amt) or 0))
 		end
-		lbl(pc, "Other players pick your exchange in their Exchange app (Where your trades go). The 0.4% fee on every trade they make lands in the exchange account automatically; withdraw it any time.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		lbl(pc, "Other players pick your exchange in their Exchange app (Where your trades go). The 0.4% fee on every trade they make (and the 0.1% fee on their futures) lands in the exchange account automatically; withdraw it any time.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 	end
 end
 
