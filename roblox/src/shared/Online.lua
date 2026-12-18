@@ -62,6 +62,23 @@ local function money(v)
 end
 O.money = money
 
+-- the dev UserIds known at server start: cfg.DevUserIds, plus the place owner (a user-owned place) only when cfg.PlaceOwnerIsDev
+-- is true. Off by default: whoever owns a copy of the place would otherwise get every dev power. Config.DevUsernames are looked
+-- up by the server afterwards and added to this list.
+function O.DevIds(cfg, creatorIsUser, creatorId)
+	local ids = {}
+	for _, id in ipairs(type(cfg) == "table" and type(cfg.DevUserIds) == "table" and cfg.DevUserIds or {}) do
+		if tonumber(id) and not table.find(ids, tonumber(id)) then
+			table.insert(ids, tonumber(id))
+		end
+	end
+	local cid = tonumber(creatorId)
+	if type(cfg) == "table" and cfg.PlaceOwnerIsDev == true and creatorIsUser == true and cid and cid > 0 and not table.find(ids, cid) then
+		table.insert(ids, cid)
+	end
+	return ids
+end
+
 function O.S(s)
 	s.xf = type(s.xf) == "table" and s.xf or {} -- recent transfers (web S.xfer.hist)
 	s.xfo = type(s.xfo) == "table" and s.xfo or {} -- sent, not yet in the recipient's inbox

@@ -1224,16 +1224,18 @@ local function b64decode(data)
 	end))
 end
 
--- Dev ids: Config.DevUserIds, the place owner (a user-owned place: game.CreatorId), and Config.DevUsernames looked up here. A failed
--- lookup is retried (5 s, doubling up to 5 min) instead of once per server; until every name is found Economy.DevPending() is true
--- and Send Money sweeps keep entries above Online.CAP in the inbox (a dev's grant or Send) instead of dropping them unpaid.
-local devIds = table.clone(Config.DevUserIds)
+-- Dev ids: Config.DevUserIds, the place owner (a user-owned place: game.CreatorId) only when Config.PlaceOwnerIsDev is true (off by
+-- default), and Config.DevUsernames looked up here. A failed lookup is retried forever, 5 s doubling up to one try every 5 min (a
+-- name that never resolves costs one web call per 5 min per server, nothing more); until every name is found Economy.DevPending()
+-- is true and Send Money sweeps keep entries above Online.CAP in the inbox (a dev's grant or Send) instead of dropping them unpaid.
+local devIds = {}
 do
 	pcall(function()
-		if game.CreatorType == Enum.CreatorType.User and game.CreatorId > 0 and not table.find(devIds, game.CreatorId) then
-			table.insert(devIds, game.CreatorId)
-		end
+		devIds = require(Shared:WaitForChild("Online")).DevIds(Config, game.CreatorType == Enum.CreatorType.User, game.CreatorId)
 	end)
+	if #devIds == 0 then
+		devIds = table.clone(Config.DevUserIds or {})
+	end
 	local left = #(Config.DevUsernames or {})
 	function Economy.DevPending()
 		return left > 0

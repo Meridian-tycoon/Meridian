@@ -193,7 +193,7 @@ do
 	check("no claim before end", P.Held(b1.s) == 2e6 and #b1.s.shops == 0)
 	check("seller can't cancel with bids", select(2, P.Cancel(sel.s, sel.ctx(), S.st, id)) == "It already has bids: it sells when the auction ends")
 	check("bid after end refused", (function()
-		clock += P.LEN
+		clock += P.LEN + P.SKEW
 		return select(2, P.Bid(b2.s, b2.ctx(), S.st, id, 5e6)) == "This auction has ended"
 	end)())
 	local log = P.Sweep(b1.s, b1.ctx(), S.st)
@@ -229,7 +229,7 @@ do
 	P.List(sel.s, sel.ctx(), S.st, x.id, 5e6)
 	P.Sweep(sel.s, sel.ctx(), S.st)
 	check("still listed before the end", #sel.s.shops == 0)
-	clock += P.LEN
+	clock += P.LEN + P.SKEW
 	P.Sweep(sel.s, sel.ctx(), S.st)
 	check("no bids -> back at the end", #sel.s.shops == 1 and next(sel.s.pauc.mine) == nil and S.map["10_1"] == nil)
 	P.List(sel.s, sel.ctx(), S.st, x.id, 5e6)
@@ -283,7 +283,7 @@ do
 	P.Sweep(b.s, b.ctx(), S.st)
 	check("lost bid answer: escrow kept", P.Held(b.s) == 1e6 and b.s.cash == 9e6)
 	-- winner crashes right after claiming (save not written): reload the earlier save, sweep resumes the claim
-	clock += P.LEN
+	clock += P.LEN + P.SKEW
 	local before = deep(b.s)
 	local okU = S.st.update("30_1", function(a)
 		a.st = "sold"
@@ -351,7 +351,7 @@ do
 	check("bid crash: cash intact", b.s.cash == 1e7 and P.Held(b.s) == 0)
 	check("bid lands after", (P.Bid(b.s, b.ctx(), S.st, "50_1", 1e6)))
 	-- the claim: my save fails -> the claim flag isn't saved, so "sold" is never written; nothing changes
-	clock += P.LEN
+	clock += P.LEN + P.SKEW
 	b.failSave = true
 	P.Sweep(b.s, b.ctx(), S.st)
 	check("claim with failed save: listing not sold", S.map["50_1"] and S.map["50_1"].st == "open")
@@ -490,7 +490,7 @@ do
 	local y = addShop(sel2, "cafe", 1)
 	P.List(sel2.s, sel2.ctx(), S.st, y.id, 1e6)
 	P.Bid(w.s, w.ctx(), S.st, "83_1", 1e6)
-	clock += P.LEN
+	clock += P.LEN + P.SKEW
 	w.failSave = true
 	P.Sweep(w.s, w.ctx(), S.st)
 	check("claim flag save fails: no sold write", S.map["83_1"].st == "open" and w.s.pauc.esc["83_1"].claim == nil)
@@ -516,7 +516,7 @@ do
 		local lid = P.Id(s3.ctx().uid, z.id)
 		check("pending listing", s3.s.pauc.mine[lid].pend == true and s3.saved.pauc.mine[lid].pend == true)
 		if not viaCancel then
-			clock += P.LEN
+			clock += P.LEN + P.SKEW
 		end
 		local savedPend
 		S.st.update = function(id, fn)
@@ -549,7 +549,7 @@ do
 	P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
 	P.Bid(w.s, w.ctx(), S.st, "90_1", 3e6)
 	local total0 = money(sel) + money(w)
-	clock += P.LEN
+	clock += P.LEN + P.SKEW
 	local realU = S.st.update
 	local tombFirst
 	S.st.update = function(id, fn)
@@ -594,7 +594,7 @@ do
 	local y = addShop(sel2, "cafe", 1)
 	P.List(sel2.s, sel2.ctx(), S.st, y.id, 1e6)
 	P.Bid(w2.s, w2.ctx(), S.st, "92_1", 2e6)
-	clock += P.LEN
+	clock += P.LEN + P.SKEW
 	local realQ = S.st.qupdate
 	S.st.qupdate = function()
 		return false
@@ -614,7 +614,7 @@ do
 	local z = addShop(sel3, "cafe", 1)
 	P.List(sel3.s, sel3.ctx(), S.st, z.id, 1e6)
 	P.Bid(w3.s, w3.ctx(), S.st, "94_1", 1e6)
-	clock += P.LEN
+	clock += P.LEN + P.SKEW
 	S.st.qupdate = function()
 		return false
 	end
@@ -691,6 +691,126 @@ do
 	local sel4 = player(106, 0)
 	P.Sweep(sel4.s, sel4.ctx(), S.st, { queue = true })
 	check("old tombstone pruned by age", tombOf(S, 106, "106_1") == nil and tombOf(S, 106, "106_2") ~= nil and #S.q[106] == 51, #S.q[106])
+end
+
+-- ---------- 8d. clock skew, stale tombstones, relisted ids ----------
+do
+	-- (1) the winner claims only P.SKEW after the end
+	local S = newStore()
+	local sel, a, b = player(110, 1e6), player(111, 1e7), player(112, 1e7)
+	local x = addShop(sel, "cafe", 1)
+	P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
+	local id = "110_1"
+	local E = S.map[id].e
+	P.Bid(a.s, a.ctx(), S.st, id, 1e6)
+	local total0 = money(sel) + money(a) + money(b)
+	clock = E + P.SKEW - 1
+	P.Sweep(a.s, a.ctx(), S.st)
+	check("skew: no claim before end + SKEW", tombOf(S, 110, id) == nil and S.map[id].st == "open" and P.Held(a.s) == 1e6)
+	-- (2) a's server clock is ahead: a's "sold" tombstone goes in, then b's bid lands (b's server still sees it open)
+	clock = E + P.SKEW
+	local realQ = S.st.qupdate
+	local injected = false
+	S.st.qupdate = function(uid, fn)
+		local r = realQ(uid, fn)
+		if uid == 110 and not injected and tombOf(S, 110, id) then
+			injected = true
+			local c = clock
+			clock = E - 1
+			P.Bid(b.s, b.ctx(), S.st, id, 2e6)
+			clock = c
+		end
+		return r
+	end
+	P.Sweep(a.s, a.ctx(), S.st)
+	S.st.qupdate = realQ
+	check("skew: b's late bid landed", injected and S.map[id].hb == 112 and S.map[id].hi == 2e6)
+	check("skew: a's sold tombstone taken out again", P.FindTomb(S.q[110], id, E) == nil and S.map[id].st == "open")
+	P.Sweep(a.s, a.ctx(), S.st)
+	check("skew: a refunded", P.Held(a.s) == 0 and a.s.cash == 1e7 and #a.s.shops == 0)
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("skew: b wins", #b.s.shops == 1 and P.Held(b.s) == 0 and b.s.cash == 8e6, b.s.cash)
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	local got = 0
+	for pid in pairs(sel.s.pauc.pay) do
+		got += 1
+		P.Collect(sel.s, sel.ctx(), S.st, pid)
+	end
+	check("skew: seller paid b's bid once", got == 1 and sel.s.cash == 1e6 - P.Fee(1e6) + P.Net(2e6), sel.s.cash)
+	check("skew: no money created", total0 - (money(sel) + money(a) + money(b)) == 2e6 * P.FEE, total0 - (money(sel) + money(a) + money(b)))
+
+	-- (3) a crashes before taking its tombstone out: b's claim (higher bid) replaces it; a's next sweep refunds a
+	local sel2, a2, b2 = player(113, 1e6), player(114, 1e7), player(115, 1e7)
+	local y = addShop(sel2, "cafe", 1)
+	P.List(sel2.s, sel2.ctx(), S.st, y.id, 1e6)
+	local id2 = "113_1"
+	local E2 = S.map[id2].e
+	P.Bid(a2.s, a2.ctx(), S.st, id2, 1e6)
+	local t2 = money(sel2) + money(a2) + money(b2)
+	clock = E2 + P.SKEW
+	local realU = S.st.update
+	S.st.update = function(lid, fn)
+		if lid == id2 and tombOf(S, 113, id2) and S.map[lid].hb == 114 then
+			-- b's late bid lands just before a's "sold" write; a's server then stops (no untomb)
+			S.map[lid].hb, S.map[lid].hi, S.map[lid].hn = 115, 2e6, "P115"
+			S.st.qupdate = function()
+				return false
+			end
+		end
+		return realU(lid, fn)
+	end
+	b2.s.cash -= 2e6
+	P.S(b2.s).esc[id2] = { amt = 2e6, k = "cafe", c = 3, lv = 1, e = E2 }
+	P.Sweep(a2.s, a2.ctx(), S.st)
+	S.st.update, S.st.qupdate = realU, realQ
+	check("replace: a's stale tombstone still in", tombOf(S, 113, id2).w == 114 and S.map[id2].st == "open")
+	P.Sweep(b2.s, b2.ctx(), S.st)
+	check("replace: b's higher claim replaces it and wins", #b2.s.shops == 1 and tombOf(S, 113, id2).w == 115 and P.Held(b2.s) == 0)
+	P.Sweep(a2.s, a2.ctx(), S.st)
+	check("replace: a refunded", P.Held(a2.s) == 0 and a2.s.cash == 1e7)
+	P.Sweep(sel2.s, sel2.ctx(), S.st, { queue = true })
+	for pid in pairs(sel2.s.pauc.pay) do
+		P.Collect(sel2.s, sel2.ctx(), S.st, pid)
+	end
+	check("replace: no money created", t2 - (money(sel2) + money(a2) + money(b2)) == 2e6 * P.FEE, t2 - (money(sel2) + money(a2) + money(b2)))
+
+	-- (4) the seller never books a "sold" tombstone whose bid is under one it has seen
+	local sel3, a3, b3 = player(116, 1e6), player(117, 1e7), player(118, 1e7)
+	local z = addShop(sel3, "cafe", 1)
+	P.List(sel3.s, sel3.ctx(), S.st, z.id, 1e6)
+	local id3 = "116_1"
+	local E3 = S.map[id3].e
+	P.Bid(a3.s, a3.ctx(), S.st, id3, 1e6)
+	P.Bid(b3.s, b3.ctx(), S.st, id3, 2e6)
+	P.Sweep(sel3.s, sel3.ctx(), S.st)
+	S.q[116] = { { tb = id3, st = "sold", w = 117, wn = "P117", uid = 116, hi = 1e6, k = "cafe", c = 3, lv = 1, e = E3, t = clock } }
+	S.map[id3] = nil
+	clock = E3 + P.TTL
+	P.Sweep(sel3.s, sel3.ctx(), S.st)
+	check("stale sold tombstone not booked", next(sel3.s.pauc.pay) == nil and #sel3.s.shops == 1)
+
+	-- (5) tombstones match the listing run: a "back" one from an earlier run doesn't block the relisted business
+	local sel4, w4 = player(119, 1e6), player(120, 1e7)
+	local v = addShop(sel4, "cafe", 1)
+	S.q[119] = { { tb = "119_1", st = "back", t = clock - 86400, e = clock - 3600, w = 9 } }
+	P.List(sel4.s, sel4.ctx(), S.st, v.id, 1e6)
+	P.Bid(w4.s, w4.ctx(), S.st, "119_1", 1e6)
+	clock = S.map["119_1"].e + P.SKEW
+	P.Sweep(w4.s, w4.ctx(), S.st)
+	check("relist: old back tombstone ignored, winner gets it", #w4.s.shops == 1 and P.Held(w4.s) == 0 and S.map["119_1"] == nil)
+
+	-- (6) "sold" to another winner at a bid at least mine: my escrow comes back (not stuck)
+	local sel5, w5 = player(121, 1e6), player(122, 1e7)
+	local u = addShop(sel5, "cafe", 1)
+	P.List(sel5.s, sel5.ctx(), S.st, u.id, 1e6)
+	P.Bid(w5.s, w5.ctx(), S.st, "121_1", 1e6)
+	local E5 = S.map["121_1"].e
+	S.q[121] = { { tb = "121_1", st = "sold", w = 9, wn = "P9", hi = 1e6, e = E5, t = clock } }
+	clock = E5 + P.SKEW
+	local log = P.Sweep(w5.s, w5.ctx(), S.st)
+	check("sold to another: escrow refunded and logged", P.Held(w5.s) == 0 and w5.s.cash == 1e7 and #log == 1 and log[1]:find("went to P9") ~= nil, log[1])
+	P.Sweep(w5.s, w5.ctx(), S.st)
+	check("sold to another: refunded once", w5.s.cash == 1e7)
 end
 
 -- ---------- 9. old saves and helpers ----------

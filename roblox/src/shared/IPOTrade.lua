@@ -1039,6 +1039,11 @@ local function holdings(s, ctx, st, A, log)
 					ops[fid] = { k = "rst", id = ctx.id(), t = now, tk = x.tk, n = ctx.name, q = math.floor(n0(h.q)), at = h.at, d0 = h.d0, dq = h.dq }
 				end
 			else
+				if not e and n0(h.q) > 0 and x.u ~= ctx.uid and log then
+					-- my entry is gone and nothing is left to restore (rq went back to the pool HKEEP after the republish):
+					-- the saved shares can't come back, so say so instead of zeroing them silently
+					table.insert(log, ("Markets: %s was published again more than %d days ago and your %s shares were not restored in time; they went back to the pool"):format(x.tk or "?", math.floor(T.HKEEP / 86400), sh(n0(h.q))))
+				end
 				h.q = e and e.q or 0
 			end
 			if e then

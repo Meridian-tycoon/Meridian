@@ -562,6 +562,17 @@ do
 	check("over DEVCAP dropped even while pending", b.s.cash == c1 and qlen(S, 2) == 0)
 end
 
+-- dev ids: the place owner counts only with Config.PlaceOwnerIsDev (off by default); DevUserIds always
+do
+	check("devids: owner not a dev by default", #O.DevIds({ DevUserIds = {} }, true, 555) == 0)
+	check("devids: owner not a dev with the flag off", #O.DevIds({ DevUserIds = {}, PlaceOwnerIsDev = false }, true, 555) == 0)
+	local on = O.DevIds({ DevUserIds = { 7 }, PlaceOwnerIsDev = true }, true, 555)
+	check("devids: owner added with the flag on", #on == 2 and on[1] == 7 and on[2] == 555)
+	check("devids: group-owned place adds no owner", #O.DevIds({ DevUserIds = { 7 }, PlaceOwnerIsDev = true }, false, 555) == 1)
+	check("devids: no duplicate owner", #O.DevIds({ DevUserIds = { 555 }, PlaceOwnerIsDev = true }, true, 555) == 1)
+	check("devids: config ids kept", O.DevIds({ DevUserIds = { 7, 8 } }, true, 0)[2] == 8)
+end
+
 print(("test_online: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failed")

@@ -625,9 +625,15 @@ do
 	Lg = T.Clean(S.map[gid], gid)
 	check("stale save after the drop restores nothing", H1c.s.iph[gid].q == 0 and Lg.h["301"] == nil and H1c.s.cash == stale1.cash, #logc)
 	local cH2 = H2.s.cash
-	sweep(H2)
+	local logH2 = sweep(H2)
 	Lg = T.Clean(S.map[gid], gid)
 	check("late holder: nothing restored", H2.s.iph[gid].q == 0 and Lg.h["302"] == nil and H2.s.cash == cH2, H2.s.iph[gid].q)
+	local told = false
+	for _, m in ipairs(logH2 or {}) do
+		told = told or (m:find("GOLF", 1, true) ~= nil and m:find("400", 1, true) ~= nil and m:find("went back to the pool", 1, true) ~= nil)
+	end
+	check("late holder told the shares went back to the pool", told, logH2 and logH2[1])
+	check("late holder told once", #(sweep(H2) or {}) == 0)
 	check("shares conserved", Lg.pool + sumHeld(Lg) == Lg.pub)
 	-- rqEnd on its own; a listing republished before ra existed counts from at
 	local l3 = T.Clean({ tk = "OLDR", N = 1e6, pub = 1000, pool = 600, rq = 400, at = 100, h = {} }, "ipo:9-x")
