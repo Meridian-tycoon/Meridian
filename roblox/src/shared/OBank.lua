@@ -1,6 +1,9 @@
 -- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
 -- profit account, obMgr). One bank month = 15 real minutes. s.ob = owned bank, s.econ = economy cycle.
--- Credit cards (phase 3) and collections (phase 4) included. Margin lending (web OBMG, obMargin) included: o.mg = {on, book, r, ix, int, tot, loss, n}; the stock index comes from OB.IX (set by the server). Not ported yet: payment history dots, auto-pricing.
+-- Credit cards (phase 3) and collections (phase 4) included. Margin lending (web OBMG, obMargin) included: o.mg = {on, book, r, ix, int, tot, loss, n}; the stock index comes from OB.IX (set by the server).
+-- Manager auto-pricing (web OBMAP, OBMAPMIN, obMgrPrice: o.map 0 off / 1 match market / 2 keep customers), deposit auto-tracker
+-- (o.at = 0 or one of BANKCFG.atR) applied at the start of each bank month (web obMonth), and payment-history dots per customer
+-- (web obPH: c.ph = {ok, late, def, h}, h = last BANKCFG.phKeep payments, 1 ok / 0 late / -1 default). Loans and cards carry cid.
 local OB = {}
 OB.C = {
 	unlockNW = 15e6, license = 8e6, minCapital = 2e6, monthS = 15 * 60, maxCatchup = 24, histKeep = 36, sampleCap = 200, baseRate = 0.04,
@@ -24,7 +27,7 @@ OB.C = {
 	mgrPay = 60000, mgrBuf = 1.25, mgrCollX = 2, mgrSetP = 0.15,
 	cappBase = 4, cappRate = 0.006, cappCap = 20, cardBase = 0.10, cardPrem = 0.12, cmMin = -0.05, cmMax = 0.10, cmFair = 0.03,
 	cardLim = { 0.04, 0.20 }, cardMaxLim = { 25000, 100000, 500000 }, cardSpend = { 0.05, 0.35 }, cardMin = 0.03, cardMinAbs = 25, cardFull = 0.35,
-	cardMissMul = 1.3, cardMissDef = 3, cardIx = 0.012,
+	cardMissMul = 1.3, cardMissDef = 3, cardIx = 0.012, phKeep = 24, atR = { 0.4, 0.5, 0.6, 0.75 },
 	collCap = 100, collBase = 0.45, collRisk = 0.6, collShare = 0.6, collDecay = 0.65, collFee = 0.04, collFeeMin = 250, setPct = 0.3, setBonus = 0.3,
 }
 local C = OB.C
@@ -81,8 +84,56 @@ end
 local function fix(o)
 	o.cards, o.capps, o.coll = o.cards or {}, o.capps or {}, o.coll or {}
 	o.cm, o.rcv, o.cfee = o.cm or 0, o.rcv or 0, o.cfee or 0
+	o.map, o.at = tonumber(o.map) or 0, tonumber(o.at) or 0
 end
 OB.Fix = fix
+-- web OBMAP / OBMAPMIN / obMgrPrice: manager auto-pricing, needs a hired manager
+OB.MAP = { "Off", "Match market", "Keep customers" }
+OB.MAPMIN = 0.015 -- Keep customers never prices loans or cards below +1.5% margin, so the bank stays profitable
+local function r4(x)
+	return math.floor(x * 1e4 + 0.5) / 1e4
+end
+function OB.MgrPrice(s, o)
+	if not (o and o.mgr and (o.map or 0) > 0) then
+		return
+	end
+	local mk = r4(OB.Econ(s).base * C.rateRef)
+	if o.map == 1 then
+		o.lm, o.cm = C.lmFair, C.cmFair
+		if not ((o.at or 0) > 0) then
+			o.depRate = mk
+		end
+	else
+		o.lm = math.max(OB.MAPMIN, math.min(o.lm, C.lmFair))
+		o.cm = math.max(OB.MAPMIN, math.min(o.cm or 0, C.cmFair))
+		if not ((o.at or 0) > 0) then
+			o.depRate = math.max(o.depRate, mk)
+		end
+	end
+	o.depRate = math.clamp(o.depRate, 0, 0.15)
+end
+-- web obPH: record a payment (k = "ok" | "late" | "def") on customer c's history
+function OB.PH(c, k)
+	if type(c) ~= "table" then
+		return
+	end
+	local p = type(c.ph) == "table" and c.ph or { ok = 0, late = 0 }
+	c.ph = p
+	p[k] = (p[k] or 0) + 1
+	p.h = type(p.h) == "table" and p.h or {}
+	table.insert(p.h, k == "ok" and 1 or k == "late" and 0 or -1)
+	while #p.h > C.phKeep do
+		table.remove(p.h, 1)
+	end
+end
+local function custMap(o)
+	local m = {}
+	for _, c in ipairs(o.customers or {}) do
+		m[c.id] = c
+	end
+	return m
+end
+OB.CustMap = custMap
 function OB.Equity(o)
 	return o.reserves + OB.LoanBal(o) + (o.mg and o.mg.book or 0) - o.deposits - o.emerg
 end
@@ -177,15 +228,18 @@ function OB.Approve(o, id)
 			end
 			o.reserves -= a.amt
 			table.remove(o.apps, i)
-			table.insert(o.loans, { id = a.id, n = a.n, ty = a.ty, cr = a.cr, risk = a.risk, amt = a.amt, term = a.term, rate = a.rate, pay = math.floor(payment(a.amt, a.rate, a.term) * 100 + 0.5) / 100, bal = a.amt, st = "active", miss = 0 })
+			table.insert(o.loans, { id = a.id, cid = a.cid, n = a.n, ty = a.ty, cr = a.cr, risk = a.risk, amt = a.amt, term = a.term, rate = a.rate, pay = math.floor(payment(a.amt, a.rate, a.term) * 100 + 0.5) / 100, bal = a.amt, st = "active", miss = 0 })
 			o.nl = (o.nl or 0) + a.amt
 			return true, ("Loan approved: %s to %s"):format(money(a.amt), a.n)
 		end
 	end
 	return false, "Application gone"
 end
-local function default(s, o, x, src)
+local function default(s, o, x, src, cm)
 	x.st = "defaulted"
+	if x.cid then
+		OB.PH((cm or custMap(o))[x.cid], "def")
+	end
 	o.wo = (o.wo or 0) + x.bal
 	o.nd = (o.nd or 0) + 1
 	o.dtot = (o.dtot or 0) + x.bal
@@ -254,7 +308,7 @@ local function genCApps(s, o)
 			local lim = math.floor(math.min(C.cardMaxLim[o.tier], c.inc * (C.cardLim[1] + math.random() * (C.cardLim[2] - C.cardLim[1]))) / 100) * 100
 			if lim >= 500 then
 				o.cid += 1
-				table.insert(o.capps, { id = o.cid, n = c.n, cr = c.cr, risk = c.risk, lim = lim, rate = math.floor((OB.Econ(s).base + C.cardBase + o.cm + c.risk * C.cardPrem) * 1e4 + 0.5) / 1e4, exp = o.m + C.appLife })
+				table.insert(o.capps, { id = o.cid, cid = c.id, n = c.n, cr = c.cr, risk = c.risk, lim = lim, rate = math.floor((OB.Econ(s).base + C.cardBase + o.cm + c.risk * C.cardPrem) * 1e4 + 0.5) / 1e4, exp = o.m + C.appLife })
 			end
 		end
 	end
@@ -272,7 +326,7 @@ function OB.CApprove(o, id)
 				return false, "Reserves too low to back this card"
 			end
 			table.remove(o.capps, i)
-			table.insert(o.cards, { id = a.id, n = a.n, cr = a.cr, risk = a.risk, lim = a.lim, rate = a.rate, bal = 0, sp = 0, min = 0, st = "active", miss = 0, full = math.random() < C.cardFull * (1 - a.risk) * 1.5 })
+			table.insert(o.cards, { id = a.id, cid = a.cid, n = a.n, cr = a.cr, risk = a.risk, lim = a.lim, rate = a.rate, bal = 0, sp = 0, min = 0, st = "active", miss = 0, full = math.random() < C.cardFull * (1 - a.risk) * 1.5 })
 			return true, ("Card approved: %s limit for %s"):format(money(a.lim), a.n)
 		end
 	end
@@ -280,6 +334,7 @@ function OB.CApprove(o, id)
 end
 local function cardMonth(s, o)
 	local ci, ix = 0, 0
+	local cm = custMap(o)
 	local keep = {}
 	for _, c in ipairs(o.cards) do
 		local i = c.bal * c.rate / 12
@@ -298,8 +353,9 @@ local function cardMonth(s, o)
 		elseif math.random() < OB.Miss(s, c.risk, c.rate) * C.cardMissMul then
 			c.miss += 1
 			c.st = "late"
+			OB.PH(cm[c.cid], "late")
 			if c.miss >= C.cardMissDef then
-				default(s, o, c, "card")
+				default(s, o, c, "card", cm)
 				gone = true
 			end
 		else
@@ -307,6 +363,7 @@ local function cardMonth(s, o)
 			c.bal -= pay
 			o.reserves += pay
 			c.st = "active"
+			OB.PH(cm[c.cid], "ok")
 		end
 		if not gone then
 			table.insert(keep, c)
@@ -317,16 +374,19 @@ local function cardMonth(s, o)
 end
 local function loanMonth(s, o)
 	local li = 0
+	local cm = custMap(o)
 	local keep = {}
 	for _, x in ipairs(o.loans) do
 		local i = x.bal * x.rate / 12
 		if math.random() < OB.Miss(s, x.risk, x.rate) then
 			x.miss += 1
 			x.st = "late"
+			OB.PH(cm[x.cid], "late")
 			if x.miss >= C.missDef then
-				default(s, o, x, "loan")
+				default(s, o, x, "loan", cm)
 			end
 		else
+			OB.PH(cm[x.cid], "ok")
 			local pr = math.min(x.bal, x.pay - i)
 			x.bal -= pr
 			li += i
@@ -462,6 +522,12 @@ end
 function OB.Month(s, log)
 	local o = s.ob
 	econMonth(s, log)
+	fix(o)
+	-- web obMonth: manager auto-pricing, then the deposit auto-tracker wins for the deposit rate
+	OB.MgrPrice(s, o)
+	if o.at > 0 then
+		o.depRate = math.clamp(r4(OB.Econ(s).base * o.at), 0, 0.15)
+	end
 	o.nd, o.wo = 0, 0
 	local t, b, a, E = T(o), OB.Econ(s).base, OB.Appeal(s, o), ph(s)
 	local add = math.max(0, math.floor((C.growBase + o.nc * C.growRate) * a * (1 - o.nc / t.cap) + 0.5))
@@ -714,7 +780,7 @@ function OB.Act(s, a, x, y, nw, cityName)
 		local g = OB.MgS(o)
 		g.on = not g.on
 		return true, g.on and "Margin desk open: the book fills over the next months" or "Margin desk closed: loans are called in next month"
-	elseif a == "mgr" then
+	elseif a == "mgrate" then
 		local g = OB.MgS(o)
 		g.r = g.r % 3 + 1
 		return true, ("Margin rate %d%% a year"):format(OB.MG.rates[g.r] * 100)
@@ -729,6 +795,31 @@ function OB.Act(s, a, x, y, nw, cityName)
 	elseif a == "mgr" then
 		o.mgr = not o.mgr
 		return true, o.mgr and ("Manager hired (%s a month)"):format(money(C.mgrPay)) or "Manager let go"
+	elseif a == "obmap" then
+		-- web obmap: 0 off, 1 match market, 2 keep customers; applied now and at the start of each month (needs a manager)
+		local v = tonumber(x)
+		if not v or v ~= math.floor(v) or v < 0 or v > 2 then
+			return false, "Unknown setting"
+		end
+		o.map = v
+		OB.MgrPrice(s, o)
+		return true, "Auto-pricing: " .. OB.MAP[v + 1] .. ((v > 0 and not o.mgr) and " (hire a manager to use it)" or "")
+	elseif a == "obat" then
+		-- web obat: deposit rate = base x ratio every month (0 = manual)
+		local v = tonumber(x)
+		local ok = v == 0
+		for _, r in ipairs(C.atR) do
+			ok = ok or v == r
+		end
+		if not ok then
+			return false, "Unknown ratio"
+		end
+		o.at = v
+		if v > 0 then
+			o.depRate = math.clamp(r4(OB.Econ(s).base * v), 0, 0.15)
+			return true, ("Deposit rate tracks the base rate × %s: %.2f%%"):format(tostring(v), o.depRate * 100)
+		end
+		return true, "Deposit rate is manual again"
 	end
 	return false, "Unknown action"
 end

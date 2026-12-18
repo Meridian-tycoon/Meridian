@@ -245,7 +245,8 @@ function C.BizMult(s, k)
 	return math.clamp(C.PAND_HOS[k] and P.hos or C.PAND_HL[k] and P.hl or k == "shop" and 1 + (P.hl - 1) / 3 or P.ret, 0.7, 1.2)
 end
 local RANK = { msl = 1, clu = 2, gas = 3, emp = 3, nuke = 4, hbomb = 5, icbm = 6 }
-local function strike(s, x, now, log)
+-- dev = the dev account (no losses on its developments, web skyHit GOV_IMMUNE)
+local function strike(s, x, now, log, dev)
 	local ci, k = x.city, x.k
 	local c = Data.Cities[ci]
 	if not (c and C.WPN[k]) then
@@ -260,6 +261,10 @@ local function strike(s, x, now, log)
 	local pk = (o and cur > 0 and (RANK[o.k] or 0) > (RANK[k] or 0)) and o.k or k
 	if l > 0 then
 		s.dmg[key] = { l0 = math.floor(l * 1e4 + 0.5) / 1e4, t = now, own = (mine and (not o or cur <= 0 or o.own)) or nil, k = pk }
+	end
+	-- web dmgStrike -> skyHit(c, add): unfinished developments in the city are set back
+	if s.sky then
+		require(Shared:WaitForChild("RealEstate")).Hit(s, ci, add, dev, log)
 	end
 	if s.rb and s.rb[key] then
 		s.rb[key] = nil
@@ -810,7 +815,7 @@ function C.Tick(s, log, ctx)
 		for _, x in ipairs(M.strikes) do
 			if not x.cv then
 				x.cv = true
-				strike(s, x, now, log)
+				strike(s, x, now, log, ctx.dev)
 			end
 		end
 	end
