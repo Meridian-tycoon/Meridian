@@ -194,6 +194,70 @@ function O._send(s, ctx, st, to, toName, amt, note)
 	return true, ("💸 Sent %s to %s. It's on its way (the bank is slow right now)"):format(money(amt), toName), r
 end
 
+-- web gcSend (dev tool "💰 grant cash", Mark 2026-11-06): the developer adds cash to another player without paying it.
+-- Web writes Firestore grant/{uid} and the player's client adds it (gcTick). Roblox: the same inbox as Send Money, entry marked g = 1
+-- and sent from the dev UserId, so the recipient's sweep pays it up to O.DEVCAP (ctx.devUid; a non-dev entry is capped at O.CAP).
+-- Same save-first / outbox retry as Send, but nothing is taken from the dev's cash and a full inbox refunds nothing.
+-- Not ported: web "Set cash" (overwrites S.cash; an inbox entry can only add) and amounts above O.DEVCAP per grant.
+function O.Grant(s, ctx, st, to, toName, amt, note)
+	O.S(s)
+	if not ctx.dev then
+		return false, "Developer only"
+	end
+	to = tonumber(to)
+	amt = whole(amt)
+	if not to or to <= 0 or to ~= math.floor(to) then
+		return false, "Pick who to grant to"
+	end
+	if to == ctx.uid then
+		return false, "That is you"
+	end
+	if not finite(amt) or amt < O.MIN then
+		return false, "Type an amount, e.g. 1000000"
+	end
+	if amt > O.DEVCAP then
+		return false, ("Max %s per grant"):format(money(O.DEVCAP))
+	end
+	if ctx.syncing then
+		return false, O.SYNC
+	end
+	if O.busy[ctx.uid] then
+		return false, "A transfer is already being sent"
+	end
+	return guarded(O.busy, ctx.uid, function()
+		toName = string.sub(tostring(toName or "Player"), 1, 20)
+		local id = ctx.id()
+		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1 }
+		local n = cleanNote(note)
+		if n ~= "" then
+			e.n = n
+		end
+		O.pend[id] = true
+		s.xfo[id] = e
+		local okSave, saved = pcall(ctx.save)
+		if not (okSave and saved) then
+			s.xfo[id] = nil
+			O.pend[id] = nil
+			return false, "Grant not sent (your game couldn't be saved). Try again in a moment"
+		end
+		local okD, r = pcall(O.Deliver, st, e)
+		O.pend[id] = nil
+		if not okD then
+			r = "err"
+		end
+		if r == "ok" then
+			s.xfo[id] = nil
+			ctx.save()
+			return true, ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
+		elseif r == "full" then
+			s.xfo[id] = nil
+			ctx.save()
+			return false, ("%s has too many transfers waiting. Grant not sent"):format(toName), r
+		end
+		return true, ("💰 Grant of %s to %s is on its way (the bank is slow right now)"):format(money(amt), toName), r
+	end)
+end
+
 -- retry entries in my save that haven't reached their inbox yet (after a crash or a failed DataStore call)
 function O.Flush(s, ctx, st)
 	O.S(s)
@@ -216,7 +280,11 @@ function O._flush(s, ctx, st, log)
 			s.xfo[id] = nil
 		else
 			local r = O.Deliver(st, e)
-			if r == "ok" then
+			if e.g and (r == "ok" or r == "full") then
+				-- a dev grant (O.Grant): nothing was taken, so nothing is refunded
+				s.xfo[id] = nil
+				table.insert(log, r == "ok" and ("💰 Your grant of %s to %s was delivered"):format(money(e.v), tostring(e.tn)) or ("💰 %s had too many transfers waiting. Grant not sent"):format(tostring(e.tn)))
+			elseif r == "ok" then
 				s.xfo[id] = nil
 				for _, h in ipairs(s.xf) do
 					if h.u == e.to and h.v == e.v and h.t == e.t then
@@ -280,7 +348,7 @@ function O._sweep(s, ctx, st, log)
 					s.cash += amt
 					local fn = string.sub(tostring(e.fn or "Player"), 1, 20)
 					hist(s, { from = fn, u = f, v = amt, t = ctx.now, note = type(e.n) == "string" and e.n:sub(1, 40) or nil })
-					table.insert(log, ("💸 Received %s from %s"):format(money(amt), fn))
+					table.insert(log, e.g and ("💰 The developer granted you %s"):format(money(amt)) or ("💸 Received %s from %s"):format(money(amt), fn))
 				end
 				s.xfd[e.id] = ctx.now -- a bad entry is dropped without paying
 			end
@@ -514,6 +582,16 @@ local function sendUI(body, kit)
 			end
 			kit.repaint()
 		end)
+		if kit.dev then
+			-- web rvHtml "💰 grant cash" (dev tools): adds cash without taking it from the dev account (O.Grant)
+			kit.pill(sb, "💰 Dev: grant (free)", "chip", function()
+				local amt = math.floor(tonumber((ui.amt:gsub("[,%s%$]", ""))) or 0)
+				if kit.act("xfer", "grant", ui.to, amt, ui.note) then
+					ui.to, ui.tn, ui.amt, ui.note = nil, nil, "", ""
+				end
+				kit.repaint()
+			end)
+		end
 		kit.pill(sb, "Cancel", "ghost", function()
 			ui.to, ui.tn = nil, nil
 			kit.repaint()

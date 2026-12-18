@@ -411,6 +411,64 @@ do
 	check("refund saved", a.saved.cash == 1000 and a.saved.xf[1].fail == true)
 end
 
+-- ---------- 12. dev grant (web gcSend / gcTick): free cash through the inbox, dev only, one-shot ----------
+do
+	local S = newStore()
+	local d, b, c = player(DEV, 50, true), player(2, 100), player(3, 100)
+	local ok, msg = O.Grant(c.s, c.ctx(), S.st, 2, "P2", 1000)
+	check("grant refused for non-dev", not ok and qlen(S, 2) == 0, msg)
+	check("grant to self refused", not (O.Grant(d.s, d.ctx(), S.st, DEV, "Me", 1000)))
+	check("grant 0 refused", not (O.Grant(d.s, d.ctx(), S.st, 2, "P2", 0)))
+	check("grant NaN refused", not (O.Grant(d.s, d.ctx(), S.st, 2, "P2", 0 / 0)))
+	check("grant over DEVCAP refused", not (O.Grant(d.s, d.ctx(), S.st, 2, "P2", O.DEVCAP + 1)))
+	check("bad uid refused", not (O.Grant(d.s, d.ctx(), S.st, -5, "X", 10)) and not (O.Grant(d.s, d.ctx(), S.st, 2.5, "X", 10)))
+	local sc = d.ctx()
+	sc.syncing = true
+	check("grant refused in join window", not (O.Grant(d.s, sc, S.st, 2, "P2", 10)))
+	local r
+	ok, msg, r = O.Grant(d.s, d.ctx(), S.st, 2, "P2", 1e13)
+	check("grant ok", ok and r == "ok", msg)
+	check("dev cash untouched", d.s.cash == 50 and d.saved.cash == 50, d.s.cash)
+	check("dev outbox empty", next(d.s.xfo) == nil)
+	check("entry marked as grant from dev", qlen(S, 2) == 1 and S.box[2].q[1].g == 1 and S.box[2].q[1].f == DEV)
+	local log = O.Sweep(b.s, b.ctx(), S.st)
+	check("grant above CAP paid (dev sender, DEVCAP)", b.s.cash == 100 + 1e13 and b.saved.cash == 100 + 1e13, b.s.cash)
+	check("grant log line", log[1] and log[1]:find("developer granted") ~= nil, log[1])
+	O.Sweep(b.s, b.ctx(), S.st)
+	check("grant paid once", b.s.cash == 100 + 1e13 and qlen(S, 2) == 0)
+	-- a forged grant (g = 1 from a non-dev sender) is capped at O.CAP like any transfer
+	S.box[3] = { q = { { id = "fake", f = 2, fn = "P2", to = 3, v = O.CAP + 1, t = clock, g = 1 } }, done = {} }
+	O.Sweep(c.s, c.ctx(), S.st)
+	check("forged grant from non-dev not paid", c.s.cash == 100, c.s.cash)
+	-- store down: kept in the dev's outbox and delivered by Flush, still nothing refunded or taken
+	S.down = true
+	ok, msg, r = O.Grant(d.s, d.ctx(), S.st, 2, "P2", 500)
+	check("grant queued while store down", ok and r == "err" and next(d.s.xfo) ~= nil and d.saved.xfo and next(d.saved.xfo) ~= nil, msg)
+	S.down = false
+	log = O.Flush(d.s, d.ctx(), S.st)
+	check("queued grant delivered by Flush", next(d.s.xfo) == nil and qlen(S, 2) == 1 and d.s.cash == 50 and #log == 1, log[1])
+	O.Flush(d.s, d.ctx(), S.st)
+	check("Flush delivers it once", qlen(S, 2) == 1)
+	O.Sweep(b.s, b.ctx(), S.st)
+	check("queued grant paid", b.s.cash == 100 + 1e13 + 500)
+	-- full inbox: no refund to the dev
+	S.down = true
+	O.Grant(d.s, d.ctx(), S.st, 4, "P4", 700)
+	S.down = false
+	S.box[4] = { q = {}, done = {} }
+	for i = 1, O.QMAX do
+		table.insert(S.box[4].q, { id = "y" .. i, f = 9, fn = "Z", to = 4, v = 1, t = clock })
+	end
+	O.Flush(d.s, d.ctx(), S.st)
+	check("full inbox: grant dropped, dev not refunded", d.s.cash == 50 and next(d.s.xfo) == nil, d.s.cash)
+	-- dev save fails: nothing written
+	d.failSave = true
+	ok = O.Grant(d.s, d.ctx(), S.st, 2, "P2", 10)
+	check("grant stops when the dev save fails", not ok and next(d.s.xfo) == nil and qlen(S, 2) == 0)
+	d.failSave = false
+	check("busy flag reset after grant", O.busy[DEV] == nil)
+end
+
 print(("test_online: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failed")
