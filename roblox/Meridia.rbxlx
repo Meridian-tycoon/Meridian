@@ -8478,9 +8478,12 @@ local function exChart(body, ctx)
 		end
 		ctx.repaint()
 	end)
-	if #K < 2 or not S then
+	if #K < 1 or not S then
 		empty(c, "No price history yet.")
 		return
+	end
+	if #K <= n then -- the shared market keeps real days only: a young market shows the days it has (just today on day one)
+		lbl(c, ("%d day%s of history so far: a new candle is added each day at 00:00 UTC."):format(#K, #K == 1 and "" or "s"), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 	end
 	local lo, hi = math.huge, -math.huge
 	for _, x in ipairs(K) do
@@ -25157,8 +25160,9 @@ return {
 -- player on the server, like the web's shared world/mkt. Company and coin names are invented
 -- versions of the web list (same sector, start price and volatility): no real brands on Roblox.
 -- Daily candles (web mkdHist, mkdTick 6769, mkdClose 6770, mkdCandles; MKD chart): 65 closed days per asset plus today's live
--- candle, a back-filled 60-day history at server start, a day is 24 game days (24 real hours, web 24*DAYMS). Kept per server, like
--- the prices themselves: Roblox has no cross-server price store, so each server has its own prices and its own candles.
+-- candle, a day is 24 game days (24 real hours, web 24*DAYMS). Prices and candles are one market for every server through
+-- Shared/SharedMarket.lua (DataStore lease, like the web's world/mkt + world/mkh); the history is real days only. Only when the
+-- DataStore can't be reached does a server run its own market with a back-filled 60-day history, as before.
 -- RPL rally (web XRPB 6591, xrpBoomF, xrpBoomGo, xrpBoomStep): a 5-minute rally on Ripplet (the invented XRP), up to 1000x (~100 s
 -- up, ~55 s hold, ~140 s down), started when any government uses a WMD (Army.Wmd); a running rally is not restarted. It only moves
 -- the RPL price through the same multiplier as the web and ends back at the normal walk; holdings are worth what the price says.
@@ -25240,7 +25244,9 @@ Market.DKEEP, Market.DFILL = 65, 60
 function Market.DayOf(t)
 	return math.floor((t or os.time()) / 86400)
 end
--- web mkdHist: today's running candle (dd) and the closed days (dk), back-filled to 60 days from the asset's volatility
+-- web mkdHist: today's running candle (dd) and the closed days (dk), back-filled to 60 days from the asset's volatility.
+-- MK.noFill (the shared market, Shared/SharedMarket.lua): no back-fill, the closed days are only real ones (an empty list at first).
+-- The back-fill is only the fallback when the shared market can't be reached; SharedMarket never stores it.
 function Market.Hist(MK, rnd)
 	rnd = rnd or math.random
 	MK.dk, MK.dd, MK.open = MK.dk or {}, MK.dd or {}, MK.open or {}
@@ -25251,10 +25257,10 @@ function Market.Hist(MK, rnd)
 			MK.dd[a.s] = { o = op, h = math.max(px, op), l = math.min(px, op) }
 		end
 		local d = MK.dk[a.s]
-		if not d or #d < Market.DFILL then
+		if not d or (#d < Market.DFILL and not MK.noFill) then
 			d = d or {}
 			local c = #d > 0 and d[1].o or MK.dd[a.s].o
-			while #d < Market.DFILL do
+			while #d < Market.DFILL and not MK.noFill do
 				local o = math.max(a.p0 * 0.05, c / math.exp((rnd() - 0.5) * 2 * a.vol * 1.2))
 				local s1, s2 = math.exp(rnd() * a.vol * 0.6), math.exp(rnd() * a.vol * 0.6)
 				table.insert(d, 1, { o = o, h = math.max(o, c) * s1, l = math.min(o, c) / s2, c = c })
@@ -25456,9 +25462,12 @@ function Market.ChartUI(body, order, k)
 		U.ct = U.ct == "line" and "candle" or "line"
 		k.repaint()
 	end)
-	if #list < 2 then
+	if #list < 1 then
 		k.text(box, "No price history yet.", 12, T.muted, k.SANS, 3)
 		return
+	end
+	if #list <= n then -- the shared market keeps real days only, so a young market has fewer than n closed days
+		k.text(box, ("%d day%s of history so far: a new candle is added each day at 00:00 UTC."):format(#list, #list == 1 and "" or "s"), 11, T.muted, k.SANS, 4)
 	end
 	local lo, hi = math.huge, -math.huge
 	for _, x in ipairs(list) do
@@ -34972,6 +34981,521 @@ return S
       </Item>
       <Item class="ModuleScript" referent="74">
         <Properties>
+          <string name="Name">SharedMarket</string>
+          <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
+-- 6665-6690) and world/mkh (daily candles, mkhPublish / mkhListen). The web's master world is the developer's save; here it is
+-- whichever server holds the market LEASE.
+--
+-- Record: DataStore "meridia_market_v1", key "m" (one key, ~100 KB: prices, opens, today's candle, 65 closed days per asset as
+-- Market.Enc strings). Every write is an UpdateAsync, so two servers can never overwrite each other.
+--   { v = 1, day, seq, ut, lease = {id = JobId, t = os.time of last renewal}, px = {SYM = n}, open = {SYM = n},
+--     dd = {SYM = {o, h, l}}, dk = {SYM = "o,h,l,c;..."}, evx = {sec, lf}, xb2 = {t0, lf, e}, nw = {news lines} }
+--
+-- Modes (SM.mode):
+--   "init"   before the first read.
+--   "run"    this server holds the lease: it alone runs Market.Step / WevStep / RplStep / DTick / DayStep (DClose) on MKT and writes
+--            the record (every WRITE s, FAST s during an RPL rally, at once when a day closes). Each write renews the lease.
+--   "follow" another server holds the lease: this server never steps the market; every READ s it reads the record and copies
+--            px / open / dd / dk / day / evx / xb2 into its own MKT (in place, so MKT.px users keep their table), so prices, the
+--            ReplicatedStorage.Market attributes and the exchange dashboard candles are the same everywhere. If the lease is not
+--            renewed for LEASE s (runner shut down or crashed) a follower takes it over with an UpdateAsync.
+--   "local"  the DataStore could not be read: the server runs its own market exactly as before this module (Market.Hist back-fill
+--            included when it never reached the store, so a failure never blanks the market) and keeps retrying the read.
+-- No made-up history: a new shared market starts from the current prices and an empty candle list that fills one real day at a time
+-- (MKT.noFill stops Market.Hist from back-filling). The back-fill (MKT.filled) is only used in "local" mode and is never written.
+-- Day close is idempotent: the record's day is adopted on takeover, Market.DayStep only closes when the clock's day is later, and a
+-- write is refused when the stored day is later than ours (or someone else holds a fresh lease).
+-- Pure Luau: the DataStore, the server id and the request budget are injected, so roblox/tools/test_sharedmarket.luau runs it headless.
+local Market = script and require(script.Parent:WaitForChild("Market")) or require("./Market")
+
+local S = {}
+S.KEY = "m"
+S.VER = 1
+S.LEASE = 90 -- s without a renewal before another server may take the market over
+S.WRITE = 20 -- runner writes (and renews the lease) this often
+S.FAST = 15 -- during an RPL rally (web mkwPublish: 15 s during an XRP boom, else 30 s)
+S.READ = 20 -- followers read this often
+S.STALE = 180 -- a follower with no good read for this long steps the market itself (web mkwFresh: 3 minutes)
+S.RETRY = 300 -- a server that never reached the store retries this often
+S.BAND = { 0.05, 1e6 } -- prices read back are clamped to p0 x this band (the walk floors at 5%; RPL rallies reach 1000x)
+S.NEWS = 10 -- news lines carried to followers per write
+
+local function fin(x)
+	return type(x) == "number" and x == x and x > -math.huge and x < math.huge
+end
+local function band(x, a)
+	if not fin(x) or x <= 0 then
+		return nil
+	end
+	return math.clamp(x, a.p0 * S.BAND[1], a.p0 * S.BAND[2])
+end
+local function r8(x)
+	return tonumber(("%.8g"):format(x))
+end
+
+-- Validates a stored record. Returns nil (missing / unreadable: treated as no record), {future = true} (written by a newer build:
+-- never overwritten) or a clean copy with every asset filled in and rec.stale set when it must not be followed
+-- (no valid day, day older than yesterday, or not written for over a day).
+function S.Clean(raw, now)
+	if type(raw) ~= "table" then
+		return nil
+	end
+	if raw.v ~= S.VER then
+		if fin(raw.v) and raw.v > S.VER then
+			return { future = true }
+		end
+		return nil
+	end
+	local today = Market.DayOf(now)
+	local r = { px = {}, open = {}, dd = {}, dk = {}, nw = {} }
+	r.seq = fin(raw.seq) and raw.seq >= 0 and math.floor(raw.seq) or 0
+	r.ut = fin(raw.ut) and raw.ut or 0
+	if fin(raw.day) and raw.day == math.floor(raw.day) and raw.day > 0 and raw.day <= today + 1 then
+		r.day = raw.day
+	end
+	r.stale = r.day == nil or r.day < today - 1 or now - r.ut > 86400 or r.ut > now + 3600
+	local l = raw.lease
+	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + 300 then
+		r.lease = { id = l.id, t = l.t }
+	end
+	local px, op, dd, dk = type(raw.px) == "table" and raw.px or {}, type(raw.open) == "table" and raw.open or {}, type(raw.dd) == "table" and raw.dd or {}, type(raw.dk) == "table" and raw.dk or {}
+	for _, a in ipairs(Market.ASSETS) do
+		local p = band(px[a.s], a) or a.p0
+		local o = band(op[a.s], a) or p
+		r.px[a.s], r.open[a.s] = p, o
+		local t = type(dd[a.s]) == "table" and dd[a.s] or {}
+		local to = band(t.o, a) or o
+		r.dd[a.s] = { o = to, h = math.max(band(t.h, a) or to, to), l = math.min(band(t.l, a) or to, to) }
+		local list = {}
+		for _, c in ipairs(type(dk[a.s]) == "string" and Market.Dec(dk[a.s]) or {}) do
+			local co, ch, cl, cc = band(c.o, a), band(c.h, a), band(c.l, a), band(c.c, a)
+			if co and ch and cl and cc then
+				table.insert(list, { o = co, h = math.max(ch, co, cc), l = math.min(cl, co, cc), c = cc })
+			end
+		end
+		while #list > Market.DKEEP do
+			table.remove(list, 1)
+		end
+		r.dk[a.s] = list
+	end
+	local e = raw.evx
+	if type(e) == "table" and type(e.sec) == "string" and fin(e.lf) and e.lf >= 1 and e.lf <= 1.25 then
+		r.evx = { sec = e.sec, lf = e.lf }
+	end
+	local b = raw.xb2
+	if type(b) == "table" and fin(b.t0) and b.t0 <= now + 30 and fin(b.lf) and b.lf >= 1 and b.lf <= Market.XRPB.peak + 1 then
+		r.xb2 = { t0 = b.t0, lf = b.lf, ["end"] = b.e == true or nil }
+	end
+	for i, s in ipairs(type(raw.nw) == "table" and raw.nw or {}) do
+		if i > S.NEWS then
+			break
+		end
+		if type(s) == "string" then
+			table.insert(r.nw, s:sub(1, 200))
+		end
+	end
+	return r
+end
+
+-- The record to store, from a market table (MKT or a cleaned record). History made up by Market.Hist (MK.filled) is never stored.
+function S.Pack(MK, lease, seq, now, news)
+	local rec = { v = S.VER, day = MK.day, seq = seq, ut = now, lease = lease, px = {}, open = {}, dd = {}, dk = {}, nw = {} }
+	for _, a in ipairs(Market.ASSETS) do
+		local p = MK.px[a.s] or a.p0
+		rec.px[a.s] = r8(p)
+		rec.open[a.s] = r8((MK.open or {})[a.s] or p)
+		local t = (MK.dd or {})[a.s]
+		rec.dd[a.s] = t and { o = r8(t.o), h = r8(t.h), l = r8(t.l) } or { o = rec.px[a.s], h = rec.px[a.s], l = rec.px[a.s] }
+		rec.dk[a.s] = MK.filled and "" or Market.Enc((MK.dk or {})[a.s] or {})
+	end
+	if type(MK.evx) == "table" then
+		rec.evx = { sec = MK.evx.sec, lf = MK.evx.lf }
+	end
+	if type(MK.xb2) == "table" then
+		rec.xb2 = { t0 = MK.xb2.t0, lf = MK.xb2.lf or 1, e = MK.xb2["end"] == true }
+	end
+	for i, s in ipairs(news or {}) do
+		if i > S.NEWS then
+			break
+		end
+		rec.nw[i] = s
+	end
+	return rec
+end
+
+local SM = {}
+SM.__index = SM
+
+-- o = { MKT, ds (a DataStore or nil), id (this server's JobId), budget (function(kind) -> requests left, or nil), warn (function) }
+function S.new(o)
+	return setmetatable({
+		MKT = o.MKT,
+		ds = o.ds,
+		id = o.id,
+		budget = o.budget,
+		warn = o.warn or function() end,
+		mode = "init",
+		lastR = -math.huge, -- last read attempt
+		okR = -math.huge, -- last good read
+		lastW = -math.huge, -- last write attempt
+		rseq = -1, -- seq of the last record adopted or written
+		rday = nil, -- its day (a follower never goes back in day)
+		wday = nil, -- day of the last good write (a day close forces a write)
+		news = {}, -- runner: lines for the followers, sent with the next write
+		writes = 0,
+	}, SM)
+end
+
+-- true when this server moves the prices itself (lease holder, or the DataStore is unreachable)
+function SM:Steps()
+	return self.mode == "run" or self.mode == "local"
+end
+
+-- runner: news lines (Market.Step shocks, RPL cool-off) to show on the other servers too
+function SM:Queue(lines)
+	if self.mode ~= "run" then
+		return
+	end
+	for _, s in ipairs(lines or {}) do
+		table.insert(self.news, s)
+	end
+	while #self.news > S.NEWS do
+		table.remove(self.news, 1)
+	end
+end
+
+function SM:period(now)
+	return Market.RplOn(self.MKT, now) and S.FAST or S.WRITE
+end
+
+function SM:hasBudget(kind)
+	if not self.budget then
+		return true
+	end
+	local ok, n = pcall(self.budget, kind)
+	return not ok or type(n) ~= "number" or n >= 1
+end
+
+-- the DataStore could not be reached: the old per-server market (with Market.Hist back-fill if nothing real was ever adopted)
+function SM:fallback(now)
+	local MK = self.MKT
+	self.mode = "local"
+	self.lastR = now
+	if self.rseq < 0 then
+		self.filled = true
+		MK.noFill = nil
+		MK.filled = true
+		Market.Hist(MK)
+	end
+	return true
+end
+
+-- copies a cleaned record into MKT (in place). force = takeover / demotion (any valid record); else only newer, fresh records.
+-- Returns true when the closed candles changed (resend Days attributes), plus the news lines to log.
+function SM:adopt(rec, now, force)
+	local MK = self.MKT
+	if not force then
+		-- a new lease holder may restart seq (record deleted by hand), so a changed holder is always new
+		local newer = rec.seq > self.rseq or (rec.lease and rec.lease.id ~= self.rlease)
+		if rec.stale or (self.rday and rec.day and rec.day < self.rday) or not newer then
+			return false, {}
+		end
+	end
+	local first = self.rseq < 0 or self.filled
+	local dayCh = first or rec.day ~= MK.day
+	MK.px, MK.open, MK.dd, MK.dk, MK.hist = MK.px or {}, MK.open or {}, MK.dd or {}, MK.dk or {}, MK.hist or {}
+	for _, a in ipairs(Market.ASSETS) do
+		MK.px[a.s] = rec.px[a.s]
+		MK.open[a.s] = rec.open[a.s]
+		local t = rec.dd[a.s]
+		MK.dd[a.s] = { o = t.o, h = t.h, l = t.l }
+		MK.dk[a.s] = rec.dk[a.s]
+		local h = MK.hist[a.s] or {}
+		table.insert(h, rec.px[a.s])
+		while #h > 60 do
+			table.remove(h, 1)
+		end
+		MK.hist[a.s] = h
+	end
+	if rec.day then
+		MK.day = rec.day
+	end
+	MK.evx = rec.evx and { sec = rec.evx.sec, lf = rec.evx.lf } or nil
+	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl")
+	local mine = MK.xb2
+	if rec.xb2 then
+		MK.xb2 = { t0 = rec.xb2.t0, lf = rec.xb2.lf, ["end"] = rec.xb2["end"] }
+	elseif not (mine and Market.RplOn(MK, now) and now - mine.t0 < 60) then
+		MK.xb2 = nil
+	end
+	MK.noFill, MK.filled, self.filled = true, nil, nil
+	self.rseq = rec.seq
+	self.rlease = rec.lease and rec.lease.id or nil
+	self.rday = MK.day
+	return dayCh, force and {} or rec.nw
+end
+
+-- takes the lease (free or expired). Returns like adopt.
+function SM:claim(now)
+	if not self:hasBudget("UpdateAsync") then
+		return false, {}
+	end
+	local MK, other, future = self.MKT, nil, false
+	local ok, res = pcall(function()
+		return self.ds:UpdateAsync(S.KEY, function(old)
+			local o = S.Clean(old, now)
+			other, future = nil, false
+			if o and o.future then
+				future = true
+				return nil
+			end
+			if o and o.lease and o.lease.id ~= self.id and now - o.lease.t < S.LEASE then
+				other = o
+				return nil
+			end
+			local base = o or MK
+			if o and o.day == nil then
+				o.day = MK.day
+			end
+			if o and self.rday and o.day < self.rday then
+				o.day = self.rday
+			end
+			return S.Pack(base, { id = self.id, t = now }, (o and o.seq or math.max(0, self.rseq)) + 1, now, {})
+		end)
+	end)
+	self.lastW = now
+	if not ok then
+		self.warn("market claim failed: " .. tostring(res))
+		if self.mode == "init" then
+			return self:fallback(now), {}
+		end
+		return false, {}
+	end
+	if future then
+		self.mode = "local"
+		return self.rseq < 0 and self:fallback(now) or false, {}
+	end
+	if other then
+		self.mode = "follow"
+		return self:adopt(other, now, true)
+	end
+	local rec = S.Clean(res, now)
+	if not rec or rec.future or not rec.lease or rec.lease.id ~= self.id then
+		if self.mode == "init" then
+			return self:fallback(now), {}
+		end
+		return false, {}
+	end
+	self.mode = "run"
+	self.writes += 1
+	local ch = self:adopt(rec, now, true)
+	self.wday = self.MKT.day
+	self.news = {}
+	return ch, {}
+end
+
+-- runner: stores MKT (renewing the lease). Gives up the market if someone else holds a fresh lease or the stored day is later.
+function SM:write(now, lease)
+	if not self:hasBudget("UpdateAsync") then
+		return false, {}
+	end
+	local MK, other, seq = self.MKT, nil, nil
+	local ok, err = pcall(function()
+		self.ds:UpdateAsync(S.KEY, function(old)
+			local o = S.Clean(old, now)
+			other = nil
+			if o and o.future then
+				other = o
+				return nil
+			end
+			if o and o.lease and o.lease.id ~= self.id and now - o.lease.t < S.LEASE then
+				other = o
+				return nil
+			end
+			if o and o.day and MK.day and o.day > MK.day then
+				other = o
+				return nil
+			end
+			seq = (o and o.seq or self.rseq) + 1
+			return S.Pack(MK, lease, seq, now, self.news)
+		end)
+	end)
+	self.lastW = now
+	if not ok then
+		self.warn("market write failed: " .. tostring(err))
+		return false, {}
+	end
+	if other then
+		self.news = {}
+		if other.future then
+			self.mode = "local"
+			return false, {}
+		end
+		self.mode = "follow"
+		return self:adopt(other, now, true)
+	end
+	self.writes += 1
+	self.news = {}
+	self.rseq, self.rday, self.wday, self.rlease = seq, MK.day, MK.day, lease and lease.id or nil
+	return false, {}
+end
+
+-- a read came back: follow the holder, or take the market if the lease is free or expired
+function SM:onRead(raw, now)
+	local rec = S.Clean(raw, now)
+	if rec and rec.future then
+		self.mode = "local"
+		return self.rseq < 0 and self:fallback(now) or false, {}
+	end
+	if not rec or not rec.lease or now - rec.lease.t >= S.LEASE or rec.lease.id == self.id then
+		return self:claim(now)
+	end
+	if rec.stale then -- a live lease on a stale record (runner's clock is off): don't copy it, keep a market of our own
+		if self.mode ~= "local" then
+			self.mode = "local"
+			return self.rseq < 0 and self:fallback(now) or false, {}
+		end
+		return false, {}
+	end
+	self.mode = "follow"
+	return self:adopt(rec, now, false)
+end
+
+-- returns ok, the stored value; ok is nil (not false) when the read was skipped for lack of request budget
+function SM:get(now)
+	if not self:hasBudget("GetAsync") then
+		return nil
+	end
+	self.lastR = now
+	local ok, raw = pcall(function()
+		return self.ds:GetAsync(S.KEY)
+	end)
+	if ok then
+		self.okR = now
+	else
+		self.warn("market read failed: " .. tostring(raw))
+	end
+	return ok, raw
+end
+
+function SM:tick(now)
+	local mode = self.mode
+	if mode == "init" then
+		local ok, raw = self:get(now)
+		if ok == nil then -- no budget yet: try again next tick (a minute at most, then the local market)
+			self.skips = (self.skips or 0) + 1
+			if self.skips >= 6 then
+				return self:fallback(now), {}
+			end
+			return false, {}
+		elseif not ok then
+			return self:fallback(now), {}
+		end
+		return self:onRead(raw, now)
+	end
+	if mode == "run" then
+		if self.MKT.day == self.wday and now - self.lastW < self:period(now) then
+			return false, {}
+		end
+		return self:write(now, { id = self.id, t = now })
+	end
+	local per = self.filled and S.RETRY or mode == "follow" and S.READ or S.WRITE
+	if now - self.lastR < per then
+		return false, {}
+	end
+	local ok, raw = self:get(now)
+	if ok == nil then
+		return false, {}
+	elseif not ok then
+		if mode == "follow" and now - self.okR >= S.STALE then
+			self.mode = "local" -- the runner may be fine, but this server can't see it: keep the prices moving
+		end
+		return false, {}
+	end
+	return self:onRead(raw, now)
+end
+
+-- Call every market tick (after the runner's Step / DayStep). Never errors. Returns (resend the Days / Open attributes, news lines
+-- from the runner to log here). No DataStore (Studio without API access): the old per-server market from the first call on.
+function SM:Tick(now)
+	if not self.ds then
+		if self.mode == "init" then
+			return self:fallback(now), {}
+		end
+		return false, {}
+	end
+	local ok, ch, news = pcall(self.tick, self, now)
+	if not ok then
+		self.warn("market sync error: " .. tostring(ch))
+		if self.mode == "init" then
+			local ok2 = pcall(self.fallback, self, now)
+			return ok2, {}
+		end
+		return false, {}
+	end
+	return ch == true, type(news) == "table" and news or {}
+end
+
+-- The 10 s market tick (Main.server.lua), in web mktStep order. Only the lease holder (or a server on its local fallback) moves the
+-- prices and candles: Market.Step, the world-event sector rally (wev(now) = Bazaar.WevStk: the same week factor on every server),
+-- the RPL rally, DTick and DayStep. Then the DataStore sync. Returns the news lines to log here and whether to resend the Days / Open
+-- attributes.
+function SM:Run(now, wev)
+	local MK, news, all = self.MKT, {}, false
+	if self:Steps() then
+		news = Market.Step(MK.px, MK.hist)
+		Market.WevStep(MK, now, wev and wev(now)) -- web wevMk, before the RPL step like web mktStep
+		local cool = Market.RplStep(MK, now)
+		local h = MK.hist[Market.XRPB.sym]
+		if h and #h > 0 then
+			h[#h] = MK.px[Market.XRPB.sym]
+		end
+		if cool then
+			table.insert(news, cool)
+		end
+		Market.DTick(MK)
+		all = Market.DayStep(MK, now)
+		self:Queue(news) -- the runner's news reaches the other servers with its next write
+	end
+	local sa, sn = self:Tick(now)
+	for _, line in ipairs(sn) do
+		table.insert(news, line)
+	end
+	return news, all or sa
+end
+
+-- BindToClose: the runner stores the market one last time and frees the lease so another server takes over at once
+function SM:Release(now)
+	if self.mode ~= "run" or not self.ds then
+		return
+	end
+	pcall(self.write, self, now, nil)
+	self.mode = "follow"
+end
+
+-- the live server's instance: DataStore "meridia_market_v1", this server's JobId as the lease id
+function S.Roblox(MKT)
+	local DSS = game:GetService("DataStoreService")
+	local ok, ds = pcall(function()
+		return DSS:GetDataStore("meridia_market_v1")
+	end)
+	return S.new({
+		MKT = MKT,
+		ds = ok and ds or nil,
+		id = game.JobId ~= "" and game.JobId or ("studio-" .. game:GetService("HttpService"):GenerateGUID(false)),
+		budget = function(kind)
+			return DSS:GetRequestBudgetForRequestType(Enum.DataStoreRequestType[kind])
+		end,
+		warn = warn,
+	})
+end
+
+return S
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="75">
+        <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
 -- spH, spAiAt, spAiSats, spFeed: the seeded world launch registry, both directions).
@@ -35236,7 +35760,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -35714,7 +36238,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -36337,7 +36861,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -36872,7 +37396,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -37148,7 +37672,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -37842,7 +38366,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -38669,7 +39193,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -38780,7 +39304,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -39422,7 +39946,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -39614,11 +40138,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="84">
+  <Item class="ServerScriptService" referent="85">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="85">
+    <Item class="Script" referent="86">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -39666,8 +40190,10 @@ local More = require(Shared:WaitForChild("More"))
 local Antitrust = require(Shared:WaitForChild("Antitrust"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
--- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
-local MKT = { px = {}, hist = {} }
+-- Market prices (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open). One market for all servers: MKT.sm
+-- (Shared/SharedMarket.lua). noFill: no made-up candle history (back-filled only on its local fallback).
+local MKT = { px = {}, hist = {}, noFill = true }
+MKT.sm = require(Shared:WaitForChild("SharedMarket")).Roblox(MKT)
 local MarketFolder = Instance.new("Folder")
 MarketFolder.Name = "Market"
 for _, a in ipairs(Market.ASSETS) do
@@ -39678,8 +40204,8 @@ for _, a in ipairs(Market.ASSETS) do
 	v:SetAttribute("Open", a.p0)
 	v.Parent = MarketFolder
 end
--- Daily candles (Market.Hist / DTick / DClose, web mkdHist 6767-6770): per server, like the prices; attributes Days (closed days,
--- set at start and when a day closes) and Day (today's open / high / low, every tick) feed the Stocks app chart.
+-- Daily candles (Market.Hist / DTick / DClose, web mkdHist 6767-6770), shared like the prices; attributes Days (closed days) and
+-- Day (today's open / high / low, every tick) feed the Stocks app chart.
 Market.DayStep(MKT, os.time())
 Market.Hist(MKT)
 local function mktCandles(all)
@@ -42280,6 +42806,9 @@ game:BindToClose(function()
 		save(p)
 	end
 end)
+game:BindToClose(function()
+	MKT.sm:Release(os.time()) -- the market runner frees the lease
+end)
 
 -- Production days -------------------------------------------------------------------
 task.spawn(function()
@@ -42442,26 +42971,16 @@ if not workspace:FindFirstChild("Baseplate") then
 	base.Parent = workspace
 end
 
--- Market ticks every 10 s for the whole server.
+-- Market ticks every 10 s: MKT.sm:Run steps the prices on the lease holder only and syncs the shared record (Shared/SharedMarket.lua).
+-- The dev crash (MKT.cf) stays per server: it only scales the shown / traded price here.
 task.spawn(function()
+	mktCandles(MKT.sm:Tick(os.time())) -- first read: follow, take the market, or fall back to a local one
 	while true do
 		task.wait(10)
-		local news = Market.Step(MKT.px, MKT.hist)
-		do -- RPL rally (web xrpBoomStep) and the daily candles (web mkdTick, mkdClose), in web mktStep order
-			local now = os.time()
-			Market.WevStep(MKT, now, More.mods.baz.WevStk(now)) -- web wevMk: world-event sector rally (same week factor on every server)
-			local cool = Market.RplStep(MKT, now)
-			local h = MKT.hist[Market.XRPB.sym]
-			if h and #h > 0 then
-				h[#h] = MKT.px[Market.XRPB.sym]
-			end
-			if cool then
-				table.insert(news, cool)
-			end
-			MarketFolder:SetAttribute("Rally", Market.RplOn(MKT, now) and MKT.xb2.t0 or 0)
-			Market.DTick(MKT)
-			mktCandles(Market.DayStep(MKT, now))
-		end
+		local now = os.time()
+		local news, all = MKT.sm:Run(now, More.mods.baz.WevStk)
+		MarketFolder:SetAttribute("Rally", Market.RplOn(MKT, now) and MKT.xb2.t0 or 0)
+		mktCandles(all)
 		do -- stock index for the banks' margin desks
 			local t, n = 0, 0
 			for _, a in ipairs(Market.ASSETS) do
@@ -42508,7 +43027,7 @@ end)
 
 -- RPL rally start (web xrpBoomGo / mkwBoom / mkwAdopt): Army.Wmd calls this when any government fires a WMD. A running rally is not
 -- restarted. The start time goes to the other servers on MessagingService "meridia_rpl" so they run the same rally (adopted only while
--- it still runs and none is running there); prices stay per server, so only the rally multiplier is shared, never a price or cash.
+-- it still runs and none is running there); only the market runner (MKT.sm) moves the price, the others copy it.
 do
 	local MS = game:GetService("MessagingService")
 	local function start(by, t0, remote)
@@ -43736,7 +44255,7 @@ end
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="86">
+    <Item class="ModuleScript" referent="87">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -44279,15 +44798,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="87">
+  <Item class="StarterPlayer" referent="88">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="88">
+    <Item class="StarterPlayerScripts" referent="89">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="89">
+      <Item class="LocalScript" referent="90">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -51358,12 +51877,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="90">
+  <Item class="Workspace" referent="91">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="91">
+    <Item class="Part" referent="92">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -51390,7 +51909,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="92">
+    <Item class="SpawnLocation" referent="93">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
