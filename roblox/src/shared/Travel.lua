@@ -1,8 +1,10 @@
 -- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
 -- there in person to buy or rent somewhere. Fly (both cities size 2+), train (same landmass, ≤2,500 km), coach (≤4,000 km) or drive your car.
 -- s.loc = {city}; s.trip = {mode, n, from, to, dep, arr}; s.car = {k}. Trip times are real minutes, as on the web.
--- Not ported: rides inside a city (walk/bus/taxi/helicopter), Air One and the other government jets, the luxury yacht and private jet,
--- discounts from owning an airline/airport/railway/bus line/taxi company, uninhabitable cities.
+-- Air One, Ground One, Sea One, private jets (free, faster) and boats are ported (T.GovAct, T.LUX). startTrip rules in T.Go: owner discounts
+-- (T.Disc: any airline -50% on flights, your airport at either end a further -25%, railway -50% on trains, bus line -50% on coaches),
+-- no travel into an uninhabitable city (Civil.Unh), and you leave your bunker when a trip starts (web bunkExit).
+-- Not ported: rides inside a city (walk/bus/taxi/helicopter, so the taxi company discount has nothing to apply to).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -178,6 +180,33 @@ function T.Here(s, ci)
 	end
 	return nil
 end
+local function ownIn(s, ci, k)
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == k and (ci == nil or x.city == ci) then
+			return true
+		end
+	end
+	return false
+end
+-- web startTrip owner discounts: returns the price factor and why (the private jet is its own free "plane" option in T.Options)
+function T.Disc(s, from, to, m)
+	local f, why = 1, ""
+	if m == "plane" then
+		if ownIn(s, nil, "airline") then
+			f *= 0.5
+			why = "your airline"
+		end
+		if ownIn(s, from, "airport") or ownIn(s, to, "airport") then
+			f *= 0.75
+			why = why ~= "" and why .. " + your airport" or "your airport"
+		end
+	elseif m == "train" and (ownIn(s, from, "rail") or ownIn(s, to, "rail")) then
+		f, why = 0.5, "your railway"
+	elseif m == "bus" and (ownIn(s, from, "busline") or ownIn(s, to, "busline")) then
+		f, why = 0.5, "your bus line"
+	end
+	return f, why
+end
 function T.Go(s, to, m, jailed, warLvl)
 	local from = T.Loc(s)
 	if jailed then
@@ -200,14 +229,29 @@ function T.Go(s, to, m, jailed, warLvl)
 	if not opt then
 		return false, "No such connection"
 	end
+	local now = os.time()
+	-- web startTrip: nobody can travel into an uninhabitable city
+	local Civil = require(Shared:WaitForChild("Civil"))
+	if Civil.Unh(s, to, now) then
+		local d = math.max(0, math.ceil((s.unh[tostring(to)] - now) / 3600))
+		return false, ("%s is uninhabitable for %s: nobody can travel there"):format(dc.name, d >= 30 and ("%d mo %d d"):format(d // 30, d % 30) or (d .. " d"))
+	end
 	if warLvl(dc.country) >= 4 and not opt.war then
 		return false, dc.country .. " is at war: transport there is suspended"
 	end
-	if s.cash < opt.price then
-		return false, "You need " .. money(opt.price) .. " for that"
+	local f, why = T.Disc(s, from, to, m)
+	local price = opt.price
+	if f < 1 then
+		price = math.floor(price * f * 100 + 0.5) / 100
 	end
-	s.cash -= opt.price
-	local now = os.time()
+	if s.cash < price then
+		return false, "You need " .. money(price) .. " for that"
+	end
+	s.cash -= price
+	-- web bunkExit: starting a trip takes you out of your bunker
+	if type(s.bunk) == "table" and s.bunk.inb then
+		s.bunk.inb = false
+	end
 	local dur = opt.min * 60
 	s.trip = { mode = m, n = opt.n, from = from, to = to, dep = now, arr = now + dur }
 	local amb = ""
@@ -224,7 +268,7 @@ function T.Go(s, to, m, jailed, warLvl)
 			end
 		end
 	end
-	return true, ("%s to %s · %dm · %s%s"):format(opt.n, dc.name, math.ceil(opt.min), money(opt.price), amb)
+	return true, ("%s to %s · %dm · %s%s%s"):format(opt.n, dc.name, math.ceil(opt.min), money(price), f < 1 and (" · %d%% off with %s"):format(math.floor((1 - f) * 100 + 0.5), why) or "", amb)
 end
 function T.Tick(s, log)
 	local t = s.trip

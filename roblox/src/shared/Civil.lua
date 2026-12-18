@@ -20,7 +20,7 @@ local C = { KEY = "civil" }
 local DAY = 3600
 C.POP = {
 	c = { Argentina = { 45.7e6, 12.5, 7.6 }, Australia = { 26.7e6, 11.4, 6.6 }, Brazil = { 211.1e6, 12.3, 7.1 }, Canada = { 39.7e6, 9.6, 8.0 }, Chile = { 19.7e6, 10.6, 6.6 }, China = { 1409e6, 6.4, 7.9 }, Colombia = { 52.9e6, 12.8, 6.0 }, ["DR Congo"] = { 109.3e6, 40.4, 8.6 }, Egypt = { 116.5e6, 21.5, 5.6 }, France = { 66.5e6, 9.9, 9.6 }, Germany = { 84.6e6, 8.3, 12.2 }, Iceland = { 0.39e6, 11.8, 6.6 }, India = { 1450.9e6, 16.1, 6.9 }, Indonesia = { 283.5e6, 15.5, 6.9 }, Iraq = { 46.0e6, 25.8, 4.1 }, Italy = { 59.0e6, 6.4, 11.2 }, Japan = { 123.8e6, 5.9, 12.7 }, Kenya = { 56.4e6, 26.1, 5.7 }, Mexico = { 130.9e6, 14.4, 6.7 }, Mongolia = { 3.5e6, 20.9, 6.1 }, Morocco = { 38.1e6, 16.9, 5.4 }, Netherlands = { 18.2e6, 9.4, 9.8 }, ["New Zealand"] = { 5.2e6, 11.4, 6.9 }, Nigeria = { 232.7e6, 33.5, 12.4 }, Peru = { 34.2e6, 15.5, 6.3 }, Philippines = { 115.8e6, 17.9, 6.4 }, Poland = { 38.5e6, 7.6, 11.4 }, Russia = { 144e6, 8.6, 13.0 }, ["Saudi Arabia"] = { 33.9e6, 15.5, 3.5 }, Singapore = { 5.9e6, 8.0, 5.9 }, ["South Africa"] = { 64.0e6, 18.9, 9.5 }, ["South Korea"] = { 51.7e6, 4.6, 7.1 }, Spain = { 47.9e6, 6.9, 9.2 }, Sweden = { 10.6e6, 9.5, 8.9 }, Thailand = { 71.7e6, 7.5, 8.6 }, ["Türkiye"] = { 87.5e6, 12.8, 6.0 }, UAE = { 11.0e6, 9.6, 1.8 }, UK = { 69.1e6, 9.8, 9.4 }, USA = { 345.4e6, 10.8, 9.1 } },
-	def = { 10e6, 15, 7.5 }, split = { 0.63, 0.29, 0.08 }, war = 2e-5, occ = 3e-6, cityPop = { 4e5, 1.2e6, 3.5e6, 8e6, 18e6 },
+	def = { 10e6, 15, 7.5 }, split = { 0.63, 0.29, 0.08 }, war = 2e-5, occ = 3e-6, stormSick = 0.6, stormAcc = 2, cityPop = { 4e5, 1.2e6, 3.5e6, 8e6, 18e6 },
 }
 C.CAUSE = { "Natural / old age", "Sickness", "Accidents", "War" }
 C.WPN = { msl = { 0.05, 0.01, 1 }, clu = { 0.8, 0.03, 0.4 }, gas = { 2, 0.02, 0.3 }, nuke = { 50, 0.45, 1 }, hbomb = { 200, 0.5, 1 }, emp = { 0, 0, 0 }, icbm = { 500, 0.6, 1 } } -- area km2, mortality, structures wrecked
@@ -123,6 +123,14 @@ end
 local function popTick(s, days, now)
 	local M = s.pol and s.pol.mil
 	local today = dayNo(now)
+	-- countries with a weather storm over one of their cities (web popTick: storm[c.country])
+	local storm = {}
+	local GXm = require(Shared:WaitForChild("WorldExtras"))
+	for _, c in ipairs(Data.Cities) do
+		if GXm.StormAt(c, now) then
+			storm[c.country] = 1
+		end
+	end
 	for _, n in ipairs(COUNTRIES) do
 		local p = C.PopOf(s, n, now)
 		local R = C.POP.c[n] or C.POP.def
@@ -138,8 +146,9 @@ local function popTick(s, days, now)
 		p.b += bw
 		p.bt += bw
 		popKill(s, n, 1, base * C.POP.split[1], now)
-		popKill(s, n, 2, base * C.POP.split[2], now)
-		popKill(s, n, 3, base * C.POP.split[3], now)
+		local sw = storm[n] or 0
+		popKill(s, n, 2, base * C.POP.split[2] * (1 + sw * C.POP.stormSick), now)
+		popKill(s, n, 3, base * C.POP.split[3] * (1 + sw * C.POP.stormAcc), now)
 		if M then
 			local w, o = M.wars and M.wars[n], M.occ and M.occ[n]
 			if w then

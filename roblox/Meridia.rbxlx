@@ -3577,7 +3577,7 @@ local C = { KEY = "civil" }
 local DAY = 3600
 C.POP = {
 	c = { Argentina = { 45.7e6, 12.5, 7.6 }, Australia = { 26.7e6, 11.4, 6.6 }, Brazil = { 211.1e6, 12.3, 7.1 }, Canada = { 39.7e6, 9.6, 8.0 }, Chile = { 19.7e6, 10.6, 6.6 }, China = { 1409e6, 6.4, 7.9 }, Colombia = { 52.9e6, 12.8, 6.0 }, ["DR Congo"] = { 109.3e6, 40.4, 8.6 }, Egypt = { 116.5e6, 21.5, 5.6 }, France = { 66.5e6, 9.9, 9.6 }, Germany = { 84.6e6, 8.3, 12.2 }, Iceland = { 0.39e6, 11.8, 6.6 }, India = { 1450.9e6, 16.1, 6.9 }, Indonesia = { 283.5e6, 15.5, 6.9 }, Iraq = { 46.0e6, 25.8, 4.1 }, Italy = { 59.0e6, 6.4, 11.2 }, Japan = { 123.8e6, 5.9, 12.7 }, Kenya = { 56.4e6, 26.1, 5.7 }, Mexico = { 130.9e6, 14.4, 6.7 }, Mongolia = { 3.5e6, 20.9, 6.1 }, Morocco = { 38.1e6, 16.9, 5.4 }, Netherlands = { 18.2e6, 9.4, 9.8 }, ["New Zealand"] = { 5.2e6, 11.4, 6.9 }, Nigeria = { 232.7e6, 33.5, 12.4 }, Peru = { 34.2e6, 15.5, 6.3 }, Philippines = { 115.8e6, 17.9, 6.4 }, Poland = { 38.5e6, 7.6, 11.4 }, Russia = { 144e6, 8.6, 13.0 }, ["Saudi Arabia"] = { 33.9e6, 15.5, 3.5 }, Singapore = { 5.9e6, 8.0, 5.9 }, ["South Africa"] = { 64.0e6, 18.9, 9.5 }, ["South Korea"] = { 51.7e6, 4.6, 7.1 }, Spain = { 47.9e6, 6.9, 9.2 }, Sweden = { 10.6e6, 9.5, 8.9 }, Thailand = { 71.7e6, 7.5, 8.6 }, ["Türkiye"] = { 87.5e6, 12.8, 6.0 }, UAE = { 11.0e6, 9.6, 1.8 }, UK = { 69.1e6, 9.8, 9.4 }, USA = { 345.4e6, 10.8, 9.1 } },
-	def = { 10e6, 15, 7.5 }, split = { 0.63, 0.29, 0.08 }, war = 2e-5, occ = 3e-6, cityPop = { 4e5, 1.2e6, 3.5e6, 8e6, 18e6 },
+	def = { 10e6, 15, 7.5 }, split = { 0.63, 0.29, 0.08 }, war = 2e-5, occ = 3e-6, stormSick = 0.6, stormAcc = 2, cityPop = { 4e5, 1.2e6, 3.5e6, 8e6, 18e6 },
 }
 C.CAUSE = { "Natural / old age", "Sickness", "Accidents", "War" }
 C.WPN = { msl = { 0.05, 0.01, 1 }, clu = { 0.8, 0.03, 0.4 }, gas = { 2, 0.02, 0.3 }, nuke = { 50, 0.45, 1 }, hbomb = { 200, 0.5, 1 }, emp = { 0, 0, 0 }, icbm = { 500, 0.6, 1 } } -- area km2, mortality, structures wrecked
@@ -3680,6 +3680,14 @@ end
 local function popTick(s, days, now)
 	local M = s.pol and s.pol.mil
 	local today = dayNo(now)
+	-- countries with a weather storm over one of their cities (web popTick: storm[c.country])
+	local storm = {}
+	local GXm = require(Shared:WaitForChild("WorldExtras"))
+	for _, c in ipairs(Data.Cities) do
+		if GXm.StormAt(c, now) then
+			storm[c.country] = 1
+		end
+	end
 	for _, n in ipairs(COUNTRIES) do
 		local p = C.PopOf(s, n, now)
 		local R = C.POP.c[n] or C.POP.def
@@ -3695,8 +3703,9 @@ local function popTick(s, days, now)
 		p.b += bw
 		p.bt += bw
 		popKill(s, n, 1, base * C.POP.split[1], now)
-		popKill(s, n, 2, base * C.POP.split[2], now)
-		popKill(s, n, 3, base * C.POP.split[3], now)
+		local sw = storm[n] or 0
+		popKill(s, n, 2, base * C.POP.split[2] * (1 + sw * C.POP.stormSick), now)
+		popKill(s, n, 3, base * C.POP.split[3] * (1 + sw * C.POP.stormAcc), now)
 		if M then
 			local w, o = M.wars and M.wars[n], M.occ and M.occ[n]
 			if w then
@@ -6631,11 +6640,17 @@ return D
           <string name="Source"><![CDATA[-- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
 -- God's Scythe (web SCY, developer satellite) and the personal bunker with its vault (web BUNKCFG, VAULT_CAP).
 -- s.deep = {lv, ut, sys = {id = 1 scouted | 2 surveyed}, pr = {{id, due}}, pc = {species}, sp = {i = {c, st, gd, calm}}, ships = {{id, k, n, loc, to, eta, tr}},
---           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt}; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
+--           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt, tech = {k = species}, rt = {"a|b" = runs}}; ship fields from, rp, rt; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
 -- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
 -- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on your city costs cash, not your life.
 -- The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
--- Not ported: the 3D galaxy map and hangar, trade routes, alien fuel markets, the Scythe manager queue and watch list, the bunker HUD.
+-- Alien techs (web ALTK/ALTKX, alTechGive): a species gives up its tech on defeat or once Allied (tribute and gifts get you there);
+-- jump drives/warp drives speed ships up, fuel synthesis/matter forge cut fuel, shields/deflectors cut raid chance and raid losses.
+-- Known routes (web RTS/rtMul): every completed jump on a route cuts its risk 10% (to 40% of base, counted up to 99 runs). Roblox has no
+-- jump fail/drift/loss rolls, so the cut applies to the raid roll on arrival. Repeat runs (web shpRepT/shpRep): a cargo ship with repeat on
+-- sells at its trade target and flies Sol <-> target by itself, paying fuel each leg, until something stops it.
+-- Not ported: the 3D galaxy map and hangar, cargo bought from species and sold on Earth (trade is one sale at the species), alien fuel markets,
+-- jump fail/drift/loss rolls, the Scythe manager queue and watch list, the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local GX = require(Shared:WaitForChild("WorldExtras"))
@@ -6654,6 +6669,10 @@ D.SHP = { s = { n = "Scout", c = 3.4e12, spd = 2, cap = 1500, fu = 0.5 }, f = { 
 D.SHPK = { "s", "f", "w" }
 D.SHN = { "Aurora", "Meridian", "Pioneer", "Horizon", "Vanguard", "Odyssey", "Solstice", "Tempest", "Halcyon", "Zenith", "Corsair", "Nomad" }
 D.ALW = { raid = 0.25, esc = 0.1, rl = 0.1, atk = -40, trib = 5e12, tribSt = 25, calm = 7, drift = 2, salv = 2e12, wl = 0.3, ally = 60, win = 0.55 }
+-- web ALTK / ALTKX: {key, name, effect}; ALTK by the species' place in the Milky Way, one ALTKX tech per outer galaxy
+D.ALTK = { { "spd", "Alien jump drives", "ships fly 25% faster" }, { "sh", "Alien shields", "raid chance and raid ship losses halved" }, { "fu", "Exotic fuel synthesis", "jump fuel use −25%" } }
+D.ALTKX = { { "mf", "Matter forge", "jump and gate fuel use −50%" }, { "wd", "Warp drives", "ships fly 50% faster" }, { "ds", "Deflector shields", "raid chance and raid ship losses −75%" } }
+D.RT = { cut = 0.1, min = 0.4, max = 99 } -- web RTCFG (+ the 99-run cap of rtAdd)
 D.OP = { cost = 4e12, day = 1e11, per = 2, rv = { Iron = 1, ["Water ice"] = 1.1, ["Helium-3"] = 1.6, ["Rare earths"] = 1.4, Deuterium = 1.3, Crystals = 1.8 } }
 D.RES = { "Iron", "Water ice", "Helium-3", "Rare earths", "Deuterium", "Crystals" }
 D.FUEL = 2e8 -- cash per fuel unit
@@ -6744,6 +6763,12 @@ function D.S(s)
 	x.op = x.op or {}
 	x.gx = x.gx or 1
 	x.sid = x.sid or 0
+	if type(x.tech) ~= "table" then
+		x.tech = {}
+	end
+	if type(x.rt) ~= "table" then
+		x.rt = {}
+	end
 	return x
 end
 local function gov(s)
@@ -6824,13 +6849,82 @@ function D.OpHr(s)
 	end
 	return t
 end
-function D.Trip(k, a, b)
+-- alien tech (web alTech, alSpd, alFu, alShd)
+function D.Tech(s, k)
+	local t = type(s.deep) == "table" and s.deep.tech
+	return type(t) == "table" and t[k] ~= nil
+end
+function D.Spd(s)
+	return D.Tech(s, "wd") and 1.5 or D.Tech(s, "spd") and 1.25 or 1
+end
+function D.Fu(s)
+	return D.Tech(s, "mf") and 0.5 or D.Tech(s, "fu") and 0.75 or 1
+end
+function D.Shd(s)
+	return D.Tech(s, "ds") and 0.25 or D.Tech(s, "sh") and 0.5 or 1
+end
+-- the tech species i gives up (web alTechGive: ALTKX[gi-1] in an outer galaxy, else ALTK[x % 3] by its place in the Milky Way)
+function D.TechOf(i)
+	local sp = D.SP[i]
+	if not sp then
+		return nil
+	end
+	if sp.gi > 1 then
+		return D.ALTKX[sp.gi - 1]
+	end
+	local x = 0
+	for j = 1, i - 1 do
+		if D.SP[j].gi == sp.gi then
+			x += 1
+		end
+	end
+	return D.ALTK[x % 3 + 1]
+end
+-- web alTechGive: once per tech; returns the log line or nil
+function D.TechGive(s, i, why)
+	local k = D.TechOf(i)
+	local T = D.S(s).tech
+	if not k or T[k[1]] ~= nil then
+		return nil
+	end
+	T[k[1]] = i
+	return ("👽 %s: the %s gave up %s (%s)"):format(why, D.SP[i].n, k[2], k[3])
+end
+-- known routes (web rtKey, rtN, rtMul, rtAdd, rtLbl)
+local function rtKey(a, b)
+	return a < b and (a .. "|" .. b) or (b .. "|" .. a)
+end
+function D.RtN(s, a, b)
+	local r = type(s.deep) == "table" and s.deep.rt
+	if type(a) ~= "number" or type(b) ~= "number" or type(r) ~= "table" then
+		return 0
+	end
+	return math.max(0, math.floor(tonumber(r[rtKey(a, b)]) or 0))
+end
+function D.RtMul(s, a, b)
+	return math.max(D.RT.min, 1 - D.RT.cut * D.RtN(s, a, b))
+end
+function D.RtAdd(s, a, b)
+	if type(a) ~= "number" or type(b) ~= "number" or a == b then
+		return
+	end
+	local r, k = D.S(s).rt, rtKey(a, b)
+	r[k] = math.min(D.RT.max, math.floor(tonumber(r[k]) or 0) + 1)
+end
+function D.RtLbl(s, a, b)
+	local n = D.RtN(s, a, b)
+	return n > 0 and (" · known route ×%d (risk −%d%%)"):format(n, math.floor((1 - D.RtMul(s, a, b)) * 100 + 0.5)) or ""
+end
+-- fuel cost and travel time; with s, alien tech cuts fuel (web shpFuel/shpGateFuel x alFu) and speeds the jump (shpDays / alSpd)
+function D.Trip(k, a, b, s)
 	local sh, d = D.SHP[k], dist(a, b)
 	local cross = gxOf(a) ~= gxOf(b)
-	local fu = math.max(1, math.ceil(d * sh.fu)) + (cross and D.GATE.fu or 0)
-	local sec = math.max(1, d / (15 * sh.spd)) * HR + (cross and D.GATE.days * DAY or 0)
+	local fm, sm = s and D.Fu(s) or 1, s and D.Spd(s) or 1
+	local fu = math.max(1, math.ceil(d * sh.fu * fm)) + (cross and math.ceil(D.GATE.fu * fm) or 0)
+	local sec = (math.max(1, d / (15 * sh.spd)) * HR + (cross and D.GATE.days * DAY or 0)) / sm
 	return fu * D.FUEL, sec
 end
+local repLeg
 local function hostile(s, gi, now)
 	for i, sp in ipairs(D.SP) do
 		local x = D.S(s).sp[tostring(i)]
@@ -6855,6 +6949,60 @@ function D.TradePay(s, sh)
 		return 0
 	end
 	return math.floor(D.SHP[sh.k].cap * D.UNIT * (D.OP.rv[sy.res] or 1) * D.GXT[sy.gi].cv * (1 + st / 200) + 0.5)
+end
+
+-- repeat trade runs (web shpRep): at the trade target sell and fly home, at Sol fly back out; anything that stops the run turns repeat off.
+-- dep is when the new leg leaves (the arrival time, no older than the away cap, like the web's max(now, Date.now() - away)).
+repLeg = function(s, g, sh, dep, now, log)
+	local K, rt = D.SHP[sh.k], tonumber(sh.rt)
+	local sy = rt and BY[rt]
+	local function stop(w)
+		sh.rp = nil
+		table.insert(log, ("🔁 %s stopped repeating: %s"):format(sh.n, w))
+	end
+	if not (K and K.cap > 0) then
+		return stop("it carries no cargo")
+	end
+	if not (sy and sy.sp) then
+		return -- no trade run yet: repeat stays on until the first sale sets the target (web keeps rp too)
+	end
+	if sh.loc ~= rt and sh.loc ~= 0 then
+		return -- sent somewhere else by hand: carry on once it is back at Sol
+	end
+	local st = D.St(s, sy.sp)
+	if not st or st < -20 or hostile(s, sy.gi, now) == sy.sp then
+		return stop(("the %s won't trade"):format(D.SP[sy.sp].n))
+	end
+	if sy.gi > (g.gx or 1) then
+		return stop("the route is in a galaxy you can't reach")
+	end
+	if sh.loc == rt then
+		if sh.tr then
+			return stop("raiders took the cargo")
+		end
+		local v = D.TradePay(s, sh)
+		sh.tr = true
+		s.cash += v
+		bump(s, sy.sp, 1)
+		g.earn = (g.earn or 0) + v
+		table.insert(log, ("💱 %s sold its cargo to the %s for %s"):format(sh.n, D.SP[sy.sp].n, money(v)))
+		local c, sec = D.Trip(sh.k, rt, 0, s)
+		if s.cash < c then
+			return stop(("needs %s fuel to fly home"):format(money(c)))
+		end
+		s.cash -= c
+		sh.from, sh.to, sh.eta = rt, 0, dep + math.floor(sec)
+		table.insert(log, ("🔁 %s heads home to Sol (%s fuel)"):format(sh.n, money(c)))
+		return
+	end
+	local c1, sec = D.Trip(sh.k, 0, rt, s)
+	local c2 = D.Trip(sh.k, rt, 0, s)
+	if s.cash < c1 + c2 then
+		return stop(("needs %s fuel for the round trip"):format(money(c1 + c2)))
+	end
+	s.cash -= c1
+	sh.from, sh.to, sh.eta = 0, rt, dep + math.floor(sec)
+	table.insert(log, ("🔁 %s heads back to %s (%.1f days)"):format(sh.n, sy.name, sec / DAY))
 end
 
 -- God's Scythe
@@ -7003,12 +7151,16 @@ function D.Tick(s, log, ctx)
 	for i = #g.ships, 1, -1 do
 		local sh = g.ships[i]
 		if sh.to and now >= (sh.eta or 0) then
-			sh.loc, sh.to, sh.eta, sh.tr = sh.to, nil, nil, nil
+			local arr, from = sh.eta or now, sh.from
+			sh.loc, sh.to, sh.eta, sh.tr, sh.from = sh.to, nil, nil, nil, nil
 			local gi = gxOf(sh.loc)
 			local foe = sh.loc ~= 0 and hostile(s, gi, now)
-			if foe and sh.k ~= "w" and math.random() < (hasWar(s) and D.ALW.esc or D.ALW.raid) then
-				if math.random() < D.ALW.rl then
+			-- raid chance: shields (alShd) and known routes (rtMul) cut it; losses are cut by shields too
+			local lost = false
+			if foe and sh.k ~= "w" and math.random() < (hasWar(s) and D.ALW.esc or D.ALW.raid) * D.Shd(s) * D.RtMul(s, from, sh.loc) then
+				if math.random() < D.ALW.rl * D.Shd(s) then
 					table.remove(g.ships, i)
+					lost = true
 					table.insert(log, ("☠ %s raiders destroyed %s near %s"):format(D.SP[foe].n, sh.n, D.SysName(sh.loc)))
 				else
 					sh.tr = true
@@ -7016,6 +7168,10 @@ function D.Tick(s, log, ctx)
 				end
 			else
 				table.insert(log, ("🚀 %s docked at %s"):format(sh.n, D.SysName(sh.loc)))
+			end
+			D.RtAdd(s, from, sh.loc) -- web shpArrive: rtAdd(sh.from, s.id)
+			if not lost and sh.rp then
+				repLeg(s, g, sh, math.max(arr, now - D.ICS.away * DAY), now, log)
 			end
 		end
 	end
@@ -7033,6 +7189,16 @@ function D.Tick(s, log, ctx)
 				local st = x.st or 0
 				local step = math.min(math.abs(sp.d0 - st), D.ALW.drift * days)
 				x.st = st + (sp.d0 > st and step or -step)
+			end
+		end
+	end
+	-- web alwTick: an Allied species that is not hostile gives up its tech
+	for i in ipairs(D.SP) do
+		local st = D.St(s, i)
+		if st and st >= D.ALW.ally and hostile(s, D.SP[i].gi, now) ~= i then
+			local t = D.TechGive(s, i, "Alliance")
+			if t then
+				table.insert(log, t)
 			end
 		end
 	end
@@ -7328,6 +7494,21 @@ function D.Act(s, ctx, a, x, y)
 		local nm = ("%s %d"):format(D.SHN[(g.sid - 1) % #D.SHN + 1], g.sid)
 		table.insert(g.ships, { id = g.sid, k = x, n = nm, loc = 0 })
 		return true, ("🚀 %s %s joins the fleet at Sol"):format(K.n, nm)
+	elseif a == "rep" then
+		-- web shpRepT: toggle repeat on a cargo ship
+		local sh
+		for _, v in ipairs(g.ships) do
+			if v.id == tonumber(x) then
+				sh = v
+			end
+		end
+		if not sh or sh.k == "w" then
+			return false, "Only cargo ships repeat trade runs"
+		end
+		sh.rp = not sh.rp or nil
+		local rt = tonumber(sh.rt)
+		return true, sh.rp and ("🔁 %s will repeat its trade run%s"):format(sh.n, rt and BY[rt] and (" to " .. BY[rt].name) or " (start a trade run first)")
+			or ("🔁 %s stops repeating after this run"):format(sh.n)
 	elseif a == "send" or a == "trade" or a == "attack" or a == "scrap" then
 		local sh, at
 		for i, v in ipairs(g.ships) do
@@ -7361,12 +7542,12 @@ function D.Act(s, ctx, a, x, y)
 			if gxOf(to) > g.gx then
 				return false, "Reach this galaxy first"
 			end
-			local c, sec = D.Trip(sh.k, sh.loc, to)
+			local c, sec = D.Trip(sh.k, sh.loc, to, s)
 			if s.cash < c then
 				return false, "Fuel costs " .. money(c)
 			end
 			s.cash -= c
-			sh.to, sh.eta = to, now + math.floor(sec)
+			sh.from, sh.to, sh.eta = sh.loc, to, now + math.floor(sec)
 			return true, ("🚀 %s is under way to %s"):format(sh.n, D.SysName(to))
 		end
 		local sy = BY[sh.loc]
@@ -7386,6 +7567,7 @@ function D.Act(s, ctx, a, x, y)
 			end
 			local v = D.TradePay(s, sh)
 			sh.tr = true
+			sh.rt = sh.loc -- web sh.rt: the last trade target, for repeat runs
 			s.cash += v
 			bump(s, sy.sp, 1)
 			g.earn = (g.earn or 0) + v
@@ -7396,8 +7578,13 @@ function D.Act(s, ctx, a, x, y)
 		end
 		bump(s, sy.sp, D.ALW.atk)
 		if math.random() < D.ALW.win then
-			s.cash += D.ALW.salv
 			g.sp[tostring(sy.sp)].calm = now + D.ALW.calm * DAY
+			-- web alAtk: victory takes their tech if they still have one to give, else salvage
+			local t = D.TechGive(s, sy.sp, "Victory")
+			if t then
+				return true, ("⚔ %s broke the %s fleet at %s, no raids for %d days · %s"):format(sh.n, D.SP[sy.sp].n, sy.name, D.ALW.calm, t)
+			end
+			s.cash += D.ALW.salv
 			return true, ("⚔ %s broke the %s fleet at %s: salvage %s, no raids for %d days"):format(sh.n, D.SP[sy.sp].n, sy.name, money(D.ALW.salv), D.ALW.calm)
 		end
 		if math.random() < D.ALW.wl then
@@ -7463,12 +7650,12 @@ function D.Act(s, ctx, a, x, y)
 			end
 			return false, ("Research %s first"):format(nm)
 		end
-		local c = D.GATE.fu * D.FUEL
+		local c = math.ceil(D.GATE.fu * D.Fu(s)) * D.FUEL -- web shpGateFuel x alFu
 		if s.cash < c then
 			return false, "Gate fuel costs " .. money(c)
 		end
 		s.cash -= c
-		g.gate = { to = to, eta = now + D.GATE.days * DAY }
+		g.gate = { to = to, eta = now + math.floor(D.GATE.days * DAY / D.Spd(s)) }
 		return true, ("🌀 Gate expedition to %s: %d days"):format(D.GLXN[to], D.GATE.days)
 	end
 	return false, "Unknown action"
@@ -7657,6 +7844,22 @@ local function galaxyUI(body, kit)
 			txt("No species met yet. Probes that find signs of life open first contact.")
 		end
 		txt("Hostile species raid ships in their galaxy. A warship in the fleet cuts the raid chance; tribute buys a truce.")
+		-- web alwTechHtml
+		local got = {}
+		for _, k in ipairs(D.ALTK) do
+			table.insert(got, k)
+		end
+		for _, k in ipairs(D.ALTKX) do
+			table.insert(got, k)
+		end
+		local parts = {}
+		for _, k in ipairs(got) do
+			local by = (g.tech or {})[k[1]]
+			if by ~= nil then
+				table.insert(parts, ("%s (%s, from the %s)"):format(k[2], k[3], D.SP[tonumber(by) or 0] and D.SP[tonumber(by)].n or "?"))
+			end
+		end
+		txt("Alien tech: " .. (#parts > 0 and table.concat(parts, ", ") or ("none yet. Reach Allied (+%d) with a species or defeat one in battle."):format(D.ALW.ally)), #parts > 0 and T.good or T.muted)
 		return
 	end
 	-- fleet
@@ -7675,7 +7878,12 @@ local function galaxyUI(body, kit)
 		local r = kit.row(body, n)
 		kit.text(r, ("%s · %s"):format(sh.n, K.n), 13, T.ink, kit.BOLD, 1)
 		if sh.to then
-			kit.text(r, ("→ %s · %s"):format(D.SysName(sh.to), left(sh.eta - now)), 12, T.accent, kit.MONO, 2)
+			kit.text(r, ("→ %s · %s%s"):format(D.SysName(sh.to), left(sh.eta - now), sh.rp and " · 🔁 repeating" or ""), 12, T.accent, kit.MONO, 2)
+			if K.cap > 0 then
+				kit.pill(kit.buttons(r, 3), sh.rp and "🔁 Repeat on" or "🔁 Repeat off", sh.rp and "solid" or "chip", function()
+					act("rep", sh.id)
+				end)
+			end
 		else
 			kit.text(r, "Docked at " .. D.SysName(sh.loc), 12, T.muted, kit.SANS, 2)
 			local b = kit.buttons(r, 3)
@@ -7695,6 +7903,11 @@ local function galaxyUI(body, kit)
 				ui.n = ui.n ~= sh.id and sh.id or nil
 				kit.repaint()
 			end)
+			if K.cap > 0 then
+				kit.pill(b, sh.rp and "🔁 Repeat on" or "🔁 Repeat off", sh.rp and "solid" or "chip", function()
+					act("rep", sh.id)
+				end)
+			end
 			kit.pill(b, "Sell", "ghost", function()
 				act("scrap", sh.id)
 			end)
@@ -7709,11 +7922,11 @@ local function galaxyUI(body, kit)
 				end
 				for _, id in ipairs(list) do
 					if id ~= sh.loc then
-						local c, sec = D.Trip(sh.k, sh.loc, id)
+						local c, sec = D.Trip(sh.k, sh.loc, id, s)
 						local y = BY[id]
 						n += 1
 						local rr = kit.row(body, n)
-						kit.text(rr, ("   %s%s · fuel %s · %s"):format(D.SysName(id), y and y.sp and (" · 👽 " .. D.SP[y.sp].n) or "", kit.money(c), left(sec)), 12, T.muted, kit.SANS, 1)
+						kit.text(rr, ("   %s%s · fuel %s · %s%s"):format(D.SysName(id), y and y.sp and (" · 👽 " .. D.SP[y.sp].n) or "", kit.money(c), left(sec), D.RtLbl(s, sh.loc, id)), 12, T.muted, kit.SANS, 1)
 						kit.pill(kit.buttons(rr, 2), "Go", "chip", function()
 							ui.n = nil
 							act("send", sh.id, id)
@@ -28348,8 +28561,10 @@ return SM
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
 -- there in person to buy or rent somewhere. Fly (both cities size 2+), train (same landmass, ≤2,500 km), coach (≤4,000 km) or drive your car.
 -- s.loc = {city}; s.trip = {mode, n, from, to, dep, arr}; s.car = {k}. Trip times are real minutes, as on the web.
--- Not ported: rides inside a city (walk/bus/taxi/helicopter), Air One and the other government jets, the luxury yacht and private jet,
--- discounts from owning an airline/airport/railway/bus line/taxi company, uninhabitable cities.
+-- Air One, Ground One, Sea One, private jets (free, faster) and boats are ported (T.GovAct, T.LUX). startTrip rules in T.Go: owner discounts
+-- (T.Disc: any airline -50% on flights, your airport at either end a further -25%, railway -50% on trains, bus line -50% on coaches),
+-- no travel into an uninhabitable city (Civil.Unh), and you leave your bunker when a trip starts (web bunkExit).
+-- Not ported: rides inside a city (walk/bus/taxi/helicopter, so the taxi company discount has nothing to apply to).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -28525,6 +28740,33 @@ function T.Here(s, ci)
 	end
 	return nil
 end
+local function ownIn(s, ci, k)
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == k and (ci == nil or x.city == ci) then
+			return true
+		end
+	end
+	return false
+end
+-- web startTrip owner discounts: returns the price factor and why (the private jet is its own free "plane" option in T.Options)
+function T.Disc(s, from, to, m)
+	local f, why = 1, ""
+	if m == "plane" then
+		if ownIn(s, nil, "airline") then
+			f *= 0.5
+			why = "your airline"
+		end
+		if ownIn(s, from, "airport") or ownIn(s, to, "airport") then
+			f *= 0.75
+			why = why ~= "" and why .. " + your airport" or "your airport"
+		end
+	elseif m == "train" and (ownIn(s, from, "rail") or ownIn(s, to, "rail")) then
+		f, why = 0.5, "your railway"
+	elseif m == "bus" and (ownIn(s, from, "busline") or ownIn(s, to, "busline")) then
+		f, why = 0.5, "your bus line"
+	end
+	return f, why
+end
 function T.Go(s, to, m, jailed, warLvl)
 	local from = T.Loc(s)
 	if jailed then
@@ -28547,14 +28789,29 @@ function T.Go(s, to, m, jailed, warLvl)
 	if not opt then
 		return false, "No such connection"
 	end
+	local now = os.time()
+	-- web startTrip: nobody can travel into an uninhabitable city
+	local Civil = require(Shared:WaitForChild("Civil"))
+	if Civil.Unh(s, to, now) then
+		local d = math.max(0, math.ceil((s.unh[tostring(to)] - now) / 3600))
+		return false, ("%s is uninhabitable for %s: nobody can travel there"):format(dc.name, d >= 30 and ("%d mo %d d"):format(d // 30, d % 30) or (d .. " d"))
+	end
 	if warLvl(dc.country) >= 4 and not opt.war then
 		return false, dc.country .. " is at war: transport there is suspended"
 	end
-	if s.cash < opt.price then
-		return false, "You need " .. money(opt.price) .. " for that"
+	local f, why = T.Disc(s, from, to, m)
+	local price = opt.price
+	if f < 1 then
+		price = math.floor(price * f * 100 + 0.5) / 100
 	end
-	s.cash -= opt.price
-	local now = os.time()
+	if s.cash < price then
+		return false, "You need " .. money(price) .. " for that"
+	end
+	s.cash -= price
+	-- web bunkExit: starting a trip takes you out of your bunker
+	if type(s.bunk) == "table" and s.bunk.inb then
+		s.bunk.inb = false
+	end
 	local dur = opt.min * 60
 	s.trip = { mode = m, n = opt.n, from = from, to = to, dep = now, arr = now + dur }
 	local amb = ""
@@ -28571,7 +28828,7 @@ function T.Go(s, to, m, jailed, warLvl)
 			end
 		end
 	end
-	return true, ("%s to %s · %dm · %s%s"):format(opt.n, dc.name, math.ceil(opt.min), money(opt.price), amb)
+	return true, ("%s to %s · %dm · %s%s%s"):format(opt.n, dc.name, math.ceil(opt.min), money(price), f < 1 and (" · %d%% off with %s"):format(math.floor((1 - f) * 100 + 0.5), why) or "", amb)
 end
 function T.Tick(s, log)
 	local t = s.trip
@@ -30078,6 +30335,7 @@ return WF
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
 -- tourist booms / slumps (S.events), droughts / strikes / outages (IEV, S.iev),
 -- break-ins, breakdowns, fines and lawsuits on shops (secfirm / lawfirm protect).
+-- EvMult also applies the weather-storm cut (WorldExtras.StormMult, web stormMult).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -30092,10 +30350,10 @@ World.IEV = {
 World.IEVK = { "drought", "bumper", "strike", "rich", "outage" }
 World.INCIDENTS = { { "Break-in at your", 0.04 }, { "Equipment breakdown at your", 0.03 }, { "Health inspection fine at your", 0.02 }, { "Customer lawsuit against your", 0.06 } }
 
--- Sales multiplier from a city boom (1.6) or slump (0.55).
+-- Sales multiplier from a city boom (1.6) or slump (0.55), x0.85 under a weather storm (web _evMult: stormMult).
 function World.EvMult(s, ci)
 	local e = (s.events or {})[tostring(ci)]
-	return (e and e.m or 1) * require(script.Parent:WaitForChild("Civil")).CityMult(s, ci)
+	return (e and e.m or 1) * require(Shared:WaitForChild("WorldExtras")).StormMult(ci, os.time()) * require(Shared:WaitForChild("Civil")).CityMult(s, ci)
 end
 -- Output multiplier from an industry event for this category.
 function World.IevMult(s, ci, cat)
@@ -30185,7 +30443,8 @@ return World
       <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">WorldExtras</string>
-          <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
+          <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
+-- and weather storms (web stormsOfWeek/activeStorms/stormCenter/stormAt/stormMult: GX.StormsOfWeek/Storms/StormCenter/StormAt/StormMult).
 -- s.dsx = {act = {[ci] = {k, m, d, left}}, ins = {[ci] = true}, hist}, s.lto = {tk, hist, fd, pd, pn, spent, won}, s.spt = {cl = {[ci] = club}, tr}.
 -- Runs once per game day (s.days) from the production loop. Seasons follow the real UTC month like the web game.
 local Shared = script.Parent
@@ -30403,6 +30662,126 @@ function GX.SsnLeft()
 	local tgt = os.time({ year = t.year + (nx > 11 and 1 or 0), month = nx % 12 + 1, day = 1, hour = 0 })
 	local now = os.time(os.date("!*t"))
 	return math.max(1, math.ceil((tgt - now) / 86400))
+end
+
+-- Weather storms (web WEEK, rng, stormsOfWeek, activeStorms, stormCenter, stormAt, stormMult, index.html 3784-3801) --
+-- Two drifting storms a week, 4-6 h each, seeded by the week number so every server (and the web game) agrees.
+-- Times are in seconds (os.time / GetServerTimeNow); the week number is the same as the web's floor(ms / WEEK).
+GX.WEEK = 7 * 24 * 3600
+local M32 = 4294967296
+-- Math.imul for uint32 values: low 32 bits of a*b, split in 16-bit halves so doubles stay exact
+local function imul(a, b)
+	local ah, al = bit32.rshift(a, 16), bit32.band(a, 0xffff)
+	local bh, bl = bit32.rshift(b, 16), bit32.band(b, 0xffff)
+	return (al * bl + bit32.lshift(bit32.band(ah * bl + al * bh, 0xffff), 16)) % M32
+end
+-- web rng (mulberry32)
+function GX.Rng(seed)
+	seed = seed % M32
+	return function()
+		seed = (seed + 0x6D2B79F5) % M32
+		local t = imul(bit32.bxor(seed, bit32.rshift(seed, 15)), bit32.bor(1, seed))
+		t = bit32.bxor((t + imul(bit32.bxor(t, bit32.rshift(t, 7)), bit32.bor(61, t))) % M32, t)
+		return bit32.bxor(t, bit32.rshift(t, 14)) / M32
+	end
+end
+local sow, sowN = {}, 0
+-- web stormsOfWeek / _stormsOfWeek (cached per week; returns the shared list, callers must not change it)
+function GX.StormsOfWeek(w)
+	local o = sow[w]
+	if o then
+		return o
+	end
+	local r = GX.Rng(w * 7919 + 13)
+	o = {}
+	local a = r() * 0.45
+	local b = 0.5 + r() * 0.45 -- one in each half of the week
+	for _, f in ipairs({ a, b }) do
+		local start = w * GX.WEEK + f * GX.WEEK
+		local dur = (4 + r() * 2) * 3600
+		local lat, lon = -45 + r() * 100, -180 + r() * 360
+		local hd, spd = r() * math.pi * 2, 12 + r() * 18 -- drift heading and km/h
+		table.insert(o, { id = ("%d-%.3f"):format(w, f), start = start, ["end"] = start + dur, lat = lat, lon = lon, hd = hd, spd = spd, rad = 5 + r() * 4, spin = r() < 0.5 and 1 or -1 })
+	end
+	if sowN > 8 then
+		sow, sowN = {}, 0
+	end
+	sow[w], sowN = o, sowN + 1
+	return o
+end
+-- web activeStorms: storms of this and last week that are blowing at `now`
+function GX.Storms(now)
+	local w = math.floor(now / GX.WEEK)
+	local out = {}
+	for _, wk in ipairs({ w - 1, w }) do
+		for _, x in ipairs(GX.StormsOfWeek(wk)) do
+			if now >= x.start and now < x["end"] then
+				table.insert(out, x)
+			end
+		end
+	end
+	return out
+end
+-- web stormCenter: {lon, lat} after drifting spd km/h along heading hd
+function GX.StormCenter(x, now)
+	local km = (now - x.start) / 3600 * x.spd
+	local lat = x.lat + math.cos(x.hd) * km / 111
+	local lon = x.lon + math.sin(x.hd) * km / (111 * math.max(0.2, math.cos(x.lat * math.pi / 180)))
+	return ((lon + 540) % 360) - 180, math.max(-80, math.min(80, lat))
+end
+-- great-circle angle in degrees (replaces d3.geoDistance * 180 / PI)
+function GX.GeoDeg(lon1, lat1, lon2, lat2)
+	local r = math.pi / 180
+	local p1, p2 = lat1 * r, lat2 * r
+	local dp, dl = p2 - p1, (lon2 - lon1) * r
+	local h = math.sin(dp / 2) ^ 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ^ 2
+	return 2 * math.atan2(math.sqrt(h), math.sqrt(math.max(0, 1 - h))) / r
+end
+-- web stormAt: the storm over city c (a GameData city or {lon, lat}) at `now`, or nil
+function GX.StormAt(c, now)
+	if not (c and c.lon and c.lat) then
+		return nil
+	end
+	for _, x in ipairs(GX.Storms(now)) do
+		local lon, lat = GX.StormCenter(x, now)
+		if GX.GeoDeg(lon, lat, c.lon, c.lat) < x.rad then
+			return x
+		end
+	end
+	return nil
+end
+-- web stormMult: a city under a storm earns x0.85
+function GX.StormMult(ci, now)
+	return GX.StormAt(Data.Cities[tonumber(ci) or 0], now or os.time()) and 0.85 or 1
+end
+-- web fmtDur (seconds in): "2h 05m" or "12 min"
+function GX.FmtDur(sec)
+	local m = math.max(0, math.floor(sec / 60 + 0.5))
+	return m >= 60 and ("%dh %02dm"):format(m // 60, m % 60) or (m .. " min")
+end
+-- web Weather phone: the next storm to start after `now` (this week or next)
+function GX.NextStorm(now)
+	local w, up = math.floor(now / GX.WEEK), nil
+	for _, wk in ipairs({ w, w + 1 }) do
+		for _, x in ipairs(GX.StormsOfWeek(wk)) do
+			if x.start > now and (not up or x.start < up.start) then
+				up = x
+			end
+		end
+	end
+	return up
+end
+-- name of the city nearest a storm's centre (web Weather phone `near`)
+function GX.StormNear(x, now)
+	local lon, lat = GX.StormCenter(x, now)
+	local best, bd = nil, math.huge
+	for _, c in ipairs(Data.Cities) do
+		local d = GX.GeoDeg(lon, lat, c.lon, c.lat)
+		if d < bd then
+			best, bd = c, d
+		end
+	end
+	return best and best.name or "?"
 end
 
 -- Sports clubs ---------------------------------------------------------------
@@ -35700,6 +36079,10 @@ local function shopPage(parent, ci)
 	if ev then
 		text(parent, ev.m > 1 and ("📈 Tourist boom: sales ×1.6 for %d more h"):format(ev.d) or ("📉 Economic slump: sales ×0.55 for %d more h"):format(ev.d), 13, ev.m > 1 and T.good or T.bad, BOLD, 0)
 	end
+	-- weather storm over the city (web cityHead STORM tag, stormMult x0.85)
+	if WX.StormAt(c, workspace:GetServerTimeNow()) then
+		text(parent, "🌀 STORM: sales ×0.85 while it lasts", 13, T.bad, BOLD, 0)
+	end
 	-- City Market Leader + antitrust probe (web mlLine); the server applies every answer
 	do
 		local AT = require(Shared:WaitForChild("Antitrust"))
@@ -37624,6 +38007,24 @@ local function renderPhone(target, appKey, plain)
 		text(body, ("%s %s in the north · %d days left"):format(sn[3], sn[2], WX.SsnLeft()), 13, T.ink, MONO, 1)
 		text(body, "Seasons follow the real calendar and flip south of the equator. Disasters cut income in a city for a few days and cost repairs. Insurance cuts repair bills 80% and income loss 65%.", 12, T.muted, SANS, 2)
 		local n = 2
+		-- weather storms (web phone "weather": active storms, else clear skies, then the next storm)
+		do
+			local now = workspace:GetServerTimeNow()
+			local act = WX.Storms(now)
+			for _, x in ipairs(act) do
+				n += 1
+				text(body, ("🌀 Storm near %s · ends in %s"):format(WX.StormNear(x, now), WX.FmtDur(x["end"] - now)), 13, T.bad, BOLD, n)
+			end
+			if #act == 0 then
+				n += 1
+				text(body, "Clear skies · No storms anywhere right now.", 13, T.ink, SANS, n)
+			end
+			local up = WX.NextStorm(now)
+			if up then
+				n += 1
+				text(body, ("Next storm: %s · %.1f h"):format(os.date("%a %H:%M", math.floor(up.start)), (up["end"] - up.start) / 3600), 12, T.muted, SANS, n)
+			end
+		end
 		local act0 = (state.dsx or {}).act or {}
 		if next(act0) then
 			n += 1
