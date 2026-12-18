@@ -301,6 +301,12 @@ function handlers.build(player, s, opKey, cityIndex)
 	if #s.biz >= Config.MaxBusinessesPerPlayer then
 		return false, "You own the maximum number of businesses"
 	end
+	do -- web site build: uranium needs the World Council nuclear licence (nlcNeed)
+		local why = Economy.NlcWhy(op, s, Economy.IsDev(player))
+		if why then
+			return false, why
+		end
+	end
 	local cost = Economy.BuildCost(op, city)
 	if s.cash < cost then
 		return false, "Not enough cash"
@@ -814,6 +820,12 @@ function handlers.buildsite(player, s, plotId, opKey)
 			end
 			if pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit) then
 				return false, "No " .. op.deposit .. " deposit here"
+			end
+			do -- web site build: uranium needs the World Council nuclear licence (nlcNeed)
+				local why = Economy.NlcWhy(op, s, Economy.IsDev(player))
+				if why then
+					return false, why
+				end
 			end
 			local cost = math.floor(op.cost * Economy.LAND[pl.size][2] + 0.5)
 			if s.cash < cost then
@@ -2338,7 +2350,7 @@ task.spawn(function()
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s)
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s, Economy.IsDev(player))
 				up *= (opd and Research.Up(s, opd) or 1) * More.mods.baz.UpMult(s)
 				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
 			end

@@ -22,7 +22,7 @@ const RBX_GOOD={cannabis:'Flowers',prerolls:'Bouquets',edibles:'Candied flowers'
 const RBX_OP={weedfarm:'Recreational Flower farm',rollery:'Recreational Flower workshop',edibles:'Recreational Flower kitchen',thcext:'Recreational Flower distillery'};
 const goods={};for(const[k,[n,p,t]]of Object.entries(G)){if(k==='tools'||(t==='gov'&&!['launches','lice','ilm','kreep','anor','rglass','he3','dice','armored','engines','satellites'].includes(k))||NO_RBX.has(k))continue;goods[k]={name:RBX_GOOD[k]||n,price:p,tier:t==='gov'?99:t};if(t==='gov')goods[k].gov=true}
 const ops=OPS.filter(o=>!o.gone&&Object.keys(o.out||{}).every(g=>goods[g])&&Object.keys(o.in||{}).every(g=>goods[g]))
-  .map(o=>({key:o.k,name:RBX_OP[o.k]||o.n,cat:o.cat,inputs:o.in||{},outputs:o.out,upkeep:o.up,cost:o.build,deposit:o.dep||null,tech:o.req||null,rp:o.rp||0}));
+  .map(o=>({key:o.k,name:RBX_OP[o.k]||o.n,cat:o.cat,inputs:o.in||{},outputs:o.out,upkeep:o.up,cost:o.build,deposit:o.dep||null,tech:o.req||null,rp:o.rp||0,gate:o.gate||null}));  // gate: "uranium" = needs the World Council nuclear licence (web OP uramine, runIndustry)
 // Research tree (TECH, TIERS).
 const tsl=lines.findIndex(l=>l.startsWith('const TIERS='));const tel=lines.findIndex((l,i)=>i>tsl&&l.startsWith('const TK='));
 const tctx={S:{},hasTech:()=>false};vm.createContext(tctx);vm.runInContext(lines.slice(tsl,tel).join('\n')+'\nthis.TIERS=TIERS;this.TECH=TECH;',tctx);
