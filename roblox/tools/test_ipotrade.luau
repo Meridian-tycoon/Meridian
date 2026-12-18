@@ -576,6 +576,76 @@ do
 	T.BOARD = b0
 end
 
+-- 17. republish uses the mirrored held count; rq left HKEEP after the republish goes back to the pool, so a stale save from
+-- before an empty entry was dropped can't restore shares the holder sold
+do
+	local G = founderOf(7, "GOLF")
+	sweep(G)
+	local gid = G.s.ipo.key
+	local H1, H2 = player(301, 1e9), player(302, 1e9)
+	clock += 61
+	check("H1 buys", (trade(H1, gid, 800)))
+	check("H2 buys", (trade(H2, gid, 400)))
+	clock += 700
+	sweep(G)
+	check("founder mirrors held 1200", G.s.ipo.held == 1200)
+	G.s.ipo.pool = G.s.ipo.pub -- a stale o.pool must not decide rq
+	S.map[gid] = nil -- expired
+	sweep(G)
+	local Lg = T.Clean(S.map[gid], gid)
+	check("rq from pub - held, not the stale o.pool", Lg and Lg.rq == 1200 and Lg.pool == Lg.pub - 1200 and Lg.ra == clock, Lg and Lg.rq)
+	local stale1 = deep(H1.s) -- H1's save before it restores and sells
+	clock += 61
+	sweep(H1)
+	check("H1 restored", H1.s.iph[gid].q == 800)
+	clock += 61
+	check("H1 sells everything", (trade(H1, gid, -800)) and H1.s.iph[gid].q == 0)
+	-- just before HKEEP: rq still there for H2, H1's empty entry still on the listing (a stale save is refused by it)
+	clock = T.Clean(S.map[gid], gid).ra + T.HKEEP - 10
+	local H1b = player(301, 0)
+	H1b.s = deep(stale1)
+	sweep(H1b)
+	Lg = T.Clean(S.map[gid], gid)
+	check("stale save before HKEEP: the empty entry wins", H1b.s.iph[gid].q == 0 and Lg.h["301"].q == 0 and Lg.rq == 400, H1b.s.iph[gid].q)
+	clock += 10 -- HKEEP after the republish
+	-- the founder's next write returns what is left of rq to the pool; the next order (another player's buy) drops H1's empty entry
+	sweep(G)
+	Lg = T.Clean(S.map[gid], gid)
+	check("founder write: rq back to the pool after HKEEP", Lg.rq == 0 and Lg.pool + sumHeld(Lg) == Lg.pub, Lg.rq)
+	local H3 = player(303, 1e9)
+	clock += 200 -- HKEEP after H1's last order (its sale)
+	local okH3, mH3 = trade(H3, gid, 10)
+	check("H3 buys", okH3, mH3)
+	Lg = T.Clean(S.map[gid], gid)
+	check("empty entry dropped", Lg.rq == 0 and Lg.h["301"] == nil and Lg.pool + sumHeld(Lg) == Lg.pub, Lg.rq)
+	local H1c = player(301, 0)
+	H1c.s = deep(stale1)
+	clock += 61
+	local logc = sweep(H1c)
+	Lg = T.Clean(S.map[gid], gid)
+	check("stale save after the drop restores nothing", H1c.s.iph[gid].q == 0 and Lg.h["301"] == nil and H1c.s.cash == stale1.cash, #logc)
+	local cH2 = H2.s.cash
+	local logH2 = sweep(H2)
+	Lg = T.Clean(S.map[gid], gid)
+	check("late holder: nothing restored", H2.s.iph[gid].q == 0 and Lg.h["302"] == nil and H2.s.cash == cH2, H2.s.iph[gid].q)
+	local told = false
+	for _, m in ipairs(logH2 or {}) do
+		told = told or (m:find("GOLF", 1, true) ~= nil and m:find("400", 1, true) ~= nil and m:find("went back to the pool", 1, true) ~= nil)
+	end
+	check("late holder told the shares went back to the pool", told, logH2 and logH2[1])
+	check("late holder told once", #(sweep(H2) or {}) == 0)
+	check("shares conserved", Lg.pool + sumHeld(Lg) == Lg.pub)
+	-- rqEnd on its own; a listing republished before ra existed counts from at
+	local l3 = T.Clean({ tk = "OLDR", N = 1e6, pub = 1000, pool = 600, rq = 400, at = 100, h = {} }, "ipo:9-x")
+	check("old listing: ra from at", l3.ra == 100)
+	T._rqEnd(l3, 100 + T.HKEEP - 1)
+	check("rq kept before HKEEP", l3.rq == 400 and l3.pool == 600)
+	T._rqEnd(l3, 100 + T.HKEEP)
+	check("rq ends at HKEEP", l3.rq == 0 and l3.pool == 1000)
+	local okR, whyR = T._apply(l3, 9, { k = "rst", id = "y", q = 10 }, 100 + T.HKEEP)
+	check("rst after the end refused with NORST", okR == false and whyR == T.NORST)
+end
+
 print(("test_ipotrade: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failures")

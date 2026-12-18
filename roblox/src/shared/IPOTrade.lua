@@ -13,7 +13,7 @@
 --   st = { get(key) -> ok, v|nil ; update(key, fn) -> ok, v|nil (atomic UpdateAsync: fn(old) returns the new value or nil = refused) ;
 --          remove(key) -> ok }   one MemoryStore sorted map shared by every server:
 --     "ipo:<uid>-<GUID>"  a listing (kind "ipo"; one per listing, a relisting gets a new key) =
---        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt, rq,
+--        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt, rq, ra,
 --         h = {[holderUid] = {q, i, a, v, x, t, ot, d0, dq, dps, n}}}
 --        h is the hold docs: the listing, not the save, is the record of who holds what (q), their 24 h window (d0, dq), last trade
 --        (t, for the 1-minute rule) and last collected dividend marker (dps). i = the id of the holder's last order on this listing with
@@ -22,7 +22,10 @@
 --        never pays anything: an order is paid once, from the pending record in the save).
 --        rq: shares held by players when the founder published the listing again after it expired (pub - pool then). Its holder
 --        entries were lost with it, so each holder restores its own entry from its save (order "rst", once, no cash moves), at most
---        rq shares in all: a stale save can't create shares (or the cash a sale of them would pay).
+--        rq shares in all: a stale save can't create shares (or the cash a sale of them would pay). ra: when it was published again.
+--        Once HKEEP has passed since ra, what is left of rq goes back to the pool (rq = 0): an empty entry is dropped only HKEEP
+--        after its last order (always after ra), so a save from before the drop can never restore shares the holder sold, and rq
+--        counted too high (trades after the founder's last mirror) is reconciled with the pool.
 --     "tk:<TICKER>"       the ticker reservation {u, k = listing key} (web ipotk)
 --   ctx = { uid, name, now, dev, syncing (Online.JOIN window), id() -> "<uid>-<GUID>", save() -> ok, real(tk) -> true for a real stock,
 --           all = {key = clean listing} (the server's board cache, refreshed every 30 s), full (the cache holds every listing) }
@@ -130,6 +133,7 @@ function T.Clean(v, id)
 		dps = n0(v.dps),
 		dpsAt = n0(v.dpsAt),
 		rq = math.floor(n0(v.rq)),
+		ra = n0(v.ra ~= nil and v.ra or v.at), -- listings republished before ra existed: at is the republish time
 		h = {},
 	}
 	if type(v.h) == "table" then
@@ -326,8 +330,18 @@ function T.Forget(uid)
 	busy[uid] = nil
 end
 
+-- rq left HKEEP after the republish goes back to the pool (see the header); runs on every write before the holder entries are
+-- pruned, so it always ends no later than an empty entry of this listing can be dropped
+local function rqEnd(l, now)
+	if l.rq > 0 and now - l.ra >= T.HKEEP then
+		l.pool = math.min(l.pub, l.pool + l.rq)
+		l.rq = 0
+	end
+end
+T._rqEnd = rqEnd
 -- the listing side of an order (runs inside UpdateAsync on a fresh copy l; checks everything again). true, or false + reason
 local function prune(l, now)
+	rqEnd(l, now)
 	local n = 0
 	for k, e in pairs(l.h) do
 		if e.q <= 0 and now - math.max(e.t, e.ot) >= T.HKEEP then
@@ -869,6 +883,7 @@ local function newDoc(s, ctx, o, now, pool, dps, sent, rq)
 		dps = dps,
 		dpsAt = now,
 		rq = rq or 0,
+		ra = now,
 		h = {},
 	}
 end
@@ -942,13 +957,17 @@ local function founder(s, ctx, st, A, log)
 	end
 	if not d then -- expired (nobody touched it for 45 days) or the first write was lost: publish it again. The holder entries went
 		-- with it: the shares players held then (pub - pool) stay out of the pool as rq, and each holder restores its own entry from
-		-- its save (holdings, order "rst")
-		local pool = math.max(0, math.min(o.pool or o.pub, o.pub))
+		-- its save (holdings, order "rst"). held is the last mirrored count (pub - pool on the listing, which bb / so leave alone);
+		-- o.pool is only the fallback before the first mirror. Trades after that mirror can't be seen here: rq left over HKEEP
+		-- after the republish goes back to the pool (rqEnd)
+		local held = tonumber(o.held) or (o.pub - (o.pool or o.pub))
+		held = math.max(0, math.min(math.floor(held), o.pub))
+		local pool = o.pub - held
 		st.update(key, function(old)
 			if old ~= nil then
 				return nil
 			end
-			return newDoc(s, ctx, o, now, pool, o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25), o.pub - pool)
+			return newDoc(s, ctx, o, now, pool, o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25), held)
 		end)
 		return
 	end
@@ -968,6 +987,7 @@ local function founder(s, ctx, st, A, log)
 			if not l or l.st == "delisted" then
 				return nil
 			end
+			rqEnd(l, now)
 			local sec = math.max(0, now - l.fAt - 5)
 			local mx = math.min(l.E + 990 + l.E * sec / 36000 * 0.98, l.E * 1.5 + 990)
 			l.E = math.floor(math.max(0, math.min(o.E or 0, mx)) * 100 + 0.5) / 100
@@ -1019,6 +1039,11 @@ local function holdings(s, ctx, st, A, log)
 					ops[fid] = { k = "rst", id = ctx.id(), t = now, tk = x.tk, n = ctx.name, q = math.floor(n0(h.q)), at = h.at, d0 = h.d0, dq = h.dq }
 				end
 			else
+				if not e and n0(h.q) > 0 and x.u ~= ctx.uid and log then
+					-- my entry is gone and nothing is left to restore (rq went back to the pool HKEEP after the republish):
+					-- the saved shares can't come back, so say so instead of zeroing them silently
+					table.insert(log, ("Markets: %s was published again more than %d days ago and your %s shares were not restored in time; they went back to the pool"):format(x.tk or "?", math.floor(T.HKEEP / 86400), sh(n0(h.q))))
+				end
 				h.q = e and e.q or 0
 			end
 			if e then

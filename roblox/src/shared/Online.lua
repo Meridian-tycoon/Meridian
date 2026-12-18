@@ -10,7 +10,9 @@
 --         failed save or crash is replayed exactly once and nothing is paid twice.
 -- Rules and flow only here; no Roblox services are touched at load, storage is injected (roblox/tools/test_online.luau):
 --   st  = { qget(uid) -> ok, box|nil ; qupdate(uid, fn) -> ok }   fn(oldBox) returns the new box, or nil to leave it
---   ctx = { uid, name, dev, now, save() -> ok, id() -> unique string, devUid(uid) -> bool }
+--   ctx = { uid, name, dev, now, save() -> ok, id() -> unique string, devUid(uid) -> bool, devPending() -> bool (optional) }
+--   devPending: true while the server is still looking up the dev UserIds (Config.DevUsernames). Sweep then leaves entries above O.CAP
+--   in the inbox instead of dropping them unpaid, because their sender may be the dev (paid up to O.DEVCAP once the ids are known).
 -- Business auctions between players live in Shared/PAuction.lua (phone Biz Auctions).
 -- The player goods exchange lives in Shared/PMarket.lua (phone Player Market). Not ported: fuel market, ore exchange, shared wars and cabinets
 -- (a Roblox server holds separate worlds per player; those need a shared world first).
@@ -24,6 +26,7 @@ O.HIST = 10 -- web xfLog keeps 10
 O.busy, O.pend, O.sweeping, O.flushing = {}, {}, {}, {}
 O.JOIN = 20 -- seconds after joining before sends and sweeps run (the last server's leave-save may still land)
 O.SYNC = "Your bank is syncing, try again in a few seconds"
+O.UIDMAX = 2 ^ 53 -- Roblox UserIds are whole numbers below this (inf / 1e300 are refused)
 
 -- whole-dollar amount like web Math.floor(+XF.amt||0): NaN (tonumber("nan"), a NaN remote arg) becomes 0; ±inf stays and is refused by Check
 local function whole(v)
@@ -58,6 +61,23 @@ local function money(v)
 	return ("$%d"):format(math.floor(a + 0.5))
 end
 O.money = money
+
+-- the dev UserIds known at server start: cfg.DevUserIds, plus the place owner (a user-owned place) only when cfg.PlaceOwnerIsDev
+-- is true. Off by default: whoever owns a copy of the place would otherwise get every dev power. Config.DevUsernames are looked
+-- up by the server afterwards and added to this list.
+function O.DevIds(cfg, creatorIsUser, creatorId)
+	local ids = {}
+	for _, id in ipairs(type(cfg) == "table" and type(cfg.DevUserIds) == "table" and cfg.DevUserIds or {}) do
+		if tonumber(id) and not table.find(ids, tonumber(id)) then
+			table.insert(ids, tonumber(id))
+		end
+	end
+	local cid = tonumber(creatorId)
+	if type(cfg) == "table" and cfg.PlaceOwnerIsDev == true and creatorIsUser == true and cid and cid > 0 and not table.find(ids, cid) then
+		table.insert(ids, cid)
+	end
+	return ids
+end
 
 function O.S(s)
 	s.xf = type(s.xf) == "table" and s.xf or {} -- recent transfers (web S.xfer.hist)
@@ -135,7 +155,7 @@ function O.Send(s, ctx, st, to, toName, amt, note)
 	O.S(s)
 	to = tonumber(to)
 	amt = whole(amt)
-	if not to or to <= 0 or to ~= math.floor(to) then
+	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to send to"
 	end
 	if to == ctx.uid then
@@ -206,7 +226,7 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	end
 	to = tonumber(to)
 	amt = whole(amt)
-	if not to or to <= 0 or to ~= math.floor(to) then
+	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
 	end
 	if to == ctx.uid then
@@ -245,15 +265,20 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 		if not okD then
 			r = "err"
 		end
+		-- dev-side history row (g = grant: nothing was taken from the dev); q = still on its way, fail = not sent
+		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = e.n, g = 1 }
+		hist(s, ent)
 		if r == "ok" then
 			s.xfo[id] = nil
 			ctx.save()
 			return true, ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
 		elseif r == "full" then
 			s.xfo[id] = nil
+			ent.fail = true
 			ctx.save()
 			return false, ("%s has too many transfers waiting. Grant not sent"):format(toName), r
 		end
+		ent.q = true
 		return true, ("💰 Grant of %s to %s is on its way (the bank is slow right now)"):format(money(amt), toName), r
 	end)
 end
@@ -280,18 +305,28 @@ function O._flush(s, ctx, st, log)
 			s.xfo[id] = nil
 		else
 			local r = O.Deliver(st, e)
+			local ev = whole(e.v) -- a corrupted entry (v not a number) must not make money() error and stall this Flush every minute
 			if e.g and (r == "ok" or r == "full") then
 				-- a dev grant (O.Grant): nothing was taken, so nothing is refunded
 				s.xfo[id] = nil
-				table.insert(log, r == "ok" and ("💰 Your grant of %s to %s was delivered"):format(money(e.v), tostring(e.tn)) or ("💰 %s had too many transfers waiting. Grant not sent"):format(tostring(e.tn)))
+				for _, h in ipairs(s.xf) do
+					if h.to and h.g and h.u == e.to and h.v == e.v and h.t == e.t then
+						h.q = nil
+						if r == "full" then
+							h.fail = true
+						end
+					end
+				end
+				table.insert(log, r == "ok" and ("💰 Your grant of %s to %s was delivered"):format(money(ev), tostring(e.tn)) or ("💰 %s had too many transfers waiting. Grant not sent"):format(tostring(e.tn)))
 			elseif r == "ok" then
 				s.xfo[id] = nil
+				-- sent rows only (h.to, not a grant): a received row with the same player, amount and second is not this transfer
 				for _, h in ipairs(s.xf) do
-					if h.u == e.to and h.v == e.v and h.t == e.t then
+					if h.to and not h.g and h.u == e.to and h.v == e.v and h.t == e.t then
 						h.q = nil
 					end
 				end
-				table.insert(log, ("💸 Your %s to %s was delivered"):format(money(e.v), tostring(e.tn)))
+				table.insert(log, ("💸 Your %s to %s was delivered"):format(money(ev), tostring(e.tn)))
 			elseif r == "full" then
 				s.xfo[id] = nil
 				local v = whole(e.v)
@@ -301,7 +336,7 @@ function O._flush(s, ctx, st, log)
 				-- mark the original "on its way" row as failed; add a row only if it has scrolled out of the history
 				local row
 				for _, h in ipairs(s.xf) do
-					if h.u == e.to and h.v == e.v and h.t == e.t and not h.fail then
+					if h.to and not h.g and h.u == e.to and h.v == e.v and h.t == e.t and not h.fail then
 						row = h
 						break
 					end
@@ -311,7 +346,7 @@ function O._flush(s, ctx, st, log)
 				else
 					hist(s, { to = tostring(e.tn), u = e.to, v = e.v, t = ctx.now, fail = true })
 				end
-				table.insert(log, ("💸 %s had too many transfers waiting. Refunded %s"):format(tostring(e.tn), money(e.v)))
+				table.insert(log, ("💸 %s had too many transfers waiting. Refunded %s"):format(tostring(e.tn), money(finite(v) and v > 0 and v or 0)))
 			end
 		end
 	end
@@ -337,12 +372,26 @@ function O._sweep(s, ctx, st, log)
 	end
 	local q = type(box) == "table" and type(box.q) == "table" and box.q or {}
 	local inq, claim, any = {}, {}, false
+	-- while the dev UserIds are still being looked up a dev sender looks like a normal player: leave entries above O.CAP (up to
+	-- O.DEVCAP) in the inbox for a later sweep instead of tombstoning them unpaid
+	local pend = type(ctx.devPending) == "function" and ctx.devPending() == true
 	for _, e in ipairs(q) do
 		if type(e) == "table" and type(e.id) == "string" then
 			inq[e.id] = true
+			local amt = whole(e.v)
+			local f = tonumber(e.f)
+			if
+				pend
+				and not s.xfd[e.id]
+				and tonumber(e.to) == ctx.uid
+				and finite(amt)
+				and amt > O.CAP
+				and amt <= O.DEVCAP
+				and not (f and ctx.devUid(f))
+			then
+				continue -- kept for later: not paid, not claimed, not tombstoned
+			end
 			if not s.xfd[e.id] then
-				local amt = whole(e.v)
-				local f = tonumber(e.f)
 				-- same check as xfClaim: addressed to me, $1 up to the sender's cap (NaN and ±inf are never paid)
 				if tonumber(e.to) == ctx.uid and finite(amt) and amt >= O.MIN and amt <= ((f and ctx.devUid(f)) and O.DEVCAP or O.CAP) then
 					s.cash += amt
@@ -608,7 +657,12 @@ local function sendUI(body, kit)
 		n += 1
 		kit.section(body, "Recent transfers", n)
 		for _, x in ipairs(s.xf) do
-			local line = x.to and ("−%s to %s"):format(kit.money(x.v), esc(x.to)) or ("+%s from %s"):format(kit.money(x.v), esc(tostring(x.from)))
+			local v = tonumber(x.v) or 0
+			local line = x.to and (x.g and ("💰 granted %s to %s"):format(kit.money(v), esc(x.to)) or ("−%s to %s"):format(kit.money(v), esc(x.to)))
+				or ("+%s from %s"):format(kit.money(v), esc(tostring(x.from)))
+			if x.q then
+				line ..= " · on its way"
+			end
 			if x.fail then
 				line ..= " · failed"
 			end

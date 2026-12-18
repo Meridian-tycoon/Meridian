@@ -5366,8 +5366,13 @@ return {
 	DataStoreName = "MeridiaSave_v1",
 	-- Roblox user ids allowed to import a web save ("Copy save for Roblox" in the web game's Dev tab).
 	-- Find yours on your Roblox profile URL: roblox.com/users/<id>/profile
+	-- Mark's UserId goes here (it is not written anywhere in the repo yet). Until it is, dev rights come from DevUsernames below.
 	DevUserIds = {},
-	-- Usernames work too; the server looks up their user id when it starts.
+	-- true = the place's owner (game.CreatorId when a user, not a group, owns the place) is a dev at once. Off by default: anyone who
+	-- owns a copy of the place would get every dev power. Turn it on only in Mark's own place if the username lookup keeps failing.
+	PlaceOwnerIsDev = false,
+	-- Usernames work too; the server looks up their user id when it starts and retries until the lookup works (5 s doubling, then
+	-- every 5 min for as long as the name is not found).
 	DevUsernames = { "Vanzmtl" },
 	-- Testing switch: true = dev accounts are treated as normal players by antitrust probes, fines and lobbying only
 	-- (all other dev powers stay). Mark turned it on 2026-12-17 to test the probe card; set it back to false when done.
@@ -11947,7 +11952,7 @@ return I
 --   st = { get(key) -> ok, v|nil ; update(key, fn) -> ok, v|nil (atomic UpdateAsync: fn(old) returns the new value or nil = refused) ;
 --          remove(key) -> ok }   one MemoryStore sorted map shared by every server:
 --     "ipo:<uid>-<GUID>"  a listing (kind "ipo"; one per listing, a relisting gets a new key) =
---        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt, rq,
+--        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt, rq, ra,
 --         h = {[holderUid] = {q, i, a, v, x, t, ot, d0, dq, dps, n}}}
 --        h is the hold docs: the listing, not the save, is the record of who holds what (q), their 24 h window (d0, dq), last trade
 --        (t, for the 1-minute rule) and last collected dividend marker (dps). i = the id of the holder's last order on this listing with
@@ -11956,7 +11961,10 @@ return I
 --        never pays anything: an order is paid once, from the pending record in the save).
 --        rq: shares held by players when the founder published the listing again after it expired (pub - pool then). Its holder
 --        entries were lost with it, so each holder restores its own entry from its save (order "rst", once, no cash moves), at most
---        rq shares in all: a stale save can't create shares (or the cash a sale of them would pay).
+--        rq shares in all: a stale save can't create shares (or the cash a sale of them would pay). ra: when it was published again.
+--        Once HKEEP has passed since ra, what is left of rq goes back to the pool (rq = 0): an empty entry is dropped only HKEEP
+--        after its last order (always after ra), so a save from before the drop can never restore shares the holder sold, and rq
+--        counted too high (trades after the founder's last mirror) is reconciled with the pool.
 --     "tk:<TICKER>"       the ticker reservation {u, k = listing key} (web ipotk)
 --   ctx = { uid, name, now, dev, syncing (Online.JOIN window), id() -> "<uid>-<GUID>", save() -> ok, real(tk) -> true for a real stock,
 --           all = {key = clean listing} (the server's board cache, refreshed every 30 s), full (the cache holds every listing) }
@@ -12064,6 +12072,7 @@ function T.Clean(v, id)
 		dps = n0(v.dps),
 		dpsAt = n0(v.dpsAt),
 		rq = math.floor(n0(v.rq)),
+		ra = n0(v.ra ~= nil and v.ra or v.at), -- listings republished before ra existed: at is the republish time
 		h = {},
 	}
 	if type(v.h) == "table" then
@@ -12260,8 +12269,18 @@ function T.Forget(uid)
 	busy[uid] = nil
 end
 
+-- rq left HKEEP after the republish goes back to the pool (see the header); runs on every write before the holder entries are
+-- pruned, so it always ends no later than an empty entry of this listing can be dropped
+local function rqEnd(l, now)
+	if l.rq > 0 and now - l.ra >= T.HKEEP then
+		l.pool = math.min(l.pub, l.pool + l.rq)
+		l.rq = 0
+	end
+end
+T._rqEnd = rqEnd
 -- the listing side of an order (runs inside UpdateAsync on a fresh copy l; checks everything again). true, or false + reason
 local function prune(l, now)
+	rqEnd(l, now)
 	local n = 0
 	for k, e in pairs(l.h) do
 		if e.q <= 0 and now - math.max(e.t, e.ot) >= T.HKEEP then
@@ -12803,6 +12822,7 @@ local function newDoc(s, ctx, o, now, pool, dps, sent, rq)
 		dps = dps,
 		dpsAt = now,
 		rq = rq or 0,
+		ra = now,
 		h = {},
 	}
 end
@@ -12876,13 +12896,17 @@ local function founder(s, ctx, st, A, log)
 	end
 	if not d then -- expired (nobody touched it for 45 days) or the first write was lost: publish it again. The holder entries went
 		-- with it: the shares players held then (pub - pool) stay out of the pool as rq, and each holder restores its own entry from
-		-- its save (holdings, order "rst")
-		local pool = math.max(0, math.min(o.pool or o.pub, o.pub))
+		-- its save (holdings, order "rst"). held is the last mirrored count (pub - pool on the listing, which bb / so leave alone);
+		-- o.pool is only the fallback before the first mirror. Trades after that mirror can't be seen here: rq left over HKEEP
+		-- after the republish goes back to the pool (rqEnd)
+		local held = tonumber(o.held) or (o.pub - (o.pool or o.pub))
+		held = math.max(0, math.min(math.floor(held), o.pub))
+		local pool = o.pub - held
 		st.update(key, function(old)
 			if old ~= nil then
 				return nil
 			end
-			return newDoc(s, ctx, o, now, pool, o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25), o.pub - pool)
+			return newDoc(s, ctx, o, now, pool, o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25), held)
 		end)
 		return
 	end
@@ -12902,6 +12926,7 @@ local function founder(s, ctx, st, A, log)
 			if not l or l.st == "delisted" then
 				return nil
 			end
+			rqEnd(l, now)
 			local sec = math.max(0, now - l.fAt - 5)
 			local mx = math.min(l.E + 990 + l.E * sec / 36000 * 0.98, l.E * 1.5 + 990)
 			l.E = math.floor(math.max(0, math.min(o.E or 0, mx)) * 100 + 0.5) / 100
@@ -12953,6 +12978,11 @@ local function holdings(s, ctx, st, A, log)
 					ops[fid] = { k = "rst", id = ctx.id(), t = now, tk = x.tk, n = ctx.name, q = math.floor(n0(h.q)), at = h.at, d0 = h.d0, dq = h.dq }
 				end
 			else
+				if not e and n0(h.q) > 0 and x.u ~= ctx.uid and log then
+					-- my entry is gone and nothing is left to restore (rq went back to the pool HKEEP after the republish):
+					-- the saved shares can't come back, so say so instead of zeroing them silently
+					table.insert(log, ("Markets: %s was published again more than %d days ago and your %s shares were not restored in time; they went back to the pool"):format(x.tk or "?", math.floor(T.HKEEP / 86400), sh(n0(h.q))))
+				end
 				h.q = e and e.q or 0
 			end
 			if e then
@@ -20716,7 +20746,9 @@ return OS
 --         failed save or crash is replayed exactly once and nothing is paid twice.
 -- Rules and flow only here; no Roblox services are touched at load, storage is injected (roblox/tools/test_online.luau):
 --   st  = { qget(uid) -> ok, box|nil ; qupdate(uid, fn) -> ok }   fn(oldBox) returns the new box, or nil to leave it
---   ctx = { uid, name, dev, now, save() -> ok, id() -> unique string, devUid(uid) -> bool }
+--   ctx = { uid, name, dev, now, save() -> ok, id() -> unique string, devUid(uid) -> bool, devPending() -> bool (optional) }
+--   devPending: true while the server is still looking up the dev UserIds (Config.DevUsernames). Sweep then leaves entries above O.CAP
+--   in the inbox instead of dropping them unpaid, because their sender may be the dev (paid up to O.DEVCAP once the ids are known).
 -- Business auctions between players live in Shared/PAuction.lua (phone Biz Auctions).
 -- The player goods exchange lives in Shared/PMarket.lua (phone Player Market). Not ported: fuel market, ore exchange, shared wars and cabinets
 -- (a Roblox server holds separate worlds per player; those need a shared world first).
@@ -20730,6 +20762,7 @@ O.HIST = 10 -- web xfLog keeps 10
 O.busy, O.pend, O.sweeping, O.flushing = {}, {}, {}, {}
 O.JOIN = 20 -- seconds after joining before sends and sweeps run (the last server's leave-save may still land)
 O.SYNC = "Your bank is syncing, try again in a few seconds"
+O.UIDMAX = 2 ^ 53 -- Roblox UserIds are whole numbers below this (inf / 1e300 are refused)
 
 -- whole-dollar amount like web Math.floor(+XF.amt||0): NaN (tonumber("nan"), a NaN remote arg) becomes 0; ±inf stays and is refused by Check
 local function whole(v)
@@ -20764,6 +20797,23 @@ local function money(v)
 	return ("$%d"):format(math.floor(a + 0.5))
 end
 O.money = money
+
+-- the dev UserIds known at server start: cfg.DevUserIds, plus the place owner (a user-owned place) only when cfg.PlaceOwnerIsDev
+-- is true. Off by default: whoever owns a copy of the place would otherwise get every dev power. Config.DevUsernames are looked
+-- up by the server afterwards and added to this list.
+function O.DevIds(cfg, creatorIsUser, creatorId)
+	local ids = {}
+	for _, id in ipairs(type(cfg) == "table" and type(cfg.DevUserIds) == "table" and cfg.DevUserIds or {}) do
+		if tonumber(id) and not table.find(ids, tonumber(id)) then
+			table.insert(ids, tonumber(id))
+		end
+	end
+	local cid = tonumber(creatorId)
+	if type(cfg) == "table" and cfg.PlaceOwnerIsDev == true and creatorIsUser == true and cid and cid > 0 and not table.find(ids, cid) then
+		table.insert(ids, cid)
+	end
+	return ids
+end
 
 function O.S(s)
 	s.xf = type(s.xf) == "table" and s.xf or {} -- recent transfers (web S.xfer.hist)
@@ -20841,7 +20891,7 @@ function O.Send(s, ctx, st, to, toName, amt, note)
 	O.S(s)
 	to = tonumber(to)
 	amt = whole(amt)
-	if not to or to <= 0 or to ~= math.floor(to) then
+	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to send to"
 	end
 	if to == ctx.uid then
@@ -20912,7 +20962,7 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	end
 	to = tonumber(to)
 	amt = whole(amt)
-	if not to or to <= 0 or to ~= math.floor(to) then
+	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
 	end
 	if to == ctx.uid then
@@ -20951,15 +21001,20 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 		if not okD then
 			r = "err"
 		end
+		-- dev-side history row (g = grant: nothing was taken from the dev); q = still on its way, fail = not sent
+		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = e.n, g = 1 }
+		hist(s, ent)
 		if r == "ok" then
 			s.xfo[id] = nil
 			ctx.save()
 			return true, ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
 		elseif r == "full" then
 			s.xfo[id] = nil
+			ent.fail = true
 			ctx.save()
 			return false, ("%s has too many transfers waiting. Grant not sent"):format(toName), r
 		end
+		ent.q = true
 		return true, ("💰 Grant of %s to %s is on its way (the bank is slow right now)"):format(money(amt), toName), r
 	end)
 end
@@ -20986,18 +21041,28 @@ function O._flush(s, ctx, st, log)
 			s.xfo[id] = nil
 		else
 			local r = O.Deliver(st, e)
+			local ev = whole(e.v) -- a corrupted entry (v not a number) must not make money() error and stall this Flush every minute
 			if e.g and (r == "ok" or r == "full") then
 				-- a dev grant (O.Grant): nothing was taken, so nothing is refunded
 				s.xfo[id] = nil
-				table.insert(log, r == "ok" and ("💰 Your grant of %s to %s was delivered"):format(money(e.v), tostring(e.tn)) or ("💰 %s had too many transfers waiting. Grant not sent"):format(tostring(e.tn)))
+				for _, h in ipairs(s.xf) do
+					if h.to and h.g and h.u == e.to and h.v == e.v and h.t == e.t then
+						h.q = nil
+						if r == "full" then
+							h.fail = true
+						end
+					end
+				end
+				table.insert(log, r == "ok" and ("💰 Your grant of %s to %s was delivered"):format(money(ev), tostring(e.tn)) or ("💰 %s had too many transfers waiting. Grant not sent"):format(tostring(e.tn)))
 			elseif r == "ok" then
 				s.xfo[id] = nil
+				-- sent rows only (h.to, not a grant): a received row with the same player, amount and second is not this transfer
 				for _, h in ipairs(s.xf) do
-					if h.u == e.to and h.v == e.v and h.t == e.t then
+					if h.to and not h.g and h.u == e.to and h.v == e.v and h.t == e.t then
 						h.q = nil
 					end
 				end
-				table.insert(log, ("💸 Your %s to %s was delivered"):format(money(e.v), tostring(e.tn)))
+				table.insert(log, ("💸 Your %s to %s was delivered"):format(money(ev), tostring(e.tn)))
 			elseif r == "full" then
 				s.xfo[id] = nil
 				local v = whole(e.v)
@@ -21007,7 +21072,7 @@ function O._flush(s, ctx, st, log)
 				-- mark the original "on its way" row as failed; add a row only if it has scrolled out of the history
 				local row
 				for _, h in ipairs(s.xf) do
-					if h.u == e.to and h.v == e.v and h.t == e.t and not h.fail then
+					if h.to and not h.g and h.u == e.to and h.v == e.v and h.t == e.t and not h.fail then
 						row = h
 						break
 					end
@@ -21017,7 +21082,7 @@ function O._flush(s, ctx, st, log)
 				else
 					hist(s, { to = tostring(e.tn), u = e.to, v = e.v, t = ctx.now, fail = true })
 				end
-				table.insert(log, ("💸 %s had too many transfers waiting. Refunded %s"):format(tostring(e.tn), money(e.v)))
+				table.insert(log, ("💸 %s had too many transfers waiting. Refunded %s"):format(tostring(e.tn), money(finite(v) and v > 0 and v or 0)))
 			end
 		end
 	end
@@ -21043,12 +21108,26 @@ function O._sweep(s, ctx, st, log)
 	end
 	local q = type(box) == "table" and type(box.q) == "table" and box.q or {}
 	local inq, claim, any = {}, {}, false
+	-- while the dev UserIds are still being looked up a dev sender looks like a normal player: leave entries above O.CAP (up to
+	-- O.DEVCAP) in the inbox for a later sweep instead of tombstoning them unpaid
+	local pend = type(ctx.devPending) == "function" and ctx.devPending() == true
 	for _, e in ipairs(q) do
 		if type(e) == "table" and type(e.id) == "string" then
 			inq[e.id] = true
+			local amt = whole(e.v)
+			local f = tonumber(e.f)
+			if
+				pend
+				and not s.xfd[e.id]
+				and tonumber(e.to) == ctx.uid
+				and finite(amt)
+				and amt > O.CAP
+				and amt <= O.DEVCAP
+				and not (f and ctx.devUid(f))
+			then
+				continue -- kept for later: not paid, not claimed, not tombstoned
+			end
 			if not s.xfd[e.id] then
-				local amt = whole(e.v)
-				local f = tonumber(e.f)
 				-- same check as xfClaim: addressed to me, $1 up to the sender's cap (NaN and ±inf are never paid)
 				if tonumber(e.to) == ctx.uid and finite(amt) and amt >= O.MIN and amt <= ((f and ctx.devUid(f)) and O.DEVCAP or O.CAP) then
 					s.cash += amt
@@ -21314,7 +21393,12 @@ local function sendUI(body, kit)
 		n += 1
 		kit.section(body, "Recent transfers", n)
 		for _, x in ipairs(s.xf) do
-			local line = x.to and ("−%s to %s"):format(kit.money(x.v), esc(x.to)) or ("+%s from %s"):format(kit.money(x.v), esc(tostring(x.from)))
+			local v = tonumber(x.v) or 0
+			local line = x.to and (x.g and ("💰 granted %s to %s"):format(kit.money(v), esc(x.to)) or ("−%s to %s"):format(kit.money(v), esc(x.to)))
+				or ("+%s from %s"):format(kit.money(v), esc(tostring(x.from)))
+			if x.q then
+				line ..= " · on its way"
+			end
 			if x.fail then
 				line ..= " · failed"
 			end
@@ -31714,20 +31798,44 @@ local function b64decode(data)
 	end))
 end
 
-local devIds = table.clone(Config.DevUserIds)
-for _, name in ipairs(Config.DevUsernames or {}) do
-	task.spawn(function()
-		local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
-		if ok and id then
-			table.insert(devIds, id)
-			local p = Players:GetPlayerByUserId(id)
-			if p then
-				push(p)
-			end
-		else
-			warn("Meridia: couldn't find Roblox user", name)
-		end
+-- Dev ids: Config.DevUserIds, the place owner (a user-owned place: game.CreatorId) only when Config.PlaceOwnerIsDev is true (off by
+-- default), and Config.DevUsernames looked up here. A failed lookup is retried forever, 5 s doubling up to one try every 5 min (a
+-- name that never resolves costs one web call per 5 min per server, nothing more); until every name is found Economy.DevPending()
+-- is true and Send Money sweeps keep entries above Online.CAP in the inbox (a dev's grant or Send) instead of dropping them unpaid.
+local devIds = {}
+do
+	pcall(function()
+		devIds = require(Shared:WaitForChild("Online")).DevIds(Config, game.CreatorType == Enum.CreatorType.User, game.CreatorId)
 	end)
+	if #devIds == 0 then
+		devIds = table.clone(Config.DevUserIds or {})
+	end
+	local left = #(Config.DevUsernames or {})
+	function Economy.DevPending()
+		return left > 0
+	end
+	for _, name in ipairs(Config.DevUsernames or {}) do
+		task.spawn(function()
+			local wait = 5
+			while true do
+				local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
+				if ok and tonumber(id) then
+					if not table.find(devIds, id) then
+						table.insert(devIds, id)
+					end
+					left -= 1
+					local p = Players:GetPlayerByUserId(id)
+					if p then
+						push(p)
+					end
+					return
+				end
+				warn("Meridia: couldn't find Roblox user", name, "- retrying in", wait, "s")
+				task.wait(wait)
+				wait = math.min(wait * 2, 300)
+			end
+		end)
+	end
 end
 
 function Economy.IsDev(player)
@@ -33054,6 +33162,7 @@ do
 			devUid = function(uid)
 				return Economy.IsDev({ UserId = uid })
 			end,
+			devPending = Economy.DevPending,
 			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
 			save = function()
 				if not store or states[player] ~= s then
@@ -33097,6 +33206,8 @@ do
 			warn("Meridia: transfer sweep failed for", player.Name, l2)
 		end
 	end
+	-- the dev grant block below sweeps a recipient in this server at once (kept on Economy: no new top-level local)
+	Economy.XfSweep = sweep
 	local function ping(uid)
 		pcall(function()
 			game:GetService("MessagingService"):PublishAsync("meridia_xf", uid)
@@ -33838,7 +33949,8 @@ end)
 -- into the recipient's Send Money inbox (DataStore "meridia_xfer_v1", same key, UpdateAsync, idempotent id); only a server-verified dev
 -- (Economy.IsDev) can send one, and the recipient's server pays it on its normal sweep (join after the Online.JOIN window / 60 s / ping),
 -- capped at Online.DEVCAP because the entry's sender is the dev UserId. An undelivered grant stays in the dev's s.xfo and the Send Money
--- 60 s flush retries it (no refund: nothing was taken). Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
+-- 60 s flush retries it (no refund: nothing was taken). The dev gets a history row (g = 1, "granted"); a recipient in this server is
+-- swept at once (Economy.XfSweep); a failed grant save warns. Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
 -- cash, Shared/Deep.lua), so there is nobody to bring back.
 do
 	local GO = require(Shared:WaitForChild("Online"))
@@ -33915,18 +34027,28 @@ do
 			devUid = function(uid)
 				return Economy.IsDev({ UserId = uid })
 			end,
+			devPending = Economy.DevPending,
 			save = function()
 				if not store or states[player] ~= s then
+					warn("Meridia: grant save skipped for", player.Name, "(no DataStore or the save is no longer loaded)")
 					return false
 				end
-				return (pcall(function()
+				local okS, err = pcall(function()
 					store:SetAsync("u" .. player.UserId, s)
-				end))
+				end)
+				if not okS then
+					warn("Meridia: grant save failed for", player.Name, err)
+				end
+				return okS
 			end,
 		}
 		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, y, type(z) == "string" and z or "")
 		if ok and r == "ok" then
-			-- the recipient's server sweeps at once on this ping (this server included); every 60 s anyway
+			-- a recipient in this server is swept at once; other servers sweep on this ping (every 60 s anyway)
+			local rp = Players:GetPlayerByUserId(to)
+			if rp and Economy.XfSweep then
+				task.spawn(Economy.XfSweep, rp)
+			end
 			task.spawn(function()
 				pcall(function()
 					game:GetService("MessagingService"):PublishAsync("meridia_xf", to)
