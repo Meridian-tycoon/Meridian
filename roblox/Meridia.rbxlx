@@ -2916,7 +2916,10 @@ return Bank
 -- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
--- Not ported: event price moves for goods, fuel, property and stocks; story: fault-line rows other than
+-- Event price moves (web WEVFX prices, wevGoodF, wevFuelF, wevPropF, wevRenoF, wevStk, wevBoom/wevRnd/wevPropAt): GoodF, FuelF, PropF,
+-- RenoF, WevStk, Boom. Every factor comes from the shared week (os.time), never from a per-server roll, so all servers agree; read by
+-- Economy.CityF/BuyPrice (goods, both ways as web cityF), Fleet.FuelM, Props.Mk/RvCost and Market.WevStep.
+-- Not ported: story: fault-line rows other than
 -- the Yellow Sea one, backer-offer echoes (B3/B4), Priya/Ines calls, generals and occupation lines, the F2 needle trigger (F2 fires 2 days in).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -3348,12 +3351,12 @@ end
 
 -- ---------- weekly world events ----------
 B.WEVK = {
-	{ k = "rush", n = "Freight Rush", i = "🚚", goal = 250000, how = "Deliver haulage contracts. Score = what your contract trucks earn.", fx = "Trucking, railways, seaports and airlines +15% income" },
-	{ k = "tour", n = "Tourism Week", i = "🏖️", goal = 400000, how = "Run tourism businesses. Score = what your hotels, restaurants, casinos, airlines, airports, taxis, buses and street carts earn.", fx = "Those businesses +20% income" },
-	{ k = "harvest", n = "Harvest Festival", i = "🌾", goal = 100000, how = "Sell farm goods on the market. Score = sale value of wheat, corn, cattle, flour, beef, bread and burgers, minus what you paid on the market for the same good this week or last.", fx = "Street carts, corner shops and restaurants +10% income" },
-	{ k = "build", n = "Construction Boom", i = "🏗️", goal = 150000, how = "Build. Score = what you spend on business upgrades.", fx = "A week for builders" },
-	{ k = "tech", n = "Tech Boom", i = "💻", goal = 50000, how = "Trade on the Stocks app. Score = realised profit when you sell above what you paid.", fx = "A week for traders" },
-	{ k = "oil", n = "Oil Shock", i = "🛢️", goal = 150000, how = "Sell crude oil and fuel: on the market, through contracts or from your oil rigs. Score = sale value, minus what you paid on the market for the same good this week or last.", fx = "A week for oil sellers" },
+	{ k = "rush", n = "Freight Rush", i = "🚚", goal = 250000, how = "Deliver haulage contracts. Score = what your contract trucks earn.", fx = "Your fleet's fuel costs −25% · Trucking, railways, seaports and airlines +15% income" },
+	{ k = "tour", n = "Tourism Week", i = "🏖️", goal = 400000, how = "Run tourism businesses. Score = what your hotels, restaurants, casinos, airlines, airports, taxis, buses and street carts earn.", fx = "Those businesses +20% income · Airline stocks rally up to +20%" },
+	{ k = "harvest", n = "Harvest Festival", i = "🌾", goal = 100000, how = "Sell farm goods on the market. Score = sale value of wheat, corn, cattle, flour, beef, bread and burgers, minus what you paid on the market for the same good this week or last.", fx = "Wheat, corn, cattle, flour, beef, bread and burgers +30% price · Street carts, corner shops and restaurants +10% income" },
+	{ k = "build", n = "Construction Boom", i = "🏗️", goal = 150000, how = "Build. Score = what you spend on business upgrades.", fx = "Property market up 6–18% in every city: the boom starts at an unannounced time in the first 3 days and builds over a day · Renovations −15%" },
+	{ k = "tech", n = "Tech Boom", i = "💻", goal = 50000, how = "Trade on the Stocks app. Score = realised profit when you sell above what you paid.", fx = "Tech stocks rally up to +25%" },
+	{ k = "oil", n = "Oil Shock", i = "🛢️", goal = 150000, how = "Sell crude oil and fuel: on the market, through contracts or from your oil rigs. Score = sale value, minus what you paid on the market for the same good this week or last.", fx = "Crude oil and fuel +40% price · Fuel index +30%: freight costs more · Energy stocks rally up to +25%" },
 }
 local TOUR = { hotel = 0.2, rest = 0.2, casino = 0.2, airline = 0.2, airport = 0.2, taxico = 0.2, busline = 0.2 }
 for k in pairs(Retail.CARTS) do
@@ -3363,7 +3366,16 @@ local HARV = { shop = 0.1, rest = 0.1 }
 for k in pairs(Retail.CARTS) do
 	HARV[k] = 0.1
 end
-B.WEVFX = { rush = { biz = { trucking = 0.15, rail = 0.15, port = 0.15, airline = 0.15 } }, tour = { biz = TOUR }, harvest = { biz = HARV, goods = { wheat = true, corn = true, cattle = true, flour = true, beef = true, bread = true, burgers = true } }, build = {}, tech = {}, oil = { goods = { oil = true, fuel = true } } }
+-- web WEVFX 13726 (goods: price share added; fuel: fuel index factor; prop: Construction Boom base lift; reno: renovation cost factor;
+-- stk: the one sector that rallies and by how much)
+B.WEVFX = {
+	rush = { fuel = 0.75, biz = { trucking = 0.15, rail = 0.15, port = 0.15, airline = 0.15 } },
+	tour = { biz = TOUR, stk = { "travel", 0.2 } },
+	harvest = { biz = HARV, goods = { wheat = 0.3, corn = 0.3, cattle = 0.3, flour = 0.3, beef = 0.3, bread = 0.3, burgers = 0.3 } },
+	build = { prop = 0.12, reno = 0.85 },
+	tech = { stk = { "tech", 0.25 } },
+	oil = { goods = { oil = 0.4, fuel = 0.4 }, fuel = 1.3, stk = { "energy", 0.25 } },
+}
 B.WEVR = { { a = 1, b = 1, pct = 0.03, min = 250000, t = "🏆", n = "Champion" }, { a = 2, b = 2, pct = 0.02, min = 150000, t = "🥈", n = "Runner-up" }, { a = 3, b = 3, pct = 0.015, min = 100000, t = "🥉", n = "Third place" }, { a = 4, b = 5, pct = 0.01, min = 60000, t = "🎖️", n = "Top 5" }, { a = 6, b = 10, pct = 0.005, min = 30000, t = "🎗️", n = "Top 10" } }
 B.WEVRCAP, B.WEVGB, B.WEVCAP = 2.5e8, { pct = 0.005, min = 20000, cap = 5e7 }, 5e6
 function B.EvCur(now)
@@ -3374,6 +3386,65 @@ function B.EvCur(now)
 		return { w = w, e = B.WEVK[(w * 5) % 6 + 1], t0 = t0, t1 = t1 }
 	end
 	return nil
+end
+local function evFx(now)
+	local c = B.EvCur(now)
+	return c and B.WEVFX[c.e.k], c
+end
+-- web wevGoodF: goods price factor (1.3 / 1.4 on the event's goods, else 1)
+function B.GoodF(g, now)
+	local f = evFx(now)
+	return f and f.goods and f.goods[g] and 1 + f.goods[g] or 1
+end
+-- web wevFuelF: fuel index factor (0.75 Freight Rush, 1.3 Oil Shock, else 1)
+function B.FuelF(now)
+	local f = evFx(now)
+	return f and f.fuel or 1
+end
+-- web wevRenoF: renovation cost factor (0.85 in a Construction Boom)
+function B.RenoF(now)
+	local f = evFx(now)
+	return f and f.reno or 1
+end
+-- web wevRnd 13747: quadratic mixing mod 65521 (exact in doubles, the same numbers as the web)
+function B.WevRnd(w, n)
+	local m = 65521
+	local wm = w % m
+	local x = (wm + 12345) % m
+	local o = {}
+	for i = 0, n - 1 do
+		for j = 0, 3 do
+			x = (x * x + wm * 31 + i * 977 + j * 131 + 7) % m
+		end
+		table.insert(o, x / m)
+	end
+	return o
+end
+-- web wevBoom 13748: lift = prop x (0.5..1.5) and start 0-72 h after the event opens, from a hash of the week
+function B.Boom(w)
+	local r = B.WevRnd(w, 2)
+	return { lift = B.WEVFX.build.prop * (0.5 + r[1]), at = (w * 7 + 4) * RDAY + r[2] * 72 * 3600 }
+end
+-- web wevPropF / wevPropAt: property market factor, builds over 24 h from the boom start and eases off over the event's last 24 h
+function B.PropF(now)
+	now = now or os.time()
+	local f, c = evFx(now)
+	if not (f and f.prop) then
+		return 1
+	end
+	local b = B.Boom(c.w)
+	local r = math.max(0, math.min(1, (now - b.at) / RDAY, (c.t1 - now) / RDAY))
+	return 1 + b.lift * r
+end
+-- web wevStk 13757: {sec, f} for the sector that rallies (ramps up over the first 24 h, holds, eases off over the last 24 h), or nil
+function B.WevStk(now)
+	now = now or os.time()
+	local f, c = evFx(now)
+	if not (f and f.stk) then
+		return nil
+	end
+	local r = math.max(0, math.min(1, (now - c.t0) / RDAY, (c.t1 - now) / RDAY))
+	return { sec = f.stk[1], f = 1 + f.stk[2] * r }
 end
 function B.EvBiz(k)
 	local c = B.EvCur()
@@ -10524,6 +10595,19 @@ function Economy.Upkeep(op, city)
 	return op.upkeep
 end
 
+-- web wevGoodF (world events, Bazaar.GoodF): 1.3 / 1.4 on the running event's goods; the factor comes from the shared week, so every
+-- server agrees. Loaded lazily (Bazaar needs Retail, which needs this module's callers).
+local Baz
+function Economy.EvGoodF(good)
+	if not Baz then -- only a successful load is kept (a failed one, e.g. mid-load, is tried again next call)
+		local ok, m = pcall(function()
+			return require(Shared:WaitForChild("Bazaar"))
+		end)
+		Baz = ok and type(m) == "table" and m or nil
+	end
+	local f = Baz and Baz.GoodF and Baz.GoodF(good) or 1
+	return (type(f) == "number" and f >= 1 and f <= 1.5) and f or 1
+end
 function Economy.SellPrice(good, city)
 	local g = Data.Goods[good]
 	if not g then
@@ -10532,8 +10616,15 @@ function Economy.SellPrice(good, city)
 	return g.price * Config.SellSpread * Economy.CityF(good, city)
 end
 -- Web cityF0: raw goods sell for 0.75 where the city has the deposit, crops 0.85 in small cities and 1.1 in big ones,
--- other raw 1.2; mid goods 1; finished goods 0.8 + 0.1 × city size.
+-- other raw 1.2; mid goods 1; finished goods 0.8 + 0.1 × city size. Times the world-event factor (web cityF = cityF0 × wevGoodF).
 function Economy.CityF(good, city)
+	local g = Data.Goods[good]
+	if not g or g.gov then
+		return 1
+	end
+	return Economy.CityF0(good, city) * Economy.EvGoodF(good)
+end
+function Economy.CityF0(good, city)
 	local g = Data.Goods[good]
 	if not g or g.gov then
 		return 1
@@ -10554,9 +10645,10 @@ function Economy.CityF(good, city)
 	return 0.8 + 0.1 * size
 end
 
+-- web buyGood prices through cityF too, so an event moves the buy price with the sell price (no in-event buy/sell gap opens up)
 function Economy.BuyPrice(good)
 	local g = Data.Goods[good]
-	return g and g.price * Config.BuyMarkup or math.huge
+	return g and g.price * Config.BuyMarkup * (g.gov and 1 or Economy.EvGoodF(good)) or math.huge
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.
@@ -11231,9 +11323,12 @@ function Fleet.FuelWalk(day)
 	walkMemo.day, walkMemo.v = day, v
 	return v
 end
--- web fuelM: today's fuel price index (0.6-2)
+-- web fuelM: today's fuel price index (0.6-2) x the world-event factor (web wevFuelF, Bazaar.FuelF: 0.75 Freight Rush, 1.3 Oil Shock;
+-- from the shared week, the same on every server)
 function Fleet.FuelM(t)
-	return Fleet.FuelWalk(Fleet.GameDay(t)).fuel
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	local f = ok and type(B) == "table" and B.FuelF and B.FuelF(t) or 1
+	return Fleet.FuelWalk(Fleet.GameDay(t)).fuel * ((type(f) == "number" and f >= 0.75 and f <= 1.3) and f or 1)
 end
 -- web FX(): defaults every field (old saves have none)
 function Fleet.FX(s)
@@ -19579,7 +19674,9 @@ return X
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
--- s.lc[ci] = {lv, inv, rx (deliveries come here first), ax (auto-expand when a delivery doesn't fit), upg{rack,cold,sec}}.
+-- s.lc[ci] = {lv, inv, rx (deliveries come here first), ax (auto-expand when a delivery doesn't fit), upg{rack,cold,sec},
+--   rep (today's report, web lcRep: {d, sp spoiled $, th stolen $, sold $, job, jn, ship}), prev (yesterday's), hist (last 14)}.
+-- Sales (web lcSell): goods leave the center and the cash lands in one step, at the server's own sell price (never a client number).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
@@ -19657,10 +19754,75 @@ function LC.Take(s, ci, g, q)
 	return q - math.max(0, fit)
 end
 
+-- web lcRep 15453: today's report, started fresh when the day changes (old saves: no rep yet)
+function LC.Rep(s, L, day)
+	local d = day or s.days or 0
+	if type(L.rep) ~= "table" or L.rep.d ~= d then
+		L.rep = { d = d, sp = 0, th = 0, sold = 0, job = 0, jn = 0, ship = 0 }
+	end
+	return L.rep
+end
+
+-- web lcSell 15465: sell q units (clamped to what is stored) straight to the local market at the live price.
+-- Returns the cash paid (0 = nothing sold) and a message. Government goods have no buyer here (as the depot's sellGood).
+function LC.Sell(s, ci, g, q)
+	local L = LC.Get(s, ci)
+	local c = Data.Cities[tonumber(ci) or 0]
+	if not (L and c and type(L.inv) == "table") then
+		return 0, "No logistics center here"
+	end
+	local G = Data.Goods[g]
+	if not G or not ((L.inv[g] or 0) > 0) then
+		return 0, "Nothing to sell"
+	end
+	if type(q) ~= "number" or q ~= q or q <= 0 then
+		return 0, "Bad amount"
+	end
+	if G.gov then
+		return 0, "Can't be sold here"
+	end
+	q = math.min(q, L.inv[g])
+	local v = Economy.SellPrice(g, c) * q
+	if not (v > 0) then
+		return 0, "Nothing to sell"
+	end
+	sub(L, g, q)
+	s.cash = (s.cash or 0) + v
+	LC.Rep(s, L).sold += v
+	return v, ("Sold for $%d"):format(math.floor(v))
+end
+
+-- web lcMkt 15470: what this center has up on the player market (my escrowed lots listed from it). Roblox has no NPC listings.
+function LC.Mkt(s, ci)
+	local a = {}
+	for _, x in pairs(((s.pmk or {}).esc) or {}) do
+		if type(x) == "table" and x.c == tonumber(ci) and x.src == "lc" and type(x.q) == "number" and x.q > 0 then
+			table.insert(a, { g = x.g, q = x.q, p = x.px, w = "Other players", sold = 0 })
+		end
+	end
+	table.sort(a, function(x, y)
+		return tostring(x.g) < tostring(y.g)
+	end)
+	return a
+end
+
 -- once per production day: spoilage without cold storage, rare night theft (halved by CCTV, stopped by guards)
-function LC.Day(s, log)
+-- The day that starts is (s.days + 1): Main.server runs this just before it counts the new day.
+function LC.Day(s, log, day)
+	day = day or (s.days or 0) + 1
 	for ci, L in pairs(s.lc or {}) do
 		local c = Data.Cities[tonumber(ci)]
+		-- web lcDay: yesterday's report moves to prev / hist (14 kept), a new one starts
+		if type(L.rep) == "table" then
+			L.prev = L.rep
+			L.hist = type(L.hist) == "table" and L.hist or {}
+			table.insert(L.hist, L.rep)
+			while #L.hist > 14 do
+				table.remove(L.hist, 1)
+			end
+		end
+		L.rep = nil
+		local R = LC.Rep(s, L, day)
 		if (L.upg.cold or 0) == 0 then
 			local lost = 0
 			for g, r in pairs(LC.SPOIL) do
@@ -19670,6 +19832,7 @@ function LC.Day(s, log)
 					sub(L, g, q)
 				end
 			end
+			R.sp += lost
 			if lost >= 1 then
 				table.insert(log, ("Food spoiled in your %s logistics center: $%d lost. Cold storage stops this"):format(c.name, math.floor(lost)))
 			end
@@ -19684,6 +19847,7 @@ function LC.Day(s, log)
 				local g = gs[math.random(#gs)]
 				local q = L.inv[g] * (0.02 + math.random() * 0.04) * (sec > 0 and 0.5 or 1)
 				sub(L, g, q)
+				R.th += q * Economy.SellPrice(g, c)
 				table.insert(log, ("🚨 Thieves broke into your %s logistics center and took %d %s"):format(c.name, math.floor(q), Data.Goods[g] and Data.Goods[g].name or g))
 			end
 		end
@@ -19711,6 +19875,8 @@ return LC
 -- Hired carriers: rival companies move goods between your depots (even overseas) for a fee; lost loads are refunded. The fee follows
 -- the freight fuel index and your freight reputation (Fleet.HireM, web fxHire); shipments in flight are capped (Fleet.SlotCap, web fxCap).
 -- Contracts: with a Trucking company in a city (a hub), rivals post haulage jobs; your contract trucks deliver them for pay.
+-- Dispatch policy (web TPOL, hubPol, trPick): with Dispatch software each hub auto-takes offers by its own policy (Manual only /
+-- Best pay / Best pay per hour / Nearest cargo / Quickest trip). The policy only picks WHICH offer; it never changes any pay.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -19738,6 +19904,12 @@ L.HU = {
 	{ k = "dock", n = "Loading docks", d = "+15% cargo (and pay) on new contracts from this hub.", base = 90000, g = 1.9, max = 4 },
 	{ k = "fuel", n = "Fuel station", d = "+5% pay on contracts from this hub (cheaper fuel).", base = 70000, g = 1.8, max = 4 },
 }
+-- web TPOL 6387: hub auto-dispatch policies, in web order
+L.TPOL = { { "off", "Manual only" }, { "pay", "Best pay" }, { "rate", "Best pay per hour" }, { "near", "Nearest cargo" }, { "fast", "Quickest trip" } }
+L.TPOLK = {}
+for _, p in ipairs(L.TPOL) do
+	L.TPOLK[p[1]] = p[2]
+end
 L.LUK = {}
 for _, u in ipairs(L.LU) do
 	L.LUK[u.k] = u
@@ -20031,15 +20203,81 @@ function L.Run(s)
 			end
 		end
 	end
-	if lvl(s, "dispatch") > 0 and l.auto then
-		table.sort(l.offers, function(a, b)
-			return a.pay > b.pay
-		end)
-		while #l.jobs < l.trucks and l.offers[1] do
-			L.Accept(s, l.offers[1].id)
+	-- web runLogi: each hub takes offers by its own policy (trPick) while trucks are free; "off" hubs are left to manual
+	if lvl(s, "dispatch") > 0 and l.auto ~= false then
+		for _, ci in ipairs(hubs) do
+			local pol = L.HubPol(s, ci)
+			if pol ~= "off" then
+				local guard = 0
+				while #l.jobs < l.trucks and guard < 100 do
+					guard += 1
+					local o = L.Pick(s, ci, pol)
+					if not (o and L.Accept(s, o.id)) then
+						break
+					end
+				end
+			end
 		end
 	end
 	return log
+end
+
+-- web hubPol: the hub's own policy; unset (or unknown, web hubFix) falls back to Best pay with Dispatch software, else Manual only
+function L.HubPol(s, ci)
+	local hub = ((L.LG(s).hub or {})[tostring(ci)]) or {}
+	local p = hub.pol
+	if type(p) == "string" and p ~= "" and L.TPOLK[p] then
+		return p
+	end
+	return lvl(s, "dispatch") > 0 and "pay" or "off"
+end
+-- web trPick 6445: which offer of hub ci the policy takes first (nil for "off" or no offers). Ties keep board order (stable).
+function L.Pick(s, ci, pol)
+	local key
+	if pol == "pay" then
+		key = function(o)
+			return -o.pay
+		end
+	elseif pol == "rate" then
+		key = function(o)
+			return -o.pay / L.JobSec(s, o)
+		end
+	elseif pol == "near" then
+		key = function(o)
+			return o.km
+		end
+	elseif pol == "fast" then
+		key = function(o)
+			return L.JobSec(s, o)
+		end
+	else
+		return nil
+	end
+	local best, bk = nil, nil
+	for _, o in ipairs(L.LG(s).offers or {}) do
+		if o.from == ci then
+			local k = key(o)
+			if best == nil or k < bk then
+				best, bk = o, k
+			end
+		end
+	end
+	return best
+end
+-- web data-txp change handler 12193: only for a hub you own, only with Dispatch software, only a known policy
+function L.SetPol(s, ci, p)
+	ci = tonumber(ci)
+	if type(p) ~= "string" or not L.TPOLK[p] then
+		return false, "Unknown policy"
+	end
+	if not (ci and table.find(L.Hubs(s), ci)) then
+		return false, "Own a Trucking company here first"
+	end
+	if lvl(s, "dispatch") <= 0 then
+		return false, "Buy Dispatch software first"
+	end
+	L.HB(s, ci).pol = p
+	return true, ("Dispatch policy: %s"):format(L.TPOLK[p])
 end
 
 return L
@@ -21778,6 +22016,41 @@ function Market.Dec(str)
 		end
 	end
 	return out
+end
+
+-- ===== World-event stock rally (web wevMk 13758) =====
+-- want = Bazaar.WevStk(now): {sec, f} (f 1..1.25, from the shared week, so every server moves the same sector by the same factor) or nil.
+-- MK.evx = {sec, lf} remembers the factor already applied, so prices carry only f / lf each step and fall back by 1 / lf when the event
+-- ends or switches sector: the rally never compounds. Stocks of that sector only, floored at 5% of their start price like the walk.
+function Market.WevStep(MK, now, want)
+	local function ap(sec, k)
+		for _, a in ipairs(Market.ASSETS) do
+			if a.t == "s" and a.sec == sec then
+				MK.px[a.s] = math.max(a.p0 * 0.05, (MK.px[a.s] or a.p0) * k)
+			end
+		end
+	end
+	if type(want) ~= "table" or type(want.sec) ~= "string" or type(want.f) ~= "number" or want.f ~= want.f then
+		want = nil
+	else
+		want = { sec = want.sec, f = math.clamp(want.f, 1, 1.25) }
+	end
+	local x = MK.evx
+	if x ~= nil and (type(x) ~= "table" or not (type(x.lf) == "number" and x.lf > 0)) then
+		x, MK.evx = nil, nil
+	end
+	if x and (not want or x.sec ~= want.sec) then
+		ap(x.sec, 1 / x.lf)
+		x, MK.evx = nil, nil
+	end
+	if want then
+		if not x then
+			x = { sec = want.sec, lf = 1 }
+			MK.evx = x
+		end
+		ap(x.sec, want.f / x.lf)
+		x.lf = want.f
+	end
 end
 
 -- ===== RPL rally (web XRPB) =====
@@ -28495,6 +28768,17 @@ local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local War = require(Shared:WaitForChild("War"))
 local Gov = require(Shared:WaitForChild("Gov"))
+-- world events (web wevPropF / wevRenoF, Bazaar.PropF / RenoF): the Construction Boom lifts the property market (6-18%, start and lift
+-- hashed from the week, the same on every server) and cuts renovation costs 15%. Bazaar is loaded lazily; a failed load counts as no event.
+local function baz()
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	return ok and type(B) == "table" and B or nil
+end
+local function evF(k, lo, hi)
+	local B = baz()
+	local f = B and B[k] and B[k]() or 1
+	return (type(f) == "number" and f >= lo and f <= hi) and f or 1
+end
 local P = { KEY = "prop", APP = { "realty", "Real Estate", "166534", "🏘" } }
 local PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
 local DEMAND = { 0.7, 0.85, 1, 1.25, 1.6 }
@@ -28609,7 +28893,7 @@ function P.Mk(s, ci)
 	local f = s.flip or {}
 	local d = (f.mk and f.mk[tostring(ci)]) or drift0(ci)
 	local sh = math.min(0, (f.sh and f.sh[tostring(ci)]) or 0)
-	return math.clamp(d * (1 + sh) * (1 + P.Ssn(c)) * P.WarF(s, c, ci) * P.Pres(s, ci), 0.3, 1.7)
+	return math.clamp(d * (1 + sh) * (1 + P.Ssn(c)) * P.WarF(s, c, ci) * P.Pres(s, ci) * evF("PropF", 1, 1.18), 0.3, 1.7)
 end
 function P.Why(s, ci)
 	local c, f, out = city(ci), s.flip or {}, {}
@@ -28630,6 +28914,10 @@ function P.Why(s, ci)
 	end
 	if p > 0 then
 		table.insert(out, { "🏢 Your businesses", p })
+	end
+	local e = evF("PropF", 1, 1.18) - 1
+	if e > 0 then
+		table.insert(out, { "🏗️ Construction Boom", e })
 	end
 	return out
 end
@@ -28654,7 +28942,7 @@ function P.Ask(s, x, ci)
 	return round(P.Base(x.k, c) * P.CondF(x.c, c) * P.Mk(s, ci) * x.p * (1 + FL.close))
 end
 function P.RvCost(h, R, c)
-	return round(P.Base(h.k, c) * R.cost)
+	return round(P.Base(h.k, c) * R.cost * evF("RenoF", 0.85, 1))
 end
 function P.RvTo(h, R)
 	if h.c >= R.cap or h.c < (R.min or 0) then
@@ -36424,8 +36712,8 @@ function handlers.lcflag(player, s, ci, f)
 	end
 	return true, "Updated"
 end
--- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell from the center
-function handlers.lcmove(player, s, ci, g, dir)
+-- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell a share f (web: 25% or all) from the center
+function handlers.lcmove(player, s, ci, g, dir, f)
 	local L = LC.Get(s, ci)
 	if not L or not Data.Goods[g] then
 		return false, "No logistics center here"
@@ -36451,11 +36739,15 @@ function handlers.lcmove(player, s, ci, g, dir)
 		inv[g] = (inv[g] or 0) + q
 		return true, ("Moved %d to the depot"):format(q)
 	elseif dir == "sell" then
-		local q = L.inv[g] or 0
-		local v = Economy.SellPrice(g, Data.Cities[ci]) * q
-		L.inv[g] = nil
-		s.cash += v
-		return true, ("Sold for $%d"):format(math.floor(v))
+		-- web lcSell (data-f .25 / 1): the server picks the share and the price; goods out and cash in happen together in LC.Sell
+		if f ~= nil and f ~= 0.25 and f ~= 1 then
+			return false, "Bad amount"
+		end
+		local v, msg = LC.Sell(s, ci, g, (L.inv[g] or 0) * (f or 1))
+		if v > 0 then
+			More.mods.baz.Sale(s, g, v)
+		end
+		return v > 0, msg
 	end
 	return false, "Bad move"
 end
@@ -36476,6 +36768,10 @@ function handlers.contract(player, s, id)
 end
 function handlers.air(player, s, a, x, y)
 	return Airline.Act(s, a, x, y)
+end
+-- web TPOL / data-txp: a hub's auto-dispatch policy (Logistics.SetPol checks the hub, Dispatch software and the policy name)
+function handlers.hubpol(player, s, ci, p)
+	return Logistics.SetPol(s, ci, p)
 end
 function handlers.logiauto(player, s)
 	local l = Logistics.LG(s)
@@ -37949,6 +38245,7 @@ task.spawn(function()
 		local news = Market.Step(MKT.px, MKT.hist)
 		do -- RPL rally (web xrpBoomStep) and the daily candles (web mkdTick, mkdClose), in web mktStep order
 			local now = os.time()
+			Market.WevStep(MKT, now, More.mods.baz.WevStk(now)) -- web wevMk: world-event sector rally (same week factor on every server)
 			local cool = Market.RplStep(MKT, now)
 			local h = MKT.hist[Market.XRPB.sym]
 			if h and #h > 0 then
@@ -41023,9 +41320,16 @@ local function depotList(parent, cityIndex)
 				pill(b2, "To depot", "chip", function()
 					act("lcmove", cityIndex, g, "out")
 				end)
-				pill(b2, "Sell all · " .. money(Economy.SellPrice(g, city) * q), "solid", function()
-					act("lcmove", cityIndex, g, "sell")
-				end)
+				if Data.Goods[g] and not Data.Goods[g].gov then -- web lcSell: 25% or all, at the live price
+					pill(b2, "Sell 25%", "chip", function()
+						act("lcmove", cityIndex, g, "sell", 0.25)
+					end)
+					pill(b2, "Sell all · " .. money(Economy.SellPrice(g, city) * q), "solid", function()
+						act("lcmove", cityIndex, g, "sell", 1)
+					end)
+				else
+					text(rr, "Can't be sold here", 12, T.muted, SANS, 3)
+				end
 			end
 			for g, q in pairs(inv) do
 				if q >= 1 and Data.Goods[g] then
@@ -41037,8 +41341,49 @@ local function depotList(parent, cityIndex)
 					end)
 				end
 			end
+			-- web lcMkt: lots listed on the player market ship out of this center
+			do
+				local mk = LC.Mkt(state, cityIndex)
+				n += 1
+				section(parent, ("On the player market · %d listing%s"):format(#mk, #mk == 1 and "" or "s"), n)
+				if #mk == 0 then
+					n += 1
+					text(parent, "Nothing listed. Post listings from the Market tab: they ship out of this center.", 12, T.muted, SANS, n)
+				end
+				for _, m in ipairs(mk) do
+					n += 1
+					text(parent, ("%s · %s left · %s · asking %s"):format(Data.Goods[m.g] and Data.Goods[m.g].name or tostring(m.g), qty(m.q), m.w, money(m.p or 0)), 12, T.ink, SANS, n)
+				end
+			end
+			-- web lcRep report (ocBody "rp"): today and yesterday
+			n += 1
+			section(parent, "Daily report", n)
+			for _, R in ipairs({ { "Today", type(L.rep) == "table" and L.rep.d == (state.days or 0) and L.rep or nil }, { "Yesterday", type(L.prev) == "table" and L.prev or nil } }) do
+				n += 1
+				local x = R[2]
+				if x then
+					text(parent, ("%s (day %d) · sold %s · spoiled -%s · stolen -%s · net %s"):format(R[1], x.d or 0, money(x.sold or 0), money(x.sp or 0), money(x.th or 0), money((x.sold or 0) + (x.ship or 0) + (x.job or 0) - (x.sp or 0) - (x.th or 0))), 12, T.ink, MONO, n)
+				else
+					text(parent, R[1] .. " · no data yet", 12, T.muted, SANS, n)
+				end
+			end
 		end
 	elseif depotMode == "Hire" then
+		-- web TPOL / txHubCard: this city's hub picks which contract offers auto-dispatch takes (never changes their pay)
+		if table.find(Logistics.Hubs(state), cityIndex) then
+			local hasD = Logistics.Lvl(state, "dispatch") > 0
+			local pol = Logistics.HubPol(state, cityIndex)
+			section(parent, "Auto-dispatch · " .. (Logistics.TPOLK[pol] or "Manual only"), 990)
+			text(parent, hasD and ((state.logi or {}).auto ~= false and "Takes offers by this policy when trucks are free." or "Master switch is off (Freight app).") or "Buy Dispatch software in the Freight app to unlock.", 12, T.muted, SANS, 991)
+			local pr = buttonRow(parent, 992)
+			for _, p in ipairs(Logistics.TPOL) do
+				pill(pr, p[2], pol == p[1] and "chipOn" or (hasD and "chip" or "ghost"), function()
+					if hasD then
+						act("hubpol", cityIndex, p[1])
+					end
+				end)
+			end
+		end
 		section(parent, "Hire a logistics company", 3)
 		text(parent, ("Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded. Fees follow the fuel index (%.2fx)%s · %d/%d shipments in flight."):format(Fleet.FuelM(), Fleet.Tier(state).disc > 0 and (" less your " .. Fleet.Tier(state).n .. " discount of " .. math.floor(Fleet.Tier(state).disc * 100 + 0.5) .. "%") or "", #(state.hired or {}), Fleet.SlotCap(state)), 12, T.muted, SANS, 4)
 		local goods, dests = {}, {}
