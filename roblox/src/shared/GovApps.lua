@@ -1009,23 +1009,27 @@ function MXP.wcl(body, ctx)
 		B.m(bc, "Hold a government office to vote.")
 	end
 end
-function MXP.wf(body, ctx)
-	local s = ctx.state
-	local wars = s.wars or {}
-	local sent, fund, rising = 0, 0, 0
-	for _, x in ipairs(s.wsup or {}) do
-		sent += x.amt or 0
-		fund += x.amt or 0
-	end
-	for _, w in ipairs(wars) do
-		if (w.l or 0) < 3 then
-			rising += 1
+-- web parts/war-funding.js wfDash (rules in Shared/WarFund.lua). G.WFF is the client-side form (web WF.f).
+G.WFF = { k = "w", w = nil, s = "a", to = nil, vs = nil, amt = "" }
+local function ago(t)
+	local x = math.max(0, os.time() - (t or 0))
+	return x < 60 and x .. "s ago" or x < 3600 and math.floor(x / 60 + 0.5) .. " min ago" or x < 86400 and math.floor(x / 3600 + 0.5) .. " h ago" or math.floor(x / 86400 + 0.5) .. " d ago"
+end
+local function wfKpis(body, s, v, act, tk)
+	local WF = require(Shared:WaitForChild("WarFund"))
+	local sent, tw = 0, 0
+	for _, x in ipairs(v.mine) do
+		if x.st ~= "refunded" then
+			sent += x.amt or 0
 		end
 	end
-	local active = #wars - rising
+	for _, t in pairs(v.tot) do
+		tw += (t.a or 0) + (t.b or 0)
+	end
 	local st = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 74), LayoutOrder = nxt() }, body)
 	mk("UIGridLayout", { CellSize = UDim2.new(0.25, -9, 1, 0), CellPadding = UDim2.new(0, 12, 0, 0), SortOrder = Enum.SortOrder.LayoutOrder }, st)
-	for i, x in ipairs({ { "⚔️", "Active wars", tostring(active), "open to funding", "3f1d1d" }, { "💰", "Funding in wars", money(fund), "anonymous, all sides", "3a2f12" }, { "🔥", "Rising tensions", tostring(rising), rising > 0 and "escalating" or "all calm", "3a2112" }, { "🕶", "You sent", money(sent), #(s.wsup or {}) .. " donations", "1e2a4a" } }) do
+	local hi = #tk > 0 and (WF.Stage(v.tens[tk[1]].v)[2] .. " at most") or "all calm"
+	for i, x in ipairs({ { "⚔️", "Active wars", tostring(#act), "open to funding", "3f1d1d" }, { "💰", "Funding in wars", money(tw), "anonymous, all sides", "2e1f4a" }, { "🔥", "Rising tensions", tostring(#tk), hi, "3a2f12" }, { "🕶", "You sent", money(sent), ("%d donation%s"):format(#v.mine, #v.mine == 1 and "" or "s"), "1e2a4a" } }) do
 		local f = rnd(mk("Frame", { BackgroundColor3 = H("111a2e"), LayoutOrder = i }, st), 12)
 		str(f, H("22304a"))
 		local ic = rnd(mk("TextLabel", { Text = x[1], TextSize = 20, Font = SANS, BackgroundColor3 = H(x[5]), Position = UDim2.new(0, 12, 0.5, -20), Size = UDim2.new(0, 40, 0, 40) }, f), 10)
@@ -1034,61 +1038,217 @@ function MXP.wf(body, ctx)
 		mk("TextLabel", { BackgroundTransparency = 1, Text = x[3], TextSize = 18, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.new(0, 62, 0, 26), Size = UDim2.new(1, -66, 0, 22) }, f)
 		mk("TextLabel", { BackgroundTransparency = 1, Text = x[4], TextSize = 11, Font = SANS, TextColor3 = C.mut, TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.new(0, 62, 0, 48), Size = UDim2.new(1, -66, 0, 14) }, f)
 	end
-	local ac = card(body, "Active wars · anonymous funding")
-	local any = false
-	for _, w in ipairs(wars) do
-		if (w.l or 0) >= 3 then
-			any = true
-			local sup = War.SupOf(s, w.id)
-			B.txt(ac, ('%s – %s  <font color="#%s">%s</font>'):format(w.a, w.b, War.COL[w.l], string.upper(War.L[w.l])), 13, C.ink, BOLD)
-			B.txt(ac, sup and ("You back %s: earned %s of %s staked"):format(sup.n, money(sup.got), money(sup.amt)) or ("Back one side: stake %s, paid every hour while the fighting lasts."):format(money(War.Cost(w) * War.SUP.stake)), 12, C.mut)
-			local r = B.row(ac)
-			if not sup then
-				B.b(r, "Fund " .. w.a, function()
-					ctx.act("war", "sup", w.id, "a")
-				end, "red")
-				B.b(r, "Fund " .. w.b, function()
-					ctx.act("war", "sup", w.id, "b")
-				end, "red")
+end
+local function wfOffers(body, ctx, s)
+	local WF = require(Shared:WaitForChild("WarFund"))
+	local Retail = require(Shared:WaitForChild("Retail"))
+	local p = s.pol or {}
+	local c = card(body, "Backer offers")
+	B.m(c, "heads of government only")
+	local now = os.time()
+	if (p.r or -1) >= 1 and p.c then
+		local any = false
+		for _, o in ipairs((s.wf or {}).off or {}) do
+			if (o.exp or 0) > now and o.to == p.c then
+				any = true
+				local m = math.max(0, math.floor((o.exp - now) / 60 + 0.5))
+				B.head(c, (o.ty == "co" and "🏢 " or "🏛 ") .. o.fr, money(o.amt))
+				B.m(c, ("%s · expires in %s"):format(o.k == "w" and ("to fight on in %s's war against %s"):format(o.to, o.vs) or ("to raise tension between %s and %s"):format(o.to, o.vs), m >= 60 and ("%d h %d min"):format(m // 60, m % 60) or (m .. " min")))
+				local r = B.row(c)
+				B.b(r, "✓ Take the money", function()
+					ctx.act("more", "wf", "offer", o.id, true)
+				end, "on")
+				B.b(r, "✕ Decline", function()
+					ctx.act("more", "wf", "offer", o.id, false)
+				end)
 			end
-			B.b(r, "Fund talks · " .. money(War.Cost(w)), function()
-				ctx.act("war", "peace", w.id)
-			end)
+		end
+		if not any then
+			B.m(c, ("No offers right now. AI companies and foreign governments approach %s now and then."):format(p.c))
+		end
+	else
+		B.m(c, "Only players who govern a country get backer offers. Win an office in the Politics tab.")
+	end
+	local rc = card(body, "Corporate rivalries")
+	local cr = {}
+	for _, x in ipairs((s.wf or {}).cr or {}) do
+		if (x["end"] or 0) > now and Retail.RIVALS[x.a] and (x.b == -1 or Retail.RIVALS[x.b]) then
+			table.insert(cr, x)
 		end
 	end
-	if not any then
-		B.txt(ac, "No active wars.", 13, C.mut, SANS, { TextXAlignment = Enum.TextXAlignment.Center })
+	for _, x in ipairs(cr) do
+		B.pk(rc, ("⚔️ %s vs %s"):format(Retail.RIVALS[x.a].n, x.b == -1 and "your company" or Retail.RIVALS[x.b].n), math.max(1, math.ceil((x["end"] - now) / WF.DAY)) .. " d left")
 	end
-	local rc = card(body, "Rising tensions · escalation meters")
-	local anyR = false
-	for _, w in ipairs(wars) do
-		if (w.l or 0) < 3 then
-			anyR = true
-			B.head(rc, w.a .. " – " .. w.b, War.L[w.l], H(War.COL[w.l]))
-			B.bar(rc, (w.l + 1) / 5, H(War.COL[w.l]))
-			local r = B.row(rc)
-			B.b(r, "Escalate · sell arms " .. money(War.Cost(w)), function()
-				ctx.act("war", "arms", w.id)
-			end, "warn")
-			B.b(r, "Fund talks · " .. money(War.Cost(w)), function()
-				ctx.act("war", "peace", w.id)
+	if #cr > 0 then
+		B.m(rc, ("Feuding companies back their home country against their rival's. A company feuding with you cuts your profits %d%% in cities you share."):format(math.floor((1 - WF.C.cr.hit) * 100 + 0.5)))
+	else
+		B.m(rc, "No corporate rivalries right now.")
+	end
+end
+local function wfForm(body, ctx, s, act)
+	local WF = require(Shared:WaitForChild("WarFund"))
+	local f = G.WFF
+	local c = card(body, "Send funding")
+	local seg = B.row(c)
+	B.b(seg, "Fund a war", function()
+		f.k = "w"
+		ctx.repaint()
+	end, f.k == "w" and "on" or nil)
+	B.b(seg, "Escalate a rivalry", function()
+		f.k = "e"
+		ctx.repaint()
+	end, f.k == "e" and "on" or nil)
+	if f.k == "w" then
+		local cur
+		for _, w in ipairs(act) do
+			if w.id == f.w then
+				cur = w
+			end
+		end
+		if not cur and act[1] then
+			cur = act[1]
+			f.w = cur.id
+		end
+		if #act > 0 then
+			local opts = {}
+			for _, w in ipairs(act) do
+				table.insert(opts, { w.id, ("%s vs %s · %s"):format(w.a, w.b, War.L[w.l] or "War") })
+			end
+			B.select(c, "Pick a war", opts, f.w, function(id)
+				f.w = id
+				ctx.repaint()
 			end)
+			B.select(c, "Side", { { "a", "Support " .. cur.a }, { "b", "Support " .. cur.b } }, f.s == "b" and "b" or "a", function(sd)
+				f.s = sd
+				ctx.repaint()
+			end)
+		else
+			B.m(c, "No active wars right now. Try escalating a rivalry.")
+		end
+	else
+		local cs = table.clone(War.COUNTRIES)
+		table.sort(cs)
+		local o1, o2 = {}, {}
+		for _, n in ipairs(cs) do
+			table.insert(o1, { n, n })
+			if n ~= f.to then
+				table.insert(o2, { n, n })
+			end
+		end
+		B.select(c, "Government to fund…", o1, f.to, function(n)
+			f.to = n
+			ctx.repaint()
+		end)
+		B.select(c, "…against rival country", o2, f.vs, function(n)
+			f.vs = n
+			ctx.repaint()
+		end)
+		if f.to and f.vs and f.to ~= f.vs then
+			B.m(c, ("≈ %s per meter point · at most %d points a donation, %d an hour"):format(money(WF.Pt(f.to, f.vs)), WF.C.step, WF.C.hrCap))
 		end
 	end
-	if not anyR then
-		B.txt(rc, "All calm. No rivalry is being funded.", 13, C.mut, SANS, { TextXAlignment = Enum.TextXAlignment.Center })
-	end
-	local lf = card(body, "Live feed")
-	local news = (s.dip or {}).news or {}
-	if #news == 0 then
-		B.txt(lf, "Nothing yet.", 13, C.mut, SANS, { TextXAlignment = Enum.TextXAlignment.Center })
-	end
-	for i, t in ipairs(news) do
-		if i > 8 then
+	local box = rnd(mk("TextBox", { Text = f.amt, PlaceholderText = "Amount (min " .. money(WF.C.min) .. ")", TextSize = 13, Font = MONO, TextColor3 = Color3.new(1, 1, 1), PlaceholderColor3 = C.mut, BackgroundColor3 = C.hd, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = nxt() }, c), 6)
+	pad(box, 8, 0)
+	str(box, C.line)
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		f.amt = box.Text
+	end)
+	buy(c, ("🕶 Send anonymously · cash %s"):format(money(s.cash or 0)), function()
+		local amt = tonumber((string.gsub(f.amt or "", "[^%d%.]", ""))) or 0
+		if f.k == "w" then
+			ctx.act("more", "wf", "send", "w", f.w, f.s == "b" and "b" or "a", amt)
+		else
+			ctx.act("more", "wf", "send", "e", f.to, f.vs, amt)
+		end
+		f.amt = ""
+	end)
+	B.m(c, ("The government sees the amount, never the sender. War budgets buy reinforcements (up to %d%% of an army a day, %d%% in total). At 100 on a meter war breaks out and the funded side starts ahead."):format(math.floor(WF.C.relDay * 100 + 0.5), math.floor(WF.C.maxBoost * 100 + 0.5)))
+	local hc = card(body, "Your funding history")
+	B.m(hc, "only you see this")
+	local mine = (s.wf or {}).mine or {}
+	for i, x in ipairs(mine) do
+		if i > 20 then
 			break
 		end
-		B.txt(lf, t, 12, C.mut)
+		B.pk(hc, ("%s · %s%s%s"):format(ago(x.t), x.to or "?", x.vs and (" vs " .. x.vs) or "", x.k == "e" and " (escalation)" or ""), money(x.amt or 0))
 	end
+	if #mine == 0 then
+		B.m(hc, "You haven't funded anyone yet.")
+	end
+end
+local function wfBoards(body, ctx, s, v, act, tk)
+	local WF = require(Shared:WaitForChild("WarFund"))
+	local ac = card(body, "Active wars · anonymous funding")
+	for _, w in ipairs(act) do
+		local t = v.tot[tostring(w.id)] or { a = 0, b = 0 }
+		local bt = v.g[tostring(w.id)] or { a = 0, b = 0 }
+		B.txt(ac, ('⚔️ %s vs %s  <font color="#%s">%s</font>'):format(w.a, w.b, War.COL[w.l] or "d84a4a", War.L[w.l] or "War"), 13, C.ink, BOLD)
+		grid2(ac, { { w.a, money(t.a or 0) .. ((bt.a or 0) > 0 and (" · +" .. bt.a .. " troops") or "") }, { w.b, money(t.b or 0) .. ((bt.b or 0) > 0 and (" · +" .. bt.b .. " troops") or "") } })
+	end
+	if #act == 0 then
+		B.m(ac, "No active wars.")
+	end
+	local rc = card(body, "Rising tensions · escalation meters")
+	if #tk > 0 then
+		local r = B.row(rc)
+		B.txt(r, "Amount per click:", 12, C.mut, SANS, { AutomaticSize = Enum.AutomaticSize.XY, Size = UDim2.new(0, 0, 0, 0) })
+		local cur = WF.TensX(s)
+		for _, m in ipairs(WF.C.tensx) do
+			B.b(r, "×" .. m, function()
+				ctx.act("more", "wf", "tx", m)
+			end, cur == m and "on" or nil)
+		end
+		B.m(rc, "no limit, click as often as you like")
+	end
+	for _, k in ipairs(tk) do
+		local T = v.tens[k]
+		local a, b = WF.Split(k)
+		local st = WF.Stage(T.v)
+		local hx = string.sub(st[3], 2)
+		local col = H(#hx == 3 and (string.gsub(hx, ".", "%0%0")) or hx)
+		B.head(rc, a .. " – " .. b, ("%s · %d/100"):format(st[2], math.floor(T.v)), col)
+		B.bar(rc, math.min(100, T.v) / 100, col)
+		B.m(rc, ("funding: %s %s · %s %s"):format(a, money((T.f or {})[a] or 0), b, money((T.f or {})[b] or 0)))
+		local c = WF.TensAmt(s, a, b)
+		local r = B.row(rc)
+		B.b(r, "🕊 Fund talks " .. money(c), function()
+			ctx.act("more", "wf", "tens", k, "tpeace")
+		end, nil, (s.cash or 0) < c)
+		B.b(r, "🔫 Sell arms " .. money(c), function()
+			ctx.act("more", "wf", "tens", k, "tarms")
+		end, "warn", (s.cash or 0) < c)
+	end
+	if #tk == 0 then
+		B.m(rc, "All calm. No rivalry is being funded.")
+	end
+	local lf = card(body, "Live feed")
+	for i, x in ipairs(v.feed) do
+		if i > 15 then
+			break
+		end
+		B.txt(lf, ('%s  <font color="#9aa8bd">%s</font>'):format((string.gsub((string.gsub(x.x, "&", "&amp;")), "<", "&lt;")), ago(x.t)), 12, C.ink)
+	end
+	if #v.feed == 0 then
+		B.m(lf, "Nothing yet.")
+	end
+end
+function MXP.wf(body, ctx)
+	local s = ctx.state
+	local WF = require(Shared:WaitForChild("WarFund"))
+	local w = type(s.wf) == "table" and s.wf or {}
+	local v = { tot = w.tot or {}, g = w.g or {}, tens = w.tens or {}, feed = w.feed or {}, mine = w.mine or {} }
+	local act = WF.Active(s)
+	local tk = {}
+	for k in pairs(v.tens) do
+		table.insert(tk, k)
+	end
+	table.sort(tk, function(x, y)
+		return v.tens[x].v > v.tens[y].v
+	end)
+	wfKpis(body, s, v, act, tk)
+	wfOffers(body, ctx, s)
+	wfForm(body, ctx, s, act)
+	wfBoards(body, ctx, s, v, act, tk)
 end
 -- the dashboard window body: tabs, banner, page
 function G.RenderMX(body, k, ctx)

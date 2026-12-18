@@ -1,5 +1,6 @@
 -- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
 -- s.wars = {{id, a, b, l (1..4)}}, s.wsup = {{w, s, n, o, amt, got}}. Runs every real hour from the server.
+-- Anonymous funding, tension meters, feuds and backer offers: Shared/WarFund.lua.
 -- Not ported: the shared online tension board, world-war alerts, conquest/diplomacy, arrests, the military base (needs player office).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -23,13 +24,14 @@ for _, c in ipairs(Data.Cities) do
 		CAP[c.country] = c
 	end
 end
-War.CAP = CAP
+War.CAP, War.SCALE, War.COUNTRIES = CAP, SCALE, COUNTRIES -- also read by WarFund.lua
 local function km(a, b)
 	local r = math.rad
 	local dl, dn = r(b.lat - a.lat), r(b.lon - a.lon)
 	local h = math.sin(dl / 2) ^ 2 + math.cos(r(a.lat)) * math.cos(r(b.lat)) * math.sin(dn / 2) ^ 2
 	return 6371 * 2 * math.asin(math.min(1, math.sqrt(h)))
 end
+War.Km = km
 local function money(n)
 	n = math.floor(n + 0.5)
 	local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
@@ -116,7 +118,8 @@ function War.Hour(s, log)
 	local glob = War.Tension(s)
 	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, w in ipairs(ws) do
-		local up, dn, r = 0.05 + glob / 800, w.l >= 4 and 0.05 or 0.07, math.random()
+		-- web: w.pin > day (a war just started by war funding) can't de-escalate
+		local up, dn, r = 0.05 + glob / 800, (w.pin or 0) > os.time() and 0 or w.l >= 4 and 0.05 or 0.07, math.random()
 		if r < up and w.l < 4 then
 			w.l += 1
 			table.insert(log, ("Politics: %s–%s escalates to %s"):format(w.a, w.b, string.lower(War.L[w.l])))
