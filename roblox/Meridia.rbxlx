@@ -25166,6 +25166,9 @@ return {
 -- RPL rally (web XRPB 6591, xrpBoomF, xrpBoomGo, xrpBoomStep): a 5-minute rally on Ripplet (the invented XRP), up to 1000x (~100 s
 -- up, ~55 s hold, ~140 s down), started when any government uses a WMD (Army.Wmd); a running rally is not restarted. It only moves
 -- the RPL price through the same multiplier as the web and ends back at the normal walk; holdings are worth what the price says.
+-- Deliberate Roblox difference (Mark 2026-12-18): Market.Step pulls each price back toward its start price p0 (Market.REV) instead
+-- of the web mktStep's +0.0002 log drift per step (~x5.6 a day). The web game's drift is unchanged: the web market only ticks while
+-- the master save is open, while the shared Roblox market runs 24/7 and is never reset, so the drift would run away there.
 local Market = {}
 Market.FEE = 0.01
 Market.LIM = { one = 5e9, all = 20e9, day = 1e9 }
@@ -25214,23 +25217,45 @@ for _, a in ipairs(A) do
 	Market.ByS[x.s] = x
 end
 
--- One market step (every 10 s on the web): small drift, noise, and rare ±4×vol shocks with news.
-function Market.Step(px, hist)
+-- One market step (every 10 s, web mktStep): noise and rare ±4×vol shocks with news, like the web, but with a pull back to the start
+-- price instead of the web's +0.0002 drift (Roblox only, Mark 2026-12-18). The web drift (about x5.6 a day) is harmless there, since
+-- the web market only ticks while the master save is open; the shared Roblox market (Shared/SharedMarket.lua) runs 24/7 and never
+-- resets, so the drift would run away. Each step adds k * ln(p0 / price) to the log price (Market.REV: k = max(k0, kv × vol), a
+-- half-life of about an hour for stocks, ~20-30 min for the wildest coins): at 1.3x p0 the pull is -0.0005 or more a step, well past
+-- the old +0.0002. News shocks keep their size (4 x vol) but lean against the gap (up with chance 0.5 + sk·ln(p0 / price), kept
+-- within 10-90%), so runs of same-way shocks can't carry a coin past ~3x. The long-run average sits a few % above p0.
+-- MK (optional): the world-event factor (evx.lf, WevStep) and the RPL rally factor (xb2.lf, RplStep) already in the price are left
+-- out of the pull, so a rally isn't pulled down while it runs.
+-- hist (optional): the 60-step sparkline lists.
+Market.REV = { k0 = 0.002, kv = 0.07, sk = 1 }
+function Market.Step(px, hist, MK)
 	local news = {}
+	local ev, rb = MK and MK.evx, MK and MK.xb2
 	for _, a in ipairs(Market.ASSETS) do
 		local p = px[a.s] or a.p0
+		local base = a.p0
+		if type(ev) == "table" and a.t == "s" and ev.sec == a.sec and type(ev.lf) == "number" and ev.lf > 0 then
+			base *= ev.lf
+		end
+		if a.s == Market.XRPB.sym and type(rb) == "table" and not rb["end"] and type(rb.lf) == "number" and rb.lf > 0 then
+			base *= rb.lf
+		end
+		local d = math.log(base / p) -- > 0 below the start price
 		local shock = 0
 		if math.random() < 0.004 then
-			shock = (math.random() < 0.5 and -1 or 1) * a.vol * 4
+			shock = (math.random() < math.clamp(0.5 + d * Market.REV.sk, 0.1, 0.9) and 1 or -1) * a.vol * 4
 		end
-		p = math.max(a.p0 * 0.05, p * math.exp(0.0002 + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
+		local k = math.max(Market.REV.k0, Market.REV.kv * a.vol)
+		p = math.max(a.p0 * 0.05, p * math.exp(k * d + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
 		px[a.s] = p
-		local h = hist[a.s] or {}
-		table.insert(h, p)
-		while #h > 60 do
-			table.remove(h, 1)
+		if hist then
+			local h = hist[a.s] or {}
+			table.insert(h, p)
+			while #h > 60 do
+				table.remove(h, 1)
+			end
+			hist[a.s] = h
 		end
-		hist[a.s] = h
 		if shock ~= 0 then
 			local good = { "strong earnings", "takeover rumours", "a big contract" }
 			local bad = { "a profit warning", "a lawsuit", "a data breach" }
@@ -35055,8 +35080,10 @@ function S.Clean(raw, now)
 	end
 	r.stale = r.day == nil or r.day < today - 1 or now - r.ut > 86400 or r.ut > now + 3600
 	local l = raw.lease
-	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + 300 then
-		r.lease = { id = l.id, t = l.t }
+	-- a renewal time ahead of our clock (the holder's clock runs fast) counts as renewed now: the lease is held, not free, so two
+	-- servers with skewed clocks don't take the market from each other in turn. Over an hour ahead is junk and dropped.
+	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + 3600 then
+		r.lease = { id = l.id, t = math.min(l.t, now) }
 	end
 	local px, op, dd, dk = type(raw.px) == "table" and raw.px or {}, type(raw.open) == "table" and raw.open or {}, type(raw.dd) == "table" and raw.dd or {}, type(raw.dk) == "table" and raw.dk or {}
 	for _, a in ipairs(Market.ASSETS) do
@@ -35191,7 +35218,7 @@ function SM:fallback(now)
 end
 
 -- copies a cleaned record into MKT (in place). force = takeover / demotion (any valid record); else only newer, fresh records.
--- Returns true when the closed candles changed (resend Days attributes), plus the news lines to log.
+-- Returns true when the closed candles or opens may have changed (resend Days / Open attributes), plus the news lines to log.
 function SM:adopt(rec, now, force)
 	local MK = self.MKT
 	if not force then
@@ -35201,8 +35228,15 @@ function SM:adopt(rec, now, force)
 			return false, {}
 		end
 	end
-	local first = self.rseq < 0 or self.filled
-	local dayCh = first or rec.day ~= MK.day
+	-- resend the Days / Open attributes on a new day, a takeover / demotion (force: after a split brain the record's candles can
+	-- differ on the same day) or whenever the stored candles or opens differ from ours
+	local dayCh = self.rseq < 0 or self.filled or force or rec.day ~= MK.day
+	for _, a in ipairs(dayCh and {} or Market.ASSETS) do
+		if (MK.open or {})[a.s] ~= rec.open[a.s] or Market.Enc((MK.dk or {})[a.s] or {}) ~= Market.Enc(rec.dk[a.s]) then
+			dayCh = true
+			break
+		end
+	end
 	MK.px, MK.open, MK.dd, MK.dk, MK.hist = MK.px or {}, MK.open or {}, MK.dd or {}, MK.dk or {}, MK.hist or {}
 	for _, a in ipairs(Market.ASSETS) do
 		MK.px[a.s] = rec.px[a.s]
@@ -35221,12 +35255,15 @@ function SM:adopt(rec, now, force)
 		MK.day = rec.day
 	end
 	MK.evx = rec.evx and { sec = rec.evx.sec, lf = rec.evx.lf } or nil
-	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl")
-	local mine = MK.xb2
-	if rec.xb2 then
-		MK.xb2 = { t0 = rec.xb2.t0, lf = rec.xb2.lf, ["end"] = rec.xb2["end"] }
-	elseif not (mine and Market.RplOn(MK, now) and now - mine.t0 < 60) then
-		MK.xb2 = nil
+	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl"),
+	-- also when the record still holds an older, ended rally; for a minute at most, and never against a rally running there
+	local mine, rb = MK.xb2, rec.xb2
+	local keep = mine and Market.RplOn(MK, now) and now - mine.t0 < 60
+	if keep and rb and (rb.t0 >= mine.t0 or Market.RplOn({ xb2 = rb }, now)) then
+		keep = false
+	end
+	if not keep then
+		MK.xb2 = rb and { t0 = rb.t0, lf = rb.lf, ["end"] = rb["end"] } or nil
 	end
 	MK.noFill, MK.filled, self.filled = true, nil, nil
 	self.rseq = rec.seq
@@ -35245,6 +35282,9 @@ function SM:claim(now)
 		return self.ds:UpdateAsync(S.KEY, function(old)
 			local o = S.Clean(old, now)
 			other, future = nil, false
+			if self.closing then -- Release ran while this claim was in flight: never take the lease on the way out
+				return nil
+			end
 			if o and o.future then
 				future = true
 				return nil
@@ -35264,6 +35304,13 @@ function SM:claim(now)
 		end)
 	end)
 	self.lastW = now
+	if self.closing then -- the claim landed just before Release: free the lease again
+		if ok and type(res) == "table" and type(res.lease) == "table" and res.lease.id == self.id then
+			pcall(self.write, self, now, nil)
+		end
+		self.mode = "follow"
+		return false, {}
+	end
 	if not ok then
 		self.warn("market claim failed: " .. tostring(res))
 		if self.mode == "init" then
@@ -35299,11 +35346,15 @@ function SM:write(now, lease)
 	if not self:hasBudget("UpdateAsync") then
 		return false, {}
 	end
-	local MK, other, seq = self.MKT, nil, nil
+	local MK, other, seq, quit = self.MKT, nil, nil, false
 	local ok, err = pcall(function()
 		self.ds:UpdateAsync(S.KEY, function(old)
 			local o = S.Clean(old, now)
-			other = nil
+			other, quit = nil, false
+			if self.closing and lease then -- a loop write still in flight when Release ran: don't store the lease again
+				quit = true
+				return nil
+			end
 			if o and o.future then
 				other = o
 				return nil
@@ -35325,6 +35376,10 @@ function SM:write(now, lease)
 		self.warn("market write failed: " .. tostring(err))
 		return false, {}
 	end
+	if quit then
+		self.mode = "follow"
+		return false, {}
+	end
 	if other then
 		self.news = {}
 		if other.future then
@@ -35337,6 +35392,9 @@ function SM:write(now, lease)
 	self.writes += 1
 	self.news = {}
 	self.rseq, self.rday, self.wday, self.rlease = seq, MK.day, MK.day, lease and lease.id or nil
+	if self.closing and lease then -- this write landed just before Release's: free the lease again
+		return self:write(now, nil)
+	end
 	return false, {}
 end
 
@@ -35418,6 +35476,9 @@ end
 -- Call every market tick (after the runner's Step / DayStep). Never errors. Returns (resend the Days / Open attributes, news lines
 -- from the runner to log here). No DataStore (Studio without API access): the old per-server market from the first call on.
 function SM:Tick(now)
+	if self.closing then -- shutting down (Release): no read, no claim, no write
+		return false, {}
+	end
 	if not self.ds then
 		if self.mode == "init" then
 			return self:fallback(now), {}
@@ -35442,8 +35503,11 @@ end
 -- attributes.
 function SM:Run(now, wev)
 	local MK, news, all = self.MKT, {}, false
+	if self.closing then
+		return news, false
+	end
 	if self:Steps() then
-		news = Market.Step(MK.px, MK.hist)
+		news = Market.Step(MK.px, MK.hist, MK) -- MK: the pull to p0 leaves the event / rally factor out
 		Market.WevStep(MK, now, wev and wev(now)) -- web wevMk, before the RPL step like web mktStep
 		local cool = Market.RplStep(MK, now)
 		local h = MK.hist[Market.XRPB.sym]
@@ -35464,8 +35528,11 @@ function SM:Run(now, wev)
 	return news, all or sa
 end
 
--- BindToClose: the runner stores the market one last time and frees the lease so another server takes over at once
+-- BindToClose: the runner stores the market one last time and frees the lease so another server takes over at once. From here on
+-- (closing) Tick / Run do nothing on this server, so the market loop, still ticking during BindToClose, can't read the freed lease
+-- and claim it back, and a loop write or claim already in flight can't store a lease (its transform sees closing and cancels).
 function SM:Release(now)
+	self.closing = true
 	if self.mode ~= "run" or not self.ds then
 		return
 	end
