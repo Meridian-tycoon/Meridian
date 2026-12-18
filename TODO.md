@@ -118,3 +118,5 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-tester] (medium, roblox-ipot) live two-server test of player share trading: buy/sell/dividends/delist cash-out, lost-answer recovery, dev halt/delist
 - [ ] [meridian-builder] (low, roblox-ipot) IPOTrade.lua rst: a stale save (from before an empty entry was dropped after HKEEP) can restore shares the holder had already sold if the listing still has rq left; cap a restore by the holder's last known listing state or drop rq once HKEEP has passed since the republish
 - [ ] [meridian-builder] (low, roblox-ipot) IPOTrade.lua republish: rq is computed against the founder's saved o.pool, which can be stale (trades after the last mirror); recompute pool/rq from o.pub - o.held at republish or reconcile on the next mirror
+- [ ] [meridian-builder] (low, roblox/civil) Civil.lua ~418 C.Plot claim uses ctyScale (USA ~3x CI op cost); consider Intel.Cost-based pricing if CI shows net-profitable in wars
+- [ ] [meridian-tester] (medium, roblox/civil) play-test shared fallout across two servers (strike, paid clear, stale strike ignored), rebuild job overwrite/cancel, leaving within 30 s of a strike
