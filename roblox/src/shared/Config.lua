@@ -9,8 +9,11 @@ return {
 	DataStoreName = "MeridiaSave_v1",
 	-- Roblox user ids allowed to import a web save ("Copy save for Roblox" in the web game's Dev tab).
 	-- Find yours on your Roblox profile URL: roblox.com/users/<id>/profile
+	-- Mark's UserId goes here (it is not written anywhere in the repo yet). Until it is, the server also counts the place's owner
+	-- (game.CreatorId when a user, not a group, owns the place: Mark's Vanzmtl account for Meridia Tycoon) as a dev at once, so dev ids
+	-- never depend on the username lookup alone.
 	DevUserIds = {},
-	-- Usernames work too; the server looks up their user id when it starts.
+	-- Usernames work too; the server looks up their user id when it starts and retries until the lookup works.
 	DevUsernames = { "Vanzmtl" },
 	-- Testing switch: true = dev accounts are treated as normal players by antitrust probes, fines and lobbying only
 	-- (all other dev powers stay). Mark turned it on 2026-12-17 to test the probe card; set it back to false when done.

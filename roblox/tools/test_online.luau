@@ -469,6 +469,99 @@ do
 	check("busy flag reset after grant", O.busy[DEV] == nil)
 end
 
+-- ---------- 13. nits: uid >= 2^53 refused, corrupted outbox entry doesn't stall Flush, history match needs h.to, grant history ----------
+do
+	local S = newStore()
+	local a, d = player(1, 1e6), player(DEV, 50, true)
+	check("send to inf refused", not (O.Send(a.s, a.ctx(), S.st, math.huge, "X", 10)) and a.s.cash == 1e6)
+	check("send to 1e300 refused", not (O.Send(a.s, a.ctx(), S.st, 1e300, "X", 10)) and a.s.cash == 1e6)
+	check("send to 2^53 refused", not (O.Send(a.s, a.ctx(), S.st, 2 ^ 53, "X", 10)))
+	check("grant to 2^53 refused", not (O.Grant(d.s, d.ctx(), S.st, 2 ^ 53, "X", 10)) and next(d.s.xfo) == nil)
+	-- corrupted outbox entry: v is not a number; Flush must not error, and pays/refunds nothing for it
+	O.S(a.s)
+	a.s.xfo["bad"] = { id = "bad", f = 1, to = 5, tn = "P5", v = "junk", t = clock }
+	local okF, log = pcall(O.Flush, a.s, a.ctx(), S.st)
+	check("Flush survives a corrupted v", okF and next(a.s.xfo) == nil, log)
+	check("Flush log line for corrupted v", okF and log[1] and log[1]:find("delivered") ~= nil, okF and log[1])
+	S.box[5] = nil
+	-- full inbox refund with a corrupted v: nothing refunded, no error
+	S.box[6] = { q = {}, done = {} }
+	for i = 1, O.QMAX do
+		table.insert(S.box[6].q, { id = "z" .. i, f = 9, fn = "Z", to = 6, v = 1, t = clock })
+	end
+	a.s.xfo["bad2"] = { id = "bad2", f = 1, to = 6, tn = "P6", v = {}, t = clock }
+	local c0 = a.s.cash
+	okF = pcall(O.Flush, a.s, a.ctx(), S.st)
+	check("full + corrupted v: no error, no refund", okF and a.s.cash == c0 and next(a.s.xfo) == nil, a.s.cash)
+	-- history match requires h.to: a received row with the same uid/amount/time is not touched
+	a.s.xf = { { from = "P7", u = 7, v = 300, t = clock, q = true }, { to = "P7", u = 7, v = 300, t = clock, q = true } }
+	a.s.xfo["s7"] = { id = "s7", f = 1, to = 7, tn = "P7", v = 300, t = clock }
+	O.Flush(a.s, a.ctx(), S.st)
+	check("received row left alone on delivery", a.s.xf[1].q == true, a.s.xf[1].q)
+	check("sent row cleared on delivery", a.s.xf[2].q == nil)
+	-- grant history: dev gets a "granted" row (g = 1); queued grant row cleared by Flush; dev cash untouched
+	local ok2, msg, r = O.Grant(d.s, d.ctx(), S.st, 8, "P8", 1234)
+	check("grant history row", ok2 and r == "ok" and d.s.xf[1].g == 1 and d.s.xf[1].to == "P8" and d.s.xf[1].v == 1234 and not d.s.xf[1].q, msg)
+	check("grant history row saved", d.saved.xf and d.saved.xf[1] and d.saved.xf[1].g == 1)
+	S.down = true
+	ok2, msg, r = O.Grant(d.s, d.ctx(), S.st, 8, "P8", 99)
+	check("queued grant row marked on its way", ok2 and r == "err" and d.s.xf[1].q == true and d.s.xf[1].g == 1)
+	S.down = false
+	O.Flush(d.s, d.ctx(), S.st)
+	check("queued grant row cleared by Flush", d.s.xf[1].q == nil and not d.s.xf[1].fail and d.s.cash == 50)
+end
+
+-- ---------- 14. dev ids unresolved: over-CAP entries kept, paid once the dev id is known; no money created ----------
+do
+	local S = newStore()
+	local b = player(2, 100)
+	local known, pending = false, true
+	local function ctxB()
+		local c = b.ctx()
+		c.devUid = function(u)
+			return known and u == DEV
+		end
+		c.devPending = function()
+			return pending
+		end
+		return c
+	end
+	S.box[2] = { q = {
+		{ id = "g1", f = DEV, fn = "The developer", to = 2, v = 1e13, t = clock, g = 1 },
+		{ id = "s1", f = DEV, fn = "Dev", to = 2, v = 6e11, t = clock },
+		{ id = "n1", f = 3, fn = "P3", to = 2, v = 500, t = clock },
+	}, done = {} }
+	local log = O.Sweep(b.s, ctxB(), S.st)
+	check("pending: under-CAP entry paid", b.s.cash == 600 and #log == 1, b.s.cash)
+	check("pending: over-CAP entries kept in inbox", qlen(S, 2) == 2 and not b.s.xfd.g1 and not b.s.xfd.s1 and not S.box[2].done.g1)
+	O.Sweep(b.s, ctxB(), S.st)
+	check("pending: second sweep pays nothing more", b.s.cash == 600 and qlen(S, 2) == 2)
+	-- crash replay while pending: still nothing extra
+	b.crash()
+	O.Sweep(b.s, ctxB(), S.st)
+	check("pending: crash replay pays nothing twice", b.s.cash == 600, b.s.cash)
+	-- ids resolved: dev entries are paid once
+	pending, known = false, true
+	O.Sweep(b.s, ctxB(), S.st)
+	check("resolved: dev entries paid", b.s.cash == 600 + 1e13 + 6e11 and qlen(S, 2) == 0, b.s.cash)
+	O.Sweep(b.s, ctxB(), S.st)
+	check("resolved: paid once", b.s.cash == 600 + 1e13 + 6e11)
+	-- a forged over-CAP entry from a non-dev: kept while pending, dropped unpaid once resolved
+	S.box[2] = { q = { { id = "f1", f = 3, fn = "P3", to = 2, v = 1e12, t = clock } }, done = {} }
+	pending = true
+	local c1 = b.s.cash
+	O.Sweep(b.s, ctxB(), S.st)
+	check("forged over-CAP kept while pending, unpaid", b.s.cash == c1 and qlen(S, 2) == 1)
+	pending = false
+	O.Sweep(b.s, ctxB(), S.st)
+	check("forged over-CAP dropped unpaid once resolved", b.s.cash == c1 and qlen(S, 2) == 0 and b.s.xfd.f1 ~= nil)
+	-- over DEVCAP is never kept, even while pending
+	S.box[2] = { q = { { id = "h1", f = DEV, fn = "Dev", to = 2, v = O.DEVCAP * 2, t = clock } }, done = {} }
+	pending = true
+	O.Sweep(b.s, ctxB(), S.st)
+	check("over DEVCAP dropped even while pending", b.s.cash == c1 and qlen(S, 2) == 0)
+end
+
 print(("test_online: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failed")

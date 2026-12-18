@@ -1224,20 +1224,42 @@ local function b64decode(data)
 	end))
 end
 
+-- Dev ids: Config.DevUserIds, the place owner (a user-owned place: game.CreatorId), and Config.DevUsernames looked up here. A failed
+-- lookup is retried (5 s, doubling up to 5 min) instead of once per server; until every name is found Economy.DevPending() is true
+-- and Send Money sweeps keep entries above Online.CAP in the inbox (a dev's grant or Send) instead of dropping them unpaid.
 local devIds = table.clone(Config.DevUserIds)
-for _, name in ipairs(Config.DevUsernames or {}) do
-	task.spawn(function()
-		local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
-		if ok and id then
-			table.insert(devIds, id)
-			local p = Players:GetPlayerByUserId(id)
-			if p then
-				push(p)
-			end
-		else
-			warn("Meridia: couldn't find Roblox user", name)
+do
+	pcall(function()
+		if game.CreatorType == Enum.CreatorType.User and game.CreatorId > 0 and not table.find(devIds, game.CreatorId) then
+			table.insert(devIds, game.CreatorId)
 		end
 	end)
+	local left = #(Config.DevUsernames or {})
+	function Economy.DevPending()
+		return left > 0
+	end
+	for _, name in ipairs(Config.DevUsernames or {}) do
+		task.spawn(function()
+			local wait = 5
+			while true do
+				local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
+				if ok and tonumber(id) then
+					if not table.find(devIds, id) then
+						table.insert(devIds, id)
+					end
+					left -= 1
+					local p = Players:GetPlayerByUserId(id)
+					if p then
+						push(p)
+					end
+					return
+				end
+				warn("Meridia: couldn't find Roblox user", name, "- retrying in", wait, "s")
+				task.wait(wait)
+				wait = math.min(wait * 2, 300)
+			end
+		end)
+	end
 end
 
 function Economy.IsDev(player)
@@ -2564,6 +2586,7 @@ do
 			devUid = function(uid)
 				return Economy.IsDev({ UserId = uid })
 			end,
+			devPending = Economy.DevPending,
 			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
 			save = function()
 				if not store or states[player] ~= s then
@@ -2607,6 +2630,8 @@ do
 			warn("Meridia: transfer sweep failed for", player.Name, l2)
 		end
 	end
+	-- the dev grant block below sweeps a recipient in this server at once (kept on Economy: no new top-level local)
+	Economy.XfSweep = sweep
 	local function ping(uid)
 		pcall(function()
 			game:GetService("MessagingService"):PublishAsync("meridia_xf", uid)
@@ -3348,7 +3373,8 @@ end)
 -- into the recipient's Send Money inbox (DataStore "meridia_xfer_v1", same key, UpdateAsync, idempotent id); only a server-verified dev
 -- (Economy.IsDev) can send one, and the recipient's server pays it on its normal sweep (join after the Online.JOIN window / 60 s / ping),
 -- capped at Online.DEVCAP because the entry's sender is the dev UserId. An undelivered grant stays in the dev's s.xfo and the Send Money
--- 60 s flush retries it (no refund: nothing was taken). Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
+-- 60 s flush retries it (no refund: nothing was taken). The dev gets a history row (g = 1, "granted"); a recipient in this server is
+-- swept at once (Economy.XfSweep); a failed grant save warns. Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
 -- cash, Shared/Deep.lua), so there is nobody to bring back.
 do
 	local GO = require(Shared:WaitForChild("Online"))
@@ -3425,18 +3451,28 @@ do
 			devUid = function(uid)
 				return Economy.IsDev({ UserId = uid })
 			end,
+			devPending = Economy.DevPending,
 			save = function()
 				if not store or states[player] ~= s then
+					warn("Meridia: grant save skipped for", player.Name, "(no DataStore or the save is no longer loaded)")
 					return false
 				end
-				return (pcall(function()
+				local okS, err = pcall(function()
 					store:SetAsync("u" .. player.UserId, s)
-				end))
+				end)
+				if not okS then
+					warn("Meridia: grant save failed for", player.Name, err)
+				end
+				return okS
 			end,
 		}
 		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, y, type(z) == "string" and z or "")
 		if ok and r == "ok" then
-			-- the recipient's server sweeps at once on this ping (this server included); every 60 s anyway
+			-- a recipient in this server is swept at once; other servers sweep on this ping (every 60 s anyway)
+			local rp = Players:GetPlayerByUserId(to)
+			if rp and Economy.XfSweep then
+				task.spawn(Economy.XfSweep, rp)
+			end
 			task.spawn(function()
 				pcall(function()
 					game:GetService("MessagingService"):PublishAsync("meridia_xf", to)
