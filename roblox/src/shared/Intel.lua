@@ -144,12 +144,18 @@ local function expose(s, n, T, log)
 		g.appr = math.max(0, g.appr - I.C.expose.appr)
 		table.insert(out, "approval −" .. I.C.expose.appr)
 	end
-	local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
-	if ok and Civil.Sued then
-		local c = Civil.Sued(s, { k = "spy", who = "gov", n = n, amt = I.Cost(s, "humint", n) * 3, ev = 0.6, txt = ("your %s operation was exposed"):format(T.s) })
-		if c then
-			table.insert(out, n .. " sues at the International Court")
+	-- web crtExpose (Civil.Expose): n sues you at the International Court
+	local opk = "humint"
+	for k, v in pairs(I.OP) do
+		if v == T then
+			opk = k
 		end
+	end
+	local ok = pcall(function()
+		require(Shared:WaitForChild("Civil")).Expose(s, n, opk)
+	end)
+	if ok then
+		table.insert(out, n .. " sues at the International Court")
 	end
 	return "EXPOSED: " .. table.concat(out, ", ")
 end
@@ -194,14 +200,12 @@ local function effect(s, k, n, b, x, now)
 			if g and g.appr then
 				g.appr = math.min(100, g.appr + 2)
 			end
-			local foe = COUNTRIES[math.random(#COUNTRIES)]
-			if foe ~= s.pol.c then
-				local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
-				if ok and Civil.Claim then
-					Civil.Claim(s, { k = "spy", who = "gov", n = foe, amt = I.Cost(s, "humint", foe) * 4, ev = 0.55, txt = "its spy ring was arrested in your country" })
-				end
-				r ..= (" · %s spy ring arrested, approval +2, grounds to sue"):format(foe)
-			end
+			-- web crtSpyRing (Civil.SpyRing): the country most at odds with you is blamed
+			local okR, sn = pcall(function()
+				return require(Shared:WaitForChild("Civil")).SpyRing(s, s.pol.c, now)
+			end)
+			sn = okR and sn or nil
+			r ..= (" · %sspy ring arrested, approval +2%s"):format(sn and sn .. " " or "", sn and ", grounds to sue" or "")
 		end
 		return r
 	elseif k == "stir" then
@@ -259,7 +263,7 @@ function I.Foil(s, n, k, log)
 		return false
 	end
 	if ok then
-		Civil.Claim(s, { k = "plot", who = "gov", n = n, amt = I.Cost(s, "humint", n) * 5, ev = 0.6, txt = "counterintelligence foiled its planned strike on you" })
+		pcall(Civil.Plot, s, n, k) -- web crtPlot
 	end
 	if log then
 		table.insert(log, ("🛡 Counterintelligence foiled a planned strike by %s"):format(n))

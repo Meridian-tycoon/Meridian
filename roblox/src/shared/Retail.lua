@@ -343,6 +343,11 @@ function Retail.Block(b, c, ci, s)
 			end
 		end
 	end
+	-- web bizBlock: uninhabitable (ICBM fallout) or being rebuilt (Civil.Block)
+	local why = s and require(Shared:WaitForChild("Civil")).Block(s, ci) or ""
+	if why ~= "" then
+		return why
+	end
 	if (b.key == "port" or b.key == "airport") and (c.size or 3) < 3 then
 		return (b.key == "port" and "Seaports" or "Airports") .. " need a size 3+ city"
 	end

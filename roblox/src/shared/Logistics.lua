@@ -122,7 +122,7 @@ function L.Hire(s, i, from, to, g, q)
 		inv[g] = nil
 	end
 	s.hired = s.hired or {}
-	table.insert(s.hired, { ri = i, from = from, to = to, g = g, q = q, price = Q.price, arr = os.time() + Q.sec, lost = math.random() > Q.rel })
+	table.insert(s.hired, { ri = i, from = from, to = to, g = g, q = q, price = Q.price, arr = os.time() + Q.sec, lost = math.random() > Q.rel, dep = os.time() })
 	return true, ("%s is shipping it: arrives in %d min"):format(Retail.RIVALS[i].n, math.ceil(Q.sec / 60))
 end
 
@@ -243,6 +243,9 @@ function L.Run(s)
 			if h.lost then
 				s.cash += h.price
 				table.insert(log, ("%s lost your %s shipment. Refunded $%d"):format(rv, Data.Goods[h.g] and Data.Goods[h.g].name or h.g, h.price))
+				pcall(function() -- web crtCargo: grounds to sue the carrier
+					require(Shared:WaitForChild("Civil")).Cargo(s, h, now)
+				end)
 			else
 				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, h.to, h.g, h.q) or h.q
 				if left > 0 then
@@ -274,6 +277,14 @@ function L.Run(s)
 			local rk = tostring(j.ri)
 			l.rep[rk] = math.min(50, (l.rep[rk] or 0) + 1)
 			table.insert(log, ("Trucking: delivered %d t of %s for %s, +$%d"):format(j.tons, j.g, Retail.RIVALS[j.ri].n, j.pay))
+			if j.late then
+				pcall(function() -- web crtLate: the rival may sue over a late delivery
+					local c = require(Shared:WaitForChild("Civil")).Late(s, j, now)
+					if c then
+						table.insert(log, ("⚖️ %s is suing you for $%d"):format(c.n, c.amt))
+					end
+				end)
+			end
 		else
 			table.insert(jobs, j)
 		end
