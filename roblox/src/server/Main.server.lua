@@ -223,6 +223,7 @@ local function save(player)
 	if not (s and store) then
 		return
 	end
+	s.offT = os.time() -- offline catch-up stamp (Shared/Offline.lua)
 	local ok, err = pcall(function()
 		store:SetAsync("u" .. player.UserId, s)
 	end)
@@ -2128,7 +2129,62 @@ Players.PlayerAdded:Connect(function(player)
 	nw.Name = "Net worth"
 	nw.Parent = ls
 	ls.Parent = player
-	states[player] = load(player)
+	do
+		-- Offline catch-up (Shared/Offline.lua, web catchUp/accrue/saleTick, OFFCAP 30 days): once per join, the window starts at
+		-- the later of the save's stamp and a per-player ledger moved forward by one atomic UpdateAsync, so a stale or duplicate
+		-- save never pays the same hours twice; no ledger (DataStore off or error) = no catch-up.
+		local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
+		local prev, okL = nil, false
+		if store then
+			okL = pcall(function()
+				DataStoreService:GetDataStore("meridia_off_v1"):UpdateAsync("o" .. player.UserId, function(old)
+					prev = old
+					return O.Led(old, now)
+				end)
+			end)
+		end
+		if not player.Parent then
+			return
+		end
+		local d, capped = 0, false
+		if okL then
+			d, capped = O.Span(s, now, prev)
+		end
+		if d > 0 then
+			local r = O.Run(s, d, {
+				inc = function(x)
+					return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
+				end,
+				shops = function(x, h)
+					Retail.Step(x, h)
+					Companies.Acc(x, h)
+				end,
+				bal = function(x)
+					local b = 0
+					for _, co in ipairs(Companies.State(x).l) do
+						b += co.bal or 0
+					end
+					return b
+				end,
+				space = Space.Acc,
+				upk = HQ.TotalUpkeep,
+				tax = function(x, h)
+					local reg, un = HQ.Taxable(x, true)
+					local t = HQ.State(x).tax
+					t.reg += reg * h
+					t.unreg += un * h
+				end,
+				hour = Bank.Hour,
+			})
+			Bank.CardCover(s)
+			local line = O.Line(d, r, capped)
+			if line then
+				logLine(s, line)
+			end
+		end
+		s.offT = now
+		states[player] = s
+	end
 	push(player)
 end)
 
