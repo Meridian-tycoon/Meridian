@@ -2,8 +2,9 @@
 -- milDisband, milDeclare, milEndWar, milPeace, milGarrison, milHome, milReinforce, milHour, milOccIncome; WPNCFG, wpnBuild, wpnTick, wpnFire,
 -- wpnRetal, wpnLand). Only a Leader (Office.lua) runs it. s.pol.mil = {units, morale, supply, wars, occ, cd, rep, log, wpn, wq, strikes};
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
--- Death counts, city damage and fallout live in Civil.lua. Not ported: city scorch marks, missile flight animations, air defence/bunker/interceptions, peacetime WMD strikes,
--- the shared online strike feed, the ICBM fallout zone, garrisons abroad for allies, president perks.
+-- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
+-- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
+-- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes, the shared online strike feed, the ICBM fallout zone, garrisons abroad for allies, president perks.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -309,9 +310,16 @@ function A.ADSt(s)
 	m.ads = m.ads or { n = 0, h = 0 }
 	return m
 end
+-- web adMine: a city of the country you govern or control
+local function adMine(s, c)
+	local p = s.pol
+	return c ~= nil and p ~= nil and (p.r or -1) >= 0 and p.c ~= nil and (c.country == p.c or (p.ctrl ~= nil and p.ctrl[c.country] ~= nil))
+end
+-- web adCover: chance your batteries over city ci shoot down weapon k (levels stack as independent rolls);
+-- a Military-base Patriot Site adds 3% per level to Patriot batteries over your own cities (web mbaLv("pat"))
 function A.ADCover(s, k, ci)
 	local p = s.pol
-	if not p or (p.r or -1) < 0 then
+	if not p or (p.r or -1) < 0 or not p.c then
 		return 0
 	end
 	local b = A.ADSt(s).ad[tostring(ci)]
@@ -324,21 +332,49 @@ function A.ADCover(s, k, ci)
 			q *= (1 - y.p) ^ math.min(A.AD.max, b[key])
 		end
 	end
+	if (b.pat or 0) > 0 and adMine(s, Data.Cities[tonumber(ci) or 0]) then
+		local ok, Off = pcall(require, Shared:WaitForChild("Office"))
+		q *= 1 - 0.03 * (ok and Off.BLv(s, "pat") or 0)
+	end
 	return 1 - q
 end
-local function adRoll(s, k, ci)
+-- web adRoll: one interceptor charge per attempt (none used when nothing covers the city)
+function A.ADRoll(s, k, ci, rnd)
 	local pr = A.ADCover(s, k, ci)
+	if pr <= 0 then
+		return false
+	end
 	local m = A.ADSt(s)
-	if pr <= 0 or m.adc < 1 then
+	if m.adc < 1 then
 		return false
 	end
 	m.adc -= 1
 	m.ads.n += 1
-	local h = math.random() < pr
+	local h = (rnd or math.random()) < pr
 	if h then
 		m.ads.h += 1
 	end
 	return h
+end
+-- web ironDome: dev account only, while on (s.dome ~= 0) every missile and WMD aimed at a city of the country the dev governs is stopped
+function A.IronDome(s, ci, dev)
+	local p, c = s.pol, Data.Cities[tonumber(ci) or 0]
+	return (dev == true or s.devp == true) and s.dome ~= 0 and c ~= nil and p ~= nil and (p.r or -1) >= 0 and p.c ~= nil and c.country == p.c
+end
+-- web bunkIntercept: Iron Dome, then your batteries (adRoll), then the bunker's own air defence (BUNKCFG.ad, Level 2+, regular missiles only).
+-- Returns "dome" | "ad" | "bunk" when the strike is shot down, nil when it lands.
+function A.Intercept(s, k, ci, dev, rnd)
+	if A.IronDome(s, ci, dev) then
+		return "dome"
+	end
+	if A.ADRoll(s, k, ci, rnd) then
+		return "ad"
+	end
+	local ok, Deep = pcall(require, Shared:WaitForChild("Deep"))
+	if ok and Deep.BunkAD(s) and Deep.BUNK.ad.k[k] and (rnd or math.random()) < Deep.BUNK.ad.p then
+		return "bunk"
+	end
+	return nil
 end
 local function wpnLand(s, n, k, ci, log)
 	local m, p = A.M(s)
@@ -346,8 +382,9 @@ local function wpnLand(s, n, k, ci, log)
 	if require(Shared:WaitForChild("Intel")).Foil(s, n, k, log) then
 		return
 	end
-	if adRoll(s, k, ci) then
-		local t = ("🛡 Air defence over %s shot down %s's %s"):format(Data.Cities[ci].name, n, string.lower(W.n))
+	local by = A.Intercept(s, k, ci)
+	if by then
+		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or "")
 		logm(m, t)
 		table.insert(log, "Government: " .. t)
 		return

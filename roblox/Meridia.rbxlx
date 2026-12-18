@@ -806,8 +806,9 @@ return AT
 -- milDisband, milDeclare, milEndWar, milPeace, milGarrison, milHome, milReinforce, milHour, milOccIncome; WPNCFG, wpnBuild, wpnTick, wpnFire,
 -- wpnRetal, wpnLand). Only a Leader (Office.lua) runs it. s.pol.mil = {units, morale, supply, wars, occ, cd, rep, log, wpn, wq, strikes};
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
--- Death counts, city damage and fallout live in Civil.lua. Not ported: city scorch marks, missile flight animations, air defence/bunker/interceptions, peacetime WMD strikes,
--- the shared online strike feed, the ICBM fallout zone, garrisons abroad for allies, president perks.
+-- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
+-- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
+-- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes, the shared online strike feed, the ICBM fallout zone, garrisons abroad for allies, president perks.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -1113,9 +1114,16 @@ function A.ADSt(s)
 	m.ads = m.ads or { n = 0, h = 0 }
 	return m
 end
+-- web adMine: a city of the country you govern or control
+local function adMine(s, c)
+	local p = s.pol
+	return c ~= nil and p ~= nil and (p.r or -1) >= 0 and p.c ~= nil and (c.country == p.c or (p.ctrl ~= nil and p.ctrl[c.country] ~= nil))
+end
+-- web adCover: chance your batteries over city ci shoot down weapon k (levels stack as independent rolls);
+-- a Military-base Patriot Site adds 3% per level to Patriot batteries over your own cities (web mbaLv("pat"))
 function A.ADCover(s, k, ci)
 	local p = s.pol
-	if not p or (p.r or -1) < 0 then
+	if not p or (p.r or -1) < 0 or not p.c then
 		return 0
 	end
 	local b = A.ADSt(s).ad[tostring(ci)]
@@ -1128,21 +1136,49 @@ function A.ADCover(s, k, ci)
 			q *= (1 - y.p) ^ math.min(A.AD.max, b[key])
 		end
 	end
+	if (b.pat or 0) > 0 and adMine(s, Data.Cities[tonumber(ci) or 0]) then
+		local ok, Off = pcall(require, Shared:WaitForChild("Office"))
+		q *= 1 - 0.03 * (ok and Off.BLv(s, "pat") or 0)
+	end
 	return 1 - q
 end
-local function adRoll(s, k, ci)
+-- web adRoll: one interceptor charge per attempt (none used when nothing covers the city)
+function A.ADRoll(s, k, ci, rnd)
 	local pr = A.ADCover(s, k, ci)
+	if pr <= 0 then
+		return false
+	end
 	local m = A.ADSt(s)
-	if pr <= 0 or m.adc < 1 then
+	if m.adc < 1 then
 		return false
 	end
 	m.adc -= 1
 	m.ads.n += 1
-	local h = math.random() < pr
+	local h = (rnd or math.random()) < pr
 	if h then
 		m.ads.h += 1
 	end
 	return h
+end
+-- web ironDome: dev account only, while on (s.dome ~= 0) every missile and WMD aimed at a city of the country the dev governs is stopped
+function A.IronDome(s, ci, dev)
+	local p, c = s.pol, Data.Cities[tonumber(ci) or 0]
+	return (dev == true or s.devp == true) and s.dome ~= 0 and c ~= nil and p ~= nil and (p.r or -1) >= 0 and p.c ~= nil and c.country == p.c
+end
+-- web bunkIntercept: Iron Dome, then your batteries (adRoll), then the bunker's own air defence (BUNKCFG.ad, Level 2+, regular missiles only).
+-- Returns "dome" | "ad" | "bunk" when the strike is shot down, nil when it lands.
+function A.Intercept(s, k, ci, dev, rnd)
+	if A.IronDome(s, ci, dev) then
+		return "dome"
+	end
+	if A.ADRoll(s, k, ci, rnd) then
+		return "ad"
+	end
+	local ok, Deep = pcall(require, Shared:WaitForChild("Deep"))
+	if ok and Deep.BunkAD(s) and Deep.BUNK.ad.k[k] and (rnd or math.random()) < Deep.BUNK.ad.p then
+		return "bunk"
+	end
+	return nil
 end
 local function wpnLand(s, n, k, ci, log)
 	local m, p = A.M(s)
@@ -1150,8 +1186,9 @@ local function wpnLand(s, n, k, ci, log)
 	if require(Shared:WaitForChild("Intel")).Foil(s, n, k, log) then
 		return
 	end
-	if adRoll(s, k, ci) then
-		local t = ("🛡 Air defence over %s shot down %s's %s"):format(Data.Cities[ci].name, n, string.lower(W.n))
+	local by = A.Intercept(s, k, ci)
+	if by then
+		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or "")
 		logm(m, t)
 		table.insert(log, "Government: " .. t)
 		return
@@ -6597,7 +6634,8 @@ return D
 --           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt}; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
 -- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
 -- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on your city costs cash, not your life.
--- Not ported: the 3D galaxy map and hangar, trade routes, alien fuel markets, the Scythe manager queue and watch list, bunker HUD and air defence.
+-- The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
+-- Not ported: the 3D galaxy map and hangar, trade routes, alien fuel markets, the Scythe manager queue and watch list, the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local GX = require(Shared:WaitForChild("WorldExtras"))
@@ -6626,6 +6664,7 @@ D.BUNK = {
 	lv = { { n = "Reinforced shelter", cost = 25e6, build = 2 }, { n = "Hardened bunker", cost = 200e6, build = 6 }, { n = "Deep command bunker", cost = 900e6, build = 12 }, { n = "Doomsday vault", cost = 4e9, build = 24 } },
 	surv = { { msl = 0.6, clu = 0.5, emp = 1, nuke = 0, hbomb = 0, icbm = 0 }, { msl = 1, clu = 1, emp = 1, nuke = 0.7, hbomb = 0.5, icbm = 0 }, { msl = 1, clu = 1, emp = 1, nuke = 0.8, hbomb = 0.7, icbm = 0.9 }, { msl = 1, clu = 1, emp = 1, nuke = 1, hbomb = 1, icbm = 1 } },
 	loss = { msl = 0.1, clu = 0.15, gas = 0.2, emp = 0.3, nuke = 0.5, hbomb = 0.75, icbm = 1 },
+	ad = { from = 2, p = 0.7, k = { msl = true } }, -- web BUNKCFG.ad: air defence from Level 2, 70% per regular missile, missiles only
 	cap = 150e12,
 }
 local function money(v)
@@ -6854,6 +6893,10 @@ function D.Bunk(s)
 	b.lv = math.clamp(math.floor(b.lv or 0), 0, 4)
 	b.vault = math.max(0, b.vault or 0)
 	return b
+end
+-- web bunkAD: the bunker's air defence is online from Level 2 (rolled in Army.Intercept, web bunkIntercept)
+function D.BunkAD(s)
+	return type(s.bunk) == "table" and (tonumber(s.bunk.lv) or 0) >= D.BUNK.ad.from
 end
 function D.Worth(s)
 	local t = type(s.bunk) == "table" and (s.bunk.vault or 0) or 0
@@ -13321,7 +13364,7 @@ return T
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
 -- the nuclear licence (web NLC, nlcOk, nlcApply), weapon tests (web WTCFG, wtPlayer, wtDay) and AI missile strikes in world wars (web AIMCFG, aimHour, aimHit).
 -- s.intel = {on, net, nu, cd, intel = {country = {o, s, i = until}}, log, ci, n, ok}; s.cspy = {ag = {{n, sk, xp, op}}, log, n, ok, caught, sh};
--- s.nlc = "ok"; s.wtest = {l, nx, ld}; s.aim = {h = {{city, t, until, dmg}}, t}.
+-- s.nlc = "ok"; s.wtest = {l, nx, ld}; s.aim = {h = {{city, t, until, dmg}}, t}. AI missiles roll Army.Intercept (Iron Dome, batteries, bunker) before they hit (web aimLand).
 -- Roblox: tension between two countries is the s.wars level (War.lua), so a false flag raises that level and back-channel talks lower it.
 -- Weapon tests are fired at open sea from this screen (no map picking). Not ported: the shared online tension board, test rings on the globe.
 local Shared = script.Parent
@@ -13744,7 +13787,11 @@ function I.Tick(s, log, ctx)
 						for _, sh in ipairs(s.shops or {}) do
 							mine += sh.city == ci and 1 or 0
 						end
-						if ci and mine > 0 then
+						-- web aimLand: a missile at a city where you have businesses rolls Iron Dome, your batteries and the bunker first
+						local by = ci and mine > 0 and require(Shared:WaitForChild("Army")).Intercept(s, "msl", ci, ctx.dev)
+						if by then
+							table.insert(log, ("🛡 %s's missile intercepted over %s by %s"):format(att, Data.Cities[ci].name, by == "dome" and "Iron Dome" or "your air defense"))
+						elseif ci and mine > 0 then
 							local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
 							local inj = ok and Civil.Inj(s, "gov:" .. att)
 							local dm = I.AIM.hit * (I.CiOn(s) and I.C.ciDmg or 1) * (inj and 0.5 or 1)
@@ -24751,6 +24798,7 @@ return Pres
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
 -- You act in the city you are in. Rent is paid per real hour; tenants, the market index and listings move once per game day (1 real hour).
 -- s.props = {{id, city, k, pct, occ, furn}}; s.flip = {mk, sh, dz, pv, list = {[ci] = {d, l}}, own, hist, n, pr, seq, t}
+-- War factor (web flipWar): war level x city damage (Civil.DmgLvl) x 0.9 while an AI missile hit is live. Not ported: flipDay's extra damage odds from city damage and AI hits.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local War = require(Shared:WaitForChild("War"))
@@ -24826,8 +24874,31 @@ function P.Ssn(c)
 	local ph = ((((t.yday - 60) % 365) / 365) + (c.lat < 0 and 0.5 or 0)) % 1
 	return (FL.ssn.b + FL.ssn.a * math.sin(2 * math.pi * (ph - 0.125))) * (math.abs(c.lat) < 23.5 and 0.5 or 1)
 end
-function P.WarF(s, c)
-	return FL.war[math.clamp(War.Lvl(s, c.country), 0, 4)] or 1
+-- web flipHit: a live AI missile hit on the city (s.aim.h, Intel.lua)
+function P.Hit(s, ci, now)
+	now = now or os.time()
+	local a = type(s.aim) == "table" and s.aim.h
+	for _, x in ipairs(type(a) == "table" and a or {}) do
+		if type(x) == "table" and x.city == ci and now < (tonumber(x["until"]) or 0) then
+			return x
+		end
+	end
+	return nil
+end
+-- web flipWar: war level, then lasting city damage (1 - min(0.6, dmgLvl x 0.8), Civil.DmgLvl), then a live AI missile hit x0.9
+function P.WarF(s, c, ci)
+	local m = FL.war[math.clamp(War.Lvl(s, c.country), 0, 4)] or 1
+	if ci then
+		local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
+		local dl = ok and Civil.DmgLvl(s, ci) or 0
+		if dl > 0 then
+			m *= 1 - math.min(0.6, dl * 0.8)
+		end
+		if P.Hit(s, ci) then
+			m *= 0.9
+		end
+	end
+	return m
 end
 function P.Pres(s, ci)
 	local n = 0
@@ -24846,13 +24917,13 @@ function P.Mk(s, ci)
 	local f = s.flip or {}
 	local d = (f.mk and f.mk[tostring(ci)]) or drift0(ci)
 	local sh = math.min(0, (f.sh and f.sh[tostring(ci)]) or 0)
-	return math.clamp(d * (1 + sh) * (1 + P.Ssn(c)) * P.WarF(s, c) * P.Pres(s, ci), 0.3, 1.7)
+	return math.clamp(d * (1 + sh) * (1 + P.Ssn(c)) * P.WarF(s, c, ci) * P.Pres(s, ci), 0.3, 1.7)
 end
 function P.Why(s, ci)
 	local c, f, out = city(ci), s.flip or {}, {}
 	local d = ((f.mk and f.mk[tostring(ci)]) or drift0(ci)) - 1
 	local sh = math.min(0, (f.sh and f.sh[tostring(ci)]) or 0)
-	local ss, w, p = P.Ssn(c), P.WarF(s, c) - 1, P.Pres(s, ci) - 1
+	local ss, w, p = P.Ssn(c), P.WarF(s, c, ci) - 1, P.Pres(s, ci) - 1
 	if math.abs(d) >= 0.01 then
 		table.insert(out, { d > 0 and "📈 Local demand" or "📉 Local demand", d })
 	end
@@ -27651,18 +27722,22 @@ return S
       <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">Supermarket</string>
-          <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, smS, smParts, smMult, smWage, smHour, smFill).
--- s.smkt[ci] = {tier, mk, ls (goods on sale), sh (shelf stock), st (staff counts), add, ab (auto-buy), loy, mem, sb, pu, pcd, rv, war, wcd, rep}.
--- Runs once per game day (one real hour). No 3D layout on Roblox: every shelf counts as a standard shelf.
+          <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
+-- smParts, smMult, smWage, smHour, smFill).
+-- s.smkt[ci] = {tier, mk, ls (goods on sale, = goods on fixtures), sh (shelf stock), st (staff counts), sl (staff skill levels 1-5), lay (fixtures
+-- {i, k, g = goods per slot, pd = cash paid}), fid, add, ab (auto-buy), loy, mem, sb, pu, pcd, rv, war, wcd, rep}.
+-- Runs once per game day (one real hour). Fixtures are a list on Roblox (no 3D floor plan, so no placement, moving or "near the entrance +6%").
+-- Old saves and new stores get their goods on free fixtures (cold goods in fridges/freezers, web smAutoLay). Selling a fixture refunds 50% of
+-- what was paid for it (web SM_FX_REFUND); free starter fixtures refund nothing (Roblox only, so a store can't turn them into cash).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Economy = require(Shared:WaitForChild("Economy"))
 
 local SM = {}
 SM.TIER = {
-	{ n = "Mini-mart", slots = 12, m = 1, cash = 2, stock = 1, up = 0 },
-	{ n = "Supermarket", slots = 24, m = 1.6, cash = 5, stock = 3, up = 220000 },
-	{ n = "Hypermarket", slots = 35, m = 2.3, cash = 10, stock = 6, up = 650000 },
+	{ n = "Mini-mart", slots = 12, fx = 10, m = 1, cash = 2, stock = 1, up = 0 },
+	{ n = "Supermarket", slots = 24, fx = 18, m = 1.6, cash = 5, stock = 3, up = 220000 },
+	{ n = "Hypermarket", slots = 35, fx = 30, m = 2.3, cash = 10, stock = 6, up = 650000 },
 }
 SM.MK = { { n = "Discount", p = 0.85 }, { n = "Low", p = 0.93 }, { n = "Normal", p = 1 }, { n = "High", p = 1.15 }, { n = "Premium", p = 1.3 } }
 SM.ADD = {
@@ -27674,7 +27749,53 @@ SM.JOB = { { k = "cash", n = "Cashiers", w = 130 }, { k = "stock", n = "Stockers
 SM.G = { "bread", "flour", "sugar", "rice", "pasta", "beef", "pork", "chicken", "burgers", "cheese", "butter", "yoghurt", "milk", "eggs", "fruit", "veg", "canned", "cbeans", "ccorn", "cmeat", "cbeef", "soup", "snacks", "salt", "coffee", "softdrinks", "juice", "water", "wine", "soap", "detergent", "tpaper", "paper", "clothes", "batteries" }
 SM.RIV = { "FreshCo", "ValuMart", "Greenbasket", "MegaSave", "Daily Harvest", "PriceRite", "Kwik Grocer", "Urban Pantry" }
 SM.PROMO_FEE, SM.SB_FEE, SM.LOY_FEE, SM.CT_FEE, SM.CAP0 = 3000, 25000, 180, 0.05, 100000
+-- store fixtures (web SM_FX): sl = goods slots, cold = what it keeps cold (f fridge, z freezer)
+SM.FX = {
+	shelf = { n = "Standard shelf", ic = "🗄", sl = 2, cost = 4000, tip = "2 goods, one per side" },
+	fridge = { n = "Fridge", ic = "🥛", sl = 2, cost = 12000, cold = "f", tip = "2 goods; dairy needs one" },
+	freezer = { n = "Freezer chest", ic = "🧊", sl = 2, cost = 9000, cold = "z", tip = "2 goods; meat and burgers need one" },
+	endcap = { n = "End-cap display", ic = "⭐", sl = 1, cost = 3000, tip = "1 good, +15% sales for it" },
+	produce = { n = "Produce stand", ic = "🍎", sl = 2, cost = 5000, tip = "2 goods; fruit, veg and bread +10%" },
+}
+SM.FXK = { "shelf", "fridge", "freezer", "endcap", "produce" }
+SM.COLD = { milk = "f", cheese = "f", butter = "f", yoghurt = "f", burgers = "z", beef = "z", pork = "z", chicken = "z" }
+SM.PROD = { fruit = true, veg = true, bread = true }
+SM.FX_REFUND = 0.5
+SM.SLMAX = 5
+-- web smSL: a job's skill level 1-5
+function SM.SL(t, k)
+	return math.clamp(math.floor(tonumber((t.sl or {})[k]) or 1), 1, SM.SLMAX)
+end
+local JW = { cash = 130, stock = 125, sec = 160, mgr = 320 }
+-- web smPay: pay +25% per level
+function SM.Pay(t, k, p, l)
+	return JW[k] * p * (1 + 0.25 * ((l or SM.SL(t, k)) - 1))
+end
+-- web smTrainFee: one-off fee per worker = 5 days of base pay x current level
+function SM.TrainFee(t, k, p)
+	return math.floor(JW[k] * p * 5 * SM.SL(t, k) * math.max(1, tonumber(t.st[k]) or 0) + 0.5)
+end
+-- web smSkFx: what a level does
+function SM.SkFx(k, l)
+	if k == "cash" then
+		return ("serves like %.2f cashiers, +%d%% sales"):format(1 + 0.15 * (l - 1), 3 * (l - 1))
+	elseif k == "stock" then
+		return ("works like %.2f stockers, +%d%% sales%s"):format(1 + 0.15 * (l - 1), 3 * (l - 1), l >= 2 and ", 2nd restock after sales" or "")
+	elseif k == "sec" then
+		return ("theft risk ×%.2f"):format(0.4 * (1 - 0.15 * (l - 1)))
+	end
+	return ("+%d%% sales"):format(8 + 2 * (l - 1))
+end
 
+local function money(v)
+	local a = math.abs(v)
+	for _, u in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+		if a >= u[1] then
+			return ("$%.2f%s"):format(a / u[1], u[2])
+		end
+	end
+	return ("$%d"):format(math.floor(a + 0.5))
+end
 local function P(ci)
 	return Economy.PRICE[Data.Cities[ci].size or 3]
 end
@@ -27732,7 +27853,146 @@ function SM.S(s, ci)
 		t = { tier = 1, mk = 3, ls = ls, sh = {}, st = { cash = 2, stock = 1, sec = 0, mgr = 0 }, add = {}, ab = {}, loy = false, mem = 0, sb = false, pu = 0, pcd = 0, war = 0, wcd = 0, rv = SM.Rival(ci).base, rep = {} }
 		s.smkt[k] = t
 	end
+	t.sl = type(t.sl) == "table" and t.sl or {}
+	for j in pairs(JW) do
+		t.sl[j] = SM.SL(t, j)
+	end
+	if type(t.lay) ~= "table" then
+		SM.AutoLay(s, ci, t)
+	end
+	local mx = math.max(1, math.floor(tonumber(t.fid) or 1))
+	for i = #t.lay, 1, -1 do
+		local f = t.lay[i]
+		if type(f) ~= "table" or not SM.FX[f.k] then
+			table.remove(t.lay, i)
+		end
+	end
+	for _, f in ipairs(t.lay) do
+		local sl = SM.FX[f.k].sl
+		local g = {}
+		for j = 1, sl do
+			local x = type(f.g) == "table" and f.g[j] or nil
+			g[j] = (type(x) == "string" and Data.Goods[x]) and x or false
+		end
+		f.g = g
+		f.pd = math.max(0, tonumber(f.pd) or 0)
+		if not (tonumber(f.i) and f.i >= 1) then
+			f.i = mx
+		end
+		mx = math.max(mx, f.i + 1)
+	end
+	t.fid = mx
+	SM.Sync(t)
 	return t
+end
+-- web smSyncLs: goods on sale = goods on any fixture
+function SM.Sync(t)
+	local ls = {}
+	for _, f in ipairs(t.lay) do
+		for _, g in ipairs(f.g) do
+			if g and not table.find(ls, g) then
+				table.insert(ls, g)
+			end
+		end
+	end
+	t.ls = ls
+end
+function SM.Slots(t)
+	local n = 0
+	for _, f in ipairs(t.lay or {}) do
+		n += SM.FX[f.k] and SM.FX[f.k].sl or 0
+	end
+	return n
+end
+-- goods no longer on any fixture go back to the depot (web smDrop)
+local function drop(s, ci, t, gs)
+	SM.Sync(t)
+	local n = 0
+	for _, g in ipairs(gs) do
+		if g and not table.find(t.ls, g) then
+			local q = t.sh[g] or 0
+			t.sh[g] = nil
+			if q > 0 then
+				s.inv = s.inv or {}
+				local inv = s.inv[tostring(ci)] or {}
+				s.inv[tostring(ci)] = inv
+				inv[g] = (inv[g] or 0) + q
+				n += q
+			end
+		end
+	end
+	return n
+end
+-- web smAutoLay: the goods already on sale go on free fixtures, cold goods into fridges/freezers, up to the tier's fixture cap;
+-- goods that find no fixture go back to the depot with their shelf stock (Roblox: web leaves that stock on the shelf, unsold)
+function SM.AutoLay(s, ci, t)
+	t.lay, t.fid = {}, math.max(1, math.floor(tonumber(t.fid) or 1))
+	local cap = (SM.TIER[t.tier] or SM.TIER[1]).fx
+	local need = { fridge = {}, freezer = {}, shelf = {} }
+	local old = {}
+	for _, g in ipairs(type(t.ls) == "table" and t.ls or {}) do
+		if type(g) == "string" and Data.Goods[g] then
+			table.insert(old, g)
+			local c = SM.COLD[g]
+			table.insert(c == "f" and need.fridge or c == "z" and need.freezer or need.shelf, g)
+		end
+	end
+	for _, k in ipairs({ "fridge", "freezer", "shelf" }) do
+		local gs, sl = need[k], SM.FX[k].sl
+		for i = 1, #gs, sl do
+			if #t.lay >= cap then
+				break
+			end
+			local f = { i = t.fid, k = k, g = {}, pd = 0 }
+			for j = 1, sl do
+				f.g[j] = gs[i + j - 1] or false
+			end
+			t.fid += 1
+			table.insert(t.lay, f)
+		end
+	end
+	drop(s, ci, t, old)
+end
+function SM.FxCost(ci, k)
+	return math.floor(SM.FX[k].cost * P(ci) + 0.5)
+end
+-- web smFree: best free slot for a good (a cold good wants its fridge/freezer, others a plain fixture, end-caps first)
+function SM.Free(t, g)
+	local cd = SM.COLD[g]
+	local best, bi, bs = nil, nil, -1
+	for _, f in ipairs(t.lay) do
+		local d = SM.FX[f.k]
+		for i, x in ipairs(f.g) do
+			if not x then
+				local sc = (cd and (d.cold == cd and 3 or 0) or (d.cold and 0 or 2)) + (f.k == "endcap" and 1 or 0)
+				if sc > bs then
+					best, bi, bs = f, i, sc
+				end
+			end
+		end
+	end
+	return best, bi
+end
+-- web smGF: how well a good's best placement sells: end-cap +15%, produce stand +10% (fruit, veg, bread), cold goods outside the right fridge/freezer 60%
+function SM.GF(t, g)
+	local b = 0
+	for _, f in ipairs(t.lay) do
+		if table.find(f.g, g) then
+			local d, cd = SM.FX[f.k], SM.COLD[g]
+			local m = 1
+			if f.k == "endcap" then
+				m *= 1.15
+			end
+			if f.k == "produce" and SM.PROD[g] then
+				m *= 1.1
+			end
+			if cd and d.cold ~= cd then
+				m *= 0.6
+			end
+			b = math.max(b, m)
+		end
+	end
+	return b > 0 and b or 1
 end
 function SM.Cap(s, ci, t)
 	return math.floor(30 * SM.TIER[t.tier].m * (1 + 0.3 * (math.max(1, SM.Lv(s, ci)) - 1)) + 0.5)
@@ -27749,7 +28009,7 @@ end
 SM.In = inS
 local function staffF(t)
 	local tr = SM.TIER[t.tier]
-	return math.min(1, t.st.cash / tr.cash, t.st.stock / tr.stock)
+	return math.min(1, t.st.cash * (1 + 0.15 * (SM.SL(t, "cash") - 1)) / tr.cash, t.st.stock * (1 + 0.15 * (SM.SL(t, "stock") - 1)) / tr.stock)
 end
 local function cust(t, day)
 	return SM.MK[t.mk].p ^ -2.2 * (t.sb and 0.95 or 1) * (day < t.pu and 1.4 or 1)
@@ -27778,14 +28038,20 @@ function SM.Parts(s, ci)
 			favN += 1
 		end
 	end
+	local lay = 0
+	for _, g in ipairs(on) do
+		lay += SM.GF(t, g)
+	end
 	return {
 		variety = 0.35 + 0.85 * v + (v >= 1 and 0.25 or 0),
 		size = tr.m,
 		price = (p - 0.6) / 0.4 * p ^ -2.2,
 		staff = 0.35 + 0.65 * staffF(t),
-		mgr = t.st.mgr > 0 and 1.08 or 1,
+		skill = (t.st.cash > 0 and 1 + 0.03 * (SM.SL(t, "cash") - 1) or 1) * (t.st.stock > 0 and 1 + 0.03 * (SM.SL(t, "stock") - 1) or 1),
+		mgr = t.st.mgr > 0 and 1.08 + 0.02 * (SM.SL(t, "mgr") - 1) or 1,
 		fav = 1 + 0.05 * favN,
 		addons = add,
+		layout = n > 0 and lay / n or 1,
 		promo = day < t.pu and 1.22 or 1,
 		brand = 1 + math.min(0.3, 0.06 * (SM.Chain(s) - 1)),
 		own = t.sb and 1.08 or 1,
@@ -27811,7 +28077,7 @@ function SM.Wage(s, ci)
 	end
 	local w = 0
 	for _, j in ipairs(SM.JOB) do
-		w += (t.st[j.k] or 0) * j.w * P(ci)
+		w += (t.st[j.k] or 0) * SM.Pay(t, j.k, P(ci))
 	end
 	return w + (t.loy and SM.LOY_FEE * P(ci) or 0)
 end
@@ -27855,6 +28121,7 @@ function SM.Hour(s, log)
 		local ci = tonumber(k)
 		local lv = SM.Lv(s, ci)
 		if lv > 0 then
+			t = SM.S(s, ci)
 			local c = Data.Cities[ci]
 			local tr = SM.TIER[t.tier]
 			local spent = 0
@@ -27867,18 +28134,18 @@ function SM.Hour(s, log)
 			local q0 = 0.5 * (1 + 0.55 * (lv - 1)) * math.sqrt(tr.m) * cu
 			local units = 0
 			for _, g in ipairs(on) do
-				local q = math.min(t.sh[g], q0 * (table.find(fav, g) and 1.3 or 1))
+				local q = math.min(t.sh[g], q0 * (table.find(fav, g) and 1.3 or 1) * SM.GF(t, g))
 				t.sh[g] -= q
 				units += q
 			end
-			local pth = 0.05 * (t.st.sec > 0 and 0.4 or 1)
+			local pth = 0.05 * (t.st.sec > 0 and 0.4 * (1 - 0.15 * (SM.SL(t, "sec") - 1)) or 1)
 			if #on > 0 and math.random() < pth then
 				local g = on[math.random(#on)]
 				local q = t.sh[g] * (0.1 + math.random() * 0.15)
 				t.sh[g] -= q
 				table.insert(log, ("🛒 Shoplifters took %d %s from your supermarket in %s"):format(math.floor(q), string.lower(Data.Goods[g].name), c.name))
 			end
-			if t.st.stock > 0 then
+			if t.st.stock > 0 and SM.SL(t, "stock") >= 2 then -- web: 2nd restock after sales from stocker level 2
 				for _, g in ipairs(t.ls) do
 					fill(s, ci, t, g, false)
 				end
@@ -27907,7 +28174,8 @@ function SM.Hour(s, log)
 	end
 end
 
--- player actions: a = tier | mk | staff | add | good | ab | promo | loy | sb
+-- player actions: a = tier | mk | staff | train | add | good | ab | promo | loy | sb | fxbuy (x = fixture kind) | fxsell (x = fixture id) |
+-- slot (x = fixture id, y = slot: take that good off the fixture)
 function SM.Act(s, ci, a, x, y)
 	if SM.Lv(s, ci) == 0 then
 		return false, "Open a supermarket here first"
@@ -27953,24 +28221,87 @@ function SM.Act(s, ci, a, x, y)
 		if not Data.Goods[x] or not table.find(SM.G, x) then
 			return false, "Not sold in supermarkets"
 		end
-		local i = table.find(t.ls, x)
-		if i then
-			table.remove(t.ls, i)
-			local q = t.sh[x] or 0
-			t.sh[x] = nil
-			if q > 0 then
-				local inv = s.inv[tostring(ci)] or {}
-				s.inv[tostring(ci)] = inv
-				inv[x] = (inv[x] or 0) + q
+		if table.find(t.ls, x) then
+			for _, f in ipairs(t.lay) do
+				for j, g in ipairs(f.g) do
+					if g == x then
+						f.g[j] = false
+					end
+				end
 			end
+			drop(s, ci, t, { x })
 			return true, "Taken off the shelves"
 		end
-		if #t.ls >= SM.TIER[t.tier].slots then
-			return false, "No free shelf space. Upgrade the store"
+		local f, j = SM.Free(t, x)
+		if not f then
+			return false, "No free shelf slot. Buy a fixture below"
 		end
-		table.insert(t.ls, x)
+		f.g[j] = x
+		SM.Sync(t)
 		fill(s, ci, t, x, false)
-		return true, "On the shelves"
+		return true, ("%s put on a %s"):format(Data.Goods[x].name, string.lower(SM.FX[f.k].n))
+	elseif a == "train" then -- web smAct train
+		if not JW[x] then
+			return false, "Unknown job"
+		end
+		local l = SM.SL(t, x)
+		if l >= SM.SLMAX then
+			return false, "Already fully trained"
+		end
+		if not ((t.st[x] or 0) > 0) then
+			return false, "Hire someone first"
+		end
+		local fee = SM.TrainFee(t, x, p)
+		if s.cash < fee then
+			return false, "Not enough cash"
+		end
+		s.cash -= fee
+		t.sl[x] = l + 1
+		return true, ("%s trained to level %d for %s. Pay now %s/day each."):format(({ cash = "Cashiers", stock = "Stockers", sec = "Security guards", mgr = "Store manager" })[x], l + 1, money(fee), money(SM.Pay(t, x, p)))
+	elseif a == "fxbuy" then -- web smFxAdd (no floor position on Roblox)
+		local d = type(x) == "string" and SM.FX[x]
+		if not d then
+			return false, "Unknown fixture"
+		end
+		local tr = SM.TIER[t.tier]
+		if #t.lay >= tr.fx then
+			return false, ("A %s holds at most %d fixtures. Upgrade the store for more floor space."):format(tr.n, tr.fx)
+		end
+		local v = SM.FxCost(ci, x)
+		if s.cash < v then
+			return false, "Not enough cash"
+		end
+		s.cash -= v
+		local f = { i = t.fid, k = x, g = {}, pd = v }
+		for j = 1, d.sl do
+			f.g[j] = false
+		end
+		t.fid += 1
+		table.insert(t.lay, f)
+		return true, ("%s bought for %s"):format(d.n, money(v))
+	elseif a == "fxsell" then -- web smFxSell: 50% back of what was paid
+		local id = tonumber(x)
+		for i, f in ipairs(t.lay) do
+			if f.i == id then
+				table.remove(t.lay, i)
+				local v = math.floor(f.pd * SM.FX_REFUND + 0.5)
+				s.cash += v
+				local n = drop(s, ci, t, f.g)
+				return true, ("Sold the %s for %s.%s"):format(string.lower(SM.FX[f.k].n), money(v), n > 0 and (" %d units went back to your depot."):format(math.floor(n + 0.5)) or "")
+			end
+		end
+		return false, "Gone"
+	elseif a == "slot" then -- web smSlotSet(.., null): empty one slot
+		local id, j = tonumber(x), tonumber(y)
+		for _, f in ipairs(t.lay) do
+			if f.i == id and j and f.g[j] ~= nil then
+				local old = f.g[j]
+				f.g[j] = false
+				drop(s, ci, t, { old })
+				return true, "Slot cleared"
+			end
+		end
+		return false, "Gone"
 	elseif a == "ab" then
 		t.ab[x] = not t.ab[x] or nil
 		return true, t.ab[x] and "Auto-buy on (+5%)" or "Auto-buy off"
@@ -35471,7 +35802,7 @@ local function shopPage(parent, ci)
 				act("sm", ci, a, x, y)
 			end
 		end
-		section(parent, ("🛒 %s · %d/%d goods on the shelves · sales ×%.2f"):format(tr.n, #on, tr.slots, SM.Mult(state, ci)), 150)
+		section(parent, ("🛒 %s · %d/%d goods on the shelves · %d/%d fixtures · sales ×%.2f"):format(tr.n, #on, SM.Slots(t), #(t.lay or {}), tr.fx, SM.Mult(state, ci)), 150)
 		local rep = t.rep[1]
 		text(parent, ("Last hour: %s units sold · rival %s takes %d%% · loyalty members %d%%%s"):format(rep and rep.u or 0, SM.Rival(ci).n, math.floor(t.rv * 100), math.floor(t.mem * 100), rep and rep.ab > 0 and (" · auto-buy " .. money(rep.ab)) or ""), 12, T.muted, SANS, 151)
 		local r1 = buttonRow(parent, 152)
@@ -35490,13 +35821,30 @@ local function shopPage(parent, ci)
 		for _, j in ipairs(SM.JOB) do
 			pill(r3, ("− %s"):format(j.n), "ghost", sm("staff", j.k, -1))
 			pill(r3, ("%s: %d +"):format(j.n, t.st[j.k] or 0), "chip", sm("staff", j.k, 1))
+			-- staff skill (web smSkFx / smTrainFee): stars and a Train button
+			pill(r3, SM.SL(t, j.k) >= SM.SLMAX and (string.rep("★", SM.SL(t, j.k)) .. " Max level") or ("%s Train %s"):format(string.rep("★", SM.SL(t, j.k)) .. string.rep("☆", SM.SLMAX - SM.SL(t, j.k)), money(SM.TrainFee(t, j.k, Economy.PRICE[c.size or 3]))), (SM.SL(t, j.k) < SM.SLMAX and (t.st[j.k] or 0) > 0) and "chip" or "ghost", sm("train", j.k))
 		end
+		text(parent, ("Now: cashiers %s · stockers %s · security %s · manager %s"):format(SM.SkFx("cash", SM.SL(t, "cash")), SM.SkFx("stock", SM.SL(t, "stock")), SM.SkFx("sec", SM.SL(t, "sec")), SM.SkFx("mgr", SM.SL(t, "mgr"))), 12, T.muted, SANS, 154)
 		local r4 = buttonRow(parent, 155)
 		for _, ad in ipairs(SM.ADD) do
 			pill(r4, t.add[ad.k] and ("✓ " .. ad.n) or (ad.n .. " · " .. money(ad.cost * Economy.PRICE[c.size or 3])), t.add[ad.k] and "chipOn" or "chip", sm("add", ad.k))
 		end
-		text(parent, "Shelves (tap to put on sale or take off; ⟳ = auto-buy at market +5% when the depot runs out):", 12, T.muted, SANS, 156)
-		local r5 = buttonRow(parent, 157)
+		-- fixtures (web SM_FX), as a list: buy, sell (50% of what you paid back), tap a good on a fixture to take it off
+		text(parent, ("Fixtures (%d/%d). Cold goods sell at 60%% outside a fridge or freezer; an end-cap gives +15%%, a produce stand +10%% to fruit, veg and bread:"):format(#(t.lay or {}), tr.fx), 12, T.muted, SANS, 156)
+		local rf = buttonRow(parent, 157)
+		for _, k in ipairs(SM.FXK) do
+			pill(rf, ("%s %s · %s"):format(SM.FX[k].ic, SM.FX[k].n, money(SM.FxCost(ci, k))), #(t.lay or {}) < tr.fx and "chip" or "ghost", sm("fxbuy", k))
+		end
+		for _, f in ipairs(t.lay or {}) do
+			local rr = buttonRow(parent, 158)
+			pill(rr, ("%s %s #%d"):format(SM.FX[f.k].ic, SM.FX[f.k].n, f.i), "ghost", nil)
+			for j, g in ipairs(f.g) do
+				pill(rr, g and (Data.Goods[g].name .. ((SM.COLD[g] and SM.FX[f.k].cold ~= SM.COLD[g]) and (" ⚠ needs " .. (SM.COLD[g] == "f" and "fridge" or "freezer")) or "") .. " ✕") or "empty", g and "chipOn" or "ghost", g and sm("slot", f.i, j) or nil)
+			end
+			pill(rr, ("Sell · %s"):format(money(math.floor((f.pd or 0) * SM.FX_REFUND + 0.5))), "ghost", sm("fxsell", f.i))
+		end
+		text(parent, "Goods (tap to put on the best free fixture slot or take off sale; ⟳ = auto-buy at market +5% when the depot runs out):", 12, T.muted, SANS, 168)
+		local r5 = buttonRow(parent, 169)
 		for _, g in ipairs(SM.G) do
 			if Data.Goods[g] then
 				local isOn = table.find(t.ls, g) ~= nil

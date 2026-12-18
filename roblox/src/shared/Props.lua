@@ -1,6 +1,7 @@
 -- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
 -- You act in the city you are in. Rent is paid per real hour; tenants, the market index and listings move once per game day (1 real hour).
 -- s.props = {{id, city, k, pct, occ, furn}}; s.flip = {mk, sh, dz, pv, list = {[ci] = {d, l}}, own, hist, n, pr, seq, t}
+-- War factor (web flipWar): war level x city damage (Civil.DmgLvl) x 0.9 while an AI missile hit is live. Not ported: flipDay's extra damage odds from city damage and AI hits.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local War = require(Shared:WaitForChild("War"))
@@ -76,8 +77,31 @@ function P.Ssn(c)
 	local ph = ((((t.yday - 60) % 365) / 365) + (c.lat < 0 and 0.5 or 0)) % 1
 	return (FL.ssn.b + FL.ssn.a * math.sin(2 * math.pi * (ph - 0.125))) * (math.abs(c.lat) < 23.5 and 0.5 or 1)
 end
-function P.WarF(s, c)
-	return FL.war[math.clamp(War.Lvl(s, c.country), 0, 4)] or 1
+-- web flipHit: a live AI missile hit on the city (s.aim.h, Intel.lua)
+function P.Hit(s, ci, now)
+	now = now or os.time()
+	local a = type(s.aim) == "table" and s.aim.h
+	for _, x in ipairs(type(a) == "table" and a or {}) do
+		if type(x) == "table" and x.city == ci and now < (tonumber(x["until"]) or 0) then
+			return x
+		end
+	end
+	return nil
+end
+-- web flipWar: war level, then lasting city damage (1 - min(0.6, dmgLvl x 0.8), Civil.DmgLvl), then a live AI missile hit x0.9
+function P.WarF(s, c, ci)
+	local m = FL.war[math.clamp(War.Lvl(s, c.country), 0, 4)] or 1
+	if ci then
+		local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
+		local dl = ok and Civil.DmgLvl(s, ci) or 0
+		if dl > 0 then
+			m *= 1 - math.min(0.6, dl * 0.8)
+		end
+		if P.Hit(s, ci) then
+			m *= 0.9
+		end
+	end
+	return m
 end
 function P.Pres(s, ci)
 	local n = 0
@@ -96,13 +120,13 @@ function P.Mk(s, ci)
 	local f = s.flip or {}
 	local d = (f.mk and f.mk[tostring(ci)]) or drift0(ci)
 	local sh = math.min(0, (f.sh and f.sh[tostring(ci)]) or 0)
-	return math.clamp(d * (1 + sh) * (1 + P.Ssn(c)) * P.WarF(s, c) * P.Pres(s, ci), 0.3, 1.7)
+	return math.clamp(d * (1 + sh) * (1 + P.Ssn(c)) * P.WarF(s, c, ci) * P.Pres(s, ci), 0.3, 1.7)
 end
 function P.Why(s, ci)
 	local c, f, out = city(ci), s.flip or {}, {}
 	local d = ((f.mk and f.mk[tostring(ci)]) or drift0(ci)) - 1
 	local sh = math.min(0, (f.sh and f.sh[tostring(ci)]) or 0)
-	local ss, w, p = P.Ssn(c), P.WarF(s, c) - 1, P.Pres(s, ci) - 1
+	local ss, w, p = P.Ssn(c), P.WarF(s, c, ci) - 1, P.Pres(s, ci) - 1
 	if math.abs(d) >= 0.01 then
 		table.insert(out, { d > 0 and "📈 Local demand" or "📉 Local demand", d })
 	end

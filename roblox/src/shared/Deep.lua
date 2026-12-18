@@ -4,7 +4,8 @@
 --           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt}; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
 -- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
 -- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on your city costs cash, not your life.
--- Not ported: the 3D galaxy map and hangar, trade routes, alien fuel markets, the Scythe manager queue and watch list, bunker HUD and air defence.
+-- The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
+-- Not ported: the 3D galaxy map and hangar, trade routes, alien fuel markets, the Scythe manager queue and watch list, the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local GX = require(Shared:WaitForChild("WorldExtras"))
@@ -33,6 +34,7 @@ D.BUNK = {
 	lv = { { n = "Reinforced shelter", cost = 25e6, build = 2 }, { n = "Hardened bunker", cost = 200e6, build = 6 }, { n = "Deep command bunker", cost = 900e6, build = 12 }, { n = "Doomsday vault", cost = 4e9, build = 24 } },
 	surv = { { msl = 0.6, clu = 0.5, emp = 1, nuke = 0, hbomb = 0, icbm = 0 }, { msl = 1, clu = 1, emp = 1, nuke = 0.7, hbomb = 0.5, icbm = 0 }, { msl = 1, clu = 1, emp = 1, nuke = 0.8, hbomb = 0.7, icbm = 0.9 }, { msl = 1, clu = 1, emp = 1, nuke = 1, hbomb = 1, icbm = 1 } },
 	loss = { msl = 0.1, clu = 0.15, gas = 0.2, emp = 0.3, nuke = 0.5, hbomb = 0.75, icbm = 1 },
+	ad = { from = 2, p = 0.7, k = { msl = true } }, -- web BUNKCFG.ad: air defence from Level 2, 70% per regular missile, missiles only
 	cap = 150e12,
 }
 local function money(v)
@@ -261,6 +263,10 @@ function D.Bunk(s)
 	b.lv = math.clamp(math.floor(b.lv or 0), 0, 4)
 	b.vault = math.max(0, b.vault or 0)
 	return b
+end
+-- web bunkAD: the bunker's air defence is online from Level 2 (rolled in Army.Intercept, web bunkIntercept)
+function D.BunkAD(s)
+	return type(s.bunk) == "table" and (tonumber(s.bunk.lv) or 0) >= D.BUNK.ad.from
 end
 function D.Worth(s)
 	local t = type(s.bunk) == "table" and (s.bunk.vault or 0) or 0
