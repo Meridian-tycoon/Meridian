@@ -1,7 +1,11 @@
--- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
+-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
+-- spH, spAiAt, spAiSats, spFeed: the seeded world launch registry, both directions).
 -- s.space = {fl = {{id, t, at}}, log, seq, inc}; s.sats = satellites in orbit (+0.5% demand each, up to +50%).
 -- Launches come from Spaceport output ("Orbital launches", a government-only good) in your depot; the government pays per launch.
--- Not ported yet: colonies, mission control dashboard, Mars civilisation research.
+-- Moon colonies and the Space manager live in Colony.lua, the Mars base in Mars.lua; the Space phone shows the mission
+-- control panel (launch rate, next launch ETA, AI program cadence, upcoming and recent AI launches).
+-- Not ported yet: the full mission control window (web spOpen/spDraw tabs, Fleet orbit table, Player space programs card),
+-- the Mars civilisation −1% failure cut in SP.Fail, the spaceport power bonus (web s.pw, no power grid in Roblox).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -117,7 +121,8 @@ local function h32(str)
 	local h = 2166136261
 	for i = 1, #str do
 		h = bit32.bxor(h, string.byte(str, i))
-		h = (h * 16777619) % 4294967296
+		-- web Math.imul(h, 16777619): 16777619 = 256 * 65536 + 403, split so no product passes 2^53
+		h = (h * 403 + ((h * 256) % 65536) * 65536) % 4294967296
 	end
 	return h
 end
@@ -132,25 +137,124 @@ function SP.AiSats(a, now)
 	local k = math.floor(((now or os.time()) - SP.E0) / SP.SLOT)
 	return a[3] + math.floor(math.max(0, k) * a[4] / 100 * 0.96)
 end
-function SP.Feed(now, n)
+SP.H32 = h32
+-- web spFeed(now, dir, n): the n launches nearest to now, dir < 0 = past (t <= now, newest first), dir > 0 = upcoming
+-- (t > now, soonest first). Seeded by slot number, so every server and every player sees the same registry.
+function SP.Feed(now, n, dir)
+	dir = (dir or -1) > 0 and 1 or -1
 	local out, k0 = {}, math.floor((now - SP.E0) / SP.SLOT)
-	for d = 0, 300 do
+	for d = 0, 299 do
 		if #out >= n then
 			break
 		end
+		local k = k0 + dir * d
 		for _, a in ipairs(SP.AI) do
-			local e = SP.AiAt(a, k0 - d)
-			if e and e.t <= now then
+			local e = SP.AiAt(a, k)
+			if e and (if dir > 0 then e.t > now else e.t <= now) then
 				table.insert(out, e)
 			end
 		end
 	end
 	table.sort(out, function(p, q)
+		if dir > 0 then
+			return p.t < q.t
+		end
 		return p.t > q.t
 	end)
 	while #out > n do
 		table.remove(out)
 	end
 	return out
+end
+-- web SPAI cadence column: a[4] % of 10-minute slots launch, f1(a[4] * .06) launches per game day (one real hour)
+function SP.AiRate(a)
+	return a[4] * 0.06
+end
+-- web spPorts: my spaceport cities with their launch rate (launches per game day = real hour) and depot stock.
+-- Web rate = out.launches * effHa * thr * s.k (last cycle's input share). Roblox keeps no s.k, so k is the share of the
+-- next production cycle the depot can feed now (the same min(stock / need) Economy.RunDay uses), across all spaceports in the city.
+function SP.Ports(s)
+	local Economy = require(Shared:WaitForChild("Economy"))
+	local Config = require(Shared:WaitForChild("Config"))
+	local op = Economy.OpByKey and Economy.OpByKey.spaceport
+	if not op or type(s.biz) ~= "table" then
+		return {}
+	end
+	local f = (Config.DaySeconds or 3600) / 3600
+	local m, list = {}, {}
+	for _, b in ipairs(s.biz) do
+		local c = type(b) == "table" and b.op == "spaceport" and tonumber(b.city) or nil
+		if c and Data.Cities[c] then
+			local p = m[c]
+			if not p then
+				local inv = type(s.inv) == "table" and s.inv[tostring(c)] or nil
+				inv = type(inv) == "table" and inv or {}
+				local l = tonumber(inv.launches) or 0
+				p = { c = c, n = 0, rate = 0, mul = 0, inv = inv, st = { launches = (l == l and l > 0) and l or 0 } }
+				m[c] = p
+				table.insert(list, p)
+			end
+			p.n += 1
+			p.mul += Economy.OutMul(b) * Economy.SiteMult(b, s)
+		end
+	end
+	for _, p in ipairs(list) do
+		local k = 1
+		for g, q in pairs(op.inputs) do
+			local need = q * p.mul * f
+			if need > 0 then
+				local have = tonumber(p.inv[g]) or 0
+				k = math.min(k, math.max(0, have == have and have or 0) / need)
+			end
+		end
+		p.k = k
+		p.rate = (op.outputs.launches or 0) * p.mul * k
+		p.inv = nil
+	end
+	table.sort(list, function(a, b)
+		return a.c < b.c
+	end)
+	return list
+end
+-- web spRate: launches per game day (one real hour) across all my spaceports
+function SP.Rate(s, P)
+	local t = 0
+	for _, p in ipairs(P or SP.Ports(s)) do
+		t += p.rate
+	end
+	return t
+end
+-- web spEta: hours until the next launch is ready; 0 = one is ready now, math.huge = stalled
+function SP.Eta(s, P)
+	P = P or SP.Ports(s)
+	for _, p in ipairs(P) do
+		if p.st.launches >= 1 then
+			return 0
+		end
+	end
+	local b = math.huge
+	for _, p in ipairs(P) do
+		if p.rate > 0 then
+			b = math.min(b, (1 - (p.st.launches % 1)) / p.rate)
+		end
+	end
+	return b
+end
+-- web spDur
+function SP.Dur(hrs)
+	if hrs ~= hrs or hrs == math.huge then
+		return "stalled"
+	end
+	local m = math.floor(hrs * 60 + 0.5)
+	return m < 60 and (m .. " min") or (("%d h %d min"):format(m // 60, m % 60))
+end
+-- web spAgo / spIn
+function SP.Ago(t, now)
+	local m = math.floor(((now or os.time()) - t) / 60 + 0.5)
+	return m < 1 and "just now" or m < 60 and (m .. " min ago") or m < 1440 and ((m // 60) .. " h ago") or ((m // 1440) .. " d ago")
+end
+function SP.In(t, now)
+	local m = math.max(0, math.floor((t - (now or os.time())) / 60 + 0.5))
+	return m < 1 and "any moment" or m < 60 and ("in " .. m .. " min") or ("in %d h %d min"):format(m // 60, m % 60)
 end
 return SP

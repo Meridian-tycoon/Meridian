@@ -3518,11 +3518,37 @@ local function renderPhone(target, appKey, plain)
 					act("space", "deorbit", x.id)
 				end)
 			end
-			n += 1
-			section(body, "World launch registry", n)
-			for _, e in ipairs(Space.Feed(os.time(), 8)) do
+			-- mission control panel (web spDraw ov KPIs + wr tab: spRate, spEta, SPAI cadence, spFeed both ways)
+			do
+				local now, P = os.time(), Space.Ports(state)
+				local ready, rate, eta, spy = 0, Space.Rate(state, P), Space.Eta(state, P), Space.Cnt(state, "spy") > 0
+				for _, p in ipairs(P) do
+					ready += math.floor(p.st.launches)
+				end
 				n += 1
-				text(body, ("%s (%s) · %s · %s · %d min ago"):format(e.a, e.c, Space.T[e.ty][1], e.ok and "success" or "failed", math.floor((os.time() - e.t) / 60)), 12, T.muted, SANS, n)
+				section(body, "📊 Mission control", n)
+				n += 1
+				text(body, ("Launches ready %d · next launch %s · launch rate %.1f/day (%d spaceport%s · 1 day = 1 real hour)"):format(ready, ready > 0 and "Ready now" or #P > 0 and Space.Dur(eta) or "Build a spaceport", rate, #P, #P == 1 and "" or "s"), 13, T.ink, MONO, n)
+				n += 1
+				section(body, "Government & AI space programs", n)
+				for _, a in ipairs(Space.AI) do
+					n += 1
+					text(body, ("%s (%s) · %s satellites · %.1f launches/day"):format(a[1], a[2], money(Space.AiSats(a, now)):sub(2), Space.AiRate(a)), 12, T.muted, SANS, n)
+				end
+				n += 1
+				text(body, ("🧑‍🚀 You · %d satellites · %.1f launches/day"):format(state.sats or 0, rate), 12, T.ink, BOLD, n)
+				for dir = 1, -1, -2 do
+					n += 1
+					section(body, dir > 0 and "Upcoming launches" or "Recent launches", n)
+					for _, e in ipairs(Space.Feed(now, 8, dir)) do
+						n += 1
+						text(body, ("%s · %s · %s · %s"):format(os.date("%H:%M", e.t), dir > 0 and Space.In(e.t, now) or Space.Ago(e.t, now), e.a, spy and (Space.T[e.ty][2] .. " " .. Space.T[e.ty][1] .. (dir > 0 and " · scheduled" or e.ok and " · success" or " · failed")) or (dir > 0 and "classified · scheduled" or "classified · launched")), 12, T.muted, SANS, n)
+					end
+				end
+				if not spy then
+					n += 1
+					text(body, "Put a spy satellite in orbit to see payloads and outcomes.", 12, T.muted, SANS, n)
+				end
 			end
 			n += 1
 			section(body, "🌙 Moon colonies", n)
