@@ -117,8 +117,21 @@ end
 do
 	local x, z, on = M.LandmarkPos(Toronto, M.LANDMARKS[2])
 	check("CN Tower on Toronto's map, about 1 km out", on and math.sqrt(x * x + z * z) > 500 and math.sqrt(x * x + z * z) < 1500, x .. "," .. z)
-	local _, _, onP = M.LandmarkPos(Paris, M.LANDMARKS[1])
-	check("Eiffel Tower is off Paris's map (4 km from its centre point)", not onP)
+	local ex, ez, onP, tileP = M.LandmarkPos(Paris, M.LANDMARKS[1])
+	check("Eiffel Tower ~4 km west of Paris's centre point", ex < -3800 and ex > -4400 and math.abs(ez) < 500, ex .. "," .. ez)
+	check("Eiffel Tower is built on an extra tile next to the 3x3", onP and tileP and tileP[1] == -2 and tileP[2] == 0, tileP and (tileP[1] .. "," .. tileP[2]))
+	local xt, xn = M.Extra(Paris)
+	check("Paris map gets exactly one extra tile", #xt == 1 and #xn == 1 and xn[1][1] == ex)
+	-- two landmarks on the same ring-2 tile: the tile is added once, both positions kept
+	table.insert(M.LANDMARKS, { n = "eiffel2", lat = M.LANDMARKS[1].lat + 0.0005, lon = M.LANDMARKS[1].lon + 0.0005 })
+	local dt, dn = M.Extra(Paris)
+	table.remove(M.LANDMARKS)
+	check("shared extra tile added once", #dt == 1 and #dn == 2 and dt[1][1] == -2 and dt[1][2] == 0, #dt .. "/" .. #dn)
+	check("Toronto and Dubai need no extra tile", #M.Extra(Toronto) == 0 and #M.Extra(Dubai) == 0)
+	-- a landmark three tiles out stays unbuilt (the map grows by one ring at most)
+	local far = { name = "Far", lat = 48.85837, lon = 2.29448 + 0.09 }
+	local _, _, onF = M.LandmarkPos(far, M.LANDMARKS[1])
+	check("three tiles out: not built", not onF and #M.Extra(far) == 0)
 	local out, ps = build(Toronto)
 	check("Toronto builds one landmark", #out == 1 and out[1].Name == "Landmark_cn")
 	check("CN Tower part count modest", #ps > 4 and #ps <= 30, #ps)
@@ -136,8 +149,14 @@ do
 	end
 	check("Burj height ~830 m (680 + 150 spire)", top2 > 820 and top2 < 840, top2)
 	check("Burj part count modest", #ps2 <= 30, #ps2)
-	local out3 = build(Paris)
-	check("Paris builds none", #out3 == 0)
+	local out3, ps3 = build(Paris)
+	check("Paris builds the Eiffel Tower", #out3 == 1 and out3[1].Name == "Landmark_eiffel")
+	check("Eiffel part count modest", #ps3 > 4 and #ps3 <= 30, #ps3)
+	local top3 = 0
+	for _, p in ipairs(ps3) do
+		top3 = math.max(top3, topOf(p))
+	end
+	check("Eiffel Tower ~330 m (web 326 + 6 light)", top3 > 325 and top3 < 335, top3)
 end
 -- every landmark, built on its own at the origin: legs, neon light, sizes positive
 do

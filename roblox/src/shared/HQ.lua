@@ -202,10 +202,10 @@ function HQ.Unreg(s, country)
 end
 
 -- Taxes ------------------------------------------------------------------------
--- Positive profit per real hour, split into registered and unregistered.
-function HQ.Taxable(s)
+-- Positive profit per real hour, split into registered and unregistered. shopsOnly: shops only (offline catch-up, Offline.lua).
+function HQ.Taxable(s, shopsOnly)
 	local reg, un = 0, 0
-	for _, b in ipairs(s.biz or {}) do
+	for _, b in ipairs(shopsOnly and {} or s.biz or {}) do
 		local p = math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
 		if b.reg and HQ.Has(s, Data.Cities[b.city]) then
 			reg += p * Gov.TaxRate(s, Data.Cities[b.city]) / HQ.TAX_REG

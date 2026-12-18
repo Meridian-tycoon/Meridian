@@ -317,6 +317,15 @@ do
 	s.bunk = { lv = 4, city = 5, inb = true }
 	hit(s, "icbm")
 	check("inside a bunker that surely holds: Air One not scrambled", #asked == 2)
+	-- enemy nukes (Army retal) ask Air One too; Travel.Evac decides which kinds it evacuates from (T.EV.k)
+	evOk = true
+	s = save(1e9)
+	hit(s, "nuke")
+	check("a nuke on your city asks Air One", #asked == 3 and asked[3][1] == "nuke" and s.cash >= 1e9 - 1)
+	s = save(1e9)
+	s.bunk = { lv = 4, city = 5, inb = true }
+	hit(s, "gas")
+	check("gas: a doomsday vault holds (as a nuke), Air One not scrambled", #asked == 3)
 	Stubs.Travel = nil
 end
 

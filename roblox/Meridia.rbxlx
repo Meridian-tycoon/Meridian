@@ -854,8 +854,10 @@ A.W = {
 A.WORDER = { "msl", "clu", "gas", "nuke", "hbomb", "emp", "icbm" }
 A.WC = {
 	queue = 3, free = { msl = true, clu = true, gas = true }, frontCap = 85, strFloor = 0.15, nukeCap = 98, ownHit = 0.5,
-	ret = { odds = { msl = 0.12, gas = 0.05, nuke = 0.05 }, cd = { msl = 4, gas = 12, nuke = 48 }, minPow = 0.15, nukeMin = 40,
-		hit = { msl = { city = 0.8, front = 1, appr = -1, loy = -2 }, gas = { city = 0.9, front = 3, appr = -4, loy = -6 }, nuke = { city = 1, front = 6, appr = -8, loy = -12 } } },
+	-- icbm (web WPNCFG.ret): only after you fired one at them (w.ic), only online, ~0.3%/hour x their strength left, 120 h cooldown;
+	-- aim = web BUNKCFG.aim, the chance an ICBM goes for the city you're in (Roblox applies it to ICBMs only)
+	ret = { odds = { msl = 0.12, gas = 0.05, nuke = 0.05, icbm = 0.003 }, cd = { msl = 4, gas = 12, nuke = 48, icbm = 120 }, minPow = 0.15, nukeMin = 40, icbmMin = 60, aim = 0.35,
+		hit = { msl = { city = 0.8, front = 1, appr = -1, loy = -2 }, gas = { city = 0.9, front = 3, appr = -4, loy = -6 }, nuke = { city = 1, front = 6, appr = -8, loy = -12 }, icbm = { city = 1, front = 10, appr = -15, loy = -25 } } },
 	sanc = { msl = { f = 0.05, days = 0.25 }, clu = { f = 0.08, days = 1 }, gas = { f = 0.12, days = 3 }, emp = { f = 0.18, days = 4 }, nuke = { f = 0.25, days = 5 }, hbomb = { f = 0.32, days = 7 }, icbm = { f = 0.4, days = 10 } },
 }
 local H = 3600
@@ -1344,7 +1346,9 @@ local function retal(s, n, w, log)
 		return
 	end
 	local k
-	if w.nk and w.enemyMax >= C.nukeMin and math.random() < C.odds.nuke * pw then
+	if w.ic and w.enemyMax >= C.icbmMin and math.random() < C.odds.icbm * pw then
+		k = "icbm"
+	elseif w.nk and w.enemyMax >= C.nukeMin and math.random() < C.odds.nuke * pw then
 		k = "nuke"
 	elseif (w.wmd or w.weariness > 50) and math.random() < C.odds.gas * pw then
 		k = "gas"
@@ -1358,8 +1362,14 @@ local function retal(s, n, w, log)
 	if k ~= "msl" then
 		A.Wmd(n) -- web wmdStrike -> xrpBoomGo: an AI government used a WMD
 	end
-	wpnLand(s, n, k, cs[math.random(1, #cs)], log)
+	local ci = cs[math.random(1, #cs)]
+	local here = s.loc and tonumber(s.loc.city)
+	if k == "icbm" and here and table.find(cs, here) and math.random() < C.aim then
+		ci = here -- web: here && Math.random() < BUNKCFG.aim
+	end
+	wpnLand(s, n, k, ci, log)
 end
+A.Retal = retal -- (tests)
 -- every real hour
 function A.Hour(s, log)
 	local p = s.pol
@@ -1814,6 +1824,9 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			w.wmd = true
 			if x == "nuke" or x == "hbomb" or x == "icbm" then
 				w.nk = true
+			end
+			if x == "icbm" then
+				w.ic = true -- web: they may fire an ICBM back only after you fired one at them
 			end
 			sanction(m, x)
 			A.Wmd(p.c) -- web wpnFire -> xrpBoomGo
@@ -7602,7 +7615,7 @@ return {
 	-- Roblox user ids allowed to import a web save ("Copy save for Roblox" in the web game's Dev tab).
 	-- Find yours on your Roblox profile URL: roblox.com/users/<id>/profile
 	-- Mark's UserId goes here (it is not written anywhere in the repo yet). Until it is, dev rights come from DevUsernames below.
-	DevUserIds = {},
+	DevUserIds = { 11329658657 },
 	-- true = the place's owner (game.CreatorId when a user, not a group, owns the place) is a dev at once. Off by default: anyone who
 	-- owns a copy of the place would get every dev power. Turn it on only in Mark's own place if the username lookup keeps failing.
 	PlaceOwnerIsDev = false,
@@ -14793,10 +14806,10 @@ function HQ.Unreg(s, country)
 end
 
 -- Taxes ------------------------------------------------------------------------
--- Positive profit per real hour, split into registered and unregistered.
-function HQ.Taxable(s)
+-- Positive profit per real hour, split into registered and unregistered. shopsOnly: shops only (offline catch-up, Offline.lua).
+function HQ.Taxable(s, shopsOnly)
 	local reg, un = 0, 0
-	for _, b in ipairs(s.biz or {}) do
+	for _, b in ipairs(shopsOnly and {} or s.biz or {}) do
 		local p = math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
 		if b.reg and HQ.Has(s, Data.Cities[b.city]) then
 			reg += p * Gov.TaxRate(s, Data.Cities[b.city]) / HQ.TAX_REG
@@ -25655,6 +25668,169 @@ return OS
       </Item>
       <Item class="ModuleScript" referent="59">
         <Properties>
+          <string name="Name">Offline</string>
+          <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
+-- hourly loop). The web pays the time away at the normal hourly rates, capped at OFFCAP = 720 game hours (one game hour is one
+-- real hour, so 30 days), runs bankHour for every hour crossed, and writes "While you were away (X h): $N earned".
+--
+-- Roblox runs, hour by hour over the window: the personal cash rate of the 5-second loop (Life.Income: wage minus home rent,
+-- minus Economy.LandRent, plus RealEstate.Income), shops (Retail.Step stock use + Companies.Acc profit into company accounts),
+-- satellite fees (Space.Acc), HQ upkeep, tax build-up on that shop profit, then Bank.Hour once per whole hour.
+-- Conservative where Roblox differs from the web (Mark, 2026-12-18):
+--   * industry (production days, 60 s each) is NOT run offline: no goods and no upkeep for the time away;
+--   * the hourly world (gov/war/army/office/supermarket hours) is not replayed; modules that already catch up from os.time()
+--     (Deep/ICS, Galaxy, Mars, Story, IPO decay, ish finance) are left alone so nothing is paid twice;
+--   * tax builds up on the full shop profit (no evasion cut, no CFO cut);
+--   * cash never goes below where it started or below 0 (the lower of the two): at the hour a bill would push it lower the
+--     catch-up stops there (the rest of the window earns and costs nothing);
+--   * loans are paid only up to their balance and only from cash on hand (Bank.Hour).
+-- Once per join: the server keeps a per-player ledger (DataStore UpdateAsync, `O.Led`) of the last catch-up end, and the window
+-- starts at the later of the save's stamp (s.offT, written by every save) and that ledger, so a stale or duplicate save
+-- loaded again never pays the same hours twice.
+local O = {}
+
+O.CAP = 720 * 3600 -- web OFFCAP (game hours) in real seconds
+O.NOTE = 5 * 60 -- web catchUp: the summary only after 5+ minutes away
+O.YIELD = 48 -- simulated hours between ctx.yield() calls (the server passes task.wait so a 30-day catch-up doesn't hold the thread)
+
+-- Seconds to catch up and whether the cap cut it. from = the save's stamp, led = the ledger's last catch-up end (nil if none).
+function O.Span(s, now, led)
+	local from = tonumber(s.offT)
+	now = tonumber(now)
+	if not (from and now) or from ~= from or now ~= now then
+		return 0, false
+	end
+	led = tonumber(led)
+	if led and led == led then
+		from = math.max(from, led)
+	end
+	local d = now - from
+	if not (d > 0) then
+		return 0, false
+	end
+	return math.min(d, O.CAP), d > O.CAP
+end
+
+-- Ledger update for UpdateAsync on the player's ledger key: always moves forward, never back.
+-- Returns the new stored value and the value it had before (the caller keeps `prev` from the callback).
+function O.Led(old, now)
+	old = tonumber(old)
+	if old and old == old and old > now then
+		return old
+	end
+	return now
+end
+
+local function fmtMoney(v)
+	local n = math.floor(math.abs(v) + 0.5)
+	local str = tostring(n):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+	return (v < 0 and "-$" or "$") .. str
+end
+O.Fmt = fmtMoney
+
+-- d seconds away (from O.Span). ctx: inc(s) personal cash per hour (may be negative); shops(s, h); bal(s) company balances;
+-- space(s, h); upk(s) HQ upkeep per hour; tax(s, h); hour(s) -> log lines (Bank.Hour); yield() called every O.YIELD simulated
+-- hours (task.wait on the server; tests leave it out). Missing callbacks are skipped.
+-- Returns { got, cost, hrs, stopped, log }: got = income (cash + company accounts), cost = upkeep and bank charges.
+function O.Run(s, d, ctx)
+	ctx = ctx or {}
+	local r = { got = 0, cost = 0, hrs = 0, stopped = false, log = {} }
+	d = tonumber(d) or 0
+	if not (d > 0) or type(s.cash) ~= "number" or s.cash ~= s.cash then
+		return r
+	end
+	local floor = math.min(s.cash, 0)
+	local total = math.min(d, O.CAP) / 3600
+	local bal = ctx.bal or function()
+		return 0
+	end
+	local done, steps = 0, 0
+	while done < total - 1e-9 do
+		local h = math.min(1, total - done)
+		local c0, b0 = s.cash, bal(s)
+		-- income first (web saleTick), then upkeep and tax
+		if ctx.inc then
+			local v = tonumber(ctx.inc(s)) or 0
+			if v == v then
+				s.cash += v * h
+			end
+		end
+		if ctx.shops then
+			ctx.shops(s, h)
+		end
+		if ctx.space then
+			ctx.space(s, h)
+		end
+		local g = (s.cash + bal(s)) - (c0 + b0)
+		local c1 = s.cash
+		if ctx.upk then
+			local u = tonumber(ctx.upk(s)) or 0
+			if u == u and u > 0 then
+				s.cash -= u * h
+			end
+		end
+		if ctx.tax then
+			ctx.tax(s, h)
+		end
+		-- the bank runs once per whole hour crossed (web bankHour in accrue's hourly loop)
+		if h >= 1 - 1e-9 and ctx.hour then
+			for _, line in ipairs(ctx.hour(s) or {}) do
+				table.insert(r.log, line)
+			end
+		end
+		if s.cash ~= s.cash then
+			s.cash = c0
+		end
+		if s.cash < floor then
+			-- a bill would take more than the cash on hand: stop the catch-up at this hour, nothing below the floor
+			s.cash = floor
+			r.stopped = true
+		end
+		r.got += g
+		r.cost += math.max(0, c1 - s.cash)
+		done += h
+		r.hrs = done
+		if r.stopped then
+			break
+		end
+		steps += 1
+		if ctx.yield and steps % O.YIELD == 0 and done < total - 1e-9 then
+			ctx.yield()
+		end
+	end
+	return r
+end
+
+-- The one log line (web catchUp: "While you were away (X h): $N earned"), or nil (under 5 minutes or nothing earned/paid).
+function O.Line(d, r, capped)
+	if not (d >= O.NOTE) then
+		return nil
+	end
+	local hrs = d / 3600
+	local t = hrs >= 1 and (("%.1f h"):format(hrs)) or (("%d min"):format(math.floor(d / 60 + 0.5)))
+	local got, cost = r and r.got or 0, r and r.cost or 0
+	if not (got > 1 or cost > 1) then
+		return nil
+	end
+	local line = ("While you were away (%s): %s earned"):format(t, fmtMoney(got))
+	if cost > 1 then
+		line ..= (", %s in bills"):format(fmtMoney(cost))
+	end
+	if capped then
+		line ..= " (paid up to 30 days)"
+	end
+	if r.stopped then
+		line ..= "; cash ran out, so the rest of the time paid nothing"
+	end
+	return line
+end
+
+return O
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="60">
+        <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
 -- Leaderboard: the server writes each player's net worth to an OrderedDataStore and mirrors the top 25 to ReplicatedStorage attribute "LB" (JSON).
@@ -26336,7 +26512,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -26348,12 +26524,23 @@ return O
 -- (roblox/tools/test_pauction.luau). On Roblox the server passes:
 --   st = { get(id) -> ok, listing|nil                 listings live in a MemoryStore sorted map (shared by every server)
 --          update(id, fn) -> ok, listing|nil          atomic: fn(old) returns the new listing, or nil to leave it (= refused)
---          remove(id) -> ok
+--          remove(id) -> ok                          (not used any more: result records expire on their own, RTTL)
 --          qget(uid) -> ok, {payout}                  each seller's payout queue lives in a DataStore (durable)
 --          qupdate(uid, fn) -> ok }                   atomic: fn(oldList) returns the new list, or nil to leave it
 --   ctx = { uid, name, dev, now, save() -> ok, value(shop) -> game sale value, block(k, city) -> "" | why, unh(city) -> bool,
 --           bizName(k), cityName(city) }
--- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at}: st "open" -> "sold" (winner claimed) | "back" (seller took it back).
+-- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at, rt}: st "open" -> "sold" (winner claimed) | "back" (taken back).
+-- The result is decided ONCE, on the listing record itself, by one atomic update that checks the current state:
+--   sold: only the top bidder, only while open and e <= now < e + GRACE (the claim window);
+--   back: only while open, by the seller before any bid or after an end with no bids, or by anyone once e + GRACE has passed.
+-- So claim and take-back can never both win. A result record is never removed: it is written with RTTL (45 days, the
+-- MemoryStore maximum, rt = the writer's time) and expires on its own, so the seller and the winner both settle from that one
+-- record. A missing record is read with a margin (SKEW, 1 day, far above server clock skew): a sold record can't expire before
+-- e - SKEW + RTTL, so before e + RTTL - SKEW a missing record was never sold (seller: business back; bidder: refund). After that
+-- the bidder refunds only if it never tried to claim (the claim flag is saved before "sold" can be written); the seller drains
+-- its payout queue first, and the winner delivers the payout to that queue (durable, idempotent by payout id) BEFORE the business
+-- is saved as theirs, and only while the sold record is more than SKEW from expiring, so a seller who finds the record gone and
+-- no payout queued knows the winner never got the business.
 -- Save: s.pauc = { mine = {id = {x = shop, min, e, fee, pend, hi, hb, hn}},  -- my listings (the business is held here while listed)
 --                  esc = {id = {amt, k, c, lv, e, sn, claim}},                -- my bids: cash held in escrow (claim: when I first tried to claim it)
 --                  pay = {pid = payout}, out = {pid = payout}, done = {pid = t} } -- payouts to collect / to deliver / collected
@@ -26368,7 +26555,16 @@ P.MAXOPEN = 3 -- BAC.maxOpen
 P.GRACE = 7 * 24 * 3600 -- BAC.grace
 P.LFEE, P.LMIN, P.LMAX = 0.01, 50, 25e4 -- BAC.lfee / lmin / lmax
 P.CAP = 5e11 -- BAC.cap (same as a player transfer)
-P.TTL = P.LEN + P.GRACE + 7 * 86400 -- MemoryStore expiry for a listing (reset on every write): the auction, the claim window and a week
+P.RTTL = 45 * 86400 -- MemoryStore expiry of every listing write (the maximum): a sold/back result is written once, never removed early
+P.TTL = P.RTTL -- (old name)
+P.SKEW = 86400 -- margin on every time rule that reads a missing record (far above any server clock skew)
+-- a missing record past this time may be an expired "sold" result (before it, it was never sold)
+function P.Late(e, now)
+	return now >= (tonumber(e) or 0) + P.RTTL - P.SKEW
+end
+-- expiry of a "sold" record written by the old code (before RTTL): LEN + GRACE + 7 days from the write. Such a record can expire
+-- before e + RTTL - SKEW, so a claimed escrow whose record is gone past max(e, claim) + OLD_TTL is spent too (transitional rule)
+P.OLD_TTL = P.LEN + P.GRACE + 7 * 86400
 P.KEEP = 60 * 86400 -- collected payout ids are remembered at least this long, and until the payout queue no longer holds them (so one can't be collected twice)
 P.ESCMAX = 10 -- escrowed bids checked per sweep (the rest wait for the next sweeps, in turn)
 P.DOWN = "Business auctions are unavailable here (they need a live Roblox server with API services on)"
@@ -26755,7 +26951,7 @@ local function settleGone(s, ctx, st, A, id, m, log)
 	return true
 end
 
--- deliver payouts the winner owes (kept in the winner's save until the seller's queue has them); then the sold listing can go
+-- deliver payouts the winner owes (old saves only: A.out held them until the seller's queue had them; the sold record is kept)
 local function pushOut(s, ctx, st, A)
 	local any = false
 	for pid, p in pairs(A.out) do
@@ -26772,16 +26968,29 @@ local function pushOut(s, ctx, st, A)
 		if okQ then
 			A.out[pid] = nil
 			any = true
-			st.remove(p.a)
 		end
 	end
 	return any
 end
 
--- winner: the listing is "sold" to me; take the business, the escrow becomes the seller's payout
+-- winner: the listing is "sold" to me; the payout goes into the seller's queue first (idempotent by id), then the business is mine
 local function finish(s, ctx, st, A, id, a, e, log)
 	local paid = tonumber(e.amt) or 0
 	local hi = tonumber(a.hi) or 0
+	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
+	local okQ = st.qupdate(a.uid, function(q)
+		q = type(q) == "table" and q or {}
+		for _, y in ipairs(q) do
+			if type(y) == "table" and y.id == p.id then
+				return nil
+			end
+		end
+		table.insert(q, p)
+		return q
+	end)
+	if not okQ then
+		return false -- the record stays "sold" to me: the next sweep tries again
+	end
 	s.cash += paid - hi -- any extra escrow comes back (and a shortfall is charged)
 	A.esc[id] = nil
 	s.shops = s.shops or {}
@@ -26790,12 +26999,10 @@ local function finish(s, ctx, st, A, id, a, e, log)
 	local x = { id = nid, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu }
 	table.insert(s.shops, x)
 	s.nextId += 1
-	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
-	A.out[p.id] = p
 	local bn, cn = nm(ctx, a.k, a.c)
 	table.insert(log, ("🔨 You won the auction: %s Lv %d in %s for %s"):format(bn, a.lv or 1, cn, money(hi)))
 	if not ctx.save() then
-		-- not durable: undo (the listing stays "sold" to me, so the next sweep claims it again) and don't deliver the payout
+		-- not durable: undo (the listing stays "sold" to me, so the next sweep claims it again; the queued payout is the same id)
 		s.cash -= paid - hi
 		A.esc[id] = e
 		for i = #s.shops, 1, -1 do
@@ -26807,12 +27014,8 @@ local function finish(s, ctx, st, A, id, a, e, log)
 		if s.nextId == nid + 1 then
 			s.nextId = nid
 		end
-		A.out[p.id] = nil
 		log[#log] = nil
 		return false
-	end
-	if pushOut(s, ctx, st, A) then
-		ctx.save()
 	end
 	return true
 end
@@ -26849,7 +27052,7 @@ local function takeBack(s, ctx, st, A, id, m, log)
 			why = "bids"
 			return nil
 		end
-		a.st = "back"
+		a.st, a.rt = "back", ctx.now
 		return a
 	end)
 	if not okU then
@@ -26858,9 +27061,7 @@ local function takeBack(s, ctx, st, A, id, m, log)
 	local bn, cn = nm(ctx, m.x.k, m.x.city)
 	if v then
 		giveBack(s, A, id, m, false)
-		if ctx.save() then -- else the "back" record stays and settles the next sweep after a reload
-			st.remove(id)
-		end
+		ctx.save() -- if this fails, the "back" record settles the next sweep after a reload
 		table.insert(log, ("🔨 %s in %s is back with you"):format(bn, cn))
 		return true, log[#log]
 	elseif why == "gone" then
@@ -26965,9 +27166,7 @@ function P.Sweep(s, ctx, st, opts)
 					local bn, cn = nm(ctx, m.x.k, m.x.city)
 					giveBack(s, A, id, m, m.pend)
 					table.insert(log, ("🔨 %s in %s is back with you%s"):format(bn, cn, m.pend and (" (listing fee " .. money(m.fee or 0) .. " refunded)") or ""))
-					if ctx.save() then
-						st.remove(id)
-					else
+					if not ctx.save() then
 						ch = true
 					end
 				else
@@ -27010,10 +27209,13 @@ function P.Sweep(s, ctx, st, opts)
 			if e and okG and A.esc[id] == e then
 				local top = a and a.hb == ctx.uid
 				local bn, cn = nm(ctx, e.k, e.c)
-				if not a and e.claim and ctx.now >= math.max(tonumber(e.e) or 0, tonumber(e.claim) or 0) + P.TTL then
-					-- I started claiming it (the flag is saved before "sold" is written) and the record has expired since: it may
-					-- have been sold to me before a crash lost my claim (the seller was paid from it). Refunding could pay twice,
-					-- so the escrow is settled as spent. A missing record I never claimed was never sold to me: refunded below.
+				local sold = a and a.st == "sold" and top
+				local gone = not a and e.claim and (P.Late(e.e, ctx.now) or ctx.now >= math.max(tonumber(e.e) or 0, tonumber(e.claim) or 0) + P.OLD_TTL)
+				if gone or (sold and ctx.now >= (tonumber(a.rt) or tonumber(a.e) or 0) + P.RTTL - P.SKEW) then
+					-- I tried to claim it (the flag is saved before "sold" can be written) and the record is gone past the margin,
+					-- (or past an old-code record's shorter expiry, P.OLD_TTL after the claim), or my "sold" record is about to expire: it may have been sold to me and the seller paid from the record or
+					-- given the business back. Refunding could pay twice, so the escrow is settled as spent. A missing record I
+					-- never claimed, or one gone before e + RTTL - SKEW, was never sold: refunded below.
 					A.esc[id] = nil
 					table.insert(log, ("🔨 The auction for %s in %s ended long ago and its record has expired: the %s escrow can't be returned"):format(bn, cn, money(tonumber(e.amt) or 0)))
 					ch = true
@@ -27023,7 +27225,7 @@ function P.Sweep(s, ctx, st, opts)
 					s.cash += amt
 					table.insert(log, (a and a.st == "open") and ("🔨 Outbid on %s in %s: %s back from escrow"):format(bn, cn, money(amt)) or ("🔨 Auction for %s in %s closed: %s back from escrow"):format(bn, cn, money(amt)))
 					ch = true
-				elseif a.st == "sold" then
+				elseif sold then
 					finish(s, ctx, st, A, id, a, e, log)
 				else
 					if (tonumber(e.amt) or 0) > (a.hi or 0) then
@@ -27036,7 +27238,25 @@ function P.Sweep(s, ctx, st, opts)
 						e.e = a.e
 						ch = true
 					end
-					local claim = ctx.now >= (a.e or 0)
+					local late = ctx.now >= (a.e or 0) + P.GRACE
+					local claim = ctx.now >= (a.e or 0) and not late
+					if late then
+						-- the claim window is over: the auction goes back (the seller gets the business, I get my escrow)
+						local okU, v = st.update(id, function(cur)
+							if not cur or cur.st ~= "open" or (cur.hb or 0) == 0 or ctx.now < (cur.e or 0) + P.GRACE then
+								return nil
+							end
+							cur.st, cur.rt = "back", ctx.now
+							return cur
+						end)
+						if okU and v then
+							local amt = tonumber(e.amt) or 0
+							A.esc[id] = nil
+							s.cash += amt
+							table.insert(log, ("🔨 Your win on %s in %s wasn't claimed within 7 days: %s back from escrow"):format(bn, cn, money(amt)))
+							ch = true
+						end
+					end
 					if claim and not e.claim then
 						-- the claim flag (when I first tried) is in the saved game before "sold" can be written
 						e.claim = ctx.now
@@ -27047,10 +27267,10 @@ function P.Sweep(s, ctx, st, opts)
 					end
 					if claim then
 						local okU, v = st.update(id, function(cur)
-							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
+							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) or ctx.now >= (cur.e or 0) + P.GRACE then
 								return nil
 							end
-							cur.st = "sold"
+							cur.st, cur.rt = "sold", ctx.now
 							return cur
 						end)
 						if okU and v then
@@ -27253,7 +27473,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -28973,7 +29193,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -29331,7 +29551,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -29686,7 +29906,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -30348,7 +30568,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -30663,7 +30883,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -30829,7 +31049,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -31200,7 +31420,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -31876,7 +32096,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -32098,7 +32318,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -32213,7 +32433,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -32479,7 +32699,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -32957,7 +33177,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -33580,7 +33800,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -33590,7 +33810,7 @@ return SM
 -- (T.Disc: any airline -50% on flights, your airport at either end a further -25%, railway -50% on trains, bus line -50% on coaches),
 -- no travel into an uninhabitable city (Civil.Unh), and you leave your bunker when a trip starts (web bunkExit).
 -- Air One Evacuation (T.EV, web AIRCFG.tiers, evBuy, evTier, evSafe, evStart/evLand/evClear, evTick, airLose): tiers bought from the
--- Travel phone ("evbuy"); when an ICBM lands on the city you're in, T.Evac (asked by Deep.Tick's strike-on-player path) flies you to the
+-- Travel phone ("evbuy"); when an ICBM (web) or a nuke (Roblox, Mark 2026-12-18) lands on the city you're in, T.Evac (asked by Deep.Tick's strike-on-player path) flies you to the
 -- nearest safe city and the strike's cash loss is skipped; cooldown per tier in game days; lost with your office or Air One.
 -- Roblox strikes have no flight time, so there is no launch alert, city picker or live evac feed (web evAlert, evPub).
 -- Not ported: rides inside a city (walk/bus/taxi/helicopter, so the taxi company discount has nothing to apply to).
@@ -33686,16 +33906,17 @@ for _, x in ipairs(T.LUX) do
 	T.LK[x.k] = x
 end
 -- Air One Evacuation (web AIRCFG.tiers/clr/short/atk/jetP/maxP/flyS/kmS): tiers bought on top of Air One; each costs its own price.
--- k = the strikes it gets you out of: web evLand only acts on an ICBM. warn = web BUNKCFG.warn.icbm, the seconds between launch and impact.
+-- k = the strikes it gets you out of: web evLand only acts on an ICBM; Roblox also on a nuke (Mark, 2026-12-18: the WMD that enemy
+-- governments actually fire back, Army retal). warn = web BUNKCFG.warn per kind, the seconds between launch and impact.
 T.EV = {
 	tiers = {
-		{ n = "Air One Evacuation", cost = 1.5e9, prep = 90, jets = 2, cd = 10, d = "When an ICBM is launched at the city you're in, your security detail rushes you aboard Air One and flies you out of the blast zone." },
+		{ n = "Air One Evacuation", cost = 1.5e9, prep = 90, jets = 2, cd = 10, d = "When an ICBM or a nuke is launched at the city you're in, your security detail rushes you aboard Air One and flies you out of the blast zone." },
 		{ n = "Rapid scramble", cost = 2.5e9, prep = 60, jets = 4, cd = 6, d = "Engines kept hot and a crew on standby: faster takeoff, more escort jets, shorter cooldown." },
 		{ n = "Continuity of government", cost = 5e9, prep = 35, jets = 6, cd = 3, d = "A second crew and a dedicated runway: the fastest takeoff and a full escort wing." },
 	},
-	clr = 45, short = 0.3, atk = 0.25, jetP = 0.15, maxP = 0.9, flyS = { 60, 600 }, kmS = 12, k = { icbm = true }, warn = 180,
-	-- Buying is off until something launches an ICBM at the player (Army retaliation is msl/gas/nuke, Intel aim is msl): a tier bought now would never trigger.
-	open = false,
+	clr = 45, short = 0.3, atk = 0.25, jetP = 0.15, maxP = 0.9, flyS = { 60, 600 }, kmS = 12, k = { icbm = true, nuke = true }, warn = { icbm = 180, nuke = 120 },
+	-- open: enemy governments at war with you fire nukes and (after you fire one at them) ICBMs back at your cities (Army retal)
+	open = true,
 }
 local GDAY = 3600 -- one web game day (DAYMS) = one real hour
 function T.Gov(s)
@@ -33942,7 +34163,7 @@ function T.Evac(s, k, ci, now, log, rnd)
 	end
 	-- web evLand: clear of the blast zone in prep + clr seconds; with too short a warning survival falls to short..1 by progress
 	local tt = Tr.prep + E.clr
-	local prog = math.min(1, E.warn / math.max(1, tt))
+	local prog = math.min(1, (E.warn[k] or 120) / math.max(1, tt))
 	if prog < 1 and rnd() >= E.short + (1 - E.short) * prog then
 		table.insert(log, ("Government: ✈ Air One could not get airborne before the blast over %s"):format(c.name))
 		return false
@@ -34114,7 +34335,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -34390,7 +34611,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -35084,7 +35305,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -35911,7 +36132,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -36022,7 +36243,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -36664,7 +36885,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -36856,11 +37077,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="81">
+  <Item class="ServerScriptService" referent="82">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="82">
+    <Item class="Script" referent="83">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -37089,6 +37310,7 @@ local function save(player)
 	if not (s and store) then
 		return
 	end
+	s.offT = os.time() -- offline catch-up stamp (Shared/Offline.lua)
 	local ok, err = pcall(function()
 		store:SetAsync("u" .. player.UserId, s)
 	end)
@@ -38994,7 +39216,92 @@ Players.PlayerAdded:Connect(function(player)
 	nw.Name = "Net worth"
 	nw.Parent = ls
 	ls.Parent = player
-	states[player] = load(player)
+	do
+		-- Offline catch-up (Shared/Offline.lua, web catchUp/accrue/saleTick, OFFCAP 30 days): once per join, the window starts at
+		-- the later of the save's stamp and a per-player ledger moved forward by one atomic UpdateAsync, so a stale or duplicate
+		-- save never pays the same hours twice; no ledger (DataStore off or error) = no catch-up.
+		local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
+		local prev, okL = nil, false
+		if store then
+			okL = pcall(function()
+				DataStoreService:GetDataStore("meridia_off_v1"):UpdateAsync("o" .. player.UserId, function(old)
+					prev = old
+					return O.Led(old, now)
+				end)
+			end)
+		end
+		if not player.Parent then
+			return
+		end
+		local d, capped = 0, false
+		if okL then
+			d, capped = O.Span(s, now, prev)
+		end
+		if d > 0 then
+			-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
+			local function copy(v)
+				if type(v) ~= "table" then
+					return v
+				end
+				local o = {}
+				for k, x in pairs(v) do
+					o[copy(k)] = copy(x)
+				end
+				return o
+			end
+			local before = copy(s)
+			local okR, r = pcall(O.Run, s, d, {
+				inc = function(x)
+					return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
+				end,
+				shops = function(x, h)
+					Retail.Step(x, h)
+					Companies.Acc(x, h)
+				end,
+				bal = function(x)
+					local b = 0
+					for _, co in ipairs(Companies.State(x).l) do
+						b += co.bal or 0
+					end
+					return b
+				end,
+				space = Space.Acc,
+				upk = HQ.TotalUpkeep,
+				tax = function(x, h)
+					local reg, un = HQ.Taxable(x, true)
+					local t = HQ.State(x).tax
+					t.reg += reg * h
+					t.unreg += un * h
+				end,
+				hour = Bank.Hour,
+				yield = task.wait, -- every O.YIELD simulated hours
+			})
+			if okR then
+				local okC, err = pcall(function()
+					Bank.CardCover(s)
+					local line = O.Line(d, r, capped)
+					if line then
+						logLine(s, line)
+					end
+				end)
+				if not okC then
+					warn("Meridia: offline catch-up summary failed for", player.Name, err)
+				end
+			else
+				warn("Meridia: offline catch-up failed for", player.Name, "- no pay for the time away:", r)
+				s = before
+			end
+		end
+		s.offT = now
+		if not player.Parent then
+			-- left during the catch-up (it yields): PlayerRemoving found no state, so save this one here and drop it
+			states[player] = s
+			save(player)
+			states[player] = nil
+			return
+		end
+		states[player] = s
+	end
 	push(player)
 end)
 
@@ -39072,7 +39379,7 @@ do
 					end
 					-- sort key: the end time while open, 0 once settled, so the open list can skip ended and dead listings
 					return v, (v.st == "open" and tonumber(v.e)) or 0
-				end, PA.R.TTL)
+				end, PA.R.RTTL) -- every write lives 45 days (MemoryStore maximum): a sold/back result outlives both claims
 			end)
 		end,
 		remove = function(id)
@@ -40478,7 +40785,7 @@ end
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="83">
+    <Item class="ModuleScript" referent="84">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -40492,6 +40799,12 @@ local RADIUS = 1 -- tiles around the centre tile: 3x3
 local MAX_BUILDINGS = 20000 -- candidates read from the tiles
 local KEEP_BUILDINGS = 2500 -- downtown core actually sent to players (nearest the centre)
 local ROAD_RADIUS = 1600 -- studs from the centre
+-- A landmark just off the 3x3 tiles (in the next ring out, like the Eiffel Tower ~4 km west of Paris's centre point) gets its own
+-- tile added to the map: one more download, one ground part, its water, the roads within LM_ROADS of the landmark and at most
+-- LM_KEEP buildings nearest it (footprints, extruded on the client like the core)
+local LM_RING = 2 -- tiles from the centre tile
+local LM_ROADS = 800
+local LM_KEEP = 300
 local tileTemplate
 
 local function templateUrl()
@@ -40768,15 +41081,41 @@ local function landmark(name, base, parent)
 	return m
 end
 -- web: a landmark is drawn within 1500 m of the street view camera. Roblox players walk the whole built map, so a landmark is built
--- when it stands on the map's ground (the 3x3 tiles around the city centre): Toronto and Dubai have theirs; the Eiffel Tower is
--- about 4 km from Paris's centre point, off the map, and Seattle is not a Roblox city.
+-- when it stands on the map's ground: the 3x3 tiles around the city centre (Toronto, Dubai), or its own extra tile when it is in the
+-- next ring out (the Eiffel Tower, ~4 km from Paris's centre point). Seattle is not a Roblox city.
+-- Returns x, z (metres from the centre point), on (built), and the extra tile offset {dx, dy} when it needs one.
 function MapTiles.LandmarkPos(city, lm)
 	local cx, cy = lonLatToTile(city.lon, city.lat, Z)
 	local metres = 40075016.686 * math.cos(math.rad(city.lat)) / 2 ^ Z
 	local lx, ly = lonLatToTile(lm.lon, lm.lat, Z)
-	local half = metres * (2 * RADIUS + 1) / 2
 	local x, z = (lx - cx) * metres, (ly - cy) * metres
-	return x, z, math.abs(x) < half - 60 and math.abs(z) < half - 60
+	local dx, dy = math.floor(lx) - math.floor(cx), math.floor(ly) - math.floor(cy)
+	if math.abs(dx) <= RADIUS and math.abs(dy) <= RADIUS then
+		-- inside the 3x3 tiles, away from the ground's edge
+		local half = metres * (2 * RADIUS + 1) / 2
+		return x, z, math.abs(x) < half - 60 and math.abs(z) < half - 60, nil
+	end
+	if math.abs(dx) <= LM_RING and math.abs(dy) <= LM_RING then
+		return x, z, true, { dx, dy }
+	end
+	return x, z, false, nil
+end
+-- tile offsets (dx, dy from the centre tile) added to the 3x3 for landmarks in the next ring, and those landmarks' positions
+-- (each tile once, even when two landmarks stand on the same ring-2 tile; every landmark's position is kept)
+function MapTiles.Extra(city)
+	local tiles, near, seen = {}, {}, {}
+	for _, lm in ipairs(MapTiles.LANDMARKS) do
+		local x, z, on, tile = MapTiles.LandmarkPos(city, lm)
+		if on and tile then
+			local key = tile[1] .. "/" .. tile[2]
+			if not seen[key] then
+				seen[key] = true
+				table.insert(tiles, tile)
+			end
+			table.insert(near, { x, z })
+		end
+	end
+	return tiles, near
 end
 function MapTiles.Landmarks(city, origin, parent)
 	local out = {}
@@ -40799,6 +41138,37 @@ function MapTiles.Build(city, origin, parent)
 	model.Name = "City"
 	local span = metres * (2 * RADIUS + 1)
 	part({ Name = "Ground", Size = Vector3.new(span + 400, 2, span + 400), CFrame = CFrame.new(origin + Vector3.new(0, -1, 0)), Color = Color3.fromRGB(40, 48, 56), Material = Enum.Material.SmoothPlastic }, model)
+	local tiles = {}
+	for dy = -RADIUS, RADIUS do
+		for dx = -RADIUS, RADIUS do
+			table.insert(tiles, { dx, dy })
+		end
+	end
+	local extra, near = MapTiles.Extra(city)
+	local isExtra = {}
+	for _, e in ipairs(extra) do
+		table.insert(tiles, e)
+		isExtra[(tx0 + e[1]) .. "/" .. (ty0 + e[2])] = true
+		-- its own ground (one part): the tile plus a 200 m margin, stretched to overlap the core ground so there is no gap
+		local core = span / 2 + 200
+		local function axis(lo)
+			local a, b = lo * metres - 200, (lo + 1) * metres + 200
+			return math.min(a, core - 50), math.max(b, -core + 50)
+		end
+		local x0, x1 = axis(tx0 + e[1] - cx)
+		local z0, z1 = axis(ty0 + e[2] - cy)
+		part({ Name = "GroundExtra", Size = Vector3.new(x1 - x0, 2, z1 - z0), CFrame = CFrame.new(origin + Vector3.new((x0 + x1) / 2, -1.01, (z0 + z1) / 2)), Color = Color3.fromRGB(40, 48, 56), Material = Enum.Material.SmoothPlastic }, model)
+	end
+	local function nearLm(p)
+		for _, q in ipairs(near) do
+			local ddx, ddz = p.X - origin.X - q[1], p.Z - origin.Z - q[2]
+			if ddx * ddx + ddz * ddz < LM_ROADS * LM_ROADS then
+				return true
+			end
+		end
+		return false
+	end
+	local xblds = {} -- buildings from the extra tiles, kept apart from the downtown core
 	model.Parent = parent
 	local function toWorld(tx, ty, u, v)
 		return origin + Vector3.new((tx + u - cx) * metres, 0, (ty + v - cy) * metres)
@@ -40807,9 +41177,9 @@ function MapTiles.Build(city, origin, parent)
 	local blds, roads = {}, {}
 	-- Download all tiles at once instead of one after another.
 	local fetched, pending = {}, 0
-	for dy = -RADIUS, RADIUS do
-		for dx = -RADIUS, RADIUS do
-			local tx, ty = tx0 + dx, ty0 + dy
+	for _, td in ipairs(tiles) do
+		do
+			local tx, ty = tx0 + td[1], ty0 + td[2]
 			local tileUrl = url:gsub("{z}", tostring(Z)):gsub("{x}", tostring(tx)):gsub("{y}", tostring(ty))
 			pending += 1
 			task.spawn(function()
@@ -40822,9 +41192,10 @@ function MapTiles.Build(city, origin, parent)
 	while pending > 0 and os.clock() - t0 < 30 do
 		task.wait(0.1)
 	end
-	for dy = -RADIUS, RADIUS do
-		for dx = -RADIUS, RADIUS do
-			local tx, ty = tx0 + dx, ty0 + dy
+	for _, td in ipairs(tiles) do
+		do
+			local tx, ty = tx0 + td[1], ty0 + td[2]
+			local ext = isExtra[tx .. "/" .. ty]
 			local tileUrl = url:gsub("{z}", tostring(Z)):gsub("{x}", tostring(tx)):gsub("{y}", tostring(ty))
 			local ok, body = table.unpack(fetched[tileUrl] or { false, "timed out" })
 			if ok and body and #body > 0 then
@@ -40859,7 +41230,7 @@ function MapTiles.Build(city, origin, parent)
 								local a = toWorld(tx, ty, ring[k], ring[k + 1])
 								local b = toWorld(tx, ty, ring[k + 2], ring[k + 3])
 								local len = (b - a).Magnitude
-								if len > 2 and ((a + b) / 2 - origin).Magnitude < ROAD_RADIUS then
+								if len > 2 and (((a + b) / 2 - origin).Magnitude < ROAD_RADIUS or (ext and nearLm((a + b) / 2))) then
 									-- Sent to the client, which merges roads into a few meshes (no thousands of parts to replicate).
 									local r1 = function(v)
 										return math.floor(v * 10 + 0.5) / 10
@@ -40871,7 +41242,7 @@ function MapTiles.Build(city, origin, parent)
 					end
 				end
 				for _, f in ipairs(layers.building or {}) do
-					if count >= MAX_BUILDINGS then
+					if (ext and #xblds or count) >= MAX_BUILDINGS then
 						break
 					end
 					local h = tonumber(f.props.render_height) or 8
@@ -40884,7 +41255,7 @@ function MapTiles.Build(city, origin, parent)
 						local k2 = k + 2 <= #ring - 1 and k + 2 or 1
 						area += ring[k] * ring[k2 + 1] - ring[k2] * ring[k + 1]
 					end
-					if count < MAX_BUILDINGS and area > 0 and #ring >= 6 and h - mh >= 1 and math.abs(area) * metres * metres * 0.5 >= 25 then -- skip sheds under 25 m²
+					if (ext and #xblds or count) < MAX_BUILDINGS and area > 0 and #ring >= 6 and h - mh >= 1 and math.abs(area) * metres * metres * 0.5 >= 25 then -- skip sheds under 25 m²
 						-- Oriented box along the ring's longest edge.
 						local pts = {}
 						for k = 1, #ring, 2 do
@@ -40896,8 +41267,12 @@ function MapTiles.Build(city, origin, parent)
 							table.insert(flat, math.floor((p.X - origin.X) * 10 + 0.5) / 10)
 							table.insert(flat, math.floor((p.Z - origin.Z) * 10 + 0.5) / 10)
 						end
-						table.insert(blds, { flat, mh, h })
-						count += 1
+						if ext then
+							table.insert(xblds, { flat, mh, h })
+						else
+							table.insert(blds, { flat, mh, h })
+							count += 1
+						end
 					end
 					end
 					n += 1
@@ -40924,6 +41299,23 @@ function MapTiles.Build(city, origin, parent)
 	for k = #blds, KEEP_BUILDINGS + 1, -1 do
 		blds[k] = nil
 	end
+	-- the extra tiles: the LM_KEEP buildings nearest their landmark
+	if #xblds > 0 then
+		local function dl(b)
+			local best = math.huge
+			for _, q in ipairs(near) do
+				local ddx, ddz = b[1][1] - q[1], b[1][2] - q[2]
+				best = math.min(best, ddx * ddx + ddz * ddz)
+			end
+			return best
+		end
+		table.sort(xblds, function(a, b)
+			return dl(a) < dl(b)
+		end)
+		for k = 1, math.min(LM_KEEP, #xblds) do
+			table.insert(blds, xblds[k])
+		end
+	end
 	MapTiles.Buildings[model] = blds
 	local okL, eL = pcall(MapTiles.Landmarks, city, origin, model)
 	if not okL then
@@ -40936,15 +41328,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="84">
+  <Item class="StarterPlayer" referent="85">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="85">
+    <Item class="StarterPlayerScripts" referent="86">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="86">
+      <Item class="LocalScript" referent="87">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -47960,12 +48352,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="87">
+  <Item class="Workspace" referent="88">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="88">
+    <Item class="Part" referent="89">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -47992,7 +48384,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="89">
+    <Item class="SpawnLocation" referent="90">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

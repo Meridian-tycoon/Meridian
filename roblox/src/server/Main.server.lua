@@ -223,6 +223,7 @@ local function save(player)
 	if not (s and store) then
 		return
 	end
+	s.offT = os.time() -- offline catch-up stamp (Shared/Offline.lua)
 	local ok, err = pcall(function()
 		store:SetAsync("u" .. player.UserId, s)
 	end)
@@ -2128,7 +2129,92 @@ Players.PlayerAdded:Connect(function(player)
 	nw.Name = "Net worth"
 	nw.Parent = ls
 	ls.Parent = player
-	states[player] = load(player)
+	do
+		-- Offline catch-up (Shared/Offline.lua, web catchUp/accrue/saleTick, OFFCAP 30 days): once per join, the window starts at
+		-- the later of the save's stamp and a per-player ledger moved forward by one atomic UpdateAsync, so a stale or duplicate
+		-- save never pays the same hours twice; no ledger (DataStore off or error) = no catch-up.
+		local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
+		local prev, okL = nil, false
+		if store then
+			okL = pcall(function()
+				DataStoreService:GetDataStore("meridia_off_v1"):UpdateAsync("o" .. player.UserId, function(old)
+					prev = old
+					return O.Led(old, now)
+				end)
+			end)
+		end
+		if not player.Parent then
+			return
+		end
+		local d, capped = 0, false
+		if okL then
+			d, capped = O.Span(s, now, prev)
+		end
+		if d > 0 then
+			-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
+			local function copy(v)
+				if type(v) ~= "table" then
+					return v
+				end
+				local o = {}
+				for k, x in pairs(v) do
+					o[copy(k)] = copy(x)
+				end
+				return o
+			end
+			local before = copy(s)
+			local okR, r = pcall(O.Run, s, d, {
+				inc = function(x)
+					return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
+				end,
+				shops = function(x, h)
+					Retail.Step(x, h)
+					Companies.Acc(x, h)
+				end,
+				bal = function(x)
+					local b = 0
+					for _, co in ipairs(Companies.State(x).l) do
+						b += co.bal or 0
+					end
+					return b
+				end,
+				space = Space.Acc,
+				upk = HQ.TotalUpkeep,
+				tax = function(x, h)
+					local reg, un = HQ.Taxable(x, true)
+					local t = HQ.State(x).tax
+					t.reg += reg * h
+					t.unreg += un * h
+				end,
+				hour = Bank.Hour,
+				yield = task.wait, -- every O.YIELD simulated hours
+			})
+			if okR then
+				local okC, err = pcall(function()
+					Bank.CardCover(s)
+					local line = O.Line(d, r, capped)
+					if line then
+						logLine(s, line)
+					end
+				end)
+				if not okC then
+					warn("Meridia: offline catch-up summary failed for", player.Name, err)
+				end
+			else
+				warn("Meridia: offline catch-up failed for", player.Name, "- no pay for the time away:", r)
+				s = before
+			end
+		end
+		s.offT = now
+		if not player.Parent then
+			-- left during the catch-up (it yields): PlayerRemoving found no state, so save this one here and drop it
+			states[player] = s
+			save(player)
+			states[player] = nil
+			return
+		end
+		states[player] = s
+	end
 	push(player)
 end)
 
@@ -2206,7 +2292,7 @@ do
 					end
 					-- sort key: the end time while open, 0 once settled, so the open list can skip ended and dead listings
 					return v, (v.st == "open" and tonumber(v.e)) or 0
-				end, PA.R.TTL)
+				end, PA.R.RTTL) -- every write lives 45 days (MemoryStore maximum): a sold/back result outlives both claims
 			end)
 		end,
 		remove = function(id)

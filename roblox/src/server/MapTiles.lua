@@ -9,6 +9,12 @@ local RADIUS = 1 -- tiles around the centre tile: 3x3
 local MAX_BUILDINGS = 20000 -- candidates read from the tiles
 local KEEP_BUILDINGS = 2500 -- downtown core actually sent to players (nearest the centre)
 local ROAD_RADIUS = 1600 -- studs from the centre
+-- A landmark just off the 3x3 tiles (in the next ring out, like the Eiffel Tower ~4 km west of Paris's centre point) gets its own
+-- tile added to the map: one more download, one ground part, its water, the roads within LM_ROADS of the landmark and at most
+-- LM_KEEP buildings nearest it (footprints, extruded on the client like the core)
+local LM_RING = 2 -- tiles from the centre tile
+local LM_ROADS = 800
+local LM_KEEP = 300
 local tileTemplate
 
 local function templateUrl()
@@ -285,15 +291,41 @@ local function landmark(name, base, parent)
 	return m
 end
 -- web: a landmark is drawn within 1500 m of the street view camera. Roblox players walk the whole built map, so a landmark is built
--- when it stands on the map's ground (the 3x3 tiles around the city centre): Toronto and Dubai have theirs; the Eiffel Tower is
--- about 4 km from Paris's centre point, off the map, and Seattle is not a Roblox city.
+-- when it stands on the map's ground: the 3x3 tiles around the city centre (Toronto, Dubai), or its own extra tile when it is in the
+-- next ring out (the Eiffel Tower, ~4 km from Paris's centre point). Seattle is not a Roblox city.
+-- Returns x, z (metres from the centre point), on (built), and the extra tile offset {dx, dy} when it needs one.
 function MapTiles.LandmarkPos(city, lm)
 	local cx, cy = lonLatToTile(city.lon, city.lat, Z)
 	local metres = 40075016.686 * math.cos(math.rad(city.lat)) / 2 ^ Z
 	local lx, ly = lonLatToTile(lm.lon, lm.lat, Z)
-	local half = metres * (2 * RADIUS + 1) / 2
 	local x, z = (lx - cx) * metres, (ly - cy) * metres
-	return x, z, math.abs(x) < half - 60 and math.abs(z) < half - 60
+	local dx, dy = math.floor(lx) - math.floor(cx), math.floor(ly) - math.floor(cy)
+	if math.abs(dx) <= RADIUS and math.abs(dy) <= RADIUS then
+		-- inside the 3x3 tiles, away from the ground's edge
+		local half = metres * (2 * RADIUS + 1) / 2
+		return x, z, math.abs(x) < half - 60 and math.abs(z) < half - 60, nil
+	end
+	if math.abs(dx) <= LM_RING and math.abs(dy) <= LM_RING then
+		return x, z, true, { dx, dy }
+	end
+	return x, z, false, nil
+end
+-- tile offsets (dx, dy from the centre tile) added to the 3x3 for landmarks in the next ring, and those landmarks' positions
+-- (each tile once, even when two landmarks stand on the same ring-2 tile; every landmark's position is kept)
+function MapTiles.Extra(city)
+	local tiles, near, seen = {}, {}, {}
+	for _, lm in ipairs(MapTiles.LANDMARKS) do
+		local x, z, on, tile = MapTiles.LandmarkPos(city, lm)
+		if on and tile then
+			local key = tile[1] .. "/" .. tile[2]
+			if not seen[key] then
+				seen[key] = true
+				table.insert(tiles, tile)
+			end
+			table.insert(near, { x, z })
+		end
+	end
+	return tiles, near
 end
 function MapTiles.Landmarks(city, origin, parent)
 	local out = {}
@@ -316,6 +348,37 @@ function MapTiles.Build(city, origin, parent)
 	model.Name = "City"
 	local span = metres * (2 * RADIUS + 1)
 	part({ Name = "Ground", Size = Vector3.new(span + 400, 2, span + 400), CFrame = CFrame.new(origin + Vector3.new(0, -1, 0)), Color = Color3.fromRGB(40, 48, 56), Material = Enum.Material.SmoothPlastic }, model)
+	local tiles = {}
+	for dy = -RADIUS, RADIUS do
+		for dx = -RADIUS, RADIUS do
+			table.insert(tiles, { dx, dy })
+		end
+	end
+	local extra, near = MapTiles.Extra(city)
+	local isExtra = {}
+	for _, e in ipairs(extra) do
+		table.insert(tiles, e)
+		isExtra[(tx0 + e[1]) .. "/" .. (ty0 + e[2])] = true
+		-- its own ground (one part): the tile plus a 200 m margin, stretched to overlap the core ground so there is no gap
+		local core = span / 2 + 200
+		local function axis(lo)
+			local a, b = lo * metres - 200, (lo + 1) * metres + 200
+			return math.min(a, core - 50), math.max(b, -core + 50)
+		end
+		local x0, x1 = axis(tx0 + e[1] - cx)
+		local z0, z1 = axis(ty0 + e[2] - cy)
+		part({ Name = "GroundExtra", Size = Vector3.new(x1 - x0, 2, z1 - z0), CFrame = CFrame.new(origin + Vector3.new((x0 + x1) / 2, -1.01, (z0 + z1) / 2)), Color = Color3.fromRGB(40, 48, 56), Material = Enum.Material.SmoothPlastic }, model)
+	end
+	local function nearLm(p)
+		for _, q in ipairs(near) do
+			local ddx, ddz = p.X - origin.X - q[1], p.Z - origin.Z - q[2]
+			if ddx * ddx + ddz * ddz < LM_ROADS * LM_ROADS then
+				return true
+			end
+		end
+		return false
+	end
+	local xblds = {} -- buildings from the extra tiles, kept apart from the downtown core
 	model.Parent = parent
 	local function toWorld(tx, ty, u, v)
 		return origin + Vector3.new((tx + u - cx) * metres, 0, (ty + v - cy) * metres)
@@ -324,9 +387,9 @@ function MapTiles.Build(city, origin, parent)
 	local blds, roads = {}, {}
 	-- Download all tiles at once instead of one after another.
 	local fetched, pending = {}, 0
-	for dy = -RADIUS, RADIUS do
-		for dx = -RADIUS, RADIUS do
-			local tx, ty = tx0 + dx, ty0 + dy
+	for _, td in ipairs(tiles) do
+		do
+			local tx, ty = tx0 + td[1], ty0 + td[2]
 			local tileUrl = url:gsub("{z}", tostring(Z)):gsub("{x}", tostring(tx)):gsub("{y}", tostring(ty))
 			pending += 1
 			task.spawn(function()
@@ -339,9 +402,10 @@ function MapTiles.Build(city, origin, parent)
 	while pending > 0 and os.clock() - t0 < 30 do
 		task.wait(0.1)
 	end
-	for dy = -RADIUS, RADIUS do
-		for dx = -RADIUS, RADIUS do
-			local tx, ty = tx0 + dx, ty0 + dy
+	for _, td in ipairs(tiles) do
+		do
+			local tx, ty = tx0 + td[1], ty0 + td[2]
+			local ext = isExtra[tx .. "/" .. ty]
 			local tileUrl = url:gsub("{z}", tostring(Z)):gsub("{x}", tostring(tx)):gsub("{y}", tostring(ty))
 			local ok, body = table.unpack(fetched[tileUrl] or { false, "timed out" })
 			if ok and body and #body > 0 then
@@ -376,7 +440,7 @@ function MapTiles.Build(city, origin, parent)
 								local a = toWorld(tx, ty, ring[k], ring[k + 1])
 								local b = toWorld(tx, ty, ring[k + 2], ring[k + 3])
 								local len = (b - a).Magnitude
-								if len > 2 and ((a + b) / 2 - origin).Magnitude < ROAD_RADIUS then
+								if len > 2 and (((a + b) / 2 - origin).Magnitude < ROAD_RADIUS or (ext and nearLm((a + b) / 2))) then
 									-- Sent to the client, which merges roads into a few meshes (no thousands of parts to replicate).
 									local r1 = function(v)
 										return math.floor(v * 10 + 0.5) / 10
@@ -388,7 +452,7 @@ function MapTiles.Build(city, origin, parent)
 					end
 				end
 				for _, f in ipairs(layers.building or {}) do
-					if count >= MAX_BUILDINGS then
+					if (ext and #xblds or count) >= MAX_BUILDINGS then
 						break
 					end
 					local h = tonumber(f.props.render_height) or 8
@@ -401,7 +465,7 @@ function MapTiles.Build(city, origin, parent)
 						local k2 = k + 2 <= #ring - 1 and k + 2 or 1
 						area += ring[k] * ring[k2 + 1] - ring[k2] * ring[k + 1]
 					end
-					if count < MAX_BUILDINGS and area > 0 and #ring >= 6 and h - mh >= 1 and math.abs(area) * metres * metres * 0.5 >= 25 then -- skip sheds under 25 m²
+					if (ext and #xblds or count) < MAX_BUILDINGS and area > 0 and #ring >= 6 and h - mh >= 1 and math.abs(area) * metres * metres * 0.5 >= 25 then -- skip sheds under 25 m²
 						-- Oriented box along the ring's longest edge.
 						local pts = {}
 						for k = 1, #ring, 2 do
@@ -413,8 +477,12 @@ function MapTiles.Build(city, origin, parent)
 							table.insert(flat, math.floor((p.X - origin.X) * 10 + 0.5) / 10)
 							table.insert(flat, math.floor((p.Z - origin.Z) * 10 + 0.5) / 10)
 						end
-						table.insert(blds, { flat, mh, h })
-						count += 1
+						if ext then
+							table.insert(xblds, { flat, mh, h })
+						else
+							table.insert(blds, { flat, mh, h })
+							count += 1
+						end
 					end
 					end
 					n += 1
@@ -440,6 +508,23 @@ function MapTiles.Build(city, origin, parent)
 	end)
 	for k = #blds, KEEP_BUILDINGS + 1, -1 do
 		blds[k] = nil
+	end
+	-- the extra tiles: the LM_KEEP buildings nearest their landmark
+	if #xblds > 0 then
+		local function dl(b)
+			local best = math.huge
+			for _, q in ipairs(near) do
+				local ddx, ddz = b[1][1] - q[1], b[1][2] - q[2]
+				best = math.min(best, ddx * ddx + ddz * ddz)
+			end
+			return best
+		end
+		table.sort(xblds, function(a, b)
+			return dl(a) < dl(b)
+		end)
+		for k = 1, math.min(LM_KEEP, #xblds) do
+			table.insert(blds, xblds[k])
+		end
 	end
 	MapTiles.Buildings[model] = blds
 	local okL, eL = pcall(MapTiles.Landmarks, city, origin, model)

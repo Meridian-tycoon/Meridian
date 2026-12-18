@@ -5,7 +5,7 @@
 -- (T.Disc: any airline -50% on flights, your airport at either end a further -25%, railway -50% on trains, bus line -50% on coaches),
 -- no travel into an uninhabitable city (Civil.Unh), and you leave your bunker when a trip starts (web bunkExit).
 -- Air One Evacuation (T.EV, web AIRCFG.tiers, evBuy, evTier, evSafe, evStart/evLand/evClear, evTick, airLose): tiers bought from the
--- Travel phone ("evbuy"); when an ICBM lands on the city you're in, T.Evac (asked by Deep.Tick's strike-on-player path) flies you to the
+-- Travel phone ("evbuy"); when an ICBM (web) or a nuke (Roblox, Mark 2026-12-18) lands on the city you're in, T.Evac (asked by Deep.Tick's strike-on-player path) flies you to the
 -- nearest safe city and the strike's cash loss is skipped; cooldown per tier in game days; lost with your office or Air One.
 -- Roblox strikes have no flight time, so there is no launch alert, city picker or live evac feed (web evAlert, evPub).
 -- Not ported: rides inside a city (walk/bus/taxi/helicopter, so the taxi company discount has nothing to apply to).
@@ -101,16 +101,17 @@ for _, x in ipairs(T.LUX) do
 	T.LK[x.k] = x
 end
 -- Air One Evacuation (web AIRCFG.tiers/clr/short/atk/jetP/maxP/flyS/kmS): tiers bought on top of Air One; each costs its own price.
--- k = the strikes it gets you out of: web evLand only acts on an ICBM. warn = web BUNKCFG.warn.icbm, the seconds between launch and impact.
+-- k = the strikes it gets you out of: web evLand only acts on an ICBM; Roblox also on a nuke (Mark, 2026-12-18: the WMD that enemy
+-- governments actually fire back, Army retal). warn = web BUNKCFG.warn per kind, the seconds between launch and impact.
 T.EV = {
 	tiers = {
-		{ n = "Air One Evacuation", cost = 1.5e9, prep = 90, jets = 2, cd = 10, d = "When an ICBM is launched at the city you're in, your security detail rushes you aboard Air One and flies you out of the blast zone." },
+		{ n = "Air One Evacuation", cost = 1.5e9, prep = 90, jets = 2, cd = 10, d = "When an ICBM or a nuke is launched at the city you're in, your security detail rushes you aboard Air One and flies you out of the blast zone." },
 		{ n = "Rapid scramble", cost = 2.5e9, prep = 60, jets = 4, cd = 6, d = "Engines kept hot and a crew on standby: faster takeoff, more escort jets, shorter cooldown." },
 		{ n = "Continuity of government", cost = 5e9, prep = 35, jets = 6, cd = 3, d = "A second crew and a dedicated runway: the fastest takeoff and a full escort wing." },
 	},
-	clr = 45, short = 0.3, atk = 0.25, jetP = 0.15, maxP = 0.9, flyS = { 60, 600 }, kmS = 12, k = { icbm = true }, warn = 180,
-	-- Buying is off until something launches an ICBM at the player (Army retaliation is msl/gas/nuke, Intel aim is msl): a tier bought now would never trigger.
-	open = false,
+	clr = 45, short = 0.3, atk = 0.25, jetP = 0.15, maxP = 0.9, flyS = { 60, 600 }, kmS = 12, k = { icbm = true, nuke = true }, warn = { icbm = 180, nuke = 120 },
+	-- open: enemy governments at war with you fire nukes and (after you fire one at them) ICBMs back at your cities (Army retal)
+	open = true,
 }
 local GDAY = 3600 -- one web game day (DAYMS) = one real hour
 function T.Gov(s)
@@ -357,7 +358,7 @@ function T.Evac(s, k, ci, now, log, rnd)
 	end
 	-- web evLand: clear of the blast zone in prep + clr seconds; with too short a warning survival falls to short..1 by progress
 	local tt = Tr.prep + E.clr
-	local prog = math.min(1, E.warn / math.max(1, tt))
+	local prog = math.min(1, (E.warn[k] or 120) / math.max(1, tt))
 	if prog < 1 and rnd() >= E.short + (1 - E.short) * prog then
 		table.insert(log, ("Government: ✈ Air One could not get airborne before the blast over %s"):format(c.name))
 		return false
