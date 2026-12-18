@@ -1,6 +1,9 @@
--- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
--- s.sky = {acc (game hours to run), l = {{id, city, k, s (stage), p (0..1), f (stage funded), paid, sk (strike game-hours left), u, up, done}}}.
+-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
+-- s.sky = {acc (game hours to run), l = {{id, city, k, s (stage), p (0..1), f (stage funded), paid, sk (strike game-hours left), u, up, done,
+--   dh = {s = strike hours, w = storm hours, x = war hours lost}}}}.
 -- Each stage needs labour cash plus building materials from your depot in that city. Finished buildings earn rent.
+-- Work halts in an uninhabitable city ("rad"), outdoor stages stop under a storm (WorldExtras.StormAt), war damage slows work
+-- and a strike on the city sets the current stage back (RE.Hit, called from Civil's strike path).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Economy = require(Shared:WaitForChild("Economy"))
@@ -24,8 +27,9 @@ RE.TK = {}
 for _, t in ipairs(RE.T) do
 	RE.TK[t.k] = t
 end
-RE.ST = { { n = "Foundations", c = 0.2 }, { n = "Steel frame", c = 0.35 }, { n = "Facade", c = 0.25 }, { n = "Fit-out", c = 0.2 } }
-RE.ML = { { n = "Site works", c = 0.2 }, { n = "Structure", c = 0.35 }, { n = "Roof and atrium", c = 0.2 }, { n = "Shop fit-out", c = 0.25 } }
+-- out = outdoor stage (stopped by storms, web SKY.st / SKY.ml)
+RE.ST = { { n = "Foundations", out = true, c = 0.2 }, { n = "Steel frame", out = true, c = 0.35 }, { n = "Facade", out = true, c = 0.25 }, { n = "Fit-out", out = false, c = 0.2 } }
+RE.ML = { { n = "Site works", out = true, c = 0.2 }, { n = "Structure", out = true, c = 0.35 }, { n = "Roof and atrium", out = true, c = 0.2 }, { n = "Shop fit-out", out = false, c = 0.25 } }
 RE.MX = { { concrete = 0.75, lumber = 0.25 }, { steel = 0.7, concrete = 0.3 }, { glass = 0.8, steel = 0.2 }, { glass = 0.5, electronics = 0.5 } }
 RE.U = { max = 18, c = 0.1, g = 1.22, r = 1.08 }
 RE.DEMAND = { 0.75, 0.9, 1, 1.15, 1.3 }
@@ -98,9 +102,23 @@ function RE.Assets(s)
 	end
 	return t
 end
-function RE.Why(s, pj)
+-- old saves: delay tracker
+local function dh(pj)
+	if type(pj.dh) ~= "table" then
+		pj.dh = { s = 0, w = 0, x = 0 }
+	end
+	pj.dh.s, pj.dh.w, pj.dh.x = pj.dh.s or 0, pj.dh.w or 0, pj.dh.x or 0
+	return pj.dh
+end
+RE.Dh = dh
+-- web skyWhy: why a site is not moving at time t ("" = working)
+function RE.Why(s, pj, t)
 	if pj.done then
 		return ""
+	end
+	t = t or os.time()
+	if require(Shared:WaitForChild("Civil")).Unh(s, pj.city, t) then
+		return "rad"
 	end
 	if not pj.f then
 		return RE.Quote(s, pj).ok and "funds" or "mats"
@@ -108,12 +126,51 @@ function RE.Why(s, pj)
 	if (pj.sk or 0) > 0 then
 		return "strike"
 	end
+	local st = RE.Stages(pj)[pj.s]
+	if st and st.out and require(Shared:WaitForChild("WorldExtras")).StormAt(city(pj), t) then
+		return "storm"
+	end
 	return ""
 end
+-- web skyLeft: game days of work left
+function RE.Left(pj)
+	local T = RE.TK[pj.k]
+	local d = (1 - pj.p) * T.d[pj.s]
+	for i = pj.s + 1, #RE.Stages(pj) do
+		d += T.d[i]
+	end
+	return d
+end
+-- web skyHit: a strike on city ci with added damage l sets each unfinished site there back by max(5%, 60% x l) of the stage,
+-- never below 0. The dev account loses nothing (dev = s.devp / Economy.IsDev, web GOV_IMMUNE).
+function RE.Hit(s, ci, l, dev, log)
+	local sk = s.sky
+	if dev or type(sk) ~= "table" or type(sk.l) ~= "table" then
+		return
+	end
+	local c = Data.Cities[ci]
+	if not c then
+		return
+	end
+	for _, pj in ipairs(sk.l) do
+		if pj.city == ci and not pj.done then
+			local T = RE.TK[pj.k]
+			local lost = math.min(pj.p or 0, math.max(0.05, 0.6 * math.min(1, l or 0)))
+			if T and lost > 0 then
+				pj.p -= lost
+				dh(pj).x += lost * T.d[pj.s] * 24
+				if log then
+					table.insert(log, ("💥 A strike on %s damaged your %s site: %s set back %d%%."):format(c.name, T.shop and "mall" or "tower", string.lower(RE.Stages(pj)[pj.s].n), math.floor(lost * 100 + 0.5)))
+				end
+			end
+		end
+	end
+end
 
-local function step(s, pj, log)
+-- web skyStep: one game hour of work at time t
+local function step(s, pj, log, t)
 	local T, c = RE.TK[pj.k], city(pj)
-	if pj.done then
+	if pj.done or not (T and c) then
 		return
 	end
 	if not pj.f then
@@ -133,34 +190,54 @@ local function step(s, pj, log)
 			return
 		end
 	end
-	if (pj.sk or 0) > 0 then
+	local d = dh(pj)
+	local w = RE.Why(s, pj, t)
+	if w == "strike" then
 		pj.sk -= 1
+		d.s += 1
 		return
 	end
-	pj.p += 1 / (T.d[pj.s] * 24)
+	if w == "storm" then
+		d.w += 1
+		return
+	end
+	if w ~= "" then
+		return
+	end
+	local war = require(Shared:WaitForChild("Civil")).DmgLvl(s, pj.city, t)
+	local r = math.max(0.1, 1 - war)
+	if war > 0.005 then
+		d.x += 1 - r
+	end
+	pj.p += r / (T.d[pj.s] * 24)
 	if pj.p >= 1 then
 		pj.p = 0
 		pj.s += 1
 		pj.f = false
 		if pj.s > #RE.Stages(pj) then
 			pj.done, pj.s, pj.p, pj.f = true, #RE.Stages(pj), 1, true
-			table.insert(log, ("%s Your %s in %s is finished. Tenants are moving in."):format(T.i, string.lower(T.n), c.name))
+			local dl = math.floor(d.w + d.s + d.x + 0.5)
+			table.insert(log, ("%s Your %s in %s is finished%s. Tenants are moving in."):format(T.i, string.lower(T.n), c.name, dl >= 1 and (" after %d hours of delays"):format(dl) or ""))
 		else
 			table.insert(log, ("%s %s: %s done, %s next."):format(T.i, c.name, string.lower(RE.Stages(pj)[pj.s - 1].n), string.lower(RE.Stages(pj)[pj.s].n)))
 		end
 	end
 end
--- run game hours (24 per real hour)
-function RE.Tick(s, gameHours, log)
+-- run game hours (24 per real hour, so one game hour = 150 s); now = real time at the end of the run, each step is checked
+-- (fallout, storm, damage) at its own time like web skyTick
+function RE.Tick(s, gameHours, log, now)
 	local sk = s.sky
 	if not sk or #sk.l == 0 then
 		return
 	end
+	now = now or os.time()
 	sk.acc = (sk.acc or 0) + gameHours
-	while sk.acc >= 1 do
+	local n = math.floor(sk.acc)
+	for i = 1, n do
 		sk.acc -= 1
+		local t = now - (n - i) * 150
 		for _, pj in ipairs(sk.l) do
-			step(s, pj, log)
+			step(s, pj, log, t)
 		end
 	end
 end
@@ -187,7 +264,7 @@ function RE.Act(s, a, x, y)
 			return false, ("Needs a size %d+ city"):format(T.min)
 		end
 		sk.nid = (sk.nid or 1)
-		table.insert(sk.l, { id = sk.nid, city = y, k = x, s = 1, p = 0, f = false, paid = 0, sk = 0, u = 0, up = 0 })
+		table.insert(sk.l, { id = sk.nid, city = y, k = x, s = 1, p = 0, f = false, paid = 0, sk = 0, u = 0, up = 0, dh = { s = 0, w = 0, x = 0 } })
 		sk.nid += 1
 		return true, ("%s site started in %s. Deliver materials to your depot there."):format(T.n, c.name)
 	end
