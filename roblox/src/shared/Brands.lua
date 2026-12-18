@@ -116,7 +116,7 @@ function B.Offers(s, k, now)
 		end
 		local pool = {}
 		for ci, c in ipairs(Data.Cities) do
-			if free(s, f, k, ci, seen) and Retail.Block(b, c, ci, { shops = {} }) == "" then
+			if free(s, f, k, ci, seen) and Retail.Block(b, c, ci, { shops = {}, nociv = true }) == "" then
 				table.insert(pool, ci)
 			end
 		end
@@ -228,6 +228,11 @@ function B.Act(s, ctx, a, x, y, z, w)
 		end
 		if not o then
 			return false, "That offer is gone"
+		end
+		-- the offer pool skips Civil.Block (it must be the same on client and server); the server refuses a blocked city here
+		local why = require(Shared:WaitForChild("Civil")).Block(s, o.c, now)
+		if why ~= "" then
+			return false, why
 		end
 		local n = 0
 		for _, v in ipairs(f.l) do

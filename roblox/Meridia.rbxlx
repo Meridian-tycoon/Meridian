@@ -2991,7 +2991,7 @@ function B.Offers(s, k, now)
 		end
 		local pool = {}
 		for ci, c in ipairs(Data.Cities) do
-			if free(s, f, k, ci, seen) and Retail.Block(b, c, ci, { shops = {} }) == "" then
+			if free(s, f, k, ci, seen) and Retail.Block(b, c, ci, { shops = {}, nociv = true }) == "" then
 				table.insert(pool, ci)
 			end
 		end
@@ -3103,6 +3103,11 @@ function B.Act(s, ctx, a, x, y, z, w)
 		end
 		if not o then
 			return false, "That offer is gone"
+		end
+		-- the offer pool skips Civil.Block (it must be the same on client and server); the server refuses a blocked city here
+		local why = require(Shared:WaitForChild("Civil")).Block(s, o.c, now)
+		if why ~= "" then
+			return false, why
 		end
 		local n = 0
 		for _, v in ipairs(f.l) do
@@ -3515,12 +3520,20 @@ return CityWorld
           <string name="Name">Civil</string>
           <string name="Source"><![CDATA[-- Population, pandemics, city damage, uninhabitable cities, reconstruction and the courts.
 -- Web: POPCFG, popTick, popKill, popStrike, DEATHCFG, wdLog; PANDS, pandDay, pandMult; DMG, dmgStrike, dmgLvl, dmgMult; UNH_DAYS, unhBuy, ROY;
---      RCN (government contracts), RB (rebuilding bids for companies); CRTCFG, crtClaim, crtSued, crtFile, crtSettle, crtVerdict.
+--      RCN (government contracts), RB (rebuilding bids for companies), rbTick; CRTCFG, crtClaim, crtSued, crtKey, crtEvB, crtFile, crtSettle, crtVerdict;
+--      court event hooks crtSpyRing, crtPlot, crtExpose (Intel), crtLate, crtCargo (Logistics); shared fallout unhPub / unhListen and
+--      shared rebuild jobs RBJ, rbjPub, rbjDel, rbjListen, rbjOther, rbjActive (Firestore unh / rbjob).
 -- s.popn[country] = {p, p0, b, d, bt, dt, c, ct, day, fb, fd}; s.wd = {tot, c, log}; s.pand = {cur = {k, left}, hist, t};
 -- s.dmg[ci] = {l0, t, own, k, sp, rc}; s.unh[ci] = until; s.roy[ci] = {n, amt}; s.rb[ci] = {t, cost, pay}; s.rbX[ci] = strike time bid on;
--- s.court = {claims, cases, hist, inj, nid, won, lost, day}.
--- Strikes are read from Army's s.pol.mil.strikes (each is counted once). Not ported: shared online fallout/rebuild jobs, royalty offers between players,
--- court claims from spies and freight (claims here come from rival-company disputes and enemy strikes on your cities).
+-- s.court = {claims, cases, hist, inj, keys, nid, won, lost, day}; s.civo = outbox of shared writes {k = "unh"|"rbj"|"rbjx", ci, u, till}.
+-- Strikes are read from Army's s.pol.mil.strikes (each is counted once).
+-- Shared fallout and rebuild jobs (web: every player's game sees another player's ICBM fallout and who is rebuilding a city):
+--   Roblox keeps them in one MemoryStore sorted map ("u<ci>" = {u, by, at}, "r<ci>" = {by, name, till, at}) written and read by
+--   Main.server.lua; this module only builds the writes (ShWrite), validates what is read (ShRead) and applies it (ShMerge, Rbj*).
+--   No money moves through it: a write is queued by the server from its own state (own ICBM, own won/cancelled/finished job), never
+--   from a client value; reads are checked (known city, finite times within the fallout/rebuild window) before they touch a save.
+-- Not ported: royalty offers between players (royoffer), court claims from the online player freight board (crtFrMiss, crtFrLost:
+-- Roblox has no player freight board), the news feed lines (stNews) and the cancelled trip into a city that a shared ICBM hits.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local C = { KEY = "civil" }
@@ -3543,7 +3556,7 @@ C.PAND_HOS = { hotel = true, airline = true, airport = true, casino = true, taxi
 C.PAND_HL = { ambulance = true, pharmacy = true, hospital = true }
 C.CRT = { exp = 3, maxClaims = 10, maxCases = 6, keep = 20, hear = { nat = 0.25, int = 0.5 }, settleAt = 0.35, fee = { nat = { 0.03, 200 }, int = { 0.03, 20000 } },
 	lw = { { n = "Public defender", r = 0, min = 0, o = 0 }, { n = "Law firm", r = 0.06, min = 300, o = 0.12 }, { n = "Elite firm", r = 0.14, min = 1500, o = 0.22 } },
-	opp = { co = 0.08, gov = 0.1 }, base = 0.32, evW = 0.4, inj = { co = 5, gov = 4 }, injCut = 0.5, lose = { cost = 1.5, appr = 2 } }
+	opp = { co = 0.08, gov = 0.1, pl = 0.04 }, base = 0.32, evW = 0.4, inj = { co = 5, gov = 4 }, injCut = 0.5, lose = { cost = 1.5, appr = 2, rep = 5 }, sueLate = 0.3 }
 local COUNTRIES, seenC = {}, {}
 for _, c in ipairs(Data.Cities) do
 	if not seenC[c.country] then
@@ -3761,11 +3774,16 @@ local function strike(s, x, now, log)
 	end
 	if s.rb and s.rb[key] then
 		s.rb[key] = nil
+		C.ShQueue(s, { k = "rbjx", ci = ci })
 		table.insert(log, ("A new strike on %s cancelled your rebuilding job. Materials lost"):format(c.name))
 	end
 	if k == "icbm" then
 		s.unh = type(s.unh) == "table" and s.unh or {}
 		s.unh[key] = now + C.UNH_DAYS * DAY
+		-- web unhStrike(c, by, pub): only your own ICBM is shared with every other player
+		if mine then
+			C.ShQueue(s, { k = "unh", ci = ci, u = s.unh[key], at = now })
+		end
 	end
 	local pop = C.POP.cityPop[c.size or 1]
 	local dead = popKill(s, c.country, 4, math.min(pop * (C.DEATH.cap[k] or 1), pop * dmgHit(k, c) * C.WPN[k][2] * (C.DEATH.mult[k] or 1) * (0.8 + math.random() * 0.4)), now, true)
@@ -3789,9 +3807,26 @@ end
 function C.Court(s)
 	local x = type(s.court) == "table" and s.court or {}
 	s.court = x
-	x.claims, x.cases, x.hist, x.inj = x.claims or {}, x.cases or {}, x.hist or {}, x.inj or {}
+	x.claims, x.cases, x.hist, x.inj, x.keys = x.claims or {}, x.cases or {}, x.hist or {}, x.inj or {}, x.keys or {}
 	x.nid, x.won, x.lost = x.nid or 0, x.won or 0, x.lost or 0
 	return x
+end
+-- web crtKey: an event gives grounds once (60 keys remembered)
+local function crtKey(x, k)
+	if not k then
+		return true
+	end
+	k = tostring(k)
+	for _, v in ipairs(x.keys) do
+		if v == k then
+			return false
+		end
+	end
+	table.insert(x.keys, 1, k)
+	while #x.keys > 60 do
+		table.remove(x.keys)
+	end
+	return true
 end
 local function crtFee(amt, court)
 	local f = C.CRT.fee[court] or C.CRT.fee.nat
@@ -3811,27 +3846,170 @@ end
 function C.DefSettle(c)
 	return math.floor(c.amt * (0.3 + 0.5 * (1 - C.Odds(c))) + 0.5)
 end
+-- web crtClaim: o = {k, who = "co"|"gov"|"pl", n, amt, ev, txt, key}; nil when there is nothing to claim or the event was claimed already
 function C.Claim(s, o, now)
 	local x = C.Court(s)
+	if not (o and type(o.amt) == "number" and o.amt > 0 and o.amt < math.huge) or not crtKey(x, o.key) then
+		return nil
+	end
 	now = now or os.time()
 	x.nid += 1
-	table.insert(x.claims, 1, { id = x.nid, k = o.k, who = o.who, n = o.n, amt = math.max(100, math.floor(o.amt + 0.5)), ev = math.clamp(o.ev or 0, 0, 1), txt = o.txt, t = now, exp = now + C.CRT.exp * DAY })
+	table.insert(x.claims, 1, { id = x.nid, k = tostring(o.k or ""), who = o.who, n = tostring(o.n or "?"):sub(1, 40), amt = math.max(100, math.floor(o.amt + 0.5)), ev = math.clamp(o.ev or 0, 0, 1), txt = tostring(o.txt or ""):sub(1, 120), t = now, exp = now + C.CRT.exp * DAY })
 	while #x.claims > C.CRT.maxClaims do
 		table.remove(x.claims)
 	end
 	return x.claims[1]
 end
+-- web crtSued
 function C.Sued(s, o, now)
 	local x = C.Court(s)
-	if #x.cases >= C.CRT.maxCases then
+	if not (o and type(o.amt) == "number" and o.amt > 0 and o.amt < math.huge) or #x.cases >= C.CRT.maxCases or not crtKey(x, o.key) then
 		return nil
 	end
 	now = now or os.time()
 	local court = o.who == "gov" and "int" or "nat"
 	x.nid += 1
-	local c = { id = x.nid, k = o.k, who = o.who, n = o.n, amt = math.max(100, math.floor(o.amt + 0.5)), ev = math.clamp(o.ev or 0, 0, 1), txt = o.txt, t = now, at = now + C.CRT.hear[court] * DAY, lw = 1, def = true, fee = 0, spent = 0, so = 0, court = court, rem = "dmg" }
+	local c = { id = x.nid, k = tostring(o.k or ""), who = o.who, n = tostring(o.n or "?"):sub(1, 40), amt = math.max(100, math.floor(o.amt + 0.5)), ev = math.clamp(o.ev or 0, 0, 1), txt = tostring(o.txt or ""):sub(1, 120), t = now, at = now + C.CRT.hear[court] * DAY, lw = 1, def = true, fee = 0, spent = 0, so = 0, court = court, rem = "dmg" }
 	table.insert(x.cases, 1, c)
 	return c
+end
+
+-- court event hooks (web crtSpyRing, crtPlot, crtExpose, crtLate, crtCargo). Each is called inside the caller's pcall.
+-- web ctyScale: the sizes of a country's cities added up (still used for crtPlot). Claim and suit amounts use intCost(k, n), which on
+-- Roblox is the op cost Intel actually charges (Intel.Cost: largest city size, not the web's sum), so a counterintelligence run
+-- can never pay more in expected damages than it costs.
+local function ctyScale(n)
+	local t = 0
+	for _, c in ipairs(Data.Cities) do
+		if c.country == n then
+			t += c.size or 1
+		end
+	end
+	return t
+end
+local function intCost(k, n)
+	local I = require(Shared:WaitForChild("Intel"))
+	return I.Cost({}, k, n)
+end
+C.CtyScale, C.IntCost = ctyScale, intCost
+-- web intTens: on Roblox the tension between two countries is their s.wars level
+local function tens(s, a, b)
+	for _, w in ipairs(s.wars or {}) do
+		if (w.a == a and w.b == b) or (w.a == b and w.b == a) then
+			return w.l or 0
+		end
+	end
+	return 0
+end
+local function gameDay(now)
+	return math.floor((now or os.time()) / DAY)
+end
+-- counterintelligence arrested a spy ring at home (pc): the country most at odds with pc gets the blame; returns its name
+function C.SpyRing(s, pc, now)
+	now = now or os.time()
+	local fx = {}
+	for _, n in ipairs(COUNTRIES) do
+		if n ~= pc then
+			table.insert(fx, n)
+		end
+	end
+	if #fx == 0 then
+		return nil
+	end
+	local n, b = nil, 0
+	for _, c in ipairs(fx) do
+		local t = tens(s, c, pc)
+		if t > b then
+			b, n = t, c
+		end
+	end
+	n = n or fx[math.random(#fx)]
+	C.Claim(s, { k = "spy", who = "gov", n = n, amt = intCost("ci", pc) * 1.2, ev = 0.45, txt = ("%s's spy ring was caught operating in %s"):format(n, pc), key = "sr" .. now .. "_" .. n }, now)
+	return n
+end
+-- counterintelligence foiled n's planned strike with weapon k on your country
+function C.Plot(s, n, k, now)
+	local pc = s.pol and s.pol.c
+	if not pc then
+		return nil
+	end
+	local W = require(Shared:WaitForChild("Army")).W[k]
+	local I = require(Shared:WaitForChild("Intel"))
+	return C.Claim(s, { k = "plot", who = "gov", n = n, amt = I.C.k * 0.3 * math.max(3, ctyScale(pc)), ev = 0.5, txt = ("%s planned a %s strike on %s"):format(n, (W and W.n or "missile"):lower(), pc), key = "pl" .. n .. gameDay(now) }, now)
+end
+-- your operation opk in country n was exposed: n sues you at the International Court
+function C.Expose(s, n, opk, now)
+	now = now or os.time()
+	local pc = s.pol and s.pol.c
+	local I = require(Shared:WaitForChild("Intel"))
+	if not pc or not I.OP[opk] then
+		return nil
+	end
+	return C.Sued(s, { k = "spy", who = "gov", n = n, amt = intCost(opk, n) * 1.5, ev = 0.7, txt = ("your %s operation in %s was exposed"):format(I.OP[opk].s, n), key = "ex" .. n .. now }, now)
+end
+local function rivalName(ri)
+	local R = require(Shared:WaitForChild("Retail")).RIVALS
+	local r = R and R[ri]
+	return r and r.n or nil
+end
+-- a trucking contract was delivered late: the rival who posted it may sue (30%)
+function C.Late(s, j, now)
+	local nm = rivalName(j.ri)
+	if not nm or math.random() >= C.CRT.sueLate then
+		return nil
+	end
+	return C.Sued(s, { k = "late", who = "co", n = nm, amt = (j.pay or 0) * 0.8, ev = 0.55, txt = ("your trucks delivered their %d t of %s late"):format(j.tons or 0, tostring(j.g)), key = "lt" .. tostring(j.id) .. "_" .. tostring(j.dep) }, now)
+end
+-- web gq
+local function gq(n)
+	if n >= 1e4 then
+		return ("%.1fK"):format(n / 1e3)
+	elseif n >= 100 then
+		return tostring(math.floor(n + 0.5))
+	end
+	return ("%.1f"):format(n)
+end
+-- a hired carrier lost your shipment: grounds to sue it for 120% of the goods' value
+function C.Cargo(s, h, now)
+	local G = Data.Goods[h.g]
+	local nm = rivalName(h.ri)
+	local v = G and G.price * h.q * 1.2 or 0
+	if v < 100 or not nm then
+		return nil
+	end
+	local to = Data.Cities[h.to]
+	return C.Claim(s, { k = "cargo", who = "co", n = nm, amt = v, ev = 0.6, txt = ("lost your %s %s shipment to %s"):format(gq(h.q), G.name:lower(), to and to.name or "its destination"), key = "hl" .. tostring(h.dep or h.arr) .. "_" .. tostring(h.ri) }, now)
+end
+-- web crtEvB: extra evidence from the Intelligence Agency for cases against governments
+function C.EvB(s, cl)
+	local r = {}
+	if cl.who ~= "gov" then
+		return r
+	end
+	local ok, I = pcall(require, Shared:WaitForChild("Intel"))
+	if not ok then
+		return r
+	end
+	if cl.k == "spy" or cl.k == "plot" then
+		if I.Know(s, cl.n, "s") then
+			table.insert(r, { "SIGINT intercepts", 0.15 })
+		end
+		local lv = I.Net(s, cl.n)
+		if lv > 0 then
+			table.insert(r, { ("spy network level %d"):format(lv), 0.04 * lv })
+		end
+	end
+	if cl.k == "msl" and I.Know(s, cl.n, "i") then
+		table.insert(r, { "satellite imagery", 0.1 })
+	end
+	return r
+end
+function C.Ev(s, cl)
+	local e = cl.ev or 0
+	for _, b in ipairs(C.EvB(s, cl)) do
+		e += b[2]
+	end
+	return math.min(1, e)
 end
 local function crtEnd(s, c, res, net, txt, log)
 	local x = C.Court(s)
@@ -3935,7 +4113,9 @@ local function crtDay(s, ctx, log)
 		local nm = names[math.random(#names)]
 		local d = DISPUTES[math.random(#DISPUTES)]
 		local cl = C.Claim(s, { k = "co", who = "co", n = nm, amt = inc * (2 + math.random() * 4), ev = d[2], txt = d[1] }, now)
-		table.insert(log, ("⚖️ Grounds to sue %s for %s: file within %d days in Courts"):format(nm, money(cl.amt), C.CRT.exp))
+		if cl then
+			table.insert(log, ("⚖️ Grounds to sue %s for %s: file within %d days in Courts"):format(nm, money(cl.amt), C.CRT.exp))
+		end
 	end
 	local nm = names[math.random(#names)]
 	if math.random() < (hasLaw(s) and 0.008 or 0.04) * require(Shared:WaitForChild("Staff")).LawK(s) and not C.Inj(s, "co:" .. nm) and not ctx.dev and not require(Shared:WaitForChild("Intel")).Shield(s) then
@@ -3966,6 +4146,171 @@ function C.Income(s)
 		end
 	end
 	return t
+end
+
+-- shared fallout and rebuild jobs --------------------------------------------------------------
+C.SH = { max = 20, slack = 300, name = 20 } -- outbox cap, clock slack (s), name length
+C.RBJ = {} -- [ci] = {by, name, till}: everyone's rebuild jobs as last read (set by the server, or read from ReplicatedStorage "RBJ" on a client)
+local function fin(v)
+	return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+local function cityIx(ci)
+	ci = tonumber(ci)
+	return (ci and ci == math.floor(ci) and Data.Cities[ci]) and ci or nil
+end
+-- queue a shared write (server state only, never a client value); a newer write for the same city replaces an older one
+function C.ShQueue(s, op)
+	local q = type(s.civo) == "table" and s.civo or {}
+	s.civo = q
+	local kind = op.k == "unh" and "u" or "r"
+	for i = #q, 1, -1 do
+		if q[i].ci == op.ci and (q[i].k == "unh" and "u" or "r") == kind then
+			table.remove(q, i)
+		end
+	end
+	table.insert(q, op)
+	while #q > C.SH.max do
+		table.remove(q, 1)
+	end
+end
+-- the key an op writes, and (inside the store's atomic UpdateAsync) the new value from the old one; false = leave the stored value
+function C.ShKey(op)
+	return (op.k == "unh" and "u" or "r") .. tostring(op.ci)
+end
+-- when a fallout op happened: the strike or the paid clear (op.at); an op queued before `at` was carried works it out from u
+local function opAt(op, now)
+	if fin(op.at) then
+		return op.at
+	end
+	return (fin(op.u) and op.u > 0) and op.u - C.UNH_DAYS * DAY or now
+end
+local function liveJob(v, now)
+	return type(v) == "table" and fin(v.till) and v.till > now
+end
+function C.ShWrite(op, old, uid, name, now)
+	if not cityIx(op.ci) then
+		return false
+	end
+	if op.k == "unh" then
+		local at = opAt(op, now)
+		if not (at <= now + C.SH.slack and at >= now - C.UNH_DAYS * DAY) then
+			return false
+		end
+		if not (fin(op.u) and (op.u == 0 or (op.u > now and op.u <= at + C.UNH_DAYS * DAY + C.SH.slack))) then
+			return false
+		end
+		-- a stale op (queued before a newer strike or a government's paid clear was stored) never overwrites the newer entry
+		if type(old) == "table" and fin(old.at) and old.at > at then
+			return false
+		end
+		-- web unhPub: {u, by, c, at}; u = 0 says the city was rebuilt early; at = when it happened
+		return { u = math.floor(op.u), by = uid, at = math.floor(at) }
+	elseif op.k == "rbj" then
+		if not (fin(op.till) and op.till > now and op.till <= now + (C.DMG.rep[1] + C.DMG.rep[2]) * DAY + C.SH.slack) then
+			return false
+		end
+		-- someone else's job there is still live: leave it
+		if liveJob(old, now) and old.by ~= uid then
+			return false
+		end
+		return { by = uid, name = tostring(name or "A player"):sub(1, C.SH.name), till = math.floor(op.till), at = now }
+	elseif op.k == "rbjx" then
+		-- web rbjDel; only the job's own holder clears it. A sorted map can't remove conditionally, so the clear is an ended job
+		-- (till = 0, read as nothing by ShRead) written in the same atomic update that checked the owner
+		if not (liveJob(old, now) and old.by == uid) then
+			return false
+		end
+		return { by = uid, name = "", till = 0, at = now }
+	end
+	return false
+end
+-- how long the store keeps what ShWrite returned (s)
+function C.ShTtl(v, now)
+	local ttl = 0
+	if type(v) == "table" then
+		if v.u ~= nil then
+			ttl = v.u > 0 and v.u - now or C.UNH_DAYS * DAY
+		elseif fin(v.till) then
+			ttl = v.till - now
+		end
+	end
+	return math.clamp(math.floor(ttl) + 60, 60, 3888000)
+end
+-- check what was read (key -> value) and split it into fallout and rebuild jobs
+function C.ShRead(entries, now)
+	local unh, rbj = {}, {}
+	for key, v in pairs(entries or {}) do
+		local kind, ci = tostring(key):match("^([ur])(%d+)$")
+		ci = cityIx(ci)
+		if ci and type(v) == "table" and fin(v.at) and v.at <= now + C.SH.slack and type(v.by) == "number" then
+			if kind == "u" and fin(v.u) and (v.u == 0 or v.u <= v.at + C.UNH_DAYS * DAY + C.SH.slack) then
+				unh[ci] = { u = v.u, by = v.by, at = v.at }
+			elseif kind == "r" and fin(v.till) and v.till > now and v.till <= v.at + (C.DMG.rep[1] + C.DMG.rep[2]) * DAY + C.SH.slack and type(v.name) == "string" then
+				rbj[ci] = { by = v.by, name = v.name:sub(1, C.SH.name), till = v.till }
+			end
+		end
+	end
+	return unh, rbj
+end
+-- web rbjOther: someone else's live job in city ci (s.civu = my user id, set by the server)
+function C.RbjOther(s, ci, now)
+	local j = C.RBJ[tonumber(ci)]
+	now = now or os.time()
+	if j and j.till > now and j.by ~= (s and s.civu) and not (s and s.rb and s.rb[tostring(ci)]) then
+		return j
+	end
+	return nil
+end
+-- web bizBlock: no new businesses in an uninhabitable city or one that is being rebuilt
+function C.Block(s, ci, now)
+	local c = Data.Cities[tonumber(ci) or 0]
+	if not (s and c) then
+		return ""
+	end
+	now = now or os.time()
+	if C.Unh(s, ci, now) then
+		return ("%s is uninhabitable for %d more days after an ICBM strike"):format(c.name, math.ceil((s.unh[tostring(ci)] - now) / DAY))
+	end
+	local oj = C.RbjOther(s, ci, now)
+	if oj or (s.rb and s.rb[tostring(ci)]) then
+		return ("%s is being rebuilt by %s: no new businesses until it's done"):format(c.name, oj and oj.name or "you")
+	end
+	return ""
+end
+-- web unhListen + the republish half of rbTick: apply what was read to one player's save; returns true if the save changed
+function C.ShMerge(s, unh, uid, now)
+	s.civu = uid
+	local ch = false
+	for ci, v in pairs(unh or {}) do
+		local key = tostring(ci)
+		s.unh = type(s.unh) == "table" and s.unh or {}
+		local mine = s.unh[key] or 0
+		local cleared = type(s.unhx) == "table" and tonumber(s.unhx[key]) or 0
+		if v.u > now and v.u > mine + 60 and v.at > cleared then
+			s.unh[key] = v.u
+			s.dmg = type(s.dmg) == "table" and s.dmg or {}
+			s.dmg[key] = { l0 = 1, t = math.min(v.at, now), k = "icbm" }
+			ch = true
+		elseif v.u == 0 and mine > now and v.at > mine - C.UNH_DAYS * DAY + 60 then
+			s.unh[key] = now
+			s.unhx = type(s.unhx) == "table" and s.unhx or {}
+			s.unhx[key] = v.at
+			if s.dmg and s.dmg[key] then
+				s.dmg[key].t = now
+			end
+			ch = true
+		end
+	end
+	-- my own jobs that the shared map doesn't show as mine (a lost write, or a job from before this was ported): publish them again
+	for key, j in pairs(type(s.rb) == "table" and s.rb or {}) do
+		local ci = tonumber(key)
+		local o = ci and C.RBJ[ci]
+		local left = ci and C.DmgLeft(s, ci, now) or 0
+		if ci and type(j) == "table" and (not o or o.by ~= uid) and not (o and o.by ~= uid and o.till > now) and left > 0 then
+			C.ShQueue(s, { k = "rbj", ci = ci, till = now + left })
+		end
+	end
+	return ch
 end
 
 function C.Tick(s, log, ctx)
@@ -4017,14 +4362,20 @@ function C.Tick(s, log, ctx)
 	if now - P.t >= DAY then
 		P.t = now
 	end
-	-- rebuilding jobs pay when the city is rebuilt
+	-- rebuilding jobs (web rbTick): a newer strike (or shared fallout) cancels the job, otherwise it pays when the city is rebuilt
 	for key, j in pairs(type(s.rb) == "table" and s.rb or {}) do
 		local ci = tonumber(key)
 		local c = Data.Cities[ci]
-		if not c or C.DmgLvl(s, ci, now) < 0.005 then
+		local e = s.dmg and s.dmg[key]
+		if not c or not e or e.rc ~= "Your company" or e.t ~= j.t then
+			s.rb[key] = nil
+			C.ShQueue(s, { k = "rbjx", ci = ci })
+			table.insert(log, ("A new strike on %s cancelled your rebuilding job. Materials lost"):format(c and c.name or "a city"))
+		elseif C.DmgLvl(s, ci, now) < 0.005 or C.DmgLeft(s, ci, now) <= 0 then
 			s.cash += j.pay
 			s.rb[key] = nil
-			table.insert(log, ("%s is rebuilt. The city paid you %s"):format(c and c.name or "The city", money(j.pay)))
+			C.ShQueue(s, { k = "rbjx", ci = ci })
+			table.insert(log, ("%s is rebuilt. The city paid you %s"):format(c.name, money(j.pay)))
 		end
 	end
 	-- courts: settlement offers and verdicts
@@ -4083,7 +4434,7 @@ function C.Act(s, ctx, a, x, y, z)
 		end
 		s.cash -= cost
 		table.remove(K.claims, at)
-		local c = { id = cl.id, k = cl.k, who = cl.who, n = cl.n, amt = cl.amt, ev = cl.ev, txt = cl.txt, t = now, at = now + C.CRT.hear[court] * DAY, lw = tier, def = false, fee = fee, spent = cost, so = 0, court = court, rem = z == "inj" and "inj" or "dmg" }
+		local c = { id = cl.id, k = cl.k, who = cl.who, n = cl.n, amt = cl.amt, ev = C.Ev(s, cl), txt = cl.txt, t = now, at = now + C.CRT.hear[court] * DAY, lw = tier, def = false, fee = fee, spent = cost, so = 0, court = court, rem = z == "inj" and "inj" or "dmg" }
 		table.insert(K.cases, 1, c)
 		return true, ("Case filed against %s: %d%% to win"):format(c.n, math.floor(C.Odds(c) * 100 + 0.5))
 	elseif a == "lawyer" then
@@ -4135,6 +4486,10 @@ function C.Act(s, ctx, a, x, y, z)
 	local l = C.DmgLvl(s, ci, now)
 	if a == "bid" then
 		local b = C.RB.bids[tonumber(y) or 0]
+		local oj = C.RbjOther(s, ci, now)
+		if oj then
+			return false, ("%s is already being rebuilt by %s"):format(c.name, oj.name)
+		end
 		if not b or not e or l < 0.005 or e.rc or govOf(s, c.country) or (s.rb and s.rb[key]) or (s.rbX and s.rbX[key] == e.t) or C.Unh(s, ci, now) then
 			return false, "No tender open for " .. c.name
 		end
@@ -4152,13 +4507,15 @@ function C.Act(s, ctx, a, x, y, z)
 		s.dmg[key] = { l0 = math.floor(l * 1e4 + 0.5) / 1e4, t = now, own = e.own, k = e.k, sp = C.RB.sp, rc = "Your company" }
 		s.rb = s.rb or {}
 		s.rb[key] = { t = now, cost = m, pay = math.floor(base * b[2] + 0.5) }
+		C.ShQueue(s, { k = "rbj", ci = ci, till = now + C.DmgLeft(s, ci, now) })
 		return true, ("You won the contract to rebuild %s. Paid %s for materials"):format(c.name, money(m))
 	elseif a == "rbcancel" then
 		if not (s.rb and s.rb[key]) then
 			return false, "No job there"
 		end
 		s.rb[key] = nil
-		if e then
+		C.ShQueue(s, { k = "rbjx", ci = ci })
+		if e and e.rc == "Your company" then
 			s.dmg[key] = { l0 = math.floor(l * 1e4 + 0.5) / 1e4, t = now, own = e.own, k = e.k }
 		end
 		return true, ("Rebuild contract in %s cancelled"):format(c.name)
@@ -4202,11 +4559,15 @@ function C.Act(s, ctx, a, x, y, z)
 		end
 		s.cash -= cost
 		s.unh[key] = now
+		-- when this city was last cleared: a shared strike from before it can't make it uninhabitable again (ShMerge)
+		s.unhx = type(s.unhx) == "table" and s.unhx or {}
+		s.unhx[key] = now
 		s.roy = type(s.roy) == "table" and s.roy or {}
 		s.roy[key] = { n = c.country, amt = cost, t = now }
 		if e then
 			e.t = now
 		end
+		C.ShQueue(s, { k = "unh", ci = ci, u = 0, at = now })
 		return true, ("%s: rebuilding starts now"):format(c.name)
 	elseif a == "royx" then
 		if not (s.roy and s.roy[key]) then
@@ -4289,7 +4650,7 @@ local function courtUI(body, kit)
 		o += 1
 		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, o)
 	end
-	txt("When a rival company wrongs you, or a foreign strike hits your businesses, you get grounds to sue. File within 3 days, pick a lawyer, and the court rules a few hours later. Rivals sue you too: settle, hire a better lawyer, or trust the public defender. A law firm of your own makes suits rare.")
+	txt("When a rival company wrongs you, a carrier loses your cargo, counterintelligence catches a foreign spy ring or plot, or a foreign strike hits your businesses, you get grounds to sue. Late trucking deliveries and exposed spy operations get you sued. File within 3 days, pick a lawyer, and the court rules a few hours later. Rivals sue you too: settle, hire a better lawyer, or trust the public defender. A law firm of your own makes suits rare.")
 	txt(("Record: %d won · %d lost"):format(x.won or 0, x.lost or 0), T.ink, 13, kit.MONO)
 	o += 1
 	kit.section(body, "Lawyer for new cases", o)
@@ -4313,15 +4674,22 @@ local function courtUI(body, kit)
 	end)
 	o += 1
 	kit.section(body, ("Grounds to sue (%d)"):format(#(x.claims or {})), o)
+	if #(x.claims or {}) == 0 then
+		txt("No grounds right now. Lost cargo, rival feuds, caught spies and missile strikes give you grounds to sue.")
+	end
 	for _, cl in ipairs(x.claims or {}) do
 		if cl.exp > now then
 			local court = cl.who == "gov" and "int" or "nat"
 			local cost = crtFee(cl.amt, court) + lwCost(cl.amt, pick.tier)
-			local odds = C.Odds({ who = cl.who, ev = cl.ev, def = false, lw = pick.tier })
+			local odds = C.Odds({ who = cl.who, ev = C.Ev(s, cl), def = false, lw = pick.tier })
 			o += 1
 			local r = kit.row(body, o)
 			kit.text(r, ("%s %s"):format(cl.n, cl.txt or ""), 13, T.ink, kit.BOLD, 1)
-			kit.text(r, ("%s · %s · %d%% to win · expires in %.1f d"):format(kit.money(cl.amt), court == "int" and "International Court" or "National Court", math.floor(odds * 100 + 0.5), (cl.exp - now) / DAY), 12, T.muted, kit.SANS, 2)
+			local eb = {}
+			for _, b in ipairs(C.EvB(s, cl)) do
+				table.insert(eb, b[1])
+			end
+			kit.text(r, ("%s · %s · evidence %d%%%s · %d%% to win · expires in %.1f d"):format(kit.money(cl.amt), court == "int" and "International Court" or "National Court", math.floor(C.Ev(s, cl) * 100 + 0.5), #eb > 0 and (" (" .. table.concat(eb, ", ") .. ")") or "", math.floor(odds * 100 + 0.5), (cl.exp - now) / DAY), 12, T.muted, kit.SANS, 2)
 			kit.pill(kit.buttons(r, 3), "File · " .. kit.money(cost), "solid", function()
 				kit.act("more", "civil", "file", cl.id, pick.tier, pick.rem)
 			end)
@@ -4365,6 +4733,15 @@ local function rebuildUI(body, kit)
 		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, o)
 	end
 	txt("Missile strikes damage cities: demand, output and rents fall until the city is rebuilt. Your company can bid to rebuild a damaged city, and a government can hire contractors or pay to clear ICBM fallout.")
+	-- other players' rebuild jobs, mirrored by the server to ReplicatedStorage "RBJ" (JSON {key = value} as stored)
+	pcall(function()
+		local raw = game:GetService("ReplicatedStorage"):GetAttribute("RBJ")
+		if type(raw) == "string" and raw ~= C.rbjRaw then
+			C.rbjRaw = raw
+			local _, rbj = C.ShRead(game:GetService("HttpService"):JSONDecode(raw), now)
+			C.RBJ = rbj
+		end
+	end)
 	local any = false
 	for ci, c in ipairs(Data.Cities) do
 		local key = tostring(ci)
@@ -4389,6 +4766,9 @@ local function rebuildUI(body, kit)
 				kit.pill(kit.buttons(r, 3), "Cancel contract", "ghost", function()
 					kit.act("more", "civil", "rbcancel", ci)
 				end)
+			elseif C.RbjOther(s, ci, now) then
+				local oj = C.RbjOther(s, ci, now)
+				kit.text(r, ("Being rebuilt by %s. Done in %.1f days. No other bids and no new businesses until then."):format(oj.name, (oj.till - now) / DAY), 12, T.muted, kit.SANS, 2)
 			elseif govOf(s, c.country) then
 				kit.text(r, ("Rebuilt in %.1f days. Hire a contractor to rebuild faster and win approval."):format(C.DmgLeft(s, ci, now) / DAY), 12, T.muted, kit.SANS, 2)
 				local b2 = kit.buttons(r, 3)
@@ -13054,12 +13434,18 @@ local function expose(s, n, T, log)
 		g.appr = math.max(0, g.appr - I.C.expose.appr)
 		table.insert(out, "approval −" .. I.C.expose.appr)
 	end
-	local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
-	if ok and Civil.Sued then
-		local c = Civil.Sued(s, { k = "spy", who = "gov", n = n, amt = I.Cost(s, "humint", n) * 3, ev = 0.6, txt = ("your %s operation was exposed"):format(T.s) })
-		if c then
-			table.insert(out, n .. " sues at the International Court")
+	-- web crtExpose (Civil.Expose): n sues you at the International Court
+	local opk = "humint"
+	for k, v in pairs(I.OP) do
+		if v == T then
+			opk = k
 		end
+	end
+	local ok = pcall(function()
+		require(Shared:WaitForChild("Civil")).Expose(s, n, opk)
+	end)
+	if ok then
+		table.insert(out, n .. " sues at the International Court")
 	end
 	return "EXPOSED: " .. table.concat(out, ", ")
 end
@@ -13104,14 +13490,12 @@ local function effect(s, k, n, b, x, now)
 			if g and g.appr then
 				g.appr = math.min(100, g.appr + 2)
 			end
-			local foe = COUNTRIES[math.random(#COUNTRIES)]
-			if foe ~= s.pol.c then
-				local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
-				if ok and Civil.Claim then
-					Civil.Claim(s, { k = "spy", who = "gov", n = foe, amt = I.Cost(s, "humint", foe) * 4, ev = 0.55, txt = "its spy ring was arrested in your country" })
-				end
-				r ..= (" · %s spy ring arrested, approval +2, grounds to sue"):format(foe)
-			end
+			-- web crtSpyRing (Civil.SpyRing): the country most at odds with you is blamed
+			local okR, sn = pcall(function()
+				return require(Shared:WaitForChild("Civil")).SpyRing(s, s.pol.c, now)
+			end)
+			sn = okR and sn or nil
+			r ..= (" · %sspy ring arrested, approval +2%s"):format(sn and sn .. " " or "", sn and ", grounds to sue" or "")
 		end
 		return r
 	elseif k == "stir" then
@@ -13169,7 +13553,7 @@ function I.Foil(s, n, k, log)
 		return false
 	end
 	if ok then
-		Civil.Claim(s, { k = "plot", who = "gov", n = n, amt = I.Cost(s, "humint", n) * 5, ev = 0.6, txt = "counterintelligence foiled its planned strike on you" })
+		pcall(Civil.Plot, s, n, k) -- web crtPlot
 	end
 	if log then
 		table.insert(log, ("🛡 Counterintelligence foiled a planned strike by %s"):format(n))
@@ -16595,7 +16979,7 @@ function L.Hire(s, i, from, to, g, q)
 		inv[g] = nil
 	end
 	s.hired = s.hired or {}
-	table.insert(s.hired, { ri = i, from = from, to = to, g = g, q = q, price = Q.price, arr = os.time() + Q.sec, lost = math.random() > Q.rel })
+	table.insert(s.hired, { ri = i, from = from, to = to, g = g, q = q, price = Q.price, arr = os.time() + Q.sec, lost = math.random() > Q.rel, dep = os.time() })
 	return true, ("%s is shipping it: arrives in %d min"):format(Retail.RIVALS[i].n, math.ceil(Q.sec / 60))
 end
 
@@ -16716,6 +17100,9 @@ function L.Run(s)
 			if h.lost then
 				s.cash += h.price
 				table.insert(log, ("%s lost your %s shipment. Refunded $%d"):format(rv, Data.Goods[h.g] and Data.Goods[h.g].name or h.g, h.price))
+				pcall(function() -- web crtCargo: grounds to sue the carrier
+					require(Shared:WaitForChild("Civil")).Cargo(s, h, now)
+				end)
 			else
 				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, h.to, h.g, h.q) or h.q
 				if left > 0 then
@@ -16747,6 +17134,14 @@ function L.Run(s)
 			local rk = tostring(j.ri)
 			l.rep[rk] = math.min(50, (l.rep[rk] or 0) + 1)
 			table.insert(log, ("Trucking: delivered %d t of %s for %s, +$%d"):format(j.tons, j.g, Retail.RIVALS[j.ri].n, j.pay))
+			if j.late then
+				pcall(function() -- web crtLate: the rival may sue over a late delivery
+					local c = require(Shared:WaitForChild("Civil")).Late(s, j, now)
+					if c then
+						table.insert(log, ("⚖️ %s is suing you for $%d"):format(c.n, c.amt))
+					end
+				end)
+			end
 		else
 			table.insert(jobs, j)
 		end
@@ -25563,6 +25958,12 @@ function Retail.Block(b, c, ci, s)
 			end
 		end
 	end
+	-- web bizBlock: uninhabitable (ICBM fallout) or being rebuilt (Civil.Block). s.nociv skips it (Brands' daily offer pool, which
+	-- must come out the same on client and server; the server checks Civil.Block when an offer is signed)
+	local why = (s and not s.nociv) and require(Shared:WaitForChild("Civil")).Block(s, ci) or ""
+	if why ~= "" then
+		return why
+	end
 	if (b.key == "port" or b.key == "airport") and (c.size or 3) < 3 then
 		return (b.key == "port" and "Seaports" or "Airports") .. " need a size 3+ city"
 	end
@@ -30301,6 +30702,13 @@ function handlers.build(player, s, opKey, cityIndex)
 	if not (op and city) then
 		return false, "Unknown business or city"
 	end
+	-- web bizBlock: no new businesses in an uninhabitable city or one that is being rebuilt (Civil.Block), as for shops and brands
+	do
+		local why = require(Shared:WaitForChild("Civil")).Block(s, cityIndex)
+		if why ~= "" then
+			return false, why
+		end
+	end
 	if #s.biz >= Config.MaxBusinessesPerPlayer then
 		return false, "You own the maximum number of businesses"
 	end
@@ -30452,6 +30860,13 @@ function handlers.leaseland(player, s, cityIndex, zone, size)
 	local c = Data.Cities[cityIndex]
 	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
 		return false, "Unknown plot"
+	end
+	-- web bizBlock: land path too (uninhabitable or being rebuilt city)
+	do
+		local why = require(Shared:WaitForChild("Civil")).Block(s, cityIndex)
+		if why ~= "" then
+			return false, why
+		end
 	end
 	s.plots = s.plots or {}
 	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
@@ -30759,6 +31174,12 @@ function handlers.buyplot(player, s, cityIndex, zone, size)
 			return false, why
 		end
 	end
+	if tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] then
+		local why = require(Shared:WaitForChild("Civil")).Block(s, tonumber(cityIndex))
+		if why ~= "" then
+			return false, why
+		end
+	end
 	local c = Data.Cities[cityIndex]
 	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
 		return false, "Unknown plot"
@@ -30782,6 +31203,12 @@ function handlers.buildsite(player, s, plotId, opKey)
 	for i, pl in ipairs(s.plots or {}) do
 		if pl.id == plotId then
 			local c = Data.Cities[pl.city]
+			do
+				local why = require(Shared:WaitForChild("Civil")).Block(s, pl.city)
+				if why ~= "" then
+					return false, why
+				end
+			end
 			if not (op and Economy.ZONE[pl.zone].cats[op.cat]) then
 				return false, "That can't be built on this land"
 			end
@@ -32261,7 +32688,12 @@ do
 	end)
 end
 
+local civLeave -- (player, s): writes the player's queued shared fallout / rebuild-job ops; set by the shared fallout loop below
 Players.PlayerRemoving:Connect(function(player)
+	local s0 = states[player]
+	if civLeave and s0 then
+		pcall(civLeave, player, s0)
+	end
 	save(player)
 	states[player] = nil
 	PA.qAt[player.UserId] = nil
@@ -33220,6 +33652,109 @@ do
 		end
 	end)
 end
+
+-- Shared ICBM fallout and rebuild jobs (Shared/Civil.lua ShQueue / ShWrite / ShRead / ShMerge; web unhPub / unhListen, rbjPub / rbjDel /
+-- rbjListen, Firestore unh / rbjob). One MemoryStore sorted map shared by every server: "u<city>" = {u, by, at} (a player's ICBM fallout,
+-- u = 0 when a government paid to rebuild early), "r<city>" = {by, name, till, at} (who is rebuilding the city). Every 30 s this server
+-- writes each player's queued ops (s.civo, built only from server state), reads the map, applies fallout to each save (ShMerge) and
+-- mirrors the rebuild jobs to ReplicatedStorage "RBJ" (JSON) for the Rebuilding screen. No money moves here. Nothing runs in a player's
+-- Online.JOIN window. Studio without API access: every call is pcall'd and the shared part simply does nothing.
+task.spawn(function()
+	local CV = require(Shared:WaitForChild("Civil"))
+	local okM, map = pcall(function()
+		return game:GetService("MemoryStoreService"):GetSortedMap("meridia_civil_v1")
+	end)
+	if not (okM and map) then
+		return
+	end
+	-- every write is one atomic UpdateAsync: ShWrite sees what is stored and refuses (false = cancel) a stale fallout op older than the
+	-- stored entry, a job over another player's live job, or clearing a job that isn't this player's
+	local function drain(player, s, now, max)
+		local q = type(s.civo) == "table" and s.civo or {}
+		local n = 0
+		while #q > 0 and n < (max or 5) do
+			n += 1
+			local op = q[1]
+			local key = CV.ShKey(op)
+			local ok = pcall(function()
+				local ttl = CV.ShTtl(CV.ShWrite(op, nil, player.UserId, player.Name, now), now)
+				map:UpdateAsync(key, function(old)
+					local v = CV.ShWrite(op, old, player.UserId, player.Name, now)
+					if type(v) ~= "table" then
+						return nil
+					end
+					return v
+				end, ttl)
+			end)
+			if not ok then
+				break -- MemoryStore busy: keep the op for the next round
+			end
+			-- by identity: the leave drain and this loop can both be mid-write, and a newer op may have replaced this one
+			for i = #q, 1, -1 do
+				if q[i] == op then
+					table.remove(q, i)
+				end
+			end
+		end
+	end
+	-- a player who leaves within 30 s of a strike, a paid clear or a cancelled job still has it written
+	civLeave = function(player, s)
+		if type(s.civo) == "table" and #s.civo > 0 and not (joinSyncing and joinSyncing(player)) then
+			drain(player, s, os.time(), CV.SH.max)
+		end
+	end
+	local function readAll()
+		local all, after = {}, nil
+		for _ = 1, 5 do
+			local ok, page = pcall(function()
+				return map:GetRangeAsync(Enum.SortDirection.Ascending, 200, after and { key = after } or nil)
+			end)
+			if not ok or type(page) ~= "table" then
+				return nil
+			end
+			for _, e in ipairs(page) do
+				all[e.key] = e.value
+				after = e.key
+			end
+			if #page < 200 then
+				break
+			end
+		end
+		return all
+	end
+	while true do
+		task.wait(30)
+		if next(states) then
+			local now = os.time()
+			for player, s in pairs(states) do
+				if not (joinSyncing and joinSyncing(player)) and type(s.civo) == "table" and #s.civo > 0 then
+					pcall(drain, player, s, now)
+				end
+			end
+			local all = readAll()
+			if all then
+				now = os.time()
+				local unh, rbj = CV.ShRead(all, now)
+				CV.RBJ = rbj
+				local out = {}
+				for ci, j in pairs(rbj) do
+					out["r" .. ci] = { by = j.by, name = j.name, till = j.till, at = now }
+				end
+				pcall(function()
+					RS:SetAttribute("RBJ", HttpService:JSONEncode(out))
+				end)
+				for player, s in pairs(states) do
+					if not (joinSyncing and joinSyncing(player)) then
+						local ok, ch = pcall(CV.ShMerge, s, unh, player.UserId, now)
+						if ok and ch and states[player] == s then
+							push(player)
+						end
+					end
+				end
+			end
+		end
+	end
+end)
 ]]></string>
       </Properties>
     </Item>

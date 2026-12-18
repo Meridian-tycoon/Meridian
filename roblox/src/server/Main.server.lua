@@ -290,6 +290,13 @@ function handlers.build(player, s, opKey, cityIndex)
 	if not (op and city) then
 		return false, "Unknown business or city"
 	end
+	-- web bizBlock: no new businesses in an uninhabitable city or one that is being rebuilt (Civil.Block), as for shops and brands
+	do
+		local why = require(Shared:WaitForChild("Civil")).Block(s, cityIndex)
+		if why ~= "" then
+			return false, why
+		end
+	end
 	if #s.biz >= Config.MaxBusinessesPerPlayer then
 		return false, "You own the maximum number of businesses"
 	end
@@ -441,6 +448,13 @@ function handlers.leaseland(player, s, cityIndex, zone, size)
 	local c = Data.Cities[cityIndex]
 	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
 		return false, "Unknown plot"
+	end
+	-- web bizBlock: land path too (uninhabitable or being rebuilt city)
+	do
+		local why = require(Shared:WaitForChild("Civil")).Block(s, cityIndex)
+		if why ~= "" then
+			return false, why
+		end
 	end
 	s.plots = s.plots or {}
 	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
@@ -748,6 +762,12 @@ function handlers.buyplot(player, s, cityIndex, zone, size)
 			return false, why
 		end
 	end
+	if tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] then
+		local why = require(Shared:WaitForChild("Civil")).Block(s, tonumber(cityIndex))
+		if why ~= "" then
+			return false, why
+		end
+	end
 	local c = Data.Cities[cityIndex]
 	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
 		return false, "Unknown plot"
@@ -771,6 +791,12 @@ function handlers.buildsite(player, s, plotId, opKey)
 	for i, pl in ipairs(s.plots or {}) do
 		if pl.id == plotId then
 			local c = Data.Cities[pl.city]
+			do
+				local why = require(Shared:WaitForChild("Civil")).Block(s, pl.city)
+				if why ~= "" then
+					return false, why
+				end
+			end
 			if not (op and Economy.ZONE[pl.zone].cats[op.cat]) then
 				return false, "That can't be built on this land"
 			end
@@ -2250,7 +2276,12 @@ do
 	end)
 end
 
+local civLeave -- (player, s): writes the player's queued shared fallout / rebuild-job ops; set by the shared fallout loop below
 Players.PlayerRemoving:Connect(function(player)
+	local s0 = states[player]
+	if civLeave and s0 then
+		pcall(civLeave, player, s0)
+	end
 	save(player)
 	states[player] = nil
 	PA.qAt[player.UserId] = nil
@@ -3209,3 +3240,106 @@ do
 		end
 	end)
 end
+
+-- Shared ICBM fallout and rebuild jobs (Shared/Civil.lua ShQueue / ShWrite / ShRead / ShMerge; web unhPub / unhListen, rbjPub / rbjDel /
+-- rbjListen, Firestore unh / rbjob). One MemoryStore sorted map shared by every server: "u<city>" = {u, by, at} (a player's ICBM fallout,
+-- u = 0 when a government paid to rebuild early), "r<city>" = {by, name, till, at} (who is rebuilding the city). Every 30 s this server
+-- writes each player's queued ops (s.civo, built only from server state), reads the map, applies fallout to each save (ShMerge) and
+-- mirrors the rebuild jobs to ReplicatedStorage "RBJ" (JSON) for the Rebuilding screen. No money moves here. Nothing runs in a player's
+-- Online.JOIN window. Studio without API access: every call is pcall'd and the shared part simply does nothing.
+task.spawn(function()
+	local CV = require(Shared:WaitForChild("Civil"))
+	local okM, map = pcall(function()
+		return game:GetService("MemoryStoreService"):GetSortedMap("meridia_civil_v1")
+	end)
+	if not (okM and map) then
+		return
+	end
+	-- every write is one atomic UpdateAsync: ShWrite sees what is stored and refuses (false = cancel) a stale fallout op older than the
+	-- stored entry, a job over another player's live job, or clearing a job that isn't this player's
+	local function drain(player, s, now, max)
+		local q = type(s.civo) == "table" and s.civo or {}
+		local n = 0
+		while #q > 0 and n < (max or 5) do
+			n += 1
+			local op = q[1]
+			local key = CV.ShKey(op)
+			local ok = pcall(function()
+				local ttl = CV.ShTtl(CV.ShWrite(op, nil, player.UserId, player.Name, now), now)
+				map:UpdateAsync(key, function(old)
+					local v = CV.ShWrite(op, old, player.UserId, player.Name, now)
+					if type(v) ~= "table" then
+						return nil
+					end
+					return v
+				end, ttl)
+			end)
+			if not ok then
+				break -- MemoryStore busy: keep the op for the next round
+			end
+			-- by identity: the leave drain and this loop can both be mid-write, and a newer op may have replaced this one
+			for i = #q, 1, -1 do
+				if q[i] == op then
+					table.remove(q, i)
+				end
+			end
+		end
+	end
+	-- a player who leaves within 30 s of a strike, a paid clear or a cancelled job still has it written
+	civLeave = function(player, s)
+		if type(s.civo) == "table" and #s.civo > 0 and not (joinSyncing and joinSyncing(player)) then
+			drain(player, s, os.time(), CV.SH.max)
+		end
+	end
+	local function readAll()
+		local all, after = {}, nil
+		for _ = 1, 5 do
+			local ok, page = pcall(function()
+				return map:GetRangeAsync(Enum.SortDirection.Ascending, 200, after and { key = after } or nil)
+			end)
+			if not ok or type(page) ~= "table" then
+				return nil
+			end
+			for _, e in ipairs(page) do
+				all[e.key] = e.value
+				after = e.key
+			end
+			if #page < 200 then
+				break
+			end
+		end
+		return all
+	end
+	while true do
+		task.wait(30)
+		if next(states) then
+			local now = os.time()
+			for player, s in pairs(states) do
+				if not (joinSyncing and joinSyncing(player)) and type(s.civo) == "table" and #s.civo > 0 then
+					pcall(drain, player, s, now)
+				end
+			end
+			local all = readAll()
+			if all then
+				now = os.time()
+				local unh, rbj = CV.ShRead(all, now)
+				CV.RBJ = rbj
+				local out = {}
+				for ci, j in pairs(rbj) do
+					out["r" .. ci] = { by = j.by, name = j.name, till = j.till, at = now }
+				end
+				pcall(function()
+					RS:SetAttribute("RBJ", HttpService:JSONEncode(out))
+				end)
+				for player, s in pairs(states) do
+					if not (joinSyncing and joinSyncing(player)) then
+						local ok, ch = pcall(CV.ShMerge, s, unh, player.UserId, now)
+						if ok and ch and states[player] == s then
+							push(player)
+						end
+					end
+				end
+			end
+		end
+	end
+end)

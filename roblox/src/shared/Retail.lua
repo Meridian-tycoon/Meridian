@@ -343,6 +343,12 @@ function Retail.Block(b, c, ci, s)
 			end
 		end
 	end
+	-- web bizBlock: uninhabitable (ICBM fallout) or being rebuilt (Civil.Block). s.nociv skips it (Brands' daily offer pool, which
+	-- must come out the same on client and server; the server checks Civil.Block when an offer is signed)
+	local why = (s and not s.nociv) and require(Shared:WaitForChild("Civil")).Block(s, ci) or ""
+	if why ~= "" then
+		return why
+	end
 	if (b.key == "port" or b.key == "airport") and (c.size or 3) < 3 then
 		return (b.key == "port" and "Seaports" or "Airports") .. " need a size 3+ city"
 	end
