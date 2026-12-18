@@ -1,0 +1,191 @@
+-- Stub tests for Shared/Travel.lua startTrip rules (web startTrip, index.html ~17160): owner discounts (any airline -50% on flights,
+-- your airport at either end a further -25%, railway -50% on trains, bus line -50% on coaches), the free private jet, no travel into
+-- an uninhabitable city, and leaving the bunker when a trip starts (web bunkExit).
+-- Travel.lua reads `script.Parent` at load and the luau CLI sandboxes required modules, so its source is passed in as an argument
+-- and loaded with loadstring + setfenv into a stub environment.
+-- Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_travel.luau -a "$(cat roblox/src/shared/Travel.lua)"
+local src = ...
+assert(type(src) == "string" and #src > 1000, "pass Travel.lua source as an argument (see header)")
+
+local Data = require("../src/shared/GameData")
+
+local pass, fail = 0, 0
+local function check(name, cond, extra)
+	if cond then
+		pass += 1
+	else
+		fail += 1
+		print("FAIL " .. name .. (extra ~= nil and (" :: " .. tostring(extra)) or ""))
+	end
+end
+
+local clock = 1.8e9
+local fakeOs = setmetatable({
+	time = function(t)
+		return t and os.time(t) or clock
+	end,
+}, { __index = os })
+local CivilStub = {
+	Unh = function(s, ci, now)
+		local u = s.unh and s.unh[tostring(ci)]
+		return u ~= nil and u > (now or clock)
+	end,
+}
+local Stubs = { GameData = Data, Civil = CivilStub }
+local Shared = {
+	WaitForChild = function(_, n)
+		return n
+	end,
+}
+local env = setmetatable({ script = { Parent = Shared }, os = fakeOs }, { __index = getfenv(1) })
+env.require = function(n)
+	local m = Stubs[n]
+	assert(m ~= nil, "unstubbed module " .. tostring(n))
+	return m
+end
+local f, err = loadstring(src, "=Travel")
+assert(f, err)
+setfenv(f, env)
+local T = f()
+
+local function idx(name)
+	for i, c in ipairs(Data.Cities) do
+		if c.name == name then
+			return i
+		end
+	end
+	error("no city " .. name)
+end
+local NY, CHI, LON, PIT = idx("New York"), idx("Chicago"), idx("London"), idx("Pittsburgh")
+local function peace()
+	return 0
+end
+local function save(extra)
+	local s = { cash = 1e6, loc = { city = NY }, shops = {} }
+	for k, v in pairs(extra or {}) do
+		s[k] = v
+	end
+	return s
+end
+local function priceOf(s, from, to, m)
+	local _, o = T.Options(s, from, to)
+	for _, x in ipairs(o) do
+		if x.m == m then
+			return x.price
+		end
+	end
+end
+local function go(s, to, m)
+	local c0 = s.cash
+	local ok, msg = T.Go(s, to, m, false, peace)
+	return ok, msg, c0 - s.cash
+end
+
+-- no discount: full price
+do
+	local s = save()
+	local p = priceOf(s, NY, LON, "plane")
+	local ok, _, paid = go(s, LON, "plane")
+	check("full-price flight", ok and paid == p, paid)
+end
+-- airline anywhere: -50% on flights
+do
+	local s = save({ shops = { { k = "airline", city = idx("Tokyo") } } })
+	local p = priceOf(s, NY, LON, "plane")
+	local ok, msg, paid = go(s, LON, "plane")
+	check("airline -50%", ok and math.abs(paid - math.floor(p * 0.5 * 100 + 0.5) / 100) < 1e-9, paid)
+	check("airline message", msg and msg:find("50%% off with your airline") ~= nil, msg)
+end
+-- airport at the destination only: -25%
+do
+	local s = save({ shops = { { k = "airport", city = LON } } })
+	local p = priceOf(s, NY, LON, "plane")
+	local ok, _, paid = go(s, LON, "plane")
+	check("airport at destination -25%", ok and math.abs(paid - math.floor(p * 0.75 * 100 + 0.5) / 100) < 1e-9, paid)
+end
+-- airline + airport: x0.375, both named
+do
+	local s = save({ shops = { { k = "airline", city = NY }, { k = "airport", city = NY } } })
+	local p = priceOf(s, NY, LON, "plane")
+	local ok, msg, paid = go(s, LON, "plane")
+	check("airline + airport x0.375", ok and math.abs(paid - math.floor(p * 0.375 * 100 + 0.5) / 100) < 1e-9, paid)
+	check("airline + airport message", msg and msg:find("63%% off with your airline %+ your airport") ~= nil, msg)
+end
+-- airport elsewhere does nothing
+do
+	local s = save({ shops = { { k = "airport", city = idx("Tokyo") } } })
+	local p = priceOf(s, NY, LON, "plane")
+	local _, _, paid = go(s, LON, "plane")
+	check("airport elsewhere no discount", paid == p, paid)
+end
+-- railway at either end: -50% trains; not on coaches
+do
+	local s = save({ shops = { { k = "rail", city = CHI } } })
+	local p = priceOf(s, NY, CHI, "train")
+	local ok, _, paid = go(s, CHI, "train")
+	check("railway -50% on trains", ok and math.abs(paid - p * 0.5) < 0.006, paid)
+	local s2 = save({ shops = { { k = "rail", city = CHI } } })
+	local p2 = priceOf(s2, NY, CHI, "bus")
+	local _, _, paid2 = go(s2, CHI, "bus")
+	check("railway no discount on coaches", paid2 == p2, paid2)
+	local s3 = save({ shops = { { k = "rail", city = LON } } })
+	local p3 = priceOf(s3, NY, PIT, "train")
+	local _, _, paid3 = go(s3, PIT, "train")
+	check("railway elsewhere no discount", paid3 == p3, paid3)
+end
+-- bus line at the origin: -50% coaches
+do
+	local s = save({ shops = { { k = "busline", city = NY } } })
+	local p = priceOf(s, NY, CHI, "bus")
+	local ok, _, paid = go(s, CHI, "bus")
+	check("bus line -50% on coaches", ok and math.abs(paid - p * 0.5) < 0.006, paid)
+end
+-- the cash check uses the discounted price
+do
+	local s = save({ shops = { { k = "airline", city = NY } } })
+	local p = priceOf(s, NY, LON, "plane")
+	s.cash = p * 0.6
+	local ok = go(s, LON, "plane")
+	check("discounted price is what you need", ok == true)
+end
+-- private jet: free and faster
+do
+	local s = save({ luxv = { "jet" } })
+	local _, o = T.Options(s, NY, LON)
+	local jet
+	for _, x in ipairs(o) do
+		if x.m == "plane" then
+			jet = x
+		end
+	end
+	check("private jet is free", jet and jet.price == 0)
+	check("private jet is faster", jet and jet.min < 2 + T.Km(NY, LON) / 1000)
+	local ok, _, paid = go(s, LON, "plane")
+	check("private jet trip costs nothing", ok and paid == 0)
+end
+-- uninhabitable destination: refused, nothing paid
+do
+	local s = save({ unh = { [tostring(LON)] = clock + 45 * 3600 } })
+	local ok, msg, paid = go(s, LON, "plane")
+	check("uninhabitable refused", ok == false and paid == 0 and s.trip == nil, msg)
+	check("uninhabitable message", msg and msg:find("London is uninhabitable for 1 mo 15 d: nobody can travel there") ~= nil, msg)
+	s.unh[tostring(LON)] = clock - 1
+	check("fallout over: travel works", (go(s, LON, "plane")))
+end
+-- bunker exit
+do
+	local s = save({ bunk = { lv = 1, city = NY, inb = true } })
+	local ok = go(s, LON, "plane")
+	check("trip leaves the bunker", ok and s.bunk.inb == false)
+	local s2 = save({ bunk = { lv = 1, city = NY, inb = true }, cash = 0 })
+	go(s2, LON, "plane")
+	check("refused trip keeps you in the bunker", s2.bunk.inb == true)
+	local s3 = save()
+	check("no bunker is fine", (go(s3, LON, "plane")))
+end
+
+print(("travel: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then
+	error("tests failed")
+end
