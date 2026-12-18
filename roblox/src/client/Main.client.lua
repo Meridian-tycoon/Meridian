@@ -5111,6 +5111,7 @@ PC.apps = {
 	{ "space", "🚀", "Space Agency", "312e81", "space", 1 }, { "pol", "🗳", "Politics", "1e40af", "govt", 1 }, { "mil", "🪖", "Military", "991b1b", "army", 1 },
 	{ "int", "🕵️", "Intelligence", "4338ca", "spy", 1 }, { "cab", "🏛️", "Cabinet", "9a3412", "govt", 1 }, { "wcl", "🌍", "World Council", "0f766e", "council", 1 },
 	{ "wf", "🕶", "Anonymous Funding", "6d28d9", "ug", 1 },
+	{ "cal", "📅", "Calendar", "0e7490", "govt", 1 }, { "ad", "🛡", "Air Defence", "1e40af", "army", 1 }, { "ars", "🚀", "Arsenal & WMD", "7f1d1d", "army", 1 },
 }
 PC.flags = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Flags"))
 PC.gov = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("GovApps"))

@@ -1,4 +1,4 @@
--- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba, .pcw/.pw-it/.pw-b CSS).
+-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
 -- Client only. GovApps.Render(body, key, ctx) fills a scrolling body; ctx = {state, act(kind, ...), repaint()}.
 local Shared = script.Parent
 local Pres = require(Shared:WaitForChild("Pres"))
@@ -18,9 +18,9 @@ G.COL = {
 local C = G.COL
 local SANS, BOLD, MONO = Enum.Font.Gotham, Enum.Font.GothamBold, Enum.Font.Code
 G.SIZE = { cc = Vector2.new(1180, 700), mba = Vector2.new(1000, 470) }
-G.KEYS = { eo = 1, bud = 1, poll = 1, dip = 1, red = 1, nuke = 1, cc = 1, mba = 1, spy = 1 }
-G.TITLE = { eo = "Executive Orders", bud = "National Budget", poll = "Polls & Elections", dip = "Diplomacy", red = "Red Phone", nuke = "Nuclear Briefcase", cc = "Command Center", mba = "Military Base", spy = "Spy Feed" }
-G.ICON = { eo = "🖋", bud = "💰", poll = "🗳", dip = "🤝", red = "☎️", nuke = "☢️", cc = "🚨", mba = "🏰", spy = "🛰" }
+G.KEYS = { eo = 1, bud = 1, poll = 1, dip = 1, red = 1, nuke = 1, cc = 1, mba = 1, spy = 1, cal = 1, ad = 1, ars = 1 }
+G.TITLE = { eo = "Executive Orders", bud = "National Budget", poll = "Polls & Elections", dip = "Diplomacy", red = "Red Phone", nuke = "Nuclear Briefcase", cc = "Command Center", mba = "Military Base", spy = "Spy Feed", cal = "Calendar", ad = "Air Defence", ars = "Arsenal & WMD" }
+G.ICON = { eo = "🖋", bud = "💰", poll = "🗳", dip = "🤝", red = "☎️", nuke = "☢️", cc = "🚨", mba = "🏰", spy = "🛰", cal = "📅", ad = "🛡", ars = "🚀" }
 
 local function mk(cls, props, parent)
 	local o = Instance.new(cls)
@@ -908,6 +908,323 @@ function W.mbaMini(body, ctx)
 	for _, k in ipairs(Office.MB.order) do
 		local cur = m.b[k]
 		B.pk(body, Office.MB.b[k].i .. " " .. Office.MB.b[k].n, "L" .. (cur and cur.lv or 0))
+	end
+end
+
+-- Calendar (web PCW.cal 10292): your country's election, the next season, the World Council voting week, executive orders and
+-- trade deals running out, an invasion warning. Read-only and built from your own state only. Not ported: Cabinet bill votes
+-- (no online cabinet bills on Roblox).
+function G.CalEvents(s, now)
+	now = now or os.time()
+	local ev = {}
+	local function add(t, ic, n)
+		t = tonumber(t)
+		if t and t == t and t > -math.huge and t < math.huge then
+			table.insert(ev, { t = t, ic = ic, n = n })
+		end
+	end
+	local p = type(s.pol) == "table" and s.pol or {}
+	local g = type(p.c) == "string" and type(s.gov) == "table" and s.gov[p.c] or nil
+	if type(g) == "table" and g.next then
+		add(g.next, "🗳", p.c .. " election")
+	end
+	local okX, GX = pcall(require, Shared:WaitForChild("WorldExtras"))
+	if okX and GX.SsnLeft then
+		add(now + GX.SsnLeft() * 86400, "🍂", "Next season starts (world calendar)")
+	end
+	local okC, WC = pcall(require, Shared:WaitForChild("Council"))
+	if okC and WC.End then
+		add(WC.End(s), "🌍", "World Council voting week ends")
+	end
+	local x = type(s.pres) == "table" and s.pres or {}
+	for k, t in pairs(type(x.eo) == "table" and x.eo or {}) do
+		if (tonumber(t) or 0) > now then
+			add(t, "🖋", ((Pres.C.eo[k] and Pres.C.eo[k].n) or tostring(k)) .. " ends")
+		end
+	end
+	for n, t in pairs(type(x.deal) == "table" and x.deal or {}) do
+		if (tonumber(t) or 0) > now then
+			add(t, "🤝", "Trade deal with " .. tostring(n) .. " ends")
+		end
+	end
+	local d = type(s.dip) == "table" and s.dip or {}
+	local inv = type(d.inv) == "table" and d.inv or nil
+	if inv and inv.stage == 1 then
+		add(now + math.max(0, Dip.INV.warn - ((tonumber(d.day) or 0) - (tonumber(inv.day) or 0))) * Pres.DAY, "⚔️", tostring(inv.by) .. " attacks")
+	end
+	table.sort(ev, function(a, b)
+		if a.t ~= b.t then
+			return a.t < b.t
+		end
+		return a.n < b.n
+	end)
+	return ev
+end
+function W.cal(body, ctx)
+	local now = os.time()
+	local ev = G.CalEvents(ctx.state, now)
+	if #ev == 0 then
+		B.m(body, "Nothing scheduled.")
+		return
+	end
+	for _, e in ipairs(ev) do
+		local it = B.it(body)
+		B.head(it, e.ic .. "  " .. e.n, e.t > now and dur(e.t - now) or "now")
+		B.m(it, os.date("%a %b %d, %H:%M", math.floor(e.t)))
+	end
+end
+
+-- Air Defence (web PCW.ad 10346, adSt, adMine, adCover, adBuy, adChg): country and city pickers, batteries per city,
+-- interceptor charges. Buttons only send the existing army "adbuy" / "adchg" actions; Army.Act checks Leader, cash,
+-- levels, the dev-only systems and the +20% abroad fee on the server. Not ported: the Other player governments card
+-- (no shared government list on Roblox).
+local ADP = { ct = nil, sel = nil } -- this client's picks (web ADCt / ADSel)
+local function adMine(s, c)
+	local p = s.pol
+	return c ~= nil and type(p) == "table" and (p.r or -1) >= 0 and p.c ~= nil and (c.country == p.c or (type(p.ctrl) == "table" and p.ctrl[c.country] ~= nil))
+end
+function G.AdView(s, ct, sel)
+	local p = type(s.pol) == "table" and s.pol or {}
+	local AD = Army.AD
+	local home, set, cts = false, {}, {}
+	for _, c in ipairs(Data.Cities) do
+		home = home or adMine(s, c)
+		if not set[c.country] then
+			set[c.country] = true
+			table.insert(cts, c.country)
+		end
+	end
+	if not home then
+		return nil
+	end
+	table.sort(cts)
+	if not set[ct] then
+		ct = p.c
+	end
+	local cs = {}
+	for i, c in ipairs(Data.Cities) do
+		if c.country == ct then
+			table.insert(cs, i)
+		end
+	end
+	table.sort(cs, function(a, b)
+		local sa, sb = Data.Cities[a].size or 0, Data.Cities[b].size or 0
+		if sa ~= sb then
+			return sa > sb
+		end
+		return a < b
+	end)
+	local ok = false
+	for _, i in ipairs(cs) do
+		ok = ok or i == sel
+	end
+	if not ok then
+		sel = cs[1]
+	end
+	local m = type(p.mil) == "table" and p.mil or {}
+	local ad = type(m.ad) == "table" and m.ad or {}
+	local function lv(i)
+		local t = 0
+		for _, v in pairs(type(ad[tostring(i)]) == "table" and ad[tostring(i)] or {}) do
+			t += tonumber(v) or 0
+		end
+		return t
+	end
+	local cov, abroad = 0, 0
+	for i, c in ipairs(Data.Cities) do
+		if lv(i) > 0 then
+			cov += 1
+			if not adMine(s, c) then
+				abroad += 1
+			end
+		end
+	end
+	local c = Data.Cities[sel]
+	local mine = adMine(s, c)
+	local fx = mine and 1 or 1 + AD.fee
+	local cash, ld = tonumber(s.cash) or 0, lead(s)
+	local b = type(ad[tostring(sel)]) == "table" and ad[tostring(sel)] or {}
+	local sys = {}
+	for _, key in ipairs(AD.order) do
+		local y = AD.s[key]
+		if not y.dev or s.devp == true then
+			local n = math.clamp(tonumber(b[key]) or 0, 0, AD.max)
+			local cost = math.floor(y.cost * fx)
+			table.insert(sys, { k = key, y = y, n = n, full = n >= AD.max, cost = cost, dis = n >= AD.max or cash < cost or not ld })
+		end
+	end
+	local adc = math.clamp(tonumber(m.adc) or 0, 0, AD.chg.max)
+	local ads = type(m.ads) == "table" and m.ads or {}
+	return {
+		cts = cts, ct = ct, cs = cs, sel = sel, mine = mine, fx = fx, sys = sys, cov = cov, abroad = abroad, lv = lv,
+		adc = adc, adsN = tonumber(ads.n) or 0, adsH = tonumber(ads.h) or 0,
+		chgDis = adc >= AD.chg.max or cash < AD.chg.cost or not ld,
+	}
+end
+function W.ad(body, ctx)
+	local s = ctx.state
+	local v = G.AdView(s, ADP.ct, ADP.sel)
+	if not v then
+		B.m(body, "Govern a country to build air defence.")
+		return
+	end
+	ADP.ct, ADP.sel = v.ct, v.sel
+	local AD, p = Army.AD, s.pol
+	local pc = function(x)
+		return math.floor(x * 100 + 0.5) .. "%"
+	end
+	B.m(body, ("Patriot batteries shoot down cruise missiles and cluster barrages before they land. Weapons of mass destruction can't be intercepted. Cities covered: %d%s · intercepts %d/%d%s"):format(v.cov, v.abroad > 0 and (" (" .. v.abroad .. " abroad)") or "", v.adsH, v.adsN, v.adsN > 0 and (" (" .. pc(v.adsH / v.adsN) .. ")") or ""))
+	local it = B.it(body)
+	B.head(it, "🚀 Interceptor charges", v.adc .. "/" .. AD.chg.max, v.adc > 0 and C.ink or C.redl)
+	B.m(it, "Every intercept attempt uses one charge. With 0 charges your batteries can't fire.")
+	local r = B.row(it)
+	B.b(r, "Buy 1 · " .. money(AD.chg.cost), function()
+		ctx.act("army", "adchg", 1)
+	end, nil, v.chgDis)
+	B.b(r, "Refill to " .. AD.chg.max, function()
+		ctx.act("army", "adchg", AD.chg.max)
+	end, nil, v.chgDis)
+	local ci = B.it(body)
+	B.txt(ci, "Country", 13, C.ink, BOLD)
+	local home = {}
+	for _, c in ipairs(Data.Cities) do
+		if adMine(s, c) then
+			home[c.country] = true
+		end
+	end
+	local co = {}
+	for _, n in ipairs(v.cts) do
+		table.insert(co, { n, (n == p.c and "🏠 " or home[n] and "⚑ " or "") .. n })
+	end
+	B.select(ci, "Country…", co, v.ct, function(n)
+		ADP.ct, ADP.sel = n, nil
+		ctx.repaint()
+	end)
+	if not v.mine then
+		B.m(ci, ("📦 Sending abroad: batteries cost +%d%% to ship and use your own interceptor charges."):format(math.floor(AD.fee * 100 + 0.5)))
+	end
+	local cc = B.it(body)
+	B.txt(cc, "City", 13, C.ink, BOLD)
+	local co2 = {}
+	for _, i in ipairs(v.cs) do
+		local c = Data.Cities[i]
+		table.insert(co2, { i, (v.lv(i) > 0 and "🛡 " or "") .. c.name .. (c.country ~= p.c and (" (" .. c.country .. ")") or "") })
+	end
+	B.select(cc, "City…", co2, v.sel, function(i)
+		ADP.sel = i
+		ctx.repaint()
+	end)
+	local ch = {}
+	for _, k in ipairs({ "msl", "clu" }) do
+		table.insert(ch, Army.W[k].n .. " " .. pc(Army.ADCover(s, k, v.sel)))
+	end
+	B.m(cc, ("Intercept chance over %s: %s"):format(Data.Cities[v.sel].name, table.concat(ch, " · ")))
+	for _, x in ipairs(v.sys) do
+		local y = x.y
+		local si = B.it(body)
+		B.head(si, y.ic .. " " .. y.n .. (y.dev and " · DEV" or ""), string.rep("■", x.n) .. string.rep("□", AD.max - x.n))
+		local st = {}
+		for _, k in ipairs(Army.WORDER) do
+			if y.k[k] then
+				table.insert(st, string.lower(Army.W[k].n))
+			end
+		end
+		B.m(si, ("Stops %s · +%s per level"):format(table.concat(st, ", "), pc(y.p)))
+		local key, cid = x.k, v.sel
+		B.b(si, x.full and "Max level" or ((v.fx > 1 and "Send" or "Deploy") .. " · " .. money(x.cost)), function()
+			ctx.act("army", "adbuy", key, cid)
+		end, nil, x.dis)
+	end
+end
+
+-- Arsenal & WMD (web PCW.ars 10354 -> wpnHtml 8383): stock, build queue and strikes on cities of countries you are at war with.
+-- Buttons only send the existing army "buildn" / "fire" / "barrage" actions; Army.Act checks Leader, air wings, Rocketry,
+-- the nuclear licence, the nukes/ICBMs queue, cash, stock and the war on the server. Not ported: strike without war and
+-- weapon tests (no server action on Roblox), city damage notes.
+function G.ArsView(s, now, roc)
+	now = now or os.time()
+	local p = type(s.pol) == "table" and s.pol or {}
+	local m = type(p.mil) == "table" and p.mil or {}
+	local wpn = type(m.wpn) == "table" and m.wpn or {}
+	local wq = type(m.wq) == "table" and m.wq or {}
+	local air = type(m.units) == "table" and tonumber(m.units.air) or 0
+	local nf = 0
+	for _, q in ipairs(wq) do
+		if not Army.WC.free[q.k] then
+			nf += 1
+		end
+	end
+	local cash, ld = tonumber(s.cash) or 0, lead(s)
+	local rows, have, cnt = {}, {}, {}
+	for _, k in ipairs(Army.WORDER) do
+		local W = Army.W[k]
+		local n = math.max(0, math.floor(tonumber(wpn[k]) or 0))
+		local qn, nx = 0, math.huge
+		for _, q in ipairs(wq) do
+			if q.k == k then
+				qn += 1
+				nx = math.min(nx, tonumber(q.done) or now)
+			end
+		end
+		local ok = air >= W.air and (not W.tech or roc == true)
+		local full = not Army.WC.free[k] and nf >= Army.WC.queue
+		table.insert(rows, { k = k, W = W, n = n, ok = ok, qn = qn, next = qn > 0 and math.max(0, nx - now) or nil, dis = not ld or not ok or full or cash < W.cost })
+		cnt[k] = n
+		if n > 0 then
+			table.insert(have, k)
+		end
+	end
+	local wars = {}
+	if ld and #have > 0 then
+		for n in pairs(type(m.wars) == "table" and m.wars or {}) do
+			table.insert(wars, n)
+		end
+		table.sort(wars)
+	end
+	local sanc = type(m.sanc) == "table" and (tonumber(m.sanc.till) or 0) > now and m.sanc or nil
+	return { rows = rows, have = have, cnt = cnt, wars = wars, nf = nf, qlen = #wq, ld = ld, msl = math.floor(tonumber(wpn.msl) or 0), sanc = sanc }
+end
+function W.ars(body, ctx)
+	local s = ctx.state
+	local now = os.time()
+	local v = G.ArsView(s, now, require(Shared:WaitForChild("Research")).Has(s, "rocketry"))
+	B.txt(body, ("Arsenal · %d in production · missiles & gas unlimited, nukes/ICBMs %d/%d"):format(v.qlen, v.nf, Army.WC.queue), 13, C.ink, BOLD)
+	for _, x in ipairs(v.rows) do
+		local W = x.W
+		local it = B.it(body)
+		B.head(it, ("%s %s × %d"):format(W.i, W.n, x.n))
+		B.m(it, ("%s%s"):format(x.ok and ("build " .. dur(W.build * 3600)) or ("needs " .. W.need), x.qn > 0 and (" · %d building, next %s"):format(x.qn, dur(x.next)) or ""))
+		local r = B.row(it)
+		local box = rnd(mk("TextBox", { Text = "1", PlaceholderText = "1", TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hd, ClearTextOnFocus = false, Size = UDim2.new(0, 48, 0, 30), LayoutOrder = nxt() }, r), 6)
+		local k = x.k
+		B.b(r, "Build · " .. money(W.cost), function()
+			local q = math.floor(tonumber(box.Text) or 1)
+			ctx.act("army", "buildn", k, q == q and math.clamp(q, 1, Army.BUILDN) or 1)
+		end, "red", x.dis)
+	end
+	for _, n in ipairs(v.wars) do
+		B.txt(body, "Strike " .. n, 13, C.ink, BOLD)
+		for i, c in ipairs(Data.Cities) do
+			if c.country == n then
+				local it = B.it(body)
+				B.txt(it, c.name, 12, C.ink, BOLD)
+				local r = B.row(it)
+				for _, k in ipairs(v.have) do
+					B.b(r, ("%s %d"):format(Army.W[k].i, v.cnt[k]), function()
+						ctx.act("army", "fire", k, i)
+					end, "red")
+				end
+				if v.msl >= 2 then
+					B.b(r, ("🎆 ×%d"):format(math.min(Army.BARRAGE.n, v.msl)), function()
+						ctx.act("army", "barrage", i)
+					end, "warn")
+				end
+			end
+		end
+	end
+	B.m(body, ("Strikes cut enemy strength, push the front (never past %d, or %d with a nuke or ICBM, which wins the war) and wreck demand in the hit city for a few days (your businesses there lose %d%% of that). Gas and nukes cost heavy approval and the loyalty of every country in your sphere, and raise resistance in occupied lands. Enemies strike back at your own cities with missiles, and with gas or nukes if you used them first; the world answers WMD with sanctions."):format(Army.WC.frontCap, Army.WC.nukeCap, math.floor(Army.WC.ownHit * 100 + 0.5)))
+	if v.sanc then
+		B.txt(body, ("Sanctions: demand −%d%% in all cities for %s"):format(math.floor((tonumber(v.sanc.f) or 0) * 100 + 0.5), dur(v.sanc.till - now)), 12, C.redl)
 	end
 end
 
