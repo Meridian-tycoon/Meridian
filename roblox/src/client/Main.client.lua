@@ -798,8 +798,7 @@ for _, a in ipairs(require(game:GetService("ReplicatedStorage"):WaitForChild("Sh
 	end
 end
 local APP_BY_KEY = {}
-local tvDest = nil
-local tvQ = ""
+local tv = { q = "" }
 local adCity = nil
 for _, a in ipairs(APPS) do
 	APP_BY_KEY[a[1]] = a
@@ -3742,10 +3741,10 @@ local function renderPhone(target, appKey, plain)
 			text(body, ("📍 You're in %s, %s. You must be there in person to buy or rent somewhere."):format(Data.Cities[here].name, Data.Cities[here].country), 14, T.ink, BOLD, 1)
 		end
 		local n = 1
-		if not tr and tvDest and tvDest ~= here then
-			local km, o = Travel.Options(state, here, tvDest)
+		if not tr and tv.dest and tv.dest ~= here then
+			local km, o = Travel.Options(state, here, tv.dest)
 			n += 1
-			section(body, ("To %s · %d km"):format(Data.Cities[tvDest].name, math.floor(km)), n)
+			section(body, ("To %s · %d km"):format(Data.Cities[tv.dest].name, math.floor(km)), n)
 			if #o == 0 then
 				n += 1
 				text(body, "No connection: both cities need an airport (size 2+), or the same landmass for trains, coaches and cars.", 12, T.muted, SANS, n)
@@ -3754,7 +3753,7 @@ local function renderPhone(target, appKey, plain)
 				n += 1
 				local r = row(body, n)
 				text(r, ("%s · %s · %d min · %s"):format(x.n, money(x.price), math.ceil(x.min), x.note), 13, T.ink, SANS, 1)
-				local dest = tvDest
+				local dest = tv.dest
 				pill(buttonRow(r, 2), "Go", "solid", function()
 					act("travel", "go", dest, x.m)
 				end)
@@ -3765,7 +3764,7 @@ local function renderPhone(target, appKey, plain)
 		n += 1
 		local r = row(body, n)
 		local qbox = corner(make("TextBox", {
-			Text = tvQ,
+			Text = tv.q,
 			PlaceholderText = "🔍 Search city or country…",
 			ClearTextOnFocus = false,
 			TextColor3 = T.ink,
@@ -3783,8 +3782,8 @@ local function renderPhone(target, appKey, plain)
 		local chips = {}
 		for i, c in ipairs(Data.Cities) do
 			if i ~= here then
-				local b = pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tvDest == i and "chipOn" or "chip", function()
-					tvDest = i
+				local b = pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tv.dest == i and "chipOn" or "chip", function()
+					tv.dest = i
 					render()
 				end)
 				chips[#chips + 1] = { b, (c.name .. " " .. tostring(c.country)):lower() }
@@ -3802,7 +3801,7 @@ local function renderPhone(target, appKey, plain)
 			none.Visible = shown == 0
 		end
 		qbox:GetPropertyChangedSignal("Text"):Connect(function()
-			tvQ = qbox.Text
+			tv.q = qbox.Text
 			filter()
 		end)
 		filter()
