@@ -66,6 +66,9 @@ local Stubs = {
 			govs[n] = govs[n] or { appr = 50 }
 			return govs[n]
 		end,
+		OwnsIn = function(s, n)
+			return (s.owns or {})[n] == true
+		end,
 	},
 	Diplomacy = {
 		Day = function() end,
@@ -515,6 +518,51 @@ do
 	War.WlDay(s, { day = 1, ruler = { Mexico = "Peru" } }, wlH().H, half)
 	check("ruled country: troops cleared", w2.tr == nil and w2.cc == nil)
 	check("wlK formats", War.WlK(950) == "950" and War.WlK(1500) == "1.5k" and War.WlK(25000) == "25k" and War.WlK(2.5e6) == "2.5M")
+end
+
+-- ---------- world-war alerts (web wwScore / wwHour) and the Rising tensions list (web tensHtml) ----------
+do
+	local s = save()
+	s.wars = { { id = 1, a = "USA", b = "Mexico", l = 4 }, { id = 2, a = "Russia", b = "Poland", l = 4 }, { id = 3, a = "China", b = "India", l = 3 } }
+	s.wf = { tens = { ["Japan|USA"] = { v = 85, f = {} }, ["Egypt|Iraq"] = { v = 40, f = {} } } }
+	local r = War.WwScore(s)
+	check("ww score counts stage-4 wars and meters at 80+", r.w == 2 and r.t == 1 and r.n == 3, r.n)
+	local log = {}
+	War.WwHour(s, log)
+	check("ww level 1 at 3", s.wwL == 1 and #log == 1 and string.find(log[1], "World on the brink: 2 full-scale wars and 1 tensions", 1, true) ~= nil, log[1])
+	War.WwHour(s, log)
+	check("ww no repeat at same level", #log == 1)
+	s.wf.tens["Egypt|Iraq"].v = 90
+	s.pol = { c = "France", r = 1, mil = { wars = { Germany = true } } }
+	War.WwHour(s, log)
+	check("ww level 2 at 5 (player war counts)", s.wwL == 2 and #log == 2 and string.find(log[2], "WORLD WAR WARNING", 1, true) ~= nil, log[2])
+	s.wars, s.pol, s.wf.tens = {}, nil, {}
+	War.WwHour(s, log)
+	check("ww drop is silent but saved", s.wwL == 0 and #log == 2)
+	s.wars = { { id = 1, a = "USA", b = "Mexico", l = 4 }, { id = 2, a = "Russia", b = "Poland", l = 4 } }
+	War.WwHour(s, log, true)
+	s.wf.tens = { ["Japan|USA"] = { v = 85, f = {} }, ["Egypt|Iraq"] = { v = 90, f = {} }, ["Chad|Mali"] = { v = 80, f = {} } }
+	War.WwHour(s, log, true)
+	check("ww quiet rise: saved, no line", s.wwL == 2 and #log == 2)
+	-- ruled country and your-country-vs-X player war are not double counted
+	s.dip = { ruler = { Mexico = "Peru" } }
+	s.pol = { c = "Russia", r = 1, mil = { wars = { Poland = true } } }
+	check("ww full wars skip ruled and player-war pairs", #War.WwFull(s) == 0 and War.WwCount(s).n == 1)
+	s.wwL = nil
+	check("old save without wwL loads", War.WwScore(s).n == 4 and (function() War.WwHour(s, {}) return s.wwL == 1 end)())
+	-- tensions list
+	local t = save()
+	t.wars = { { id = 9, a = "China", b = "India", l = 3 } }
+	t.wf = { tens = { ["Japan|USA"] = { v = 50, f = {} }, ["Mexico|USA"] = { v = 70, f = {} }, ["China|India"] = { v = 90, f = {} }, ["Canada|USA"] = { v = 0, f = {} } } }
+	check("no business: no tensions list", #War.TensList(t, nil, false) == 0)
+	check("dev sees the list", #War.TensList(t, nil, true) == 2)
+	t.owns = { Peru = true }
+	local ks = War.TensList(t, nil, false)
+	check("list sorted, skips 0 and pairs at war", #ks == 2 and ks[1] == "Mexico|USA" and ks[2] == "Japan|USA", table.concat(ks, ","))
+	local kj = War.TensList(t, "Japan", false)
+	check("country filter", #kj == 1 and kj[1] == "Japan|USA")
+	t.wf = nil
+	check("no wf table: empty list", #War.TensList(t, nil, true) == 0 and War.WwScore(t).t == 0)
 end
 
 print(("warfund: %d passed, %d failed"):format(pass, fail))
