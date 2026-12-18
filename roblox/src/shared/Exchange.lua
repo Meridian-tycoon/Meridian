@@ -2,8 +2,10 @@
 -- the owner's Roblox user id is kept in the server DataStore (key "nyse") and shown to everyone (ReplicatedStorage attribute NyseOwner).
 -- Income: base fees scale with how much the market moves today (Act), plus AI funds trading through it (0.1% commission).
 -- A manager adds 25%. Income lands in the exchange account (s.exch.cap); deposit or withdraw any time.
--- Not ported: player trades routed through another player's exchange, selling the exchange to another player, Office exchange head.
--- s.exch = {name, at, mgr, cap, tot, t}
+-- The manager is the head office Exchange head (web OFD exch, exBoost, exMgrSal): only the exchange owner can hire it; its boost grows
+-- with level (Staff.Lv from s.exch.mat: +25% at level 1 up to +50% at level 5) and its salary is the head's pay (web ofPay("exch")).
+-- Not ported: player trades routed through another player's exchange, selling the exchange to another player.
+-- s.exch = {name, at, mgr, mat (manager hired at), cap, tot, t}
 local X = {}
 X.C = { city = "New York", cost = 2e9, base = 15e6, com = 0.001, mgrHire = 100e6, mgrSal = 750e3, mgrBoost = 1.25, ai = 15e9 }
 function X.Own(s)
@@ -21,8 +23,30 @@ function X.Act(assets, px, open)
 	end
 	return math.clamp(0.7 + (n > 0 and sum / n or 0) * 40, 0.7, 1.6)
 end
+local function staff()
+	return require(script.Parent:WaitForChild("Staff"))
+end
+-- web exBoost: 1 + (mgrBoost - 1) x max(1, ofP("exch")); ofP = 1 + 0.25 x (level - 1), level 1..5 from the hire time
+function X.MgrLv(s)
+	if not (X.Own(s) and s.exch.mgr == 1) then
+		return 0
+	end
+	return staff().Lv({ at = tonumber(s.exch.mat) or os.time() })
+end
 function X.Boost(s)
-	return (X.Own(s) and s.exch.mgr == 1) and X.C.mgrBoost or 1
+	local lv = X.MgrLv(s)
+	if lv <= 0 then
+		return 1
+	end
+	return 1 + (X.C.mgrBoost - 1) * math.max(1, 1 + 0.25 * (lv - 1))
+end
+-- web exMgrSal = ofPay("exch"): WAGECUT x 750k x (1 + 0.1 x (level - 1)), 15% less with an HR head
+function X.MgrSal(s)
+	local lv = X.MgrLv(s)
+	if lv <= 0 then
+		return 0
+	end
+	return math.floor(0.95 * X.C.mgrSal * (1 + 0.1 * (lv - 1)) * (staff().Has(s, "hr") and 0.85 or 1) + 0.5)
 end
 function X.Gross(s, act)
 	if not X.Own(s) then
@@ -35,11 +59,14 @@ function X.Hr(s, act)
 	if not X.Own(s) then
 		return 0
 	end
-	return X.Gross(s, act) - (s.exch.mgr == 1 and X.C.mgrSal or 0)
+	return X.Gross(s, act) - X.MgrSal(s)
 end
 function X.Tick(s, hours, act)
 	if not X.Own(s) then
 		return
+	end
+	if s.exch.mgr == 1 and not tonumber(s.exch.mat) then
+		s.exch.mat = os.time() -- old saves: the manager's levels count from now
 	end
 	local v = X.Hr(s, act) * hours
 	s.exch.cap = (s.exch.cap or 0) + v
@@ -89,9 +116,11 @@ function X.Act2(s, a, v, owner, uid, cityName)
 		end
 		s.cash -= X.C.mgrHire
 		x.mgr = 1
+		x.mat = os.time()
 		return true, "Exchange manager hired: +25% fees"
 	elseif a == "fire" then
 		x.mgr = 0
+		x.mat = nil
 		return true, "Manager let go"
 	elseif a == "in" or a == "out" then
 		local amt = math.floor(tonumber(v) or 0)

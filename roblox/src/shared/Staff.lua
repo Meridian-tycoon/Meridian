@@ -1,24 +1,34 @@
--- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoSweep, cfoBrief)
--- and HR schedules and pay (web HRCFG, hrOut, hrPay, hrDay, hrAct).
--- s.off = {d = {key = {nm, at}}, camp = until, sw = keep-in-cash level, swT, le, rp}; shops carry x.sch (0 Day, 1 Extended, 2 24h) and x.wadj (-3..3).
--- Heads on Roblox: Marketing, HR, Finance, R&D, Security, Real Estate, Legal, Trucking, Space. Each one's perk is wired into the game
--- (Space: S.SpFee, read by the Space manager in Shared/Colony.lua).
--- Not ported: Logistics, Airline, Energy, Depot, Campaign, Warehouse and Exchange heads (their systems have no matching hook here),
--- loan interest and credit perks of the CFO, the stock tip, desks and people in the 3D office, raises and poaching.
+-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
+-- cfoTip, cfoBrief) and HR schedules and pay (web HRCFG, hrOut, hrPay, hrDay, hrAct).
+-- s.off = {d = {key = {nm, at}}, camp = until, sw = keep-in-cash level, swT, le, rp, depH}; shops carry x.sch (0 Day, 1 Extended, 2 24h) and x.wadj (-3..3).
+-- Heads on Roblox: Logistics, Marketing, HR, Finance, R&D, Security, Real Estate, Legal, Trucking, Space, Airline, Energy, Depot,
+-- Warehouse. Each one's perk is wired into the game and bounded (perk strength S.P is 1..2):
+--   Logistics S.Fee (Retail auto-restock +10% -> +5%, never below cost), Airline S.AirK (Airline.Est fuel), Energy S.NrgK (Rigs.Day),
+--   Warehouse S.WhK (LogiCenter.Day spoilage and theft odds), Depot (S.Tick services parked vehicles at the normal Fleet.Fee),
+--   Space S.SpFee (Colony.lua), CFO S.CfoCut (Bank.Hour loan interest, floored at Bank.MINRATE) and S.CredK (on-time credit).
+-- The Exchange head is the exchange manager in Shared/Exchange.lua (hired there, only by the exchange owner; perk grows with level).
+-- Not ported: the Campaign head (Roblox has no runs in other countries' elections, web bidWhy), the Warehouse morale and
+-- keep-stock targets (Roblox logistics centers have no crew or Stock app), head events and deals (ofEv, h.deal), the Trucking
+-- head's servicing of worn trucks, desks and people in the 3D office, raises and poaching.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local S = { KEY = "staff" }
 local DAY = 3600
 S.OFD = {
+	{ "log", "📦", "Logistics", 1000, "Auto-restock costs +5% instead of +10%." },
 	{ "mkt", "📣", "Marketing", 3000, "All businesses earn 6% more, and can run 3-day ad campaigns for +10%." },
 	{ "hr", "🧑‍💼", "HR", 2500, "Other heads cost 15% less in salary and their signing bonuses are 25% lower." },
-	{ "cfo", "💼", "Finance (CFO)", 6000, "Business taxes 10% lower, plus a daily brief and a profit sweep into your bunker vault." },
+	{ "cfo", "💼", "Finance (CFO)", 6000, "Loan interest 20% lower, business taxes 10% lower, credit builds twice as fast, plus a daily brief, stock tip and profit sweep." },
 	{ "rnd", "🔬", "R&D", 4000, "You earn 15% more research points." },
 	{ "sec", "🛡️", "Security", 5000, "Strike damage cuts your business income 30% less." },
 	{ "re", "🏘️", "Real Estate", 3000, "Property rent pays 8% more." },
 	{ "law", "⚖️", "Legal", 4000, "Lawsuits from rivals are 25% less likely." },
 	{ "truck", "🚚", "Trucking", 3000, "Delivered trucking contracts pay 8% more." },
 	{ "space", "🚀", "Space", 8000, "Space manager buys cargo at +5% (space freight +15%) instead of +10% / +25%." },
+	{ "air", "✈️", "Airline", 5000, "Airline fuel costs 20% less on every flight." },
+	{ "nrg", "🛢️", "Energy", 6000, "Oil rigs pump 10% more oil and fuel." },
+	{ "depot", "🔧", "Depot", 4000, "Every truck, ship and plane in your fleet is serviced back to 100% condition automatically (normal service fee), so nothing breaks down." },
+	{ "wh", "🏭", "Warehouse Manager", 6000, "Every logistics center: food spoilage and night thefts halved (grows with level)." },
 }
 S.BY = {}
 for _, d in ipairs(S.OFD) do
@@ -94,6 +104,60 @@ function S.SpFee(s, f)
 	local p = S.P(s, "space")
 	return p > 0 and math.max(0, f - (f / 2 - (f > 0.2 and 0.025 or 0)) * p) or f
 end
+-- web ofFee: the auto-restock surcharge (1.1 -> 1.05 with a Logistics head, grows with level, never below cost)
+function S.Fee(s)
+	return math.max(1, 1.1 - 0.05 * S.P(s, "log"))
+end
+-- web airEst: fuel x (1 - 0.2 x ofP("air")), never below 10%
+function S.AirK(s)
+	return math.max(0.1, 1 - 0.2 * S.P(s, "air"))
+end
+-- web rigDay: rigs pump 1 + 0.1 x ofP("nrg") (at most +20% at level 5)
+function S.NrgK(s)
+	return 1 + 0.1 * math.min(2, S.P(s, "nrg"))
+end
+-- web lcDay wk = 1 / (1 + ofP("wh")): spoilage and theft odds
+function S.WhK(s)
+	return 1 / (1 + S.P(s, "wh"))
+end
+-- web ofCfoCut: loan interest x max(0.1, 1 - 0.2 x ofP("cfo"))
+function S.CfoCut(s)
+	return math.max(0.1, 1 - 0.2 * S.P(s, "cfo"))
+end
+-- web cfoCredK: on-time payments count 1 + ofP("cfo") times
+function S.CredK(s)
+	return S.Has(s, "cfo") and 1 + S.P(s, "cfo") or 1
+end
+-- web cfoTip: the stock furthest below its recent average. list = {{s, n, px, h = {prices}}}; needs 5+ prices
+function S.Tip(list)
+	local best
+	for _, a in ipairs(list) do
+		local h, px = a.h, tonumber(a.px)
+		if type(h) == "table" and #h >= 5 and px and px > 0 then
+			local sum = 0
+			for _, v in ipairs(h) do
+				sum += v
+			end
+			local avg = sum / #h
+			if avg > 0 then
+				local r = px / avg
+				if not best or r < best.r then
+					best = { s = a.s, n = a.n, r = r }
+				end
+			end
+		end
+	end
+	return best and { s = best.s, n = best.n, off = math.floor((1 - best.r) * 1000 + 0.5) / 10 } or nil
+end
+-- web ofLive: the Energy desk needs a rig, the Warehouse desk a logistics center
+function S.Live(s, k)
+	if k == "nrg" then
+		return type(s.rigs) == "table" and next(s.rigs) ~= nil
+	elseif k == "wh" then
+		return type(s.lc) == "table" and next(s.lc) ~= nil
+	end
+	return true
+end
 function S.TaxK(s)
 	return S.Has(s, "cfo") and math.max(0.5, 1 - 0.1 * S.P(s, "cfo")) or 1
 end
@@ -150,6 +214,30 @@ function S.Tick(s, log, ctx)
 		s.cash += (le - o.le) * 0.08 * S.P(s, "truck")
 	end
 	o.le = le
+	-- web fxMgr: the Depot head services every parked vehicle below 99.5% back to 100% at the normal fee, once a game day
+	if S.Has(s, "depot") and type(s.fleet) == "table" then
+		local h = math.floor(now / DAY)
+		if o.depH ~= h then
+			o.depH = h
+			local Fleet = require(Shared:WaitForChild("Fleet"))
+			local n, paid = 0, 0
+			for _, v in ipairs(s.fleet) do
+				if type(v) == "table" and not v.arr and Fleet.ByKey[v.type] and Fleet.Cond(v) < 99.5 then
+					local fee = Fleet.Fee(s, v)
+					if fee > 0 and s.cash >= fee then
+						s.cash -= fee
+						Fleet.FX(s).svc += fee
+						v.cond = 100
+						n += 1
+						paid += fee
+					end
+				end
+			end
+			if n > 0 then
+				table.insert(log, ("🔧 Depot manager serviced %d vehicle%s (%s)"):format(n, n > 1 and "s" or "", money(paid)))
+			end
+		end
+	end
 	-- CFO profit sweep into the bunker vault, once an hour
 	if S.Has(s, "cfo") and (o.sw or 0) > 0 and type(s.bunk) == "table" and (s.bunk.lv or 0) > 0 then
 		local h = math.floor(now / DAY)
@@ -205,6 +293,9 @@ function S.Act(s, ctx, a, x, y)
 		end
 		if next(s.hq or {}) == nil then
 			return false, "Open an HQ first: the office lives in your HQ"
+		end
+		if not S.Live(s, x) then
+			return false, x == "nrg" and "Own an oil rig first" or "Own a logistics center first"
 		end
 		local sign = S.Sign(s, x, ctx.dev)
 		if s.cash < sign then
@@ -276,6 +367,9 @@ local function officeUI(body, kit)
 		end
 		for _, D in ipairs(S.OFD) do
 			local h = d[D[1]]
+			if not h and not S.Live(s, D[1]) then
+				continue
+			end
 			n += 1
 			local r = kit.row(body, n)
 			kit.text(r, ("%s %s%s"):format(D[2], D[3], h and (" · " .. h.nm .. " · Lv " .. S.Lv(h, now)) or ""), 13, T.ink, kit.BOLD, 1)
@@ -344,7 +438,25 @@ local function officeUI(body, kit)
 	debt += s.bank and s.bank.card and s.bank.card.bal or 0
 	txt(("💼 %s · CFO · Lv %d"):format(d.cfo.nm, S.Lv(d.cfo, now)), T.ink, 15, kit.BOLD)
 	txt(("Daily brief: cash flow %s/day · debt %s · head office salaries %s/day"):format(kit.money(inc), kit.money(debt), kit.money(S.Upkeep(s))), T.good, 12, kit.MONO)
-	txt(("Business taxes ×%.2f"):format(S.TaxK(s)))
+	txt(("Business taxes ×%.2f · loan interest ×%.2f · on-time payments build credit %.1f× as fast"):format(S.TaxK(s), S.CfoCut(s), S.CredK(s)))
+	do
+		-- web cfoTip: from the replicated market (daily closes)
+		local mf = game:GetService("ReplicatedStorage"):FindFirstChild("Market")
+		local Market = require(Shared:WaitForChild("Market"))
+		local list = {}
+		for _, a in ipairs(Market.ASSETS) do
+			local v = mf and mf:FindFirstChild(a.s)
+			if a.t == "s" and v then
+				local h = {}
+				for _, c in ipairs(Market.Dec(v:GetAttribute("Days"))) do
+					table.insert(h, c.c)
+				end
+				table.insert(list, { s = a.s, n = a.n, px = v.Value, h = h })
+			end
+		end
+		local tp = S.Tip(list)
+		txt(tp and tp.off > 0 and ("📈 Stock tip: %s (%s) trades %.1f%% below its recent average"):format(tp.n or tp.s, tp.s, tp.off) or "📈 Stock tip: nothing looks cheap today", T.ink)
+	end
 	n += 1
 	local r = kit.row(body, n)
 	kit.text(r, (o.sw or 0) > 0 and ("Profit sweep: keep %s in cash, the rest goes to the bunker vault each hour (swept so far %s)"):format(kit.money(o.sw), kit.money(o.swT or 0)) or "Profit sweep is off", 12, T.ink, kit.SANS, 1)

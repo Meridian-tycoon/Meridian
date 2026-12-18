@@ -1,6 +1,7 @@
 -- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
 -- s.lc[ci] = {lv, inv, rx (deliveries come here first), ax (auto-expand when a delivery doesn't fit), upg{rack,cold,sec},
 --   rep (today's report, web lcRep: {d, sp spoiled $, th stolen $, sold $, job, jn, ship}), prev (yesterday's), hist (last 14)}.
+-- Warehouse Manager head (web lcDay wk = 1 / (1 + ofP("wh"))): spoilage and the night-theft odds are halved, more with level.
 -- Sales (web lcSell): goods leave the center and the cash lands in one step, at the server's own sell price (never a client number).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -135,6 +136,7 @@ end
 -- The day that starts is (s.days + 1): Main.server runs this just before it counts the new day.
 function LC.Day(s, log, day)
 	day = day or (s.days or 0) + 1
+	local wk = require(Shared:WaitForChild("Staff")).WhK(s)
 	for ci, L in pairs(s.lc or {}) do
 		local c = Data.Cities[tonumber(ci)]
 		-- web lcDay: yesterday's report moves to prev / hist (14 kept), a new one starts
@@ -152,7 +154,7 @@ function LC.Day(s, log, day)
 			local lost = 0
 			for g, r in pairs(LC.SPOIL) do
 				if (L.inv[g] or 0) > 0 then
-					local q = L.inv[g] * r
+					local q = L.inv[g] * r * wk
 					lost += q * Economy.SellPrice(g, c)
 					sub(L, g, q)
 				end
@@ -163,7 +165,7 @@ function LC.Day(s, log, day)
 			end
 		end
 		local sec = L.upg.sec or 0
-		if math.random() < (sec >= 2 and 0 or sec == 1 and 0.01 or 0.02) then
+		if math.random() < (sec >= 2 and 0 or sec == 1 and 0.01 or 0.02) * wk then
 			local gs = {}
 			for g in pairs(L.inv) do
 				table.insert(gs, g)
