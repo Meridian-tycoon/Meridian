@@ -115,6 +115,24 @@ end
 local function money(p)
 	return p.s.cash + P.Held(p.s)
 end
+-- payouts in a queue (tombstones {tb = listing id} live there too)
+local function pays(q)
+	local n = 0
+	for _, x in ipairs(q or {}) do
+		if x.id then
+			n += 1
+		end
+	end
+	return n
+end
+local function pay1(q)
+	for _, x in ipairs(q or {}) do
+		if x.id then
+			return x
+		end
+	end
+	return {}
+end
 
 -- ---------- 1. listing ----------
 do
@@ -181,7 +199,7 @@ do
 	local log = P.Sweep(b1.s, b1.ctx(), S.st)
 	check("winner gets the business", #b1.s.shops == 1 and b1.s.shops[1].k == "hotel" and b1.s.shops[1].level == 3, #b1.s.shops)
 	check("escrow spent", P.Held(b1.s) == 0 and b1.s.cash == 8e6)
-	check("payout queued for seller", S.q[1] and #S.q[1] == 1 and S.q[1][1].amt == 2e6)
+	check("payout queued for seller", pays(S.q[1]) == 1 and pay1(S.q[1]).amt == 2e6)
 	check("sold listing removed after payout queued", S.map[id] == nil)
 	check("winner log", log[1] and log[1]:find("You won the auction") ~= nil, log[1])
 	P.Sweep(sel.s, sel.ctx(), S.st)
@@ -190,7 +208,7 @@ do
 		pid = k
 	end
 	check("seller sees payout", pid ~= nil and next(sel.s.pauc.mine) == nil)
-	check("queue cleared after pickup", S.q[1] and #S.q[1] == 0)
+	check("queue cleared after pickup", pays(S.q[1]) == 0)
 	local cash0 = sel.s.cash
 	check("collect", (P.Collect(sel.s, sel.ctx(), S.st, pid)))
 	check("seller gets 95%", sel.s.cash - cash0 == 1.9e6, sel.s.cash - cash0)
@@ -198,7 +216,7 @@ do
 	-- replaying the same payout into the queue is ignored
 	S.q[1] = { { id = pid, a = id, to = 1, amt = 2e6, k = "hotel", c = 3 } }
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
-	check("replayed payout ignored", next(sel.s.pauc.pay) == nil and #S.q[1] == 0)
+	check("replayed payout ignored", next(sel.s.pauc.pay) == nil and pays(S.q[1]) == 0)
 	local total1 = money(sel) + money(b1) + money(b2)
 	check("money conserved except fees", total0 - total1 == 2e6 * P.FEE, total0 - total1)
 end
@@ -349,17 +367,17 @@ do
 	S.st.update = realU
 	check("claim with failed final save: listing sold", S.map["50_1"] and S.map["50_1"].st == "sold")
 	check("claim with failed final save: undone", #b.s.shops == 0 and P.Held(b.s) == 1e6 and next(b.s.pauc.out) == nil)
-	check("claim with failed save: no payout queued", S.q[50] == nil)
+	check("claim with failed save: no payout queued", pays(S.q[50]) == 0)
 	-- crash, reload, the sweep claims again
 	b.s = deep(b.saved)
 	b.failSave = false
 	P.Sweep(b.s, b.ctx(), S.st)
 	check("claim after crash: business", #b.s.shops == 1 and P.Held(b.s) == 0 and b.s.cash == 9e6)
-	check("claim after crash: payout queued once", S.q[50] and #S.q[50] == 1 and S.map["50_1"] == nil)
+	check("claim after crash: payout queued once", pays(S.q[50]) == 1 and S.map["50_1"] == nil)
 	-- seller's save fails while draining: the queue keeps the payout
 	sel.failSave = true
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
-	check("drain with failed save: queue kept", #S.q[50] == 1 and next(sel.s.pauc.pay) == nil and sel.s.pauc.mine["50_1"] ~= nil)
+	check("drain with failed save: queue kept", pays(S.q[50]) == 1 and next(sel.s.pauc.pay) == nil and sel.s.pauc.mine["50_1"] ~= nil)
 	sel.s = deep(sel.saved)
 	sel.failSave = false
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
@@ -367,7 +385,7 @@ do
 	for _ in pairs(sel.s.pauc.pay) do
 		n += 1
 	end
-	check("drain after crash: one payout, queue cleared", n == 1 and #S.q[50] == 0 and next(sel.s.pauc.mine) == nil)
+	check("drain after crash: one payout, queue cleared", n == 1 and pays(S.q[50]) == 0 and next(sel.s.pauc.mine) == nil)
 	-- a sweep with nothing to do doesn't write the save
 	local s0 = sel.saves
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
@@ -516,6 +534,163 @@ do
 		check("pend cleared in save before back (" .. tag .. ")", savedPend == nil)
 		check("taken back, fee not refunded (" .. tag .. ")", #s3.s.shops == 1 and s3.s.cash == c0 and S.map[lid] == nil)
 	end
+end
+
+-- ---------- 8c. tombstones: "sold" / "back" outlive the listing TTL ----------
+local function tombOf(S, uid, id)
+	return P.FindTomb(S.q[uid], id)
+end
+do
+	-- (a) the winner's claim writes "sold" (tombstone first), then a crash undoes the winner's save; both stay away past
+	-- the TTL and the record expires. The seller must not get the business back, and the payout is paid once.
+	local S = newStore()
+	local sel, w = player(90, 1e6), player(91, 1e7)
+	local x = addShop(sel, "cafe", 2)
+	P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
+	P.Bid(w.s, w.ctx(), S.st, "90_1", 3e6)
+	local total0 = money(sel) + money(w)
+	clock += P.LEN
+	local realU = S.st.update
+	local tombFirst
+	S.st.update = function(id, fn)
+		tombFirst = tombOf(S, 90, id) ~= nil
+		w.failSave = true -- the save after "sold" fails: the winner's claim is undone in memory
+		return realU(id, fn)
+	end
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.st.update = realU
+	w.failSave = false
+	w.s = deep(w.saved) -- crash: reload
+	check("(a) sold tombstone written before the sold listing", tombFirst == true and S.map["90_1"].st == "sold")
+	check("(a) tombstone is sold to the winner", tombOf(S, 90, "90_1").st == "sold" and tombOf(S, 90, "90_1").w == 91)
+	check("(a) winner's claim undone", #w.s.shops == 0 and P.Held(w.s) == 3e6 and w.s.pauc.esc["90_1"].tb == true)
+	-- the record expires; the seller comes back after e + TTL
+	clock += P.TTL + 86400
+	S.map["90_1"] = nil
+	local log = P.Sweep(sel.s, sel.ctx(), S.st)
+	check("(a) seller not handed the business back", #sel.s.shops == 0 and next(sel.s.pauc.mine) == nil, #sel.s.shops)
+	local pid = P.PayId({ id = "90_1", e = tombOf(S, 90, "90_1").e })
+	check("(a) payout booked from the tombstone", sel.s.pauc.pay[pid] ~= nil and sel.s.pauc.pay[pid].amt == 3e6 and #log == 1)
+	check("(a) tombstone kept after drain", tombOf(S, 90, "90_1") ~= nil)
+	check("(a) collect", (P.Collect(sel.s, sel.ctx(), S.st, pid)))
+	-- the winner returns past claim + TTL: finishes from the tombstone (business, escrow spent), payout pushed once
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("(a) winner finishes from the tombstone", #w.s.shops == 1 and w.s.shops[1].level == 2 and P.Held(w.s) == 0 and w.s.cash == 7e6, w.s.cash)
+	check("(a) payout pushed with the sale time", pays(S.q[90]) == 1 and pay1(S.q[90]).t == tombOf(S, 90, "90_1").t)
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	check("(a) pushed payout not paid twice", next(sel.s.pauc.pay) == nil and pays(S.q[90]) == 0)
+	-- even once the seller's collected id is forgotten (past KEEP), a late replay of the payout isn't paid again
+	clock += P.KEEP + 86400
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	S.q[90] = S.q[90] or {}
+	table.insert(S.q[90], deep(pay1({ { id = pid, a = "90_1", to = 90, amt = 3e6, k = "cafe", c = 3, t = tombOf(S, 90, "90_1").t } })))
+	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+	check("(a) late replay not paid", next(sel.s.pauc.pay) == nil and sel.s.pauc.done[pid] == nil)
+	check("(a) money conserved except the sale fee", total0 - (money(sel) + money(w)) == 3e6 * P.FEE, total0 - (money(sel) + money(w)))
+
+	-- (b) the winner's claim fails (service error writing the tombstone); the seller takes it back after the grace;
+	-- the winner stays away past claim + TTL: the "back" tombstone refunds the escrow
+	local sel2, w2 = player(92, 1e6), player(93, 1e7)
+	local y = addShop(sel2, "cafe", 1)
+	P.List(sel2.s, sel2.ctx(), S.st, y.id, 1e6)
+	P.Bid(w2.s, w2.ctx(), S.st, "92_1", 2e6)
+	clock += P.LEN
+	local realQ = S.st.qupdate
+	S.st.qupdate = function()
+		return false
+	end
+	P.Sweep(w2.s, w2.ctx(), S.st)
+	S.st.qupdate = realQ
+	check("(b) claim flag saved, claim failed", w2.saved.pauc.esc["92_1"].claim ~= nil and S.map["92_1"].st == "open" and tombOf(S, 92, "92_1") == nil)
+	clock += P.GRACE
+	check("(b) seller takes back", (P.Cancel(sel2.s, sel2.ctx(), S.st, "92_1")))
+	check("(b) back tombstone", tombOf(S, 92, "92_1") and tombOf(S, 92, "92_1").st == "back" and S.map["92_1"] == nil)
+	clock += P.TTL + 86400
+	P.Sweep(w2.s, w2.ctx(), S.st)
+	check("(b) winner away past claim + TTL refunded", w2.s.cash == 1e7 and P.Held(w2.s) == 0 and #w2.s.shops == 0, w2.s.cash)
+	check("(b) seller has the business", #sel2.s.shops == 1)
+	-- the tombstone can't be read: nothing settled yet
+	local sel3, w3 = player(94, 1e6), player(95, 1e7)
+	local z = addShop(sel3, "cafe", 1)
+	P.List(sel3.s, sel3.ctx(), S.st, z.id, 1e6)
+	P.Bid(w3.s, w3.ctx(), S.st, "94_1", 1e6)
+	clock += P.LEN
+	S.st.qupdate = function()
+		return false
+	end
+	P.Sweep(w3.s, w3.ctx(), S.st)
+	S.st.qupdate = realQ
+	S.map["94_1"] = nil
+	clock += P.TTL + 86400
+	local realG = S.st.qget
+	S.st.qget = function()
+		return false
+	end
+	P.Sweep(w3.s, w3.ctx(), S.st)
+	S.st.qget = realG
+	check("tombstone unreadable: escrow kept", P.Held(w3.s) == 1e6 and w3.s.cash == 9e6)
+	P.Sweep(w3.s, w3.ctx(), S.st)
+	check("no tombstone (tb claim): never sold, refunded", P.Held(w3.s) == 0 and w3.s.cash == 1e7)
+	-- a tb claim with no tombstone past P.TOMB: too old to tell, settled as spent (no refund)
+	local w4 = player(96, 0)
+	w4.s.pauc = { esc = { ["97_1"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.TOMB - 10, claim = clock - P.TOMB - 1, tb = true } } }
+	P.Sweep(w4.s, w4.ctx(), S.st)
+	check("tb claim past TOMB, no tombstone: spent", w4.s.cash == 0 and P.Held(w4.s) == 0)
+end
+do
+	-- races: whoever writes the tombstone first decides
+	local S = newStore()
+	local sel, w = player(100, 1e6), player(101, 1e7)
+	local x = addShop(sel, "cafe", 1)
+	P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
+	P.Bid(w.s, w.ctx(), S.st, "100_1", 1e6)
+	clock += P.LEN + P.GRACE
+	-- the winner's "sold" tombstone is in, the listing write failed: the seller can't take it back
+	local realU = S.st.update
+	S.st.update = function()
+		return false
+	end
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.st.update = realU
+	check("race: sold tombstone, listing still open", tombOf(S, 100, "100_1").st == "sold" and S.map["100_1"].st == "open")
+	check("race: seller can't take back once sold", not P.Cancel(sel.s, sel.ctx(), S.st, "100_1") and #sel.s.shops == 0)
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("race: winner completes", #w.s.shops == 1 and P.Held(w.s) == 0)
+	-- the seller's "back" tombstone is in, the listing write failed: the winner's claim is refused and refunded
+	local sel2, w2 = player(102, 1e6), player(103, 1e7)
+	local y = addShop(sel2, "cafe", 1)
+	P.List(sel2.s, sel2.ctx(), S.st, y.id, 1e6)
+	P.Bid(w2.s, w2.ctx(), S.st, "102_1", 1e6)
+	clock += P.LEN + P.GRACE
+	S.st.update = function()
+		return false
+	end
+	check("race: back write fails", not P.Cancel(sel2.s, sel2.ctx(), S.st, "102_1"))
+	S.st.update = realU
+	check("race: back tombstone in", tombOf(S, 102, "102_1").st == "back")
+	P.Sweep(w2.s, w2.ctx(), S.st)
+	check("race: winner refunded, no sale", w2.s.cash == 1e7 and #w2.s.shops == 0 and S.map["102_1"].st == "open")
+	check("race: seller then takes it back", (P.Cancel(sel2.s, sel2.ctx(), S.st, "102_1")) and #sel2.s.shops == 1)
+	-- a listing with a winner is never written "back" without the tombstone
+	local sel3, w3 = player(104, 1e6), player(105, 1e7)
+	local z = addShop(sel3, "cafe", 1)
+	P.List(sel3.s, sel3.ctx(), S.st, z.id, 1e6)
+	P.Bid(w3.s, w3.ctx(), S.st, "104_1", 1e6)
+	clock += P.LEN + P.GRACE
+	local realQ = S.st.qupdate
+	S.st.qupdate = function()
+		return false
+	end
+	check("no back without its tombstone", select(2, P.Cancel(sel3.s, sel3.ctx(), S.st, "104_1")) == P.BUSY and S.map["104_1"].st == "open")
+	S.st.qupdate = realQ
+	-- old tombstones are pruned by age only; payouts and young tombstones stay
+	S.q[106] = { { tb = "106_1", st = "back", t = clock - P.TOMB - 1 }, { tb = "106_2", st = "sold", t = clock - 10 } }
+	for i = 1, 50 do
+		table.insert(S.q[106], { tb = "106_x" .. i, st = "back", t = clock - 5 })
+	end
+	local sel4 = player(106, 0)
+	P.Sweep(sel4.s, sel4.ctx(), S.st, { queue = true })
+	check("old tombstone pruned by age", tombOf(S, 106, "106_1") == nil and tombOf(S, 106, "106_2") ~= nil and #S.q[106] == 51, #S.q[106])
 end
 
 -- ---------- 9. old saves and helpers ----------

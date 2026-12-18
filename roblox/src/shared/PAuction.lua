@@ -10,6 +10,10 @@
 --          remove(id) -> ok
 --          qget(uid) -> ok, {payout}                  each seller's payout queue lives in a DataStore (durable)
 --          qupdate(uid, fn) -> ok }                   atomic: fn(oldList) returns the new list, or nil to leave it
+--   The seller's queue also holds one tombstone per auction that had a winner: {tb = listing id, st = "sold"|"back", t, ...}
+--   (no `id`, so it is never taken for a payout). It outlives the listing's TTL (kept P.TOMB, pruned by age only) and the first
+--   one written decides the auction: the winner writes "sold" before the listing can become "sold"; the seller writes "back"
+--   before a listing with bids can become "back". So a listing that is gone was sold only if a "sold" tombstone says so.
 --   ctx = { uid, name, dev, now, save() -> ok, value(shop) -> game sale value, block(k, city) -> "" | why, unh(city) -> bool,
 --           bizName(k), cityName(city) }
 -- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at}: st "open" -> "sold" (winner claimed) | "back" (seller took it back).
@@ -29,6 +33,7 @@ P.LFEE, P.LMIN, P.LMAX = 0.01, 50, 25e4 -- BAC.lfee / lmin / lmax
 P.CAP = 5e11 -- BAC.cap (same as a player transfer)
 P.TTL = P.LEN + P.GRACE + 7 * 86400 -- MemoryStore expiry for a listing (reset on every write): the auction, the claim window and a week
 P.KEEP = 60 * 86400 -- collected payout ids are remembered at least this long, and until the payout queue no longer holds them (so one can't be collected twice)
+P.TOMB = 365 * 86400 -- tombstones in the seller's queue are kept this long (by age only, never by count)
 P.ESCMAX = 10 -- escrowed bids checked per sweep (the rest wait for the next sweeps, in turn)
 P.DOWN = "Business auctions are unavailable here (they need a live Roblox server with API services on)"
 P.BUSY = "The auction service didn't answer. Nothing is lost: it's put right within a minute"
@@ -74,6 +79,45 @@ function P.Id(uid, shopId)
 end
 function P.PayId(a)
 	return tostring(a.id) .. "_" .. tostring(a.e)
+end
+-- the seller's uid from a listing id (P.Id): whose queue holds the auction's tombstone
+function P.Seller(id)
+	return tonumber(tostring(id):match("^(%-?%d+)_"))
+end
+-- the tombstone for listing id in a queue (nil if none)
+function P.FindTomb(q, id)
+	for _, y in ipairs(type(q) == "table" and q or {}) do
+		if type(y) == "table" and y.id == nil and y.tb == id then
+			return y
+		end
+	end
+	return nil
+end
+-- write rec into the seller's queue unless a tombstone for that listing is already there (first writer wins).
+-- Returns ok, the tombstone that stands (rec, or the earlier one)
+local function tomb(st, su, rec)
+	if not su then
+		return false, nil
+	end
+	local have
+	local ok = st.qupdate(su, function(q)
+		q = type(q) == "table" and q or {}
+		have = P.FindTomb(q, rec.tb)
+		if have then
+			return nil
+		end
+		have = rec
+		table.insert(q, rec)
+		return q
+	end)
+	if not ok or not have then
+		return false, nil
+	end
+	return true, have
+end
+-- a listing rebuilt from a "sold" tombstone (once the listing record has expired)
+local function fromTomb(id, t)
+	return { id = id, uid = t.uid, k = t.k, c = t.c, lv = t.lv, menu = t.menu, hi = t.hi, hb = t.w, hn = t.wn, e = t.e, ts = t.t, st = "sold" }
 end
 function P.Count(s)
 	local n = 0
@@ -333,10 +377,15 @@ local function drain(s, ctx, st, A, log)
 	-- queue no longer holds it, so a replay is cleared and never paid twice. A payout older than KEEP is only paid while
 	-- A.mine still holds its listing (Collect, drain and the sold branch clear it), so a replay after its A.done id was
 	-- pruned is cleared from the queue but not paid again
-	local inq, drop = {}, {}
+	local inq, drop, tombs = {}, {}, {}
 	local added, n0, clear = {}, #log, false
 	for _, p in ipairs(q) do
-		if type(p) == "table" and p.id then
+		if type(p) == "table" and p.id == nil and p.tb then
+			tombs[p.tb] = p
+			if ctx.now - (tonumber(p.t) or 0) > P.TOMB then
+				clear = true -- an old tombstone to prune
+			end
+		elseif type(p) == "table" and p.id then
 			inq[p.id] = true
 			if not A.pay[p.id] and not A.done[p.id] and ctx.now - (tonumber(p.t) or 0) > P.KEEP and not A.mine[p.a] then
 				drop[p.id] = true
@@ -373,7 +422,8 @@ local function drain(s, ctx, st, A, log)
 			end
 			local keep = {}
 			for _, p in ipairs(cur) do
-				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id] or drop[p.id])) then
+				local oldT = type(p) == "table" and p.id == nil and p.tb and ctx.now - (tonumber(p.t) or 0) > P.TOMB
+				if not oldT and not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id] or drop[p.id])) then
 					table.insert(keep, p)
 					if type(p) == "table" and p.id then
 						left[p.id] = true
@@ -397,17 +447,32 @@ local function drain(s, ctx, st, A, log)
 			ch = true
 		end
 	end
-	return true, ch
+	return true, ch, tombs
 end
 
 -- a listing that is no longer in the auction house: sold (the payout is in the queue) or never written / expired (take it back)
 local function settleGone(s, ctx, st, A, id, m, log)
-	if not drain(s, ctx, st, A, log) then
+	local okD, _, tombs = drain(s, ctx, st, A, log)
+	if not okD then
 		return false
 	end
 	if not A.mine[id] then
 		return true
 	end
+	local t = tombs and tombs[id]
+	if t and t.st == "sold" then
+		-- sold (the winner wrote this before the listing became "sold") and the record has expired since: the business stays
+		-- sold and the payout is booked from the tombstone (same payout id as the winner's, so never twice)
+		local pid = P.PayId({ id = id, e = t.e })
+		if not A.pay[pid] and not A.done[pid] then
+			A.pay[pid] = { id = pid, a = id, to = ctx.uid, from = t.w, fn = t.wn, amt = t.hi, k = t.k, c = t.c, lv = t.lv, t = tonumber(t.t) or ctx.now }
+			local bn, cn = nm(ctx, t.k, t.c)
+			table.insert(log, ("🔨 %s won your %s in %s. Collect %s in Biz Auctions"):format(tostring(t.wn), bn, cn, money(P.Net(t.hi))))
+		end
+		A.mine[id] = nil
+		return true
+	end
+	-- no "sold" tombstone: never sold (never listed, taken back, or ended unclaimed)
 	local bn, cn = nm(ctx, m.x.k, m.x.city)
 	giveBack(s, A, id, m, m.pend)
 	table.insert(log, ("🔨 %s in %s is back with you%s"):format(bn, cn, m.pend and (" (listing fee " .. money(m.fee or 0) .. " refunded)") or ""))
@@ -449,7 +514,7 @@ local function finish(s, ctx, st, A, id, a, e, log)
 	local x = { id = nid, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu }
 	table.insert(s.shops, x)
 	s.nextId += 1
-	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
+	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = tonumber(a.ts) or ctx.now }
 	A.out[p.id] = p
 	local bn, cn = nm(ctx, a.k, a.c)
 	table.insert(log, ("🔨 You won the auction: %s Lv %d in %s for %s"):format(bn, a.lv or 1, cn, money(hi)))
@@ -478,20 +543,30 @@ end
 
 -- seller takes the business back (st "back"): before any bid, after an end with no bids, or 7 days after an unclaimed end
 local function takeBack(s, ctx, st, A, id, m, log)
-	if m.pend then
-		-- the listing may have landed: if it is open, the save must stop saying "listing…" before "back" is written
-		-- (a reload would otherwise refund the fee); if it never landed, the update below finds it gone and refunds
-		local okG, cur = st.get(id)
-		if not okG then
+	local okG, cur = st.get(id)
+	if not okG then
+		return false, P.BUSY
+	end
+	if m.pend and cur and cur.st == "open" then
+		-- the listing landed: the save must stop saying "listing…" before "back" is written (a reload would otherwise
+		-- refund the fee); if it never landed, the update below finds it gone and refunds
+		m.pend = nil
+		if not ctx.save() then
+			m.pend = true
 			return false, P.BUSY
 		end
-		if cur and cur.st == "open" then
-			m.pend = nil
-			if not ctx.save() then
-				m.pend = true
-				return false, P.BUSY
-			end
+	end
+	-- a listing with a winner: the "back" tombstone goes in first, unless the winner's "sold" one is already there
+	local tombed = false
+	if cur and cur.st == "open" and (cur.hb or 0) ~= 0 and ctx.now >= (cur.e or 0) + P.GRACE then
+		local okT, t = tomb(st, ctx.uid, { tb = id, st = "back", t = ctx.now, e = cur.e, w = cur.hb })
+		if not okT then
+			return false, P.BUSY
 		end
+		if t.st ~= "back" then
+			return false, "It has been sold: the payout appears here shortly"
+		end
+		tombed = true
 	end
 	local why
 	local okU, v = st.update(id, function(a)
@@ -506,6 +581,10 @@ local function takeBack(s, ctx, st, A, id, m, log)
 		end
 		if (a.hb or 0) ~= 0 and ctx.now < (a.e or 0) + P.GRACE then
 			why = "bids"
+			return nil
+		end
+		if (a.hb or 0) ~= 0 and not tombed then
+			why = "busy" -- it has a winner: the "back" tombstone must go in first (next try)
 			return nil
 		end
 		a.st = "back"
@@ -529,6 +608,8 @@ local function takeBack(s, ctx, st, A, id, m, log)
 		return false, P.BUSY
 	elseif why == "bids" then
 		return false, "It already has bids: it sells when the auction ends"
+	elseif why == "busy" then
+		return false, P.BUSY
 	end
 	return false, "It has been sold: the payout appears here shortly"
 end
@@ -669,14 +750,28 @@ function P.Sweep(s, ctx, st, opts)
 			if e and okG and A.esc[id] == e then
 				local top = a and a.hb == ctx.uid
 				local bn, cn = nm(ctx, e.k, e.c)
-				if not a and e.claim and ctx.now >= math.max(tonumber(e.e) or 0, tonumber(e.claim) or 0) + P.TTL then
-					-- I started claiming it (the flag is saved before "sold" is written) and the record has expired since: it may
-					-- have been sold to me before a crash lost my claim (the seller was paid from it). Refunding could pay twice,
-					-- so the escrow is settled as spent. A missing record I never claimed was never sold to me: refunded below.
+				local t, okT = nil, true
+				if not a and e.claim then
+					-- I started claiming it and the record is gone: the seller's tombstone says whether it was sold to me
+					local okQ, q = st.qget(P.Seller(id) or 0)
+					okT = okQ and true or false
+					t = okQ and P.FindTomb(q, id) or nil
+				end
+				local claimT = tonumber(e.claim) or 0
+				if not okT then
+					-- the tombstone can't be read now: try again next sweep
+				elseif t and t.st == "sold" and t.w == ctx.uid then
+					-- sold to me, but a crash or a failed call stopped my claim and the record has expired since: finish it
+					finish(s, ctx, st, A, id, fromTomb(id, t), e, log)
+				elseif not a and e.claim and not t and ctx.now >= (e.tb and (claimT + P.TOMB) or (math.max(tonumber(e.e) or 0, claimT) + P.TTL)) then
+					-- no tombstone and too old to tell (a claim from before tombstones, or one past P.TOMB): it may have been
+					-- sold to me before a crash lost my claim (the seller was paid from it). Refunding could pay twice, so the
+					-- escrow is settled as spent. A missing record I never claimed was never sold to me: refunded below.
 					A.esc[id] = nil
 					table.insert(log, ("🔨 The auction for %s in %s ended long ago and its record has expired: the %s escrow can't be returned"):format(bn, cn, money(tonumber(e.amt) or 0)))
 					ch = true
 				elseif not a or a.st == "back" or not top then
+					-- (a missing record with no "sold" tombstone for me was never sold to me: "sold" is written only after it)
 					local amt = tonumber(e.amt) or 0
 					A.esc[id] = nil
 					s.cash += amt
@@ -697,23 +792,41 @@ function P.Sweep(s, ctx, st, opts)
 					end
 					local claim = ctx.now >= (a.e or 0)
 					if claim and not e.claim then
-						-- the claim flag (when I first tried) is in the saved game before "sold" can be written
-						e.claim = ctx.now
+						-- the claim flag (when I first tried) is in the saved game before "sold" can be written; tb: this claim
+						-- writes a "sold" tombstone first, so a missing record without one was never sold to me
+						e.claim, e.tb = ctx.now, true
 						if not ctx.save() then
-							e.claim = nil
+							e.claim, e.tb = nil, nil
 							claim = false
 						end
 					end
 					if claim then
-						local okU, v = st.update(id, function(cur)
-							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
-								return nil
+						-- the "sold" tombstone goes in the seller's queue first (unless the seller's "back" one is there)
+						local okW, tw = tomb(st, P.Seller(id), { tb = id, st = "sold", w = ctx.uid, wn = ctx.name, uid = a.uid, hi = a.hi, k = a.k, c = a.c, lv = a.lv, menu = a.menu, e = a.e, t = ctx.now })
+						if okW and tw.st == "back" then
+							-- the seller took it back first: it can't be sold now
+							local amt = tonumber(e.amt) or 0
+							A.esc[id] = nil
+							s.cash += amt
+							table.insert(log, ("🔨 Auction for %s in %s closed: %s back from escrow"):format(bn, cn, money(amt)))
+							ch = true
+						elseif okW and tw.w == ctx.uid then
+							local seen
+							local okU, v = st.update(id, function(cur)
+								seen = cur
+								if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
+									return nil
+								end
+								cur.st, cur.ts = "sold", tw.t
+								return cur
+							end)
+							if okU and v then
+								finish(s, ctx, st, A, id, v, e, log)
+							elseif okU and seen == nil then
+								finish(s, ctx, st, A, id, fromTomb(id, tw), e, log) -- the record expired meanwhile
+							elseif okU and seen.st == "sold" and seen.hb == ctx.uid then
+								finish(s, ctx, st, A, id, seen, e, log)
 							end
-							cur.st = "sold"
-							return cur
-						end)
-						if okU and v then
-							finish(s, ctx, st, A, id, v, e, log)
 						end
 					end
 				end
