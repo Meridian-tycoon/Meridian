@@ -6575,10 +6575,12 @@ const mkdPub=()=>!prodBlock(AK.AAPL);
 const mkdOld=()=>{try{const m=MK(),b=S.exb||{};return Object.keys(m.hold).some(x=>m.hold[x].q-(b[x]||0)>1e-9)}catch(e){return false}};
 const AK=Object.fromEntries(ASSETS.map(a=>[a.s,a]));
 function MK(){const m=S.mkt2=S.mkt2||{px:{},h:{},open:{},hold:{},t:0,live:0,realized:0};for(const a of ASSETS){if(m.px[a.s]==null){m.px[a.s]=a.p0;m.h[a.s]=[a.p0];m.open[a.s]=a.p0}if(!m.h[a.s]||m.h[a.s].length<2){const h=[];let v=m.px[a.s];for(let i=0;i<30;i++){h.unshift(v);v=v/Math.exp((Math.random()-.5)*2*(a.vol||.02)*.25)}h[h.length-1]=m.px[a.s];m.h[a.s]=h}}return m}
+/* base drift per 10 s step (Mark, 2026-12-18: prices ran too high). Was .0002 = about 5.6x a day; now about +0.2% a day */
+const MKT_DRIFT=2.3e-7;
 function mktStep(){const m=MK(),now=Date.now();const war=typeof tension==="function"?tension()/100:0,sh=mkwFresh(now);
   if(sh)mkwAdopt(m,now);
   for(const a of ASSETS){if(sh&&MKW.px[a.s]>0){m.px[a.s]=MKW.px[a.s];continue}if(a.t==="c"&&now-m.live<5*60000&&m.liveSet&&m.liveSet[a.s])continue;
-    let drift=.0002;if(war>.2){if(a.sec==="defense"||a.sec==="energy")drift+=.002*war;else if(a.sec==="travel")drift-=.003*war;else drift-=.0008*war}
+    let drift=MKT_DRIFT;if(war>.2){if(a.sec==="defense"||a.sec==="energy")drift+=.002*war;else if(a.sec==="travel")drift-=.003*war;else drift-=.0008*war}
     const shock=Math.random()<.004?(Math.random()<.5?-1:1)*a.vol*4:0;
     m.px[a.s]=Math.max(a.p0*.05,m.px[a.s]*Math.exp(drift+(Math.random()-.5)*2*a.vol*.25+shock));
     if(shock&&Math.abs(shock)>0)mktNews(a,shock)}
@@ -6633,7 +6635,7 @@ function mktCrashCancel(m,now){const undo=(k,sym,dur)=>{const b=m[k];if(b&&b.t0&
 function mktHistReset(m){if(m.nrDone2)return;m.nrDone2=1;
   m.dk={};m.dd={};for(const a of ASSETS){const p=m.px[a.s];m.h[a.s]=[p];m.open[a.s]=p}mkdHist(m);
   if(typeof ON!=="undefined")ON.mkhDay=null;if(typeof MKD!=="undefined"&&MKD.open)try{mkdRender()}catch(e){}}
-function mktNormal(m,now){const dev=typeof ON!=="undefined"&&ON.user&&devUid(ON.user.uid);if(!dev||m.nrDone1)return;m.nrDone1=1;
+function mktNormal(m,now){const dev=typeof ON!=="undefined"&&ON.user&&devUid(ON.user.uid);if(!dev||m.nrDone3)return;m.nrDone1=m.nrDone3=1;
   mktCrashCancel(m,now);m.mcDone1=1;m.mc={t0:1,lf:1};for(const a of ASSETS){m.px[a.s]=a.p0;m.open[a.s]=a.p0}
   if(typeof ON!=="undefined")ON.mkPub=0;S.log.unshift("Markets: prices return to normal as the panic ends");S.log=S.log.slice(0,3)}
 function mktCrashStep(m,now,sh){const dev=typeof ON!=="undefined"&&ON.user&&devUid(ON.user.uid);

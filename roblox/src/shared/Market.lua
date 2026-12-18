@@ -64,7 +64,7 @@ function Market.Step(px, hist)
 		if math.random() < 0.004 then
 			shock = (math.random() < 0.5 and -1 or 1) * a.vol * 4
 		end
-		p = math.max(a.p0 * 0.05, p * math.exp(0.0002 + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
+		p = math.max(a.p0 * 0.05, p * math.exp(2.3e-7 + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
 		px[a.s] = p
 		local h = hist[a.s] or {}
 		table.insert(h, p)
