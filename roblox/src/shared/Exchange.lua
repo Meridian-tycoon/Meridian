@@ -6,7 +6,8 @@
 -- with level (Staff.Lv from s.exch.mat: +25% at level 1 up to +50% at level 5) and its salary is the head's pay (web ofPay("exch")).
 -- Players trading through the exchange (owner's stock, Buy/Sell with the 0.4% fee, exchange accounts and pool, "Where your trades go"
 -- routing and commissions): Shared/ExStock.lua. Buying the exchange claims world_nyse atomically (web exClaim, Main.server.lua).
--- Not ported: selling the exchange to another player (web exOffer / exAccept / exPaid).
+-- Selling the exchange to another player (web exOffer / exUnoffer / exAccept / exPaid): Shared/ExStock.lua Offer / Unoffer / Accept
+-- (world_nyse holds the offer record while one is open).
 -- Dashboard day stats (web exDay / exTick): s.exch.d = {day, vol, fee, com, n, ai} for the current exchange day (web DAYMS = one real
 -- hour, X.DAY) and s.exch.h = the last 14 days {vol, fee}; lfee / lst = listing fees (web exListFee, 1% of every IPO), cl = the last
 -- player commissions. Shown by the exchange dashboard (Shared/ExDash.lua, Shared/Dash.lua D.exch).

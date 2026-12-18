@@ -603,6 +603,159 @@ do
 	check("D: tombstones capped", cnt(S.box[OWNER].done) <= E.DONEMAX and qlen(S, OWNER) == 0, cnt(S.box[OWNER].done))
 end
 
+-- E. selling the exchange (web exOffer / exUnoffer / exAccept / exPaid): world_nyse offer record, buyer pays save-first and takes it
+-- over atomically, seller paid once through the inbox; crash / lost answers / retries never make or lose cash
+do
+	local function saleStore(S)
+		S.kv.nyse = OWNER
+		S.st.ny = function(fn)
+			if S.down then
+				return false
+			end
+			fn(deep(S.kv.nyse)) -- UpdateAsync may run it twice
+			local v = fn(deep(S.kv.nyse))
+			if v ~= nil then
+				S.kv.nyse = deep(v)
+			end
+			local o = E.NyseOf(S.kv.nyse)
+			world.owner = o > 0 and o or nil
+			return not S.lose
+		end
+		return S.st.ny
+	end
+	local function offerOf(S)
+		local _, of = E.NyseOf(S.kv.nyse)
+		return of
+	end
+	-- old saves and bad fields
+	local s0 = { cash = 1, exbuy = { id = 5 }, exoff = "x" }
+	E.S(s0)
+	check("E: old/bad sale fields dropped", s0.exbuy == nil and s0.exoff == nil)
+	local s1 = {}
+	E.S(s1)
+	check("E: save without sale fields loads", s1.exbuy == nil and s1.exoff == nil and not E.Due(s1, OWNER, 77))
+	-- world_nyse parsing: number, table, junk
+	check("E: NyseOf number", E.NyseOf(7) == 7 and select(2, E.NyseOf(7)) == nil)
+	check("E: NyseOf junk", E.NyseOf("x") == 0 and E.NyseOf({}) == 0 and E.NyseOf(nil) == 0)
+	local rec = { u = 7, to = 8, tn = "B", p = 100, id = "o1", t = 1, nm = "X", on = "A" }
+	local ow, of = E.NyseOf(rec)
+	check("E: NyseOf offer", ow == 7 and of and of.to == 8 and of.p == 100 and of.id == "o1")
+	local v, o = E.NyseClaim(rec, 9)
+	check("E: claim refused while another owner offers it", v == nil and o == 7)
+	check("E: owner's claim keeps the offer", type((E.NyseClaim(rec, 7))) == "table")
+	check("E: release from an offer", E.NyseRelease(rec, 7) == 0 and E.NyseRelease(rec, 8) == nil)
+	check("E: accept transform", E.NyseAccept(rec, 8, { u = 7, id = "o1", p = 100 }) == 8)
+	check("E: accept wrong id / price / buyer / seller", E.NyseAccept(rec, 8, { u = 7, id = "o2", p = 100 }) == nil and E.NyseAccept(rec, 8, { u = 7, id = "o1", p = 99 }) == nil and E.NyseAccept(rec, 9, { u = 7, id = "o1", p = 100 }) == nil and E.NyseAccept(rec, 8, { u = 6, id = "o1", p = 100 }) == nil)
+	check("E: accept dup when already mine", select(2, E.NyseAccept(8, 8, { u = 7, id = "o1", p = 100 })) == "dup")
+	check("E: accept with no offer", select(2, E.NyseAccept(7, 8, { u = 7, id = "o1", p = 100 })) == "no")
+
+	local S = newStore()
+	local ny = saleStore(S)
+	world.owner = OWNER
+	local sel = owner(1000)
+	sel.s.exch.cap = 300
+	sel.s.expool = 50
+	local buy = player(40, 5e9)
+	local poor = player(41, 10)
+	-- only the current owner can offer; named player; price > 0; can afford (when known)
+	local ok, msg = E.Offer(buy.s, buy.ctx(), ny, 41, "P41", 100)
+	check("E: offer by non-owner refused", not ok and S.kv.nyse == OWNER, msg)
+	ok, msg = E.Offer(sel.s, sel.ctx(), ny, OWNER, "me", 100)
+	check("E: offer to myself refused", not ok, msg)
+	ok, msg = E.Offer(sel.s, sel.ctx(), ny, 0, "", 100)
+	check("E: offer needs a player", not ok, msg)
+	ok, msg = E.Offer(sel.s, sel.ctx(), ny, 40, "P40", 0)
+	check("E: offer needs a price", not ok, msg)
+	ok, msg = E.Offer(sel.s, sel.ctx(), ny, 41, "P41", 2e9, poor.s.cash)
+	check("E: buyer who can't afford it refused", not ok and S.kv.nyse == OWNER, msg)
+	S.down = true
+	ok, msg = E.Offer(sel.s, sel.ctx(), ny, 40, "P40", 2e9)
+	S.down = false
+	check("E: offer with DataStore down refused, nothing kept", not ok and sel.s.exoff == nil and S.kv.nyse == OWNER, msg)
+	ok, msg = E.Offer(sel.s, sel.ctx(), ny, 40, "P40", 2e9, buy.s.cash)
+	local off = offerOf(S)
+	check("E: offer written", ok and off and off.to == 40 and off.p == 2e9 and off.u == OWNER and world.owner == OWNER and sel.s.exoff.id == off.id, msg)
+	-- withdraw, then the old offer can't be accepted
+	ok = E.Unoffer(sel.s, sel.ctx(), ny)
+	check("E: withdraw clears the offer", ok and S.kv.nyse == OWNER and sel.s.exoff == nil)
+	ok, msg = E.Accept(buy.s, buy.ctx(), ny, off, off.id, off.p)
+	check("E: withdrawn offer -> refunded, nothing taken", ok == false and buy.s.cash == 5e9 and buy.s.exbuy == nil and not buy.s.exch and world.owner == OWNER, msg)
+	-- a new offer: the wrong player, a changed price, too little cash, a failed save
+	E.Offer(sel.s, sel.ctx(), ny, 40, "P40", 2e9)
+	off = offerOf(S)
+	ok, msg = E.Accept(poor.s, poor.ctx(), ny, off, off.id, off.p)
+	check("E: someone else can't accept", not ok and poor.s.cash == 10, msg)
+	ok, msg = E.Accept(buy.s, buy.ctx(), ny, off, off.id, off.p - 1)
+	check("E: price changed refused", not ok and buy.s.cash == 5e9, msg)
+	local rich = buy.s.cash
+	buy.s.cash = 1e9
+	ok, msg = E.Accept(buy.s, buy.ctx(), ny, off, off.id, off.p)
+	check("E: buyer can't afford -> refused", not ok and buy.s.cash == 1e9 and buy.s.exbuy == nil, msg)
+	buy.s.cash = rich
+	buy.failSave = true
+	ok, msg = E.Accept(buy.s, buy.ctx(), ny, off, off.id, off.p)
+	buy.failSave = false
+	check("E: save failed -> undone", not ok and buy.s.cash == 5e9 and buy.s.exbuy == nil and world.owner == OWNER, msg)
+	-- the write lands but its answer is lost; the server then crashes (the save has the purchase open)
+	local total0 = buy.s.cash + sel.s.cash + sel.s.exch.cap + sel.s.expool
+	S.lose = true
+	ok, msg = E.Accept(buy.s, buy.ctx(), ny, off, off.id, off.p)
+	S.lose = false
+	check("E: lost answer -> still paying, cash held once", ok and buy.s.cash == 3e9 and buy.s.exbuy ~= nil and world.owner == 40, msg)
+	buy.crash()
+	check("E: the saved game has the purchase open", buy.s.cash == 3e9 and buy.s.exbuy and buy.s.exbuy.id == off.id)
+	check("E: open purchase blocks a second accept", not E.Accept(buy.s, buy.ctx(), ny, off, off.id, off.p))
+	check("E: due while open", E.Due(buy.s, world.owner, 40))
+	-- retry (sweep): world_nyse already names me -> the exchange is mine, payment queued and delivered
+	E.Sweep(buy.s, buy.ctx(), S.st)
+	check("E: retry -> owner", buy.s.exbuy == nil and buy.s.exch and buy.s.exch.name == "Mark Exchange" and buy.s.exch.cap == 0 and buy.s.exch.mgr == 0 and buy.s.cash == 3e9)
+	check("E: payment delivered to the seller's inbox once", qlen(S, OWNER) == 1 and S.box[OWNER].q[1].k == "sale" and S.box[OWNER].q[1].amt == 2e9 and next(buy.s.exo) == nil)
+	-- a crash before that save would resend the same payment id: still one entry
+	E.Deliver(S.st, { id = off.id, to = OWNER, k = "sale", by = 40, bn = "P40", amt = 2e9, t = clock })
+	check("E: resent payment not queued twice", qlen(S, OWNER) == 1)
+	-- seller: too late to withdraw; their server sees the new owner, drops the exchange and collects the payment once
+	ok, msg = E.Unoffer(sel.s, sel.ctx(), ny)
+	check("E: withdraw after the sale refused, offer kept", not ok and sel.s.exoff ~= nil, msg)
+	local back = sel.s.exch.cap
+	sel.s.cash += back
+	back += E.Lost(sel.s, clock)
+	sel.s.exch = nil
+	check("E: seller gets account + pool back", back == 350 and sel.s.cash == 1350 and sel.s.exoff ~= nil and E.Due(sel.s, world.owner, OWNER))
+	E.Sweep(sel.s, sel.ctx(), S.st)
+	check("E: seller paid", sel.s.cash == 1350 + 2e9 and sel.s.exoff == nil and qlen(S, OWNER) == 0)
+	sel.s.exoff = { w = clock }
+	E.Sweep(sel.s, sel.ctx(), S.st)
+	check("E: never paid twice", sel.s.cash == 1350 + 2e9)
+	check("E: no cash made or lost", buy.s.cash + sel.s.cash == total0, (buy.s.cash + sel.s.cash) - total0)
+	-- the buyer owns it now: the ex-owner can't offer it, the buyer can
+	ok = E.Offer(sel.s, sel.ctx(), ny, 40, "P40", 5)
+	check("E: ex-owner can't offer", not ok)
+	ok, msg = E.Offer(buy.s, buy.ctx(), ny, OWNER, "P1", 7)
+	check("E: new owner can offer", ok, msg)
+	E.Unoffer(buy.s, buy.ctx(), ny)
+	-- the ex-owner's inbox: fills left for them stay queued, only the sale payment is collected
+	local S2 = newStore()
+	local ny2 = saleStore(S2)
+	world.owner = OWNER
+	local s3 = owner(0)
+	E.Offer(s3.s, s3.ctx(), ny2, 40, "P40", 1000)
+	local of2 = offerOf(S2)
+	local b2 = player(40, 5000)
+	E.Accept(b2.s, b2.ctx(), ny2, of2, of2.id, of2.p)
+	E.Deliver(S2.st, { id = "fill-x", to = OWNER, by = 6, bn = "P6", s = "LUMN", q = 1, amt = 1, pr = 230, t = clock })
+	E.Sweep(b2.s, b2.ctx(), S2.st) -- delivers the payment
+	E.Lost(s3.s, clock)
+	s3.s.exch = nil
+	local c3 = s3.s.cash
+	E.Sweep(s3.s, s3.ctx(), S2.st)
+	check("E: ex-owner collects only the sale", s3.s.cash == c3 + 1000 and qlen(S2, OWNER) == 1 and S2.box[OWNER].q[1].id == "fill-x")
+	-- the wait for a payment ends after EXOFFWAIT
+	local s4 = { cash = 0, exoff = { w = clock - E.EXOFFWAIT - 1 } }
+	E.Sweep(s4, player(55, 0).ctx(), S2.st)
+	check("E: payment wait expires", s4.exoff == nil)
+	world.owner = OWNER
+end
+
 print(("test_exchange: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_exchange failed")

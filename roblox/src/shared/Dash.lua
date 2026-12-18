@@ -650,6 +650,14 @@ function D.exch(body, ctx)
 		item(c, "Exchange app", "Buy, sell back, where your trades go", "Open", function()
 			go(ctx, "app:exch")
 		end)
+		-- web exApp: "<owner> offers it to you for $X" (exAccept)
+		local of = require(Shared:WaitForChild("ExStock")).OfferSeen()
+		if of and tonumber(of.to) == game:GetService("Players").LocalPlayer.UserId and not s.exbuy then
+			local id, p = of.id, tonumber(of.p) or 0
+			item(c, ("%s offers it to you"):format(esc(of.on or "The owner")), "for " .. money(p), "Buy for " .. money(p), function()
+				ctx.act("exstk", "accept", id, p)
+			end, "go", (s.cash or 0) < p)
+		end
 		kpis(body, { { "📊", "3a321e", "Meridian 30 index", Rigs.Num(st.ix), ("%s today · activity ×%.2f"):format(pct(st.ich), st.act), st.ich >= 0 and C.good or C.redl } })
 	end
 	-- Your holdings
@@ -753,6 +761,20 @@ function D.exch(body, ctx)
 			item(mc, "No manager", ("+25%% fee income · salary %s/hr"):format(money(Exchange.C.mgrSal)), "Hire " .. money(Exchange.C.mgrHire), function()
 				ctx.act("exch", "mgr")
 			end, "go", s.cash < Exchange.C.mgrHire)
+		end
+		-- web exApp sale card (exOffer / exUnoffer): the offer itself is made in the Exchange app
+		do
+			local of = require(Shared:WaitForChild("ExStock")).OfferSeen()
+			local sc = card(R, "Sell your exchange")
+			if of and tonumber(of.u) == owner then
+				item(sc, ("Offered to <b>%s</b>"):format(esc(of.tn or "a player")), ("for %s · you get paid when they accept"):format(money(tonumber(of.p) or 0)), "Withdraw offer", function()
+					ctx.act("exstk", "unoffer")
+				end, "red")
+			else
+				item(sc, "Offer it to one player at your price", "They pay you in cash and take it over", "Exchange app", function()
+					go(ctx, "app:exch")
+				end)
+			end
 		end
 		local lc = card(R, "Listed companies")
 		kv(lc, 'Player companies listed <font color="#9aa8bd">· AI funds trade them here</font>', tostring(#live))
