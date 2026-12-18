@@ -1,6 +1,6 @@
 -- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
 -- Downloads zoom-14 Mapbox Vector Tiles around a city, decodes buildings (with heights),
--- roads and water, and builds them as parts. 1 stud = 1 metre.
+-- roads and water, and builds them as parts. 1 stud = 1 metre. Famous towers (web LANDMARKS) are built from parts nearby.
 local HttpService = game:GetService("HttpService")
 
 local MapTiles = {}
@@ -202,6 +202,109 @@ end
 
 local ROAD_W = { motorway = 18, trunk = 16, primary = 14, secondary = 12, tertiary = 10, minor = 8 } -- service lanes and paths are skipped (too many parts)
 
+-- Street view landmarks (web LANDMARKS index.html 3378 and landmark() after it): the Eiffel Tower, CN Tower, Space Needle and
+-- Burj Khalifa built from plain parts at their real positions when they are within 1.5 km of the city centre. Same sizes in metres
+-- as the web's procedural meshes; tapered pieces are a few stacked slices (about 20-30 parts per landmark). Daytime colours only.
+MapTiles.LANDMARKS = {
+	{ n = "eiffel", lat = 48.85837, lon = 2.29448 },
+	{ n = "cn", lat = 43.64257, lon = -79.38714 },
+	{ n = "needle", lat = 47.62054, lon = -122.34929 },
+	{ n = "burj", lat = 25.19720, lon = 55.27440 },
+}
+local function hex(h)
+	return Color3.fromRGB(bit32.rshift(h, 16) % 256, bit32.rshift(h, 8) % 256, h % 256)
+end
+local function landmark(name, base, parent)
+	local m = Instance.new("Model")
+	m.Name = "Landmark_" .. name
+	local function pp(size, cf, col, glow)
+		return part({ Size = size, CFrame = cf, Color = col, Material = glow and Enum.Material.Neon or Enum.Material.SmoothPlastic, CastShadow = true }, m)
+	end
+	-- web bx: box w x d, from height y up h
+	local function bx(x, z, w, d, y, h, col, glow)
+		pp(Vector3.new(math.max(0.2, w), math.max(0.2, h), math.max(0.2, d)), CFrame.new(base + Vector3.new(x, y + h / 2, z)), col, glow)
+	end
+	-- web cylv: round section from y up h, radius rb at the bottom to rt at the top (stacked slices for the taper)
+	local function cylv(x, z, y, h, rb, rt, col, glow)
+		local n = math.clamp(math.ceil(math.abs(rb - rt) / 3), 1, 4)
+		for i = 0, n - 1 do
+			local r = rb + (rt - rb) * (i + 0.5) / n
+			local hh = h / n
+			pp(Vector3.new(hh, math.max(0.2, 2 * r), math.max(0.2, 2 * r)), CFrame.new(base + Vector3.new(x, y + hh * (i + 0.5), z)) * CFrame.Angles(0, 0, math.pi / 2), col, glow).Shape = Enum.PartType.Cylinder
+		end
+	end
+	-- web fr: square leg from (x0, y0, z0) to (x1, y1, z1), half-width s0 to s1 (two slices)
+	local function fr(x0, z0, y0, x1, z1, y1, s0, s1, col)
+		local a, b = base + Vector3.new(x0, y0, z0), base + Vector3.new(x1, y1, z1)
+		for i = 0, 1 do
+			local p0, p1 = a:Lerp(b, i / 2), a:Lerp(b, (i + 1) / 2)
+			local w = 2 * (s0 + (s1 - s0) * (i + 0.5) / 2)
+			local dir = (p1 - p0).Unit
+			pp(Vector3.new(math.max(0.2, w), math.max(0.2, w), (p1 - p0).Magnitude), CFrame.lookAt((p0 + p1) / 2, p1, math.abs(dir.Y) > 0.99 and Vector3.xAxis or Vector3.yAxis), col)
+		end
+	end
+	if name == "eiffel" then
+		local rc = hex(0x6e5b49)
+		for _, sg in ipairs({ { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }) do
+			local sx, sz = sg[1], sg[2]
+			fr(sx * 50, sz * 50, 0, sx * 21, sz * 21, 57, 9, 6, rc)
+			fr(sx * 21, sz * 21, 57, sx * 7, sz * 7, 115, 6, 3.2, rc)
+		end
+		bx(0, 0, 48, 48, 56, 3, rc)
+		bx(0, 0, 20, 20, 114, 3, rc)
+		fr(0, 0, 115, 0, 0, 276, 7.5, 2.4, rc)
+		bx(0, 0, 9, 9, 200, 2.5, rc)
+		fr(0, 0, 276, 0, 0, 330, 2.4, 0.3, rc)
+		bx(0, 0, 1, 1, 326, 6, hex(0xff5a4a), true)
+	elseif name == "cn" then
+		local cc = hex(0xc3c6ca)
+		cylv(0, 0, 0, 340, 10, 4.2, cc)
+		cylv(0, 0, 340, 10, 15, 15, cc)
+		cylv(0, 0, 350, 6, 15, 7, hex(0x9aa0a6))
+		cylv(0, 0, 356, 200, 3.6, 0.5, cc)
+		bx(0, 0, 0.8, 0.8, 550, 5, hex(0xff4a3a), true)
+	elseif name == "needle" then
+		local wc = hex(0xeef0f2)
+		cylv(0, 0, 0, 92, 13, 2.4, wc)
+		cylv(0, 0, 92, 56, 2.4, 6.5, wc)
+		cylv(0, 0, 146, 5, 14, 21.5, hex(0xcdb677))
+		cylv(0, 0, 151, 5, 21.5, 13, wc)
+		cylv(0, 0, 156, 14, 10, 0.8, wc)
+		cylv(0, 0, 170, 14, 0.8, 0.4, wc)
+	elseif name == "burj" then
+		local gc = hex(0x9fb4c7)
+		local y = 0
+		for _, t in ipairs({ { 190, 19, 15 }, { 200, 15, 11 }, { 170, 11, 7 }, { 120, 7, 4 } }) do
+			cylv(0, 0, y, t[1], t[2], t[3], gc)
+			y += t[1]
+		end
+		cylv(0, 0, y, 150, 1.8, 0.3, gc)
+		bx(0, 0, 0.8, 0.8, y + 120, 4, hex(0xff4a3a), true)
+	end
+	m.Parent = parent
+	return m
+end
+-- web: a landmark is drawn within 1500 m of the street view camera. Roblox players walk the whole built map, so a landmark is built
+-- when it stands on the map's ground (the 3x3 tiles around the city centre): Toronto and Dubai have theirs; the Eiffel Tower is
+-- about 4 km from Paris's centre point, off the map, and Seattle is not a Roblox city.
+function MapTiles.LandmarkPos(city, lm)
+	local cx, cy = lonLatToTile(city.lon, city.lat, Z)
+	local metres = 40075016.686 * math.cos(math.rad(city.lat)) / 2 ^ Z
+	local lx, ly = lonLatToTile(lm.lon, lm.lat, Z)
+	local half = metres * (2 * RADIUS + 1) / 2
+	local x, z = (lx - cx) * metres, (ly - cy) * metres
+	return x, z, math.abs(x) < half - 60 and math.abs(z) < half - 60
+end
+function MapTiles.Landmarks(city, origin, parent)
+	local out = {}
+	for _, lm in ipairs(MapTiles.LANDMARKS) do
+		local x, z, on = MapTiles.LandmarkPos(city, lm)
+		if on then
+			table.insert(out, landmark(lm.n, origin + Vector3.new(x, 0, z), parent))
+		end
+	end
+	return out
+end
 -- Builds the city into `parent` around `origin`. Returns the model (errors if tiles can't be fetched).
 MapTiles.Buildings = setmetatable({}, { __mode = "k" })
 function MapTiles.Build(city, origin, parent)
@@ -339,6 +442,10 @@ function MapTiles.Build(city, origin, parent)
 		blds[k] = nil
 	end
 	MapTiles.Buildings[model] = blds
+	local okL, eL = pcall(MapTiles.Landmarks, city, origin, model)
+	if not okL then
+		warn("Meridia landmarks failed", eL)
+	end
 	return model, blds, roads
 end
 return MapTiles

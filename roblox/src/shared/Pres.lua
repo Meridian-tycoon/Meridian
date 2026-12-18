@@ -1,5 +1,6 @@
 -- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
--- A government "day" here is one real hour (Diplomacy.Day and Office.Hour run hourly). s.pres = {eo, eoCd, rel, deal, ally, rcd, bud, ah, invCd, invT, fort, ci}.
+-- A government "day" here is one real hour (Diplomacy.Day and Office.Hour run hourly). s.pres = {eo, eoCd, rel, deal, ally, rcd, bud, ah, invCd, invT, fort (old saves, unused), ci}.
+-- Orders and a defence budget fortify an invasion of your country (s.dip.inv.fort, Diplomacy.InvDay); Act "rally" is web dipRally.
 local Shared = script.Parent
 local Pres = {}
 local DAY = 3600
@@ -176,8 +177,10 @@ function Pres.Day(s, log)
 	if d.gdp[c] then
 		d.gdp[c] *= 1 + inf
 	end
-	if dv > 0 then
-		x.fort = math.min(60, x.fort + dv * 0.2)
+	-- web presDay: a defence budget above 30% fortifies an invasion of your country (Diplomacy s.dip.inv)
+	local v = d.inv
+	if type(v) == "table" and v.n == c and dv > 0 then
+		v.fort = math.min(Dip().INV.fortMax + 40, (tonumber(v.fort) or 0) + dv * 0.2)
 	end
 	if b.intl > 25 and math.random() < (b.intl - 25) / 60 then
 		x.ci = math.max(x.ci, os.time()) + DAY / 2
@@ -196,25 +199,20 @@ function Pres.Day(s, log)
 		end
 	end
 end
--- invasion defence bonus from orders, budget and alliances (read by the army when it defends)
+-- fortification of the invasion of your country (orders and budget add to it, web presEo/presDay); 0 when no invasion
 function Pres.Fort(s)
-	local x = Pres.S(s)
-	local f = x.fort
-	for _, k in ipairs(Pres.C.eoOrder) do
-		local C = Pres.C.eo[k]
-		if C.fort and Pres.EoOn(s, k) then
-			f += C.fort
-		end
-	end
-	for _ in pairs(x.ally) do
-		f += Pres.C.ally.fort
-	end
-	return f
+	local v = s.dip and s.dip.inv
+	local p = s.pol
+	return (type(v) == "table" and p and v.n == p.c) and (tonumber(v.fort) or 0) or 0
 end
 function Pres.Act(s, a, k, v, isDev)
 	local x, p, now = Pres.S(s), s.pol, os.time()
 	if a == "ad" then
 		return Off().Act(s, "pr", nil, 0, isDev)
+	end
+	if a == "rally" then
+		-- web dipRally: any office holder of the invaded country
+		return Dip().Rally(s)
 	end
 	if not lead(s) then
 		return false, "Only a Leader can do that"
@@ -244,6 +242,9 @@ function Pres.Act(s, a, k, v, isDev)
 		end
 		if C.gdp and d.gdp[c] then
 			d.gdp[c] *= 1 + C.gdp
+		end
+		if C.fort and type(d.inv) == "table" and d.inv.n == c then
+			d.inv.fort = math.min(Dip().INV.fortMax + 40, (tonumber(d.inv.fort) or 0) + C.fort)
 		end
 		if C.ci then
 			x.ci = math.max(x.ci, now) + C.ci * DAY

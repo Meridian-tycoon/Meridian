@@ -8958,7 +8958,10 @@ return D
 -- Garrisons abroad (Army.lua s.pol.mil.agar): a war on a garrisoned ally pulls your army into its defence (web agDefend).
 -- Living wars (War.WlDay, web wlDay): level 3+ wars have troops per side, a daily battle for the city nearest the front, captured
 -- cities (handed back below level 3 or at peace) and a moving front; shown in the GovApps Diplomacy window.
--- Not ported: the surprise invasion of the player's country (a collapse of your own country's army does not hand it over here),
+-- Surprise invasion of the country you govern (web DIPCFG, dipInvade, dipInvDay, dipRally, dipFall): s.dip.inv = {by, n, w, day, stage,
+-- prog, rcd, fort, sd, atk, def}; a 3-day warning, then a daily front 0-100 (you lose the country at 100). A collapse of your own side
+-- in a living war (War.WlDay) starts it too. Rally once a day (GovApps Red Phone via Pres.Act "rally"); orders and budget fortify it.
+-- Not ported: the occupation income cut (web dipMult) and the bunker hint toast,
 -- the shared online world wars and wjoin players, cabinet votes (embargoes pass at once here), troop march animations and map drawing.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -9013,6 +9016,9 @@ function D.S(s)
 		d[k] = d[k] or {}
 	end
 	d.news = d.news or {}
+	if type(d.inv) ~= "table" then
+		d.inv = nil
+	end
 	for _, n in ipairs(COUNTRIES) do
 		if not d.gdp[n] or d.gdp[n] <= 0 then
 			d.gdp[n] = D.Base(n) * (0.85 + hashS(n .. "g") % 30 / 100)
@@ -9106,6 +9112,8 @@ local function peaceEnd(s, w)
 	w.l = 0
 	d.pcd[key(w.a, w.b)] = d.day + D.PEACE.truce
 end
+-- web DIPCFG invasion fields
+D.INV = { rivInvP = 0.03, warn = 3, start = 30, swing = 8, mom = 0.5, rally = 20, fort = 10, fortMax = 40, rallyCost = 0.5, stall = 40, truce = 25, repelAppr = 8, home = 0.5, levy = 0.05 }
 D.CONQ = { ruledG = -0.0005, t4 = 6, ratio = 1.5, conqP = 0.03, conqMax = 0.12, conqCd = 8, ruledFrac = 0.25, libAfter = 20, libP = 0.02, win = 6, lose = 6 }
 -- a wins the war outright: b is ruled by a until it breaks free
 local function conquer(s, w, a, b, log)
@@ -9132,6 +9140,174 @@ local function conquer(s, w, a, b, log)
 		end
 	end
 	say(s, ("🏳 %s surrenders: %s now rules %s"):format(b, a, b), log, true)
+end
+-- web warSide: "a" or "b" for country n in war w
+local function side(w, n)
+	return w.a == n and "a" or w.b == n and "b" or (w.al and w.al[n]) or nil
+end
+-- web dipInvade: an AI rival masses troops on the border of the country you govern; the attack comes after DIPCFG.warn days
+function D.Invade(s, w, by, log)
+	local d = D.S(s)
+	local n = pc(s)
+	if not n or d.inv or not w or n == by then
+		return false
+	end
+	d.inv = { by = by, n = n, w = w.id, day = d.day, stage = 1, prog = 0, rcd = 0, fort = 0 }
+	w.inv = 1
+	local t = ("WARNING: %s masses troops on %s's border. Invasion in %d days: fund talks, rally defences, build an army"):format(by, n, D.INV.warn)
+	say(s, t, log, true)
+	return true
+end
+-- web dipFall: the invader takes your country. Cash levy, the country is ruled by the invader, you lose office (not the dev account).
+-- Runs once: d.inv is cleared before anything else, and dipInvDay stops for a ruled country.
+function D.Fall(s, by, log)
+	local d = D.S(s)
+	local inv = d.inv
+	local p = s.pol
+	if not inv or not p then
+		return 0
+	end
+	local n = inv.n
+	local Office = require(Shared:WaitForChild("Office"))
+	local O = Office.O[p.r]
+	local o = O and O.n or "office holder"
+	local lv = math.floor(math.max(0, tonumber(s.cash) or 0) * D.INV.levy + 0.5)
+	d.inv = nil
+	s.cash -= lv
+	local w = nil
+	for _, x in ipairs(s.wars or {}) do
+		if x.id == inv.w then
+			w = x
+		end
+	end
+	if w then
+		w.inv = nil
+	end
+	conquer(s, w or { a = by, b = n }, by, n, log)
+	local lost = Office.Fall(s)
+	table.insert(log, ("Government: %s occupies %s! %s. Occupation levy %s"):format(by, n, lost and ("You lose office as " .. o) or ("You stay on as " .. o), money(lv)))
+	return lv
+end
+-- web dipInvDay: one game day of the invasion of your country (called from D.Day after the living wars).
+function D.InvDay(s, d, log)
+	local C, inv, p = D.INV, d.inv, s.pol
+	if not inv then
+		return
+	end
+	if type(inv) ~= "table" then
+		d.inv = nil
+		return
+	end
+	local w = nil
+	for _, x in ipairs(s.wars or {}) do
+		if x.id == inv.w then
+			w = x
+		end
+	end
+	if not ((tonumber(inv.day) or -1) >= 0) then
+		inv.day = d.day
+	end
+	if inv.stage == 2 and not ((tonumber(inv.sd) or -1) >= 0) then
+		inv.sd = d.day
+	end
+	if inv.stage == 2 and not ((tonumber(inv.prog) or -1) >= 0) then
+		inv.prog = C.start
+	end
+	d.ruler = d.ruler or {}
+	if not p or pc(s) ~= inv.n or d.ruler[inv.n] or d.ruler[inv.by] then
+		if w then
+			w.inv = nil
+		end
+		d.inv = nil
+		return
+	end
+	if not w or (w.l or 0) < 3 then
+		if w then
+			w.inv = nil
+		end
+		d.inv = nil
+		d.pcd[key(inv.n, inv.by)] = d.day + C.truce
+		say(s, ("%s stands down: the invasion of %s is called off"):format(inv.by, inv.n), log, true)
+		return
+	end
+	w.l = math.max(w.l, 3)
+	if inv.stage ~= 2 then
+		if d.day - inv.day >= C.warn then
+			inv.stage, inv.sd = 2, d.day
+			inv.prog = math.max(5, C.start - (tonumber(inv.fort) or 0))
+			w.l = 4
+			say(s, ("%s invades %s! Hold the front"):format(inv.by, inv.n), log, true)
+		end
+		return
+	end
+	local Army = require(Shared:WaitForChild("Army"))
+	local sb, sn = side(w, inv.by), side(w, inv.n)
+	local ratio = math.max(1, math.min(2.5, (sb and D.SidePower(s, w, sb) or 1) / math.max(1, sn and D.SidePower(s, w, sn) or 1)))
+	local atk = Army.Enemy(inv.by) * ratio
+	local m = p.mil
+	local army, det = 0, 1
+	if type(m) == "table" and type(m.units) == "table" then
+		army = Army.Str(s, Army.Terrain(inv.n)) * (0.4 + 0.6 * (tonumber(m.morale) or 0) / 100) * ((s.cash or 0) < 0 and 0.5 or 1)
+		local wp = type(m.wpn) == "table" and m.wpn or {}
+		det = 1 + 0.15 * ((wp.nuke or 0) + (wp.icbm or 0))
+	end
+	local def = army * det * Army.C.defBonus + Army.Enemy(inv.n) * C.home
+	local mv = math.max(-1, math.min(1, (atk - def) / math.max(atk, def, 1))) * C.swing + C.mom
+	inv.prog = math.max(0, math.min(100, inv.prog + mv))
+	inv.atk, inv.def = math.floor(atk + 0.5), math.floor(def + 0.5)
+	if army > 0 then
+		Army.Kill(s, 0.01) -- fighting costs troops
+	end
+	if inv.prog >= 100 then
+		D.Fall(s, inv.by, log)
+		return
+	end
+	if inv.prog <= 0 then
+		w.inv, w.l, d.inv = nil, 2, nil
+		d.pcd[key(inv.n, inv.by)] = d.day + C.truce
+		p.appr = math.min(95, (p.appr or 0) + C.repelAppr)
+		say(s, ("You repelled %s's invasion of %s! Approval +%d"):format(inv.by, inv.n, C.repelAppr), log, true)
+		return
+	end
+	if d.day - inv.sd >= C.stall then
+		w.inv, w.l, d.inv = nil, 3, nil
+		w.tr = nil -- Roblox: the living war starts over with fresh troops on both sides (a collapsed side would re-trigger the invasion at once)
+		d.pcd[key(inv.n, inv.by)] = d.day + C.truce
+		say(s, ("The invasion of %s stalls; %s falls back to border clashes"):format(inv.n, inv.by), log, true)
+	end
+end
+-- web dipRally: once a game day, pay half a talks fund: before the attack +10 fortification (max 40), after it the front −20 (min 1)
+function D.Rally(s)
+	local d = D.S(s)
+	local inv = d.inv
+	if not inv or pc(s) ~= inv.n then
+		return false, "No invasion to defend against"
+	end
+	local w = nil
+	for _, x in ipairs(s.wars or {}) do
+		if x.id == inv.w then
+			w = x
+		end
+	end
+	if not w then
+		return false, "That war is over"
+	end
+	if d.day < (tonumber(inv.rcd) or 0) then
+		return false, "Defences already rallied today"
+	end
+	local War = require(Shared:WaitForChild("War"))
+	local c = math.floor(War.Cost(w) * D.INV.rallyCost + 0.5)
+	if (s.cash or 0) < c then
+		return false, "Need " .. money(c)
+	end
+	s.cash -= c
+	inv.rcd = d.day + 1
+	if inv.stage ~= 2 then
+		inv.fort = math.min(D.INV.fortMax, (tonumber(inv.fort) or 0) + D.INV.fort)
+		return true, "Defences strengthened before the attack"
+	end
+	inv.prog = math.max(1, inv.prog - D.INV.rally)
+	return true, "Defences rallied: front pushed back"
 end
 -- one game day (every real hour)
 function D.Day(s, log)
@@ -9161,6 +9337,23 @@ function D.Day(s, log)
 				w.t4 = (w.t4 or 0) + 1
 			else
 				w.t4 = nil
+			end
+			-- web dipDay: a rival at border clashes or war with your country may invade it (rare surprise, or a winning war)
+			if me and (w.a == me or w.b == me) and not w.inv and not w.gid and not d.inv and not d.ruler[w.a] and not d.ruler[w.b] then
+				local by = w.a == me and w.b or w.a
+				if w.l >= 3 and d.day >= d.ccd and math.random() < D.INV.rivInvP then
+					if D.Invade(s, w, by, log) then
+						d.ccd = d.day + D.CONQ.conqCd
+					end
+				elseif w.l >= 4 and w.t4 >= D.CONQ.t4 and d.day >= d.ccd and nr < math.max(2, math.floor(#COUNTRIES * D.CONQ.ruledFrac)) and (d.pcd[key(w.a, w.b)] or 0) <= d.day then
+					local sb, sm = w.a == by and "a" or "b", w.a == me and "a" or "b"
+					local ratio = D.SidePower(s, w, sb) / math.max(1e-9, D.SidePower(s, w, sm))
+					if ratio >= D.CONQ.ratio and math.random() < math.min(D.CONQ.conqMax, D.CONQ.conqP * (ratio - 0.5)) then
+						if D.Invade(s, w, by, log) then
+							d.ccd = d.day + D.CONQ.conqCd
+						end
+					end
+				end
 			end
 			if w.l >= 4 and w.t4 >= D.CONQ.t4 and d.day >= d.ccd and w.a ~= me and w.b ~= me and not d.ruler[w.a] and not d.ruler[w.b] and nr < math.max(2, math.floor(#COUNTRIES * D.CONQ.ruledFrac)) then
 				local pa, pb = D.SidePower(s, w, "a"), D.SidePower(s, w, "b")
@@ -9274,6 +9467,20 @@ function D.Day(s, log)
 				conquer = function(w, a, b)
 					conquer(s, w, a, b, log)
 				end,
+				-- the side you govern collapsed: the winner invades your country (web dipConquer would hand it over at once)
+				invade = function(w, by)
+					if d.inv then
+						return false
+					end
+					local started = D.Invade(s, w, by, log)
+					if started then
+						d.ccd = d.day + D.CONQ.conqCd
+					end
+					return started
+				end,
+				invading = function()
+					return d.inv ~= nil
+				end,
 			})
 		end
 		if not ok then
@@ -9292,6 +9499,13 @@ function D.Day(s, log)
 			else
 				say(s, ("%s rejects a peace deal from %s"):format(to, by), log, false)
 			end
+		end
+	end
+	-- web dipInvDay: the invasion of your country
+	do
+		local ok, e = pcall(D.InvDay, s, d, log)
+		if not ok then
+			warn("inv", e)
 		end
 	end
 	local keep = {}
@@ -9865,7 +10079,9 @@ return {
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
--- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk).
+-- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk), freight systems (FXT, FXW,
+-- fuelM, fxTier, fxHire, fxCap, fxCond, fxUp, fxFee, fxWear, fxTon, fxDay, fxService). Not ported: the HQ Depot / Trucking manager
+-- auto-service (fxMgr) and the web lx shipment board (fxCap caps Roblox hired carriers instead).
 -- Goods live in the city depot where they were made or bought; vehicles move them between cities.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -10094,10 +10310,208 @@ function Fleet.UpMax(s, id, k)
 	addPaid(v, spent)
 	return true, ("%s: %s %d→%d%s for $%d, %s +%d%%"):format(vname(v), F.n, l0, l, l < F.max and " (as far as your cash went)" or " (maxed)", spent, k == "spd" and "drives" or "carries", rnd(F.per * l * 100))
 end
--- web fxCond: condition 0-100 (100 until freight wear is ported)
+-- web fxCond: condition 0-100 (100 when unset: old saves)
 function Fleet.Cond(v)
 	local c = tonumber(v and v.cond)
 	return (c and c >= 0 and c <= 100) and c or 100
+end
+-- ===== Freight systems (web FREIGHT SYSTEMS, index.html 11780-11816): fuel price index, condition and service, reputation =====
+-- s.fx = {tons, paid, svc, day}; per vehicle v.cond (100 when unset, so old saves keep working) and v.paid.
+-- Roblox: the fuel index is not stored per save. It is a seeded walk of the game day (one real hour, os.time() // 3600), so every
+-- server and the client show the same index and history for the same day (web keeps a random walk in S.lx.fx).
+Fleet.FXT = {
+	{ n = "Local Haulier", t = 0, disc = 0, jobs = 0, sv = 0 },
+	{ n = "Regional Carrier", t = 1500, disc = 0.03, jobs = 10, sv = 0.05 },
+	{ n = "National Freight", t = 15000, disc = 0.06, jobs = 20, sv = 0.1 },
+	{ n = "Global Freight", t = 150000, disc = 0.1, jobs = 40, sv = 0.15 },
+}
+Fleet.FXW = { truck = 4, ship = 1.5, plane = 2 }
+Fleet.FXM, Fleet.FXS = 3e-4, 0.015
+Fleet.FXSLOTS = 100 -- web lxc().maxJobs 40 + maxSh 60: base cap on hired shipments in flight (fxCap)
+Fleet.FXWIN = 120 -- days walked to reach today's index (0.94^120: the start point no longer matters)
+function Fleet.GameDay(t)
+	return math.floor((t or os.time()) / 3600)
+end
+-- deterministic dice for (day, k): integer mixing kept below 2^53
+local function dice(day, k)
+	local x = (day % 1000003) * 7919 + k * 104729 + 1013904223
+	for _ = 1, 3 do
+		x = (x * 69069 + 1) % 4294967296
+		x = bit32.bxor(x, bit32.rshift(x, 15))
+	end
+	return x / 4294967296
+end
+Fleet.Dice = dice
+local walkMemo = { day = nil, v = nil }
+-- web fxDay walk: mean reversion (log x 0.94 + noise ±5%), 3.5% a day chance of a spike (x1.3-1.55) or crash (x0.7-0.8)
+-- that is flagged for 6-11 days, clamped 0.6-2; 24 points of history. Returns {fuel, h, ev}.
+function Fleet.FuelWalk(day)
+	day = math.floor(tonumber(day) or Fleet.GameDay())
+	if walkMemo.day == day then
+		return walkMemo.v
+	end
+	local m, ev, h = 1, nil, {}
+	for d = day - Fleet.FXWIN + 1, day do
+		if ev then
+			ev.left -= 1
+			if ev.left <= 0 then
+				ev = nil
+			end
+		end
+		m = math.exp(math.log(m) * 0.94 + (dice(d, 1) + dice(d, 2) - 1) * 0.05)
+		if dice(d, 3) < 0.035 then
+			local up = dice(d, 4) < 0.5
+			m *= up and (1.3 + dice(d, 5) * 0.25) or (0.7 + dice(d, 6) * 0.1)
+			ev = { up = up, left = 6 + math.floor(dice(d, 7) * 6) }
+		end
+		m = math.min(2, math.max(0.6, m))
+		if d > day - 24 then
+			table.insert(h, math.floor(m * 1000 + 0.5) / 1000)
+		end
+	end
+	local v = { fuel = m, h = h, ev = ev and { up = ev.up, left = ev.left } or nil }
+	walkMemo.day, walkMemo.v = day, v
+	return v
+end
+-- web fuelM: today's fuel price index (0.6-2)
+function Fleet.FuelM(t)
+	return Fleet.FuelWalk(Fleet.GameDay(t)).fuel
+end
+-- web FX(): defaults every field (old saves have none)
+function Fleet.FX(s)
+	local f = type(s.fx) == "table" and s.fx or {}
+	s.fx = f
+	for _, k in ipairs({ "tons", "paid", "svc" }) do
+		local n = tonumber(f[k])
+		f[k] = (n and n == n and n > 0 and n < math.huge) and n or 0
+	end
+	f.day = math.floor(tonumber(f.day) or Fleet.GameDay())
+	return f
+end
+-- web fxTier
+function Fleet.Tier(s)
+	local t = tonumber(type(s.fx) == "table" and s.fx.tons) or 0
+	local i = 1
+	for k, T in ipairs(Fleet.FXT) do
+		if t >= T.t then
+			i = k
+		end
+	end
+	local T = Fleet.FXT[i]
+	return { i = i, n = T.n, t = T.t, disc = T.disc, jobs = T.jobs, sv = T.sv }
+end
+-- web fxHire: multiplier on hired-carrier fees
+function Fleet.HireM(s)
+	return (0.4 + 0.6 * Fleet.FuelM()) * (1 - Fleet.Tier(s).disc)
+end
+-- web fxCap: hired shipments in flight
+function Fleet.SlotCap(s)
+	return Fleet.FXSLOTS + Fleet.Tier(s).jobs
+end
+-- web vPrice
+function Fleet.Price(v)
+	local p = tonumber(v and v.paid)
+	if p and p > 0 then
+		return p
+	end
+	local V = v and Fleet.ByKey[v.type]
+	return V and V.cost or 0
+end
+-- web fxUp: upkeep per game day, up to twice as much when worn out
+function Fleet.Upkeep(v)
+	return Fleet.Price(v) * Fleet.FXM * (1 + (100 - Fleet.Cond(v)) / 100)
+end
+-- web fxFee: service back to 100%, less the reputation discount
+function Fleet.Fee(s, v)
+	return rnd(Fleet.Price(v) * Fleet.FXS * (100 - Fleet.Cond(v)) / 100 * (1 - Fleet.Tier(s).sv))
+end
+-- web fxWear: condition falls FXW[class] per 1000 km; below 40% a departure may break down (+15-50% on the leg). Cargo is never lost.
+function Fleet.Wear(v, km, rand)
+	rand = rand or math.random
+	local V = Fleet.ByKey[v.type]
+	local k = V and Fleet.FXW[V.cls] or 2
+	v.cond = math.max(0, Fleet.Cond(v) - (tonumber(km) or 0) / 1000 * k)
+	local c = v.cond
+	if c < 40 and v.arr and v.dep and rand() < 0.06 + 0.3 * (40 - c) / 40 then
+		local x = (v.arr - v.dep) * (0.15 + rand() * 0.35)
+		v.arr += x
+		v.bd = (tonumber(v.bd) or 0) + 1
+		return ("%s broke down (%d%% condition): +%d min delay"):format(vname(v), math.floor(c + 0.5), math.ceil(x / 60))
+	end
+	return nil
+end
+-- web fxTon: tonnes your own vehicles deliver build reputation
+function Fleet.Ton(s, g, q, log)
+	if not (tonumber(q) and q > 0) then
+		return
+	end
+	local f = Fleet.FX(s)
+	local a = Fleet.Tier(s).i
+	f.tons += q * Fleet.Tpu(g)
+	local b = Fleet.Tier(s)
+	if b.i > a and log then
+		table.insert(log, ("Freight reputation: %s. Hire fees -%d%%, +%d shipment slots"):format(b.n, rnd(b.disc * 100), b.jobs))
+	end
+end
+-- web fxDay upkeep: once per game day while you play (no back-charging for days offline), never more than the cash on hand
+function Fleet.Day(s, now)
+	local f = Fleet.FX(s)
+	local day = Fleet.GameDay(now)
+	if day <= f.day then
+		return 0
+	end
+	f.day = day
+	local tot = 0
+	for _, v in ipairs(s.fleet or {}) do
+		tot += Fleet.Upkeep(v)
+	end
+	local pay = math.min(tot, math.max(0, tonumber(s.cash) or 0))
+	if pay > 0 then
+		s.cash -= pay
+		f.paid += pay
+	end
+	return pay
+end
+-- web fxService: parked vehicles only; the fee is worked out here from the saved condition, never from the client
+function Fleet.Service(s, id)
+	local v = findV(s, id)
+	if not (v and Fleet.ByKey[v.type]) then
+		return false, "Vehicle not found"
+	end
+	if v.arr then
+		return false, "Service it when it is parked"
+	end
+	local fee = Fleet.Fee(s, v)
+	if not (fee > 0) then
+		return false, "Already in top condition"
+	end
+	if s.cash < fee then
+		return false, ("Need $%d for the service"):format(fee)
+	end
+	s.cash -= fee
+	Fleet.FX(s).svc += fee
+	v.cond = 100
+	return true, ("%s serviced for $%d"):format(vname(v), fee)
+end
+-- web vsvcall: every parked vehicle that needs it, while the cash lasts
+function Fleet.ServiceAll(s)
+	local n, t = 0, 0
+	for _, v in ipairs(s.fleet or {}) do
+		if not v.arr and Fleet.ByKey[v.type] then
+			local fee = Fleet.Fee(s, v)
+			if fee > 0 and s.cash >= fee then
+				s.cash -= fee
+				Fleet.FX(s).svc += fee
+				v.cond = 100
+				n += 1
+				t += fee
+			end
+		end
+	end
+	if n == 0 then
+		return false, "Nothing to service (or not enough cash)"
+	end
+	return true, ("Serviced %d vehicle%s for $%d"):format(n, n > 1 and "s" or "", t)
 end
 -- web vSellOk: parked, empty and idle (not on the road, no route, job, line, auction or shop duty)
 function Fleet.SellOk(v)
@@ -10132,9 +10546,10 @@ function Fleet.CapU(v, g, s)
 	return V.cap * (s and Research.VehCap(s, V.cls) or 1) * Fleet.M(v, "cap") / Fleet.Tpu(g)
 end
 -- Fuel for a leg: full-load cost per km × (40% fixed + 60% by load).
+-- web vFuel: x the fuel price index (fuelM)
 function Fleet.Fuel(v, km, tons)
 	local V = Fleet.ByKey[v.type]
-	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1))
+	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1)) * Fleet.FuelM()
 end
 -- Travel time in seconds: speed is km per game day (one real hour).
 function Fleet.LegSec(v, from, to, s)
@@ -10174,7 +10589,8 @@ function Fleet.Depart(s, v, to, g)
 	v.from, v.dest, v.city = from, to, nil
 	v.dep = os.time()
 	v.arr = v.dep + Fleet.LegSec(v, from, to, s)
-	return true, ("%s left %s for %s (%.1f h, fuel $%d)"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel))
+	local bd = Fleet.Wear(v, km) -- web depart -> fxWear
+	return true, ("%s left %s for %s (%.1f h, fuel $%d)%s"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel), bd and (". " .. bd) or "")
 end
 -- Routes: shuttle good g from -> to and back (optional return good).
 local function routeStep(s, v, log)
@@ -10198,10 +10614,12 @@ local function routeStep(s, v, log)
 end
 function Fleet.Run(s)
 	local log, now = {}, os.time()
+	Fleet.Day(s, now)
 	for _, v in ipairs(s.fleet or {}) do
 		if v.arr and now >= v.arr then
 			local d = v.dest
 			if v.cargo then
+				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
 				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, d, v.cargo.g, v.cargo.q) or v.cargo.q
 				if left > 0 then
 					Fleet.EnsureWh(s, d)
@@ -11490,10 +11908,42 @@ local function wlCards(body, s)
 		end
 	end
 end
+-- web dipInvHtml / phInvCard: the invasion of the country you govern, with Rally defences and Fund talks
+local function invCard(body, ctx)
+	local s = ctx.state
+	local d = s.dip
+	local inv = d and type(d.inv) == "table" and d.inv or nil
+	if not inv then
+		return
+	end
+	local w = War.Find(s, inv.w)
+	if not w then
+		return
+	end
+	local warn = inv.stage ~= 2
+	local rc, tc = math.floor(War.Cost(w) * Dip.INV.rallyCost + 0.5), War.Cost(w)
+	local it = B.it(body, "nk")
+	B.head(it, ("⚠ %s %s %s"):format(inv.by, warn and "threatens" or "is invading", inv.n), warn and "WARNING" or "INVASION", C.redl)
+	if warn then
+		local left = math.max(0, Dip.INV.warn - ((d.day or 0) - (inv.day or 0)))
+		B.txt(it, ("Warning: attack in %d day(s)%s. Fund talks, rally defences, or raise an army (Army app)."):format(left, (inv.fort or 0) > 0 and (" · fortified +" .. math.floor(inv.fort + 0.5)) or ""), 12, C.mut)
+	else
+		B.txt(it, ("Front %d/100 (you lose the country at 100) · invader %s vs your defence %s. Fund talks, rally defences, or raise an army (Army app)."):format(math.floor((inv.prog or 0) + 0.5), tostring(inv.atk or "?"), tostring(inv.def or "?")), 12, C.mut)
+		B.bar(it, (inv.prog or 0) / 100, C.red)
+	end
+	local rw = B.row(it)
+	B.b(rw, "Rally " .. money(rc), function()
+		ctx.act("pres", "rally")
+	end, "red", s.cash < rc or (d.day or 0) < (inv.rcd or 0))
+	B.b(rw, "Fund talks " .. money(tc), function()
+		ctx.act("war", "peace", w.id)
+	end, "warn", s.cash < tc)
+end
 function W.dip(body, ctx)
 	local s = ctx.state
 	local x = s.pres or {}
 	local c = myC(s)
+	invCard(body, ctx)
 	wlCards(body, s)
 	local it = B.it(body)
 	B.txt(it, "🛡 Player alliances", 13, C.ink, BOLD)
@@ -11533,6 +11983,7 @@ end
 function W.red(body, ctx)
 	local s = ctx.state
 	local c = myC(s)
+	invCard(body, ctx)
 	B.m(body, ("A direct line to a rival leader. A call costs twice a talks fund and works %d%% of the time: tension −%d."):format(math.floor(Pres.C.red.p * 100), Pres.C.red.cut))
 	local any = false
 	local seen = {}
@@ -18341,7 +18792,8 @@ return LC
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
--- Hired carriers: rival companies move goods between your depots (even overseas) for a fee; lost loads are refunded.
+-- Hired carriers: rival companies move goods between your depots (even overseas) for a fee; lost loads are refunded. The fee follows
+-- the freight fuel index and your freight reputation (Fleet.HireM, web fxHire); shipments in flight are capped (Fleet.SlotCap, web fxCap).
 -- Contracts: with a Trucking company in a city (a hub), rivals post haulage jobs; your contract trucks deliver them for pay.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -18439,7 +18891,8 @@ function L.Quote(s, i, from, to, q, g)
 	local km = Fleet.Km(c, d)
 	local sea = Fleet.Landmass(from) ~= Fleet.Landmass(to)
 	local base = sea and L.LEGSPD.ship * 1.3 * Research.VehSpd(s, "ship") or L.LEGSPD.truck * Research.VehSpd(s, "truck")
-	local price = math.max(300, math.floor(km * w * C.rate * (sea and 0.7 or 1) * (1 - math.min(0.2, (L.LG(s).rep[tostring(i)] or 0) * 0.004)) + 0.5))
+	-- web carrierQuote x fxHire (fuel index and freight reputation discount)
+	local price = math.max(300, math.floor(km * w * C.rate * (sea and 0.7 or 1) * (1 - math.min(0.2, (L.LG(s).rep[tostring(i)] or 0) * 0.004)) * Fleet.HireM(s) + 0.5))
 	return { km = km, sea = sea, price = price, sec = math.max(300, km / (base * C.spd) * 3600), rel = C.rel }
 end
 function L.Hire(s, i, from, to, g, q)
@@ -18448,6 +18901,9 @@ function L.Hire(s, i, from, to, g, q)
 	end
 	if from == to or not Fleet.HasWh(s, to) then
 		return false, "Pick another city with a depot"
+	end
+	if #(s.hired or {}) >= Fleet.SlotCap(s) then
+		return false, "Too many shipments in flight"
 	end
 	local inv = Fleet.Inv(s, from)
 	q = math.min(q, inv[g] or 0)
@@ -22093,17 +22549,30 @@ function Off.PRq(p)
 	local gb = math.max(0, math.min(Off.C.prGain, 95 - p.appr))
 	return gb, math.floor(Off.Cost(p.r, p.c) * Off.C.prCost * gb / Off.C.prGain + 0.5)
 end
+-- web polFall (also on the fall of your country, Diplomacy.Fall / web dipFall); a fallen Leader's controlled countries drop to loyalty 40.
+-- Returns true when the office was lost (never for the dev account, web polImmune).
 function Off.Fall(s)
 	if s.devp then
-		return
+		return false
 	end
 	local p = Off.P(s)
+	if (p.r or -1) < 1 then
+		return false
+	end
 	local g = p.c and (s.gov or {})[p.c]
 	if g and g.polCtrl then
 		g.ctrl, g.contract, g.polCtrl = false, false, nil
 	end
+	if p.r == #Off.O and type(p.ctrl) == "table" then
+		for _, x in pairs(p.ctrl) do
+			if type(x) == "table" and tonumber(x.loy) then
+				x.loy = math.min(x.loy, 40)
+			end
+		end
+	end
 	p.r, p.tax = -1, nil
 	p.cd = os.time() + Off.C.loseCd
+	return true
 end
 -- One real hour: salary, approval drift, removal, Leaders run their government and keep their tax rate.
 function Off.Hour(s, log)
@@ -26374,7 +26843,8 @@ return P
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
--- A government "day" here is one real hour (Diplomacy.Day and Office.Hour run hourly). s.pres = {eo, eoCd, rel, deal, ally, rcd, bud, ah, invCd, invT, fort, ci}.
+-- A government "day" here is one real hour (Diplomacy.Day and Office.Hour run hourly). s.pres = {eo, eoCd, rel, deal, ally, rcd, bud, ah, invCd, invT, fort (old saves, unused), ci}.
+-- Orders and a defence budget fortify an invasion of your country (s.dip.inv.fort, Diplomacy.InvDay); Act "rally" is web dipRally.
 local Shared = script.Parent
 local Pres = {}
 local DAY = 3600
@@ -26551,8 +27021,10 @@ function Pres.Day(s, log)
 	if d.gdp[c] then
 		d.gdp[c] *= 1 + inf
 	end
-	if dv > 0 then
-		x.fort = math.min(60, x.fort + dv * 0.2)
+	-- web presDay: a defence budget above 30% fortifies an invasion of your country (Diplomacy s.dip.inv)
+	local v = d.inv
+	if type(v) == "table" and v.n == c and dv > 0 then
+		v.fort = math.min(Dip().INV.fortMax + 40, (tonumber(v.fort) or 0) + dv * 0.2)
 	end
 	if b.intl > 25 and math.random() < (b.intl - 25) / 60 then
 		x.ci = math.max(x.ci, os.time()) + DAY / 2
@@ -26571,25 +27043,20 @@ function Pres.Day(s, log)
 		end
 	end
 end
--- invasion defence bonus from orders, budget and alliances (read by the army when it defends)
+-- fortification of the invasion of your country (orders and budget add to it, web presEo/presDay); 0 when no invasion
 function Pres.Fort(s)
-	local x = Pres.S(s)
-	local f = x.fort
-	for _, k in ipairs(Pres.C.eoOrder) do
-		local C = Pres.C.eo[k]
-		if C.fort and Pres.EoOn(s, k) then
-			f += C.fort
-		end
-	end
-	for _ in pairs(x.ally) do
-		f += Pres.C.ally.fort
-	end
-	return f
+	local v = s.dip and s.dip.inv
+	local p = s.pol
+	return (type(v) == "table" and p and v.n == p.c) and (tonumber(v.fort) or 0) or 0
 end
 function Pres.Act(s, a, k, v, isDev)
 	local x, p, now = Pres.S(s), s.pol, os.time()
 	if a == "ad" then
 		return Off().Act(s, "pr", nil, 0, isDev)
+	end
+	if a == "rally" then
+		-- web dipRally: any office holder of the invaded country
+		return Dip().Rally(s)
 	end
 	if not lead(s) then
 		return false, "Only a Leader can do that"
@@ -26619,6 +27086,9 @@ function Pres.Act(s, a, k, v, isDev)
 		end
 		if C.gdp and d.gdp[c] then
 			d.gdp[c] *= 1 + C.gdp
+		end
+		if C.fort and type(d.inv) == "table" and d.inv.n == c then
+			d.inv.fort = math.min(Dip().INV.fortMax + 40, (tonumber(d.inv.fort) or 0) + C.fort)
 		end
 		if C.ci then
 			x.ci = math.max(x.ci, now) + C.ci * DAY
@@ -31189,6 +31659,7 @@ return UG
 -- Anonymous funding, tension meters, feuds and backer offers: Shared/WarFund.lua.
 -- Living wars (web WLCFG, wlInit, wlSide, wlTarget, wlDay, wlStrike, wlLost): War.WlDay runs from Diplomacy.Day; shown in GovApps Diplomacy.
 -- Conquest and diplomacy live in Shared/Diplomacy.lua.
+-- A collapse of the side you govern starts the invasion of your country (Diplomacy.Invade) instead of handing it over at once.
 -- Not ported: the shared online tension board, world-war alerts (plan task 10), arrests, the living-war map drawing (wlDraw*, wlMarch).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -31310,6 +31781,11 @@ function War.Hour(s, log)
 	for _, w in ipairs(ws) do
 		-- web: w.pin > day (a war just started by war funding) can't de-escalate
 		local up, dn, r = 0.05 + glob / 800, (w.pin or 0) > os.time() and 0 or w.l >= 4 and 0.05 or 0.07, math.random()
+		if w.inv then
+			-- web dipDay: an invasion front (Diplomacy.InvDay) sets its own level
+			r = 0.5
+			up, dn = 0, 0
+		end
 		if r < up and w.l < 4 then
 			w.l += 1
 			table.insert(log, ("Politics: %s–%s escalates to %s"):format(w.a, w.b, string.lower(War.L[w.l])))
@@ -31562,7 +32038,8 @@ function War.WlTarget(w, sd)
 	end
 	return best
 end
--- web wlDay: one game day of every living war. H = {say(text, important), rel(w), conquer(w, winner, loser)} from Diplomacy.Day.
+-- web wlDay: one game day of every living war. H = {say(text, important), rel(w), conquer(w, winner, loser), invade(w, by), invading()}
+-- from Diplomacy.Day.
 -- Bounded: one pass over s.wars, one battle step per war; it runs once per game day (one real hour, online time only).
 function War.WlDay(s, d, H, rnd)
 	rnd = rnd or math.random
@@ -31608,6 +32085,15 @@ function War.WlDay(s, d, H, rnd)
 		end
 		local inten = w.l >= 4 and 1 or 0.35
 		local A, B = War.WlSide(s, w, "a"), War.WlSide(s, w, "b")
+		do
+			-- Roblox: the side you govern has already collapsed while another invasion of your country runs: this front holds still
+			-- (no more battles, so Army.Kill can't bleed your army every day)
+			local lo, hi = math.min(A, B), math.max(A, B)
+			local los = w[A > B and "b" or "a"]
+			if pc and los == pc and hi >= 200 and lo <= math.max(25, hi * 0.01) and H.invading and H.invading() then
+				continue
+			end
+		end
 		local qa = D.SidePower(s, w, "a") / math.max(1e-9, D.Power(s, w.a))
 		local qb = D.SidePower(s, w, "b") / math.max(1e-9, D.Power(s, w.b))
 		local ea = A * math.min(2, qa) * (0.6 + 0.8 * rnd())
@@ -31638,12 +32124,18 @@ function War.WlDay(s, d, H, rnd)
 			if hi >= 200 and lo <= math.max(25, hi * 0.01) then
 				local ws2 = A2 > B2 and "a" or "b"
 				local win, los = w[ws2], w[ws2 == "a" and "b" or "a"]
-				-- Roblox: the player's own country never falls this way (the invasion and fall of your country is plan task 9)
 				if los ~= pc then
 					H.say(("🏳 %s's army collapsed (%d troops left vs %d): %s surrenders to %s"):format(los, round(lo), round(hi), los, win), true)
 					H.conquer(w, win, los)
 					return
 				end
+				-- Roblox: the country you govern is not handed over at once: the winner invades it (Diplomacy.Invade, web dipInvade)
+				-- and the war pauses here (w.inv) until the invasion is repelled, stalls or takes the country
+				H.say(("🏳 %s's army collapsed (%d troops left vs %d): %s marches on %s"):format(los, round(lo), round(hi), win, los), true)
+				if H.invade then
+					H.invade(w, win)
+				end
+				continue
 			end
 		end
 		local mv = (ea - eb) / tot * C.fp * inten * 2
@@ -34138,6 +34630,13 @@ end
 -- web vSellOk / vSellP (index.html 11798): only a parked, empty, idle vehicle; price worked out here, never taken from the client
 function handlers.sellveh(player, s, id)
 	return Fleet.Sell(s, id)
+end
+-- web fxService / vsvcall (index.html 11816, 12099-12100): the fee comes from the saved condition, never from the client
+function handlers.vsvc(player, s, id)
+	return Fleet.Service(s, id)
+end
+function handlers.vsvcall(player, s)
+	return Fleet.ServiceAll(s)
 end
 -- web fupBuy / fupMax (index.html 1543-1548): per-vehicle Engine tuning / Reinforced chassis
 function handlers.vup(player, s, id, k)
@@ -37050,7 +37549,7 @@ end
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
 -- Downloads zoom-14 Mapbox Vector Tiles around a city, decodes buildings (with heights),
--- roads and water, and builds them as parts. 1 stud = 1 metre.
+-- roads and water, and builds them as parts. 1 stud = 1 metre. Famous towers (web LANDMARKS) are built from parts nearby.
 local HttpService = game:GetService("HttpService")
 
 local MapTiles = {}
@@ -37252,6 +37751,109 @@ end
 
 local ROAD_W = { motorway = 18, trunk = 16, primary = 14, secondary = 12, tertiary = 10, minor = 8 } -- service lanes and paths are skipped (too many parts)
 
+-- Street view landmarks (web LANDMARKS index.html 3378 and landmark() after it): the Eiffel Tower, CN Tower, Space Needle and
+-- Burj Khalifa built from plain parts at their real positions when they are within 1.5 km of the city centre. Same sizes in metres
+-- as the web's procedural meshes; tapered pieces are a few stacked slices (about 20-30 parts per landmark). Daytime colours only.
+MapTiles.LANDMARKS = {
+	{ n = "eiffel", lat = 48.85837, lon = 2.29448 },
+	{ n = "cn", lat = 43.64257, lon = -79.38714 },
+	{ n = "needle", lat = 47.62054, lon = -122.34929 },
+	{ n = "burj", lat = 25.19720, lon = 55.27440 },
+}
+local function hex(h)
+	return Color3.fromRGB(bit32.rshift(h, 16) % 256, bit32.rshift(h, 8) % 256, h % 256)
+end
+local function landmark(name, base, parent)
+	local m = Instance.new("Model")
+	m.Name = "Landmark_" .. name
+	local function pp(size, cf, col, glow)
+		return part({ Size = size, CFrame = cf, Color = col, Material = glow and Enum.Material.Neon or Enum.Material.SmoothPlastic, CastShadow = true }, m)
+	end
+	-- web bx: box w x d, from height y up h
+	local function bx(x, z, w, d, y, h, col, glow)
+		pp(Vector3.new(math.max(0.2, w), math.max(0.2, h), math.max(0.2, d)), CFrame.new(base + Vector3.new(x, y + h / 2, z)), col, glow)
+	end
+	-- web cylv: round section from y up h, radius rb at the bottom to rt at the top (stacked slices for the taper)
+	local function cylv(x, z, y, h, rb, rt, col, glow)
+		local n = math.clamp(math.ceil(math.abs(rb - rt) / 3), 1, 4)
+		for i = 0, n - 1 do
+			local r = rb + (rt - rb) * (i + 0.5) / n
+			local hh = h / n
+			pp(Vector3.new(hh, math.max(0.2, 2 * r), math.max(0.2, 2 * r)), CFrame.new(base + Vector3.new(x, y + hh * (i + 0.5), z)) * CFrame.Angles(0, 0, math.pi / 2), col, glow).Shape = Enum.PartType.Cylinder
+		end
+	end
+	-- web fr: square leg from (x0, y0, z0) to (x1, y1, z1), half-width s0 to s1 (two slices)
+	local function fr(x0, z0, y0, x1, z1, y1, s0, s1, col)
+		local a, b = base + Vector3.new(x0, y0, z0), base + Vector3.new(x1, y1, z1)
+		for i = 0, 1 do
+			local p0, p1 = a:Lerp(b, i / 2), a:Lerp(b, (i + 1) / 2)
+			local w = 2 * (s0 + (s1 - s0) * (i + 0.5) / 2)
+			local dir = (p1 - p0).Unit
+			pp(Vector3.new(math.max(0.2, w), math.max(0.2, w), (p1 - p0).Magnitude), CFrame.lookAt((p0 + p1) / 2, p1, math.abs(dir.Y) > 0.99 and Vector3.xAxis or Vector3.yAxis), col)
+		end
+	end
+	if name == "eiffel" then
+		local rc = hex(0x6e5b49)
+		for _, sg in ipairs({ { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }) do
+			local sx, sz = sg[1], sg[2]
+			fr(sx * 50, sz * 50, 0, sx * 21, sz * 21, 57, 9, 6, rc)
+			fr(sx * 21, sz * 21, 57, sx * 7, sz * 7, 115, 6, 3.2, rc)
+		end
+		bx(0, 0, 48, 48, 56, 3, rc)
+		bx(0, 0, 20, 20, 114, 3, rc)
+		fr(0, 0, 115, 0, 0, 276, 7.5, 2.4, rc)
+		bx(0, 0, 9, 9, 200, 2.5, rc)
+		fr(0, 0, 276, 0, 0, 330, 2.4, 0.3, rc)
+		bx(0, 0, 1, 1, 326, 6, hex(0xff5a4a), true)
+	elseif name == "cn" then
+		local cc = hex(0xc3c6ca)
+		cylv(0, 0, 0, 340, 10, 4.2, cc)
+		cylv(0, 0, 340, 10, 15, 15, cc)
+		cylv(0, 0, 350, 6, 15, 7, hex(0x9aa0a6))
+		cylv(0, 0, 356, 200, 3.6, 0.5, cc)
+		bx(0, 0, 0.8, 0.8, 550, 5, hex(0xff4a3a), true)
+	elseif name == "needle" then
+		local wc = hex(0xeef0f2)
+		cylv(0, 0, 0, 92, 13, 2.4, wc)
+		cylv(0, 0, 92, 56, 2.4, 6.5, wc)
+		cylv(0, 0, 146, 5, 14, 21.5, hex(0xcdb677))
+		cylv(0, 0, 151, 5, 21.5, 13, wc)
+		cylv(0, 0, 156, 14, 10, 0.8, wc)
+		cylv(0, 0, 170, 14, 0.8, 0.4, wc)
+	elseif name == "burj" then
+		local gc = hex(0x9fb4c7)
+		local y = 0
+		for _, t in ipairs({ { 190, 19, 15 }, { 200, 15, 11 }, { 170, 11, 7 }, { 120, 7, 4 } }) do
+			cylv(0, 0, y, t[1], t[2], t[3], gc)
+			y += t[1]
+		end
+		cylv(0, 0, y, 150, 1.8, 0.3, gc)
+		bx(0, 0, 0.8, 0.8, y + 120, 4, hex(0xff4a3a), true)
+	end
+	m.Parent = parent
+	return m
+end
+-- web: a landmark is drawn within 1500 m of the street view camera. Roblox players walk the whole built map, so a landmark is built
+-- when it stands on the map's ground (the 3x3 tiles around the city centre): Toronto and Dubai have theirs; the Eiffel Tower is
+-- about 4 km from Paris's centre point, off the map, and Seattle is not a Roblox city.
+function MapTiles.LandmarkPos(city, lm)
+	local cx, cy = lonLatToTile(city.lon, city.lat, Z)
+	local metres = 40075016.686 * math.cos(math.rad(city.lat)) / 2 ^ Z
+	local lx, ly = lonLatToTile(lm.lon, lm.lat, Z)
+	local half = metres * (2 * RADIUS + 1) / 2
+	local x, z = (lx - cx) * metres, (ly - cy) * metres
+	return x, z, math.abs(x) < half - 60 and math.abs(z) < half - 60
+end
+function MapTiles.Landmarks(city, origin, parent)
+	local out = {}
+	for _, lm in ipairs(MapTiles.LANDMARKS) do
+		local x, z, on = MapTiles.LandmarkPos(city, lm)
+		if on then
+			table.insert(out, landmark(lm.n, origin + Vector3.new(x, 0, z), parent))
+		end
+	end
+	return out
+end
 -- Builds the city into `parent` around `origin`. Returns the model (errors if tiles can't be fetched).
 MapTiles.Buildings = setmetatable({}, { __mode = "k" })
 function MapTiles.Build(city, origin, parent)
@@ -37389,6 +37991,10 @@ function MapTiles.Build(city, origin, parent)
 		blds[k] = nil
 	end
 	MapTiles.Buildings[model] = blds
+	local okL, eL = pcall(MapTiles.Landmarks, city, origin, model)
+	if not okL then
+		warn("Meridia landmarks failed", eL)
+	end
 	return model, blds, roads
 end
 return MapTiles
@@ -38686,6 +39292,40 @@ local depotMode = "Stock"
 local sendVeh, sendTo, sendGood = nil, nil, nil
 local function fleetSection(parent, ci, order)
 	local c = Data.Cities[ci]
+	do
+		-- web fxCard: freight network (reputation, fuel price index, fleet upkeep)
+		local fx = type(state.fx) == "table" and state.fx or {}
+		local tr = Fleet.Tier(state)
+		local nx = Fleet.FXT[tr.i + 1]
+		local tons = tonumber(fx.tons) or 0
+		local W = Fleet.FuelWalk(Fleet.GameDay())
+		local fm = W.fuel
+		local up, wn = 0, 0
+		for _, v in ipairs(state.fleet or {}) do
+			up += Fleet.Upkeep(v)
+			if Fleet.Cond(v) < 40 then
+				wn += 1
+			end
+		end
+		section(parent, "Freight network · " .. tr.n, order + 48)
+		local r = row(parent, order + 49)
+		text(r, ("Reputation · %s t hauled%s"):format(qty(tons), nx and (" · " .. qty(nx.t - tons) .. " t to " .. nx.n) or " · top tier"), 14, T.ink, BOLD, 1)
+		text(r, (tr.i > 1 and ("Perks: hire fees -%d%% · +%d shipment slots · service -%d%%"):format(math.floor(tr.disc * 100 + 0.5), tr.jobs, math.floor(tr.sv * 100 + 0.5)) or "Haul goods with your own vehicles to earn perks") .. (nx and (" · next: fees -%d%%, +%d slots"):format(math.floor(nx.disc * 100 + 0.5), nx.jobs) or ""), 12, T.muted, SANS, 2)
+		local band = fm < 0.85 and "cheap" or fm < 1.2 and "normal" or fm < 1.6 and "high" or "very high"
+		local spark = {}
+		for i = math.max(1, #W.h - 11), #W.h do
+			table.insert(spark, ("%.2f"):format(W.h[i]))
+		end
+		text(r, ("Fuel price index %.2fx%s · fuel is %s · applies to running costs and part of hire fees"):format(fm, W.ev and (W.ev.up and " · SPIKE" or " · CRASH") or "", band), 13, W.ev and (W.ev.up and T.bad or T.good) or T.ink, BOLD, 3)
+		text(r, "Last days: " .. table.concat(spark, " "), 11, T.muted, MONO, 4)
+		text(r, ("Fleet upkeep %s per game day · %s paid so far · %s on service"):format(money(up), money(tonumber(fx.paid) or 0), money(tonumber(fx.svc) or 0)), 12, T.muted, SANS, 5)
+		if wn > 0 then
+			text(r, ("%d vehicle%s below 40%% condition: breakdown risk"):format(wn, wn > 1 and "s" or ""), 12, T.bad, BOLD, 6)
+			pill(buttonRow(r, 7), "Service all", "chip", function()
+				act("vsvcall")
+			end)
+		end
+	end
 	section(parent, "Vehicles here", order)
 	local n = 0
 	for _, v in ipairs(state.fleet or {}) do
@@ -38696,8 +39336,15 @@ local function fleetSection(parent, ci, order)
 			if v.arr then
 				text(r, ("%s #%d · arriving in %.1f h%s"):format(V.name, v.id, math.max(0, v.arr - os.time()) / 3600, v.cargo and (" with " .. math.floor(v.cargo.q) .. " " .. Data.Goods[v.cargo.g].name) or ""), 14, T.muted, BOLD, 1)
 			else
-				text(r, ("%s #%d · %s t · %d km/day%s"):format(V.name, v.id, math.floor(V.cap * Fleet.M(v, "cap")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, T.ink, BOLD, 1)
+				text(r, ("%s #%d · %s t · %d km/day · %d%% condition%s"):format(V.name, v.id, math.floor(V.cap * Fleet.M(v, "cap")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), math.floor(Fleet.Cond(v)), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, Fleet.Cond(v) < 40 and T.bad or T.ink, BOLD, 1)
 				local br = buttonRow(r, 2)
+				-- web vsvc: service back to 100% (the server prices it)
+				local fee = Fleet.Fee(state, v)
+				if fee > 0 then
+					pill(br, "Service " .. money(fee), state.cash >= fee and "chip" or "ghost", function()
+						act("vsvc", v.id)
+					end)
+				end
 				pill(br, sendVeh == v.id and "Cancel" or "Ship", "solid", function()
 					sendVeh = sendVeh ~= v.id and v.id or nil
 					sendTo, sendGood = nil, nil
@@ -38935,7 +39582,7 @@ local function depotList(parent, cityIndex)
 		end
 	elseif depotMode == "Hire" then
 		section(parent, "Hire a logistics company", 3)
-		text(parent, "Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded.", 12, T.muted, SANS, 4)
+		text(parent, ("Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded. Fees follow the fuel index (%.2fx)%s · %d/%d shipments in flight."):format(Fleet.FuelM(), Fleet.Tier(state).disc > 0 and (" less your " .. Fleet.Tier(state).n .. " discount of " .. math.floor(Fleet.Tier(state).disc * 100 + 0.5) .. "%") or "", #(state.hired or {}), Fleet.SlotCap(state)), 12, T.muted, SANS, 4)
 		local goods, dests = {}, {}
 		for g, n in pairs(inv) do
 			if n >= 1 and Data.Goods[g] then

@@ -3,6 +3,7 @@
 -- Anonymous funding, tension meters, feuds and backer offers: Shared/WarFund.lua.
 -- Living wars (web WLCFG, wlInit, wlSide, wlTarget, wlDay, wlStrike, wlLost): War.WlDay runs from Diplomacy.Day; shown in GovApps Diplomacy.
 -- Conquest and diplomacy live in Shared/Diplomacy.lua.
+-- A collapse of the side you govern starts the invasion of your country (Diplomacy.Invade) instead of handing it over at once.
 -- Not ported: the shared online tension board, world-war alerts (plan task 10), arrests, the living-war map drawing (wlDraw*, wlMarch).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -124,6 +125,11 @@ function War.Hour(s, log)
 	for _, w in ipairs(ws) do
 		-- web: w.pin > day (a war just started by war funding) can't de-escalate
 		local up, dn, r = 0.05 + glob / 800, (w.pin or 0) > os.time() and 0 or w.l >= 4 and 0.05 or 0.07, math.random()
+		if w.inv then
+			-- web dipDay: an invasion front (Diplomacy.InvDay) sets its own level
+			r = 0.5
+			up, dn = 0, 0
+		end
 		if r < up and w.l < 4 then
 			w.l += 1
 			table.insert(log, ("Politics: %s–%s escalates to %s"):format(w.a, w.b, string.lower(War.L[w.l])))
@@ -376,7 +382,8 @@ function War.WlTarget(w, sd)
 	end
 	return best
 end
--- web wlDay: one game day of every living war. H = {say(text, important), rel(w), conquer(w, winner, loser)} from Diplomacy.Day.
+-- web wlDay: one game day of every living war. H = {say(text, important), rel(w), conquer(w, winner, loser), invade(w, by), invading()}
+-- from Diplomacy.Day.
 -- Bounded: one pass over s.wars, one battle step per war; it runs once per game day (one real hour, online time only).
 function War.WlDay(s, d, H, rnd)
 	rnd = rnd or math.random
@@ -422,6 +429,15 @@ function War.WlDay(s, d, H, rnd)
 		end
 		local inten = w.l >= 4 and 1 or 0.35
 		local A, B = War.WlSide(s, w, "a"), War.WlSide(s, w, "b")
+		do
+			-- Roblox: the side you govern has already collapsed while another invasion of your country runs: this front holds still
+			-- (no more battles, so Army.Kill can't bleed your army every day)
+			local lo, hi = math.min(A, B), math.max(A, B)
+			local los = w[A > B and "b" or "a"]
+			if pc and los == pc and hi >= 200 and lo <= math.max(25, hi * 0.01) and H.invading and H.invading() then
+				continue
+			end
+		end
 		local qa = D.SidePower(s, w, "a") / math.max(1e-9, D.Power(s, w.a))
 		local qb = D.SidePower(s, w, "b") / math.max(1e-9, D.Power(s, w.b))
 		local ea = A * math.min(2, qa) * (0.6 + 0.8 * rnd())
@@ -452,12 +468,18 @@ function War.WlDay(s, d, H, rnd)
 			if hi >= 200 and lo <= math.max(25, hi * 0.01) then
 				local ws2 = A2 > B2 and "a" or "b"
 				local win, los = w[ws2], w[ws2 == "a" and "b" or "a"]
-				-- Roblox: the player's own country never falls this way (the invasion and fall of your country is plan task 9)
 				if los ~= pc then
 					H.say(("🏳 %s's army collapsed (%d troops left vs %d): %s surrenders to %s"):format(los, round(lo), round(hi), los, win), true)
 					H.conquer(w, win, los)
 					return
 				end
+				-- Roblox: the country you govern is not handed over at once: the winner invades it (Diplomacy.Invade, web dipInvade)
+				-- and the war pauses here (w.inv) until the invasion is repelled, stalls or takes the country
+				H.say(("🏳 %s's army collapsed (%d troops left vs %d): %s marches on %s"):format(los, round(lo), round(hi), win, los), true)
+				if H.invade then
+					H.invade(w, win)
+				end
+				continue
 			end
 		end
 		local mv = (ea - eb) / tot * C.fp * inten * 2

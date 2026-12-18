@@ -521,10 +521,42 @@ local function wlCards(body, s)
 		end
 	end
 end
+-- web dipInvHtml / phInvCard: the invasion of the country you govern, with Rally defences and Fund talks
+local function invCard(body, ctx)
+	local s = ctx.state
+	local d = s.dip
+	local inv = d and type(d.inv) == "table" and d.inv or nil
+	if not inv then
+		return
+	end
+	local w = War.Find(s, inv.w)
+	if not w then
+		return
+	end
+	local warn = inv.stage ~= 2
+	local rc, tc = math.floor(War.Cost(w) * Dip.INV.rallyCost + 0.5), War.Cost(w)
+	local it = B.it(body, "nk")
+	B.head(it, ("⚠ %s %s %s"):format(inv.by, warn and "threatens" or "is invading", inv.n), warn and "WARNING" or "INVASION", C.redl)
+	if warn then
+		local left = math.max(0, Dip.INV.warn - ((d.day or 0) - (inv.day or 0)))
+		B.txt(it, ("Warning: attack in %d day(s)%s. Fund talks, rally defences, or raise an army (Army app)."):format(left, (inv.fort or 0) > 0 and (" · fortified +" .. math.floor(inv.fort + 0.5)) or ""), 12, C.mut)
+	else
+		B.txt(it, ("Front %d/100 (you lose the country at 100) · invader %s vs your defence %s. Fund talks, rally defences, or raise an army (Army app)."):format(math.floor((inv.prog or 0) + 0.5), tostring(inv.atk or "?"), tostring(inv.def or "?")), 12, C.mut)
+		B.bar(it, (inv.prog or 0) / 100, C.red)
+	end
+	local rw = B.row(it)
+	B.b(rw, "Rally " .. money(rc), function()
+		ctx.act("pres", "rally")
+	end, "red", s.cash < rc or (d.day or 0) < (inv.rcd or 0))
+	B.b(rw, "Fund talks " .. money(tc), function()
+		ctx.act("war", "peace", w.id)
+	end, "warn", s.cash < tc)
+end
 function W.dip(body, ctx)
 	local s = ctx.state
 	local x = s.pres or {}
 	local c = myC(s)
+	invCard(body, ctx)
 	wlCards(body, s)
 	local it = B.it(body)
 	B.txt(it, "🛡 Player alliances", 13, C.ink, BOLD)
@@ -564,6 +596,7 @@ end
 function W.red(body, ctx)
 	local s = ctx.state
 	local c = myC(s)
+	invCard(body, ctx)
 	B.m(body, ("A direct line to a rival leader. A call costs twice a talks fund and works %d%% of the time: tension −%d."):format(math.floor(Pres.C.red.p * 100), Pres.C.red.cut))
 	local any = false
 	local seen = {}

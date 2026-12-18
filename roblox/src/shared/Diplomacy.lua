@@ -6,7 +6,10 @@
 -- Garrisons abroad (Army.lua s.pol.mil.agar): a war on a garrisoned ally pulls your army into its defence (web agDefend).
 -- Living wars (War.WlDay, web wlDay): level 3+ wars have troops per side, a daily battle for the city nearest the front, captured
 -- cities (handed back below level 3 or at peace) and a moving front; shown in the GovApps Diplomacy window.
--- Not ported: the surprise invasion of the player's country (a collapse of your own country's army does not hand it over here),
+-- Surprise invasion of the country you govern (web DIPCFG, dipInvade, dipInvDay, dipRally, dipFall): s.dip.inv = {by, n, w, day, stage,
+-- prog, rcd, fort, sd, atk, def}; a 3-day warning, then a daily front 0-100 (you lose the country at 100). A collapse of your own side
+-- in a living war (War.WlDay) starts it too. Rally once a day (GovApps Red Phone via Pres.Act "rally"); orders and budget fortify it.
+-- Not ported: the occupation income cut (web dipMult) and the bunker hint toast,
 -- the shared online world wars and wjoin players, cabinet votes (embargoes pass at once here), troop march animations and map drawing.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -61,6 +64,9 @@ function D.S(s)
 		d[k] = d[k] or {}
 	end
 	d.news = d.news or {}
+	if type(d.inv) ~= "table" then
+		d.inv = nil
+	end
 	for _, n in ipairs(COUNTRIES) do
 		if not d.gdp[n] or d.gdp[n] <= 0 then
 			d.gdp[n] = D.Base(n) * (0.85 + hashS(n .. "g") % 30 / 100)
@@ -154,6 +160,8 @@ local function peaceEnd(s, w)
 	w.l = 0
 	d.pcd[key(w.a, w.b)] = d.day + D.PEACE.truce
 end
+-- web DIPCFG invasion fields
+D.INV = { rivInvP = 0.03, warn = 3, start = 30, swing = 8, mom = 0.5, rally = 20, fort = 10, fortMax = 40, rallyCost = 0.5, stall = 40, truce = 25, repelAppr = 8, home = 0.5, levy = 0.05 }
 D.CONQ = { ruledG = -0.0005, t4 = 6, ratio = 1.5, conqP = 0.03, conqMax = 0.12, conqCd = 8, ruledFrac = 0.25, libAfter = 20, libP = 0.02, win = 6, lose = 6 }
 -- a wins the war outright: b is ruled by a until it breaks free
 local function conquer(s, w, a, b, log)
@@ -180,6 +188,174 @@ local function conquer(s, w, a, b, log)
 		end
 	end
 	say(s, ("🏳 %s surrenders: %s now rules %s"):format(b, a, b), log, true)
+end
+-- web warSide: "a" or "b" for country n in war w
+local function side(w, n)
+	return w.a == n and "a" or w.b == n and "b" or (w.al and w.al[n]) or nil
+end
+-- web dipInvade: an AI rival masses troops on the border of the country you govern; the attack comes after DIPCFG.warn days
+function D.Invade(s, w, by, log)
+	local d = D.S(s)
+	local n = pc(s)
+	if not n or d.inv or not w or n == by then
+		return false
+	end
+	d.inv = { by = by, n = n, w = w.id, day = d.day, stage = 1, prog = 0, rcd = 0, fort = 0 }
+	w.inv = 1
+	local t = ("WARNING: %s masses troops on %s's border. Invasion in %d days: fund talks, rally defences, build an army"):format(by, n, D.INV.warn)
+	say(s, t, log, true)
+	return true
+end
+-- web dipFall: the invader takes your country. Cash levy, the country is ruled by the invader, you lose office (not the dev account).
+-- Runs once: d.inv is cleared before anything else, and dipInvDay stops for a ruled country.
+function D.Fall(s, by, log)
+	local d = D.S(s)
+	local inv = d.inv
+	local p = s.pol
+	if not inv or not p then
+		return 0
+	end
+	local n = inv.n
+	local Office = require(Shared:WaitForChild("Office"))
+	local O = Office.O[p.r]
+	local o = O and O.n or "office holder"
+	local lv = math.floor(math.max(0, tonumber(s.cash) or 0) * D.INV.levy + 0.5)
+	d.inv = nil
+	s.cash -= lv
+	local w = nil
+	for _, x in ipairs(s.wars or {}) do
+		if x.id == inv.w then
+			w = x
+		end
+	end
+	if w then
+		w.inv = nil
+	end
+	conquer(s, w or { a = by, b = n }, by, n, log)
+	local lost = Office.Fall(s)
+	table.insert(log, ("Government: %s occupies %s! %s. Occupation levy %s"):format(by, n, lost and ("You lose office as " .. o) or ("You stay on as " .. o), money(lv)))
+	return lv
+end
+-- web dipInvDay: one game day of the invasion of your country (called from D.Day after the living wars).
+function D.InvDay(s, d, log)
+	local C, inv, p = D.INV, d.inv, s.pol
+	if not inv then
+		return
+	end
+	if type(inv) ~= "table" then
+		d.inv = nil
+		return
+	end
+	local w = nil
+	for _, x in ipairs(s.wars or {}) do
+		if x.id == inv.w then
+			w = x
+		end
+	end
+	if not ((tonumber(inv.day) or -1) >= 0) then
+		inv.day = d.day
+	end
+	if inv.stage == 2 and not ((tonumber(inv.sd) or -1) >= 0) then
+		inv.sd = d.day
+	end
+	if inv.stage == 2 and not ((tonumber(inv.prog) or -1) >= 0) then
+		inv.prog = C.start
+	end
+	d.ruler = d.ruler or {}
+	if not p or pc(s) ~= inv.n or d.ruler[inv.n] or d.ruler[inv.by] then
+		if w then
+			w.inv = nil
+		end
+		d.inv = nil
+		return
+	end
+	if not w or (w.l or 0) < 3 then
+		if w then
+			w.inv = nil
+		end
+		d.inv = nil
+		d.pcd[key(inv.n, inv.by)] = d.day + C.truce
+		say(s, ("%s stands down: the invasion of %s is called off"):format(inv.by, inv.n), log, true)
+		return
+	end
+	w.l = math.max(w.l, 3)
+	if inv.stage ~= 2 then
+		if d.day - inv.day >= C.warn then
+			inv.stage, inv.sd = 2, d.day
+			inv.prog = math.max(5, C.start - (tonumber(inv.fort) or 0))
+			w.l = 4
+			say(s, ("%s invades %s! Hold the front"):format(inv.by, inv.n), log, true)
+		end
+		return
+	end
+	local Army = require(Shared:WaitForChild("Army"))
+	local sb, sn = side(w, inv.by), side(w, inv.n)
+	local ratio = math.max(1, math.min(2.5, (sb and D.SidePower(s, w, sb) or 1) / math.max(1, sn and D.SidePower(s, w, sn) or 1)))
+	local atk = Army.Enemy(inv.by) * ratio
+	local m = p.mil
+	local army, det = 0, 1
+	if type(m) == "table" and type(m.units) == "table" then
+		army = Army.Str(s, Army.Terrain(inv.n)) * (0.4 + 0.6 * (tonumber(m.morale) or 0) / 100) * ((s.cash or 0) < 0 and 0.5 or 1)
+		local wp = type(m.wpn) == "table" and m.wpn or {}
+		det = 1 + 0.15 * ((wp.nuke or 0) + (wp.icbm or 0))
+	end
+	local def = army * det * Army.C.defBonus + Army.Enemy(inv.n) * C.home
+	local mv = math.max(-1, math.min(1, (atk - def) / math.max(atk, def, 1))) * C.swing + C.mom
+	inv.prog = math.max(0, math.min(100, inv.prog + mv))
+	inv.atk, inv.def = math.floor(atk + 0.5), math.floor(def + 0.5)
+	if army > 0 then
+		Army.Kill(s, 0.01) -- fighting costs troops
+	end
+	if inv.prog >= 100 then
+		D.Fall(s, inv.by, log)
+		return
+	end
+	if inv.prog <= 0 then
+		w.inv, w.l, d.inv = nil, 2, nil
+		d.pcd[key(inv.n, inv.by)] = d.day + C.truce
+		p.appr = math.min(95, (p.appr or 0) + C.repelAppr)
+		say(s, ("You repelled %s's invasion of %s! Approval +%d"):format(inv.by, inv.n, C.repelAppr), log, true)
+		return
+	end
+	if d.day - inv.sd >= C.stall then
+		w.inv, w.l, d.inv = nil, 3, nil
+		w.tr = nil -- Roblox: the living war starts over with fresh troops on both sides (a collapsed side would re-trigger the invasion at once)
+		d.pcd[key(inv.n, inv.by)] = d.day + C.truce
+		say(s, ("The invasion of %s stalls; %s falls back to border clashes"):format(inv.n, inv.by), log, true)
+	end
+end
+-- web dipRally: once a game day, pay half a talks fund: before the attack +10 fortification (max 40), after it the front −20 (min 1)
+function D.Rally(s)
+	local d = D.S(s)
+	local inv = d.inv
+	if not inv or pc(s) ~= inv.n then
+		return false, "No invasion to defend against"
+	end
+	local w = nil
+	for _, x in ipairs(s.wars or {}) do
+		if x.id == inv.w then
+			w = x
+		end
+	end
+	if not w then
+		return false, "That war is over"
+	end
+	if d.day < (tonumber(inv.rcd) or 0) then
+		return false, "Defences already rallied today"
+	end
+	local War = require(Shared:WaitForChild("War"))
+	local c = math.floor(War.Cost(w) * D.INV.rallyCost + 0.5)
+	if (s.cash or 0) < c then
+		return false, "Need " .. money(c)
+	end
+	s.cash -= c
+	inv.rcd = d.day + 1
+	if inv.stage ~= 2 then
+		inv.fort = math.min(D.INV.fortMax, (tonumber(inv.fort) or 0) + D.INV.fort)
+		return true, "Defences strengthened before the attack"
+	end
+	inv.prog = math.max(1, inv.prog - D.INV.rally)
+	return true, "Defences rallied: front pushed back"
 end
 -- one game day (every real hour)
 function D.Day(s, log)
@@ -209,6 +385,23 @@ function D.Day(s, log)
 				w.t4 = (w.t4 or 0) + 1
 			else
 				w.t4 = nil
+			end
+			-- web dipDay: a rival at border clashes or war with your country may invade it (rare surprise, or a winning war)
+			if me and (w.a == me or w.b == me) and not w.inv and not w.gid and not d.inv and not d.ruler[w.a] and not d.ruler[w.b] then
+				local by = w.a == me and w.b or w.a
+				if w.l >= 3 and d.day >= d.ccd and math.random() < D.INV.rivInvP then
+					if D.Invade(s, w, by, log) then
+						d.ccd = d.day + D.CONQ.conqCd
+					end
+				elseif w.l >= 4 and w.t4 >= D.CONQ.t4 and d.day >= d.ccd and nr < math.max(2, math.floor(#COUNTRIES * D.CONQ.ruledFrac)) and (d.pcd[key(w.a, w.b)] or 0) <= d.day then
+					local sb, sm = w.a == by and "a" or "b", w.a == me and "a" or "b"
+					local ratio = D.SidePower(s, w, sb) / math.max(1e-9, D.SidePower(s, w, sm))
+					if ratio >= D.CONQ.ratio and math.random() < math.min(D.CONQ.conqMax, D.CONQ.conqP * (ratio - 0.5)) then
+						if D.Invade(s, w, by, log) then
+							d.ccd = d.day + D.CONQ.conqCd
+						end
+					end
+				end
 			end
 			if w.l >= 4 and w.t4 >= D.CONQ.t4 and d.day >= d.ccd and w.a ~= me and w.b ~= me and not d.ruler[w.a] and not d.ruler[w.b] and nr < math.max(2, math.floor(#COUNTRIES * D.CONQ.ruledFrac)) then
 				local pa, pb = D.SidePower(s, w, "a"), D.SidePower(s, w, "b")
@@ -322,6 +515,20 @@ function D.Day(s, log)
 				conquer = function(w, a, b)
 					conquer(s, w, a, b, log)
 				end,
+				-- the side you govern collapsed: the winner invades your country (web dipConquer would hand it over at once)
+				invade = function(w, by)
+					if d.inv then
+						return false
+					end
+					local started = D.Invade(s, w, by, log)
+					if started then
+						d.ccd = d.day + D.CONQ.conqCd
+					end
+					return started
+				end,
+				invading = function()
+					return d.inv ~= nil
+				end,
 			})
 		end
 		if not ok then
@@ -340,6 +547,13 @@ function D.Day(s, log)
 			else
 				say(s, ("%s rejects a peace deal from %s"):format(to, by), log, false)
 			end
+		end
+	end
+	-- web dipInvDay: the invasion of your country
+	do
+		local ok, e = pcall(D.InvDay, s, d, log)
+		if not ok then
+			warn("inv", e)
 		end
 	end
 	local keep = {}
