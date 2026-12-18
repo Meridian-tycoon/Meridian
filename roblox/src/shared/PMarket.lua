@@ -693,6 +693,18 @@ function M._buyTo(s, ctx, st, key, a, kind, q, to)
 	end
 	return locked(ctx.uid, M._buy, s, ctx, st, key, a, q, px, amt, nil, to)
 end
+-- Oil Rush weekly event (web foFill wevAdd("oil", v)): a fuel sale to another player scores for the seller, net of the seller's
+-- market fuel buys (Bazaar.Sale); oil and fuel bought here go on the buyer's ledger (Bazaar.Bought), so reselling them on the
+-- market scores nothing. Both run exactly once per sale (paySale A.done, _got A.buy). Tests replace M.EvHook.
+function M.EvHook(s, a, g, v)
+	if not script then
+		return
+	end
+	local ok, B = pcall(require, script.Parent:WaitForChild("Bazaar"))
+	if ok and type(B) == "table" and type(B[a]) == "function" then
+		pcall(B[a], s, g, v)
+	end
+end
 function M._buy(s, ctx, st, key, a, q, px, amt, veh, to)
 	local A = M.S(s)
 	if not ((s.cash or 0) >= amt) then
@@ -800,6 +812,9 @@ function M._got(s, ctx, st, A, sid)
 		-- a depot that isn't a city (a damaged save; fuel lots have no city to fall back on): nothing to put anywhere
 		msg = ("%s Bought %s %s for %s, but the depot it was going to is gone"):format(M.ICON[b.k] or "🛒", gq(b.q), lower(ctx, b.g), money(b.amt))
 	end
+	if b.g == "fuel" or b.g == "oil" then
+		M.EvHook(s, "Bought", b.g, tonumber(b.amt) or 0)
+	end
 	A.out[sid] = { id = sid, k = b.k, key = b.key, to = b.to, f = ctx.uid, fn = string.sub(tostring(ctx.name or "Tycoon"), 1, 20), c = b.c, g = b.g, q = b.q, px = b.px, amt = b.amt, t = ctx.now }
 	ctx.dirty = true
 	return msg
@@ -872,6 +887,9 @@ local function paySale(s, ctx, A, sid, key, q, amt, who, c, g, log, kind)
 	local net = M.Net(amt, kind)
 	s.cash += net
 	s.earned = (s.earned or 0) + net
+	if kind == "fu" then
+		M.EvHook(s, "Sale", "fuel", net)
+	end
 	if e then
 		e.q = math.max(0, (tonumber(e.q) or 0) - q)
 		c, g = e.c, e.g
