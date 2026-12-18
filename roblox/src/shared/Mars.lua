@@ -1,7 +1,13 @@
 -- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
 -- Needs the "marsciv" tech and an office. A crew ship (4 orbital launches, 2,000 fuel, $2B) lands after 7 game days (7 real hours);
 -- then you build domes, factories and solar arrays. Colonists pay tax every game day (1 real hour), scaled by power.
--- s.mb = {ship={eta,from}, crew={at}, b={{k,lv}}, earned, tf}
+-- s.mb = {ship={eta,from}, crew={at}, b={{k,lv,at}}, earned, tf}
+-- Solar dust (web MBDUST, mbDust, mbDustAvg): a solar array loses up to 25% power over 5 game days; any rover garage keeps it under 20%.
+-- Demolish (web mbDemolish): refunds 50% of what the building cost incl. upgrades (mbSpent); the Command Station can never be demolished.
+-- AI Mars governments (web MBAICFG, MBAI, mbAiTop, mbAiObs, mbAiTick): s.mbai = {g={{c,at}}, t}, up to 4 top-quartile-GDP countries
+-- (never yours), one every 2 game days, each base grows by one building every 2 game days up to 40. Display only: no cash or goods.
+-- Not ported: the Mars globe and shared online Mars list (AI bases are listed in the Space phone instead), picking a building by id
+-- (Roblox demolishes/upgrades the lowest-level one of a kind) and the life-support warning before a demolish.
 local Data = require(script.Parent:WaitForChild("GameData"))
 local M = {}
 local H = 3600
@@ -20,6 +26,9 @@ M.K = {
 	food = { "Food factory", "🥫", 2.5e11, "Feeds 2 habitats" },
 	rover = { "Rover garage", "🛞", 1.8e11, "+$200M a day each (needs power)" },
 }
+M.DUST = { loss = 0.25, full = 5, clean = 0.2 } -- web MBDUST 15341
+M.AI = { max = 4, every = 2, grow = 2, b0 = 3, bMax = 40 } -- web MBAICFG 16024
+M.KS = { "hab", "lander", "green", "solar", "ice", "lab", "mast", "oxy", "food", "rover" } -- web Object.keys(MBK) without "ics"
 M.TF = { goal = 5e14, min = 1e10, ms = { 25, 50, 75, 100 } }
 local function money(n)
 	n = math.floor(n or 0)
@@ -75,11 +84,53 @@ function M.Life(s)
 	local ok = math.min(hab, cap.air, cap.food, cap.water)
 	return { hab = hab, cap = cap, ok = ok, pop = ok * M.C.pop }
 end
+-- web mbSpent: base cost plus every upgrade paid
+function M.Spent(b)
+	local base = M.K[b.k][3]
+	local t = base
+	for l = 1, math.clamp(math.floor(tonumber(b.lv) or 1), 1, M.UP.max) - 1 do
+		t += base * M.UP.mul ^ l
+	end
+	return math.floor(t + 0.5)
+end
+-- web mbDust: 0..1 dust on a building (only solar arrays use it). Old buildings with no build time stay clean.
+function M.Dust(s, b, now)
+	local at = b and tonumber(b.at)
+	if not at or at <= 0 or at ~= at then
+		return 0
+	end
+	now = now or os.time()
+	local t = math.max(0, now - at)
+	local rov = false
+	for _, x in ipairs(M.S(s).b) do
+		if x.k == "rover" then
+			rov = true
+			break
+		end
+	end
+	return rov and (t % H) / H * M.DUST.clean or math.min(1, t / (M.DUST.full * H))
+end
+function M.DustAvg(s, now)
+	local n, v = 0, 0
+	for _, b in ipairs(M.S(s).b) do
+		if b.k == "solar" then
+			n += 1
+			v += M.Dust(s, b, now)
+		end
+	end
+	return n > 0 and v / n or 0
+end
 function M.Eco(s)
 	local c = M.Cnt(s)
 	local L = M.Life(s)
 	local need = (c.oxy or 0) + (c.food or 0) + (c.ice or 0) + (c.green or 0) + (c.lab or 0) + (c.rover or 0)
-	local pw = (c.solar or 0) * M.C.sun
+	local pw, now = 0, os.time()
+	for _, b in ipairs(M.S(s).b) do
+		if b.k == "solar" then
+			pw += M.C.sun * M.W(b) * (1 - M.DUST.loss * M.Dust(s, b, now))
+		end
+	end
+	pw = math.floor(pw * 10 + 0.5) / 10
 	local pr = need > 0 and math.min(1, pw / need) or 1
 	local bonus = c.landerC * M.C.lander + c.mastC * M.C.mast
 	local tax = L.pop * M.C.tax
@@ -135,9 +186,12 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 			return false, K[1] .. " costs " .. money(K[3])
 		end
 		s.cash -= K[3]
-		table.insert(m.b, { k = x, lv = 1 })
+		table.insert(m.b, { k = x, lv = 1, at = os.time() })
 		return true, K[2] .. " " .. K[1] .. " built on Mars"
 	elseif a == "up" or a == "demo" then
+		if x == "ics" then
+			return false, "The Command Station can't be demolished"
+		end
 		local b
 		for i = #m.b, 1, -1 do
 			if m.b[i].k == x and (not b or (m.b[i].lv or 1) < (b.lv or 1)) then
@@ -148,9 +202,11 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 			return false, "You have none of those"
 		end
 		if a == "demo" then
+			-- web mbDemolish 15289: refund MBCFG.refund of mbSpent (base + upgrades), rounded
+			local back = math.floor(M.Spent(b) * M.C.refund + 0.5)
 			table.remove(m.b, table.find(m.b, b))
-			s.cash += M.K[x][3] * M.C.refund
-			return true, ("%s demolished · %s refunded"):format(M.K[x][1], money(M.K[x][3] * M.C.refund))
+			s.cash += back
+			return true, ("%s %s demolished · %s refunded"):format(M.K[x][2], M.K[x][1], money(back))
 		end
 		local c = M.UpCost(b)
 		if c <= 0 then
@@ -184,8 +240,107 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 	end
 	return false, "Unknown action"
 end
--- every 5 s: land the crew ship, pay colony income
+-- FNV-1a 32-bit (web spH 14320)
+local function spH(u)
+	local h = 2166136261
+	for i = 1, #u do
+		h = bit32.bxor(h, string.byte(u, i))
+		h = (h * 16777619) % 4294967296
+	end
+	return h
+end
+local function countries()
+	return require(script.Parent:WaitForChild("Diplomacy")).COUNTRIES
+end
+-- web MBAI: sanitize s.mbai (old saves have none)
+function M.AiS(s)
+	local a = s.mbai
+	if type(a) ~= "table" then
+		a = {}
+		s.mbai = a
+	end
+	local ok, g = {}, {}
+	for _, c in ipairs(countries()) do
+		ok[c] = true
+	end
+	for _, x in ipairs(type(a.g) == "table" and a.g or {}) do
+		if type(x) == "table" and type(x.c) == "string" and ok[x.c] and #g < M.AI.max then
+			x.at = tonumber(x.at) or 0
+			table.insert(g, x)
+		end
+	end
+	a.g = g
+	a.t = tonumber(a.t) or 0
+	if not (a.t >= 0) then
+		a.t = 0
+	end
+	return a
+end
+-- web mbAiTop: the top quarter of countries by GDP (this save's s.dip), richest first
+function M.AiTop(s)
+	local D = require(script.Parent:WaitForChild("Diplomacy"))
+	local gdp = D.S(s).gdp
+	local l = table.clone(D.COUNTRIES)
+	table.sort(l, function(x, y)
+		local gx, gy = tonumber(gdp[x]) or 0, tonumber(gdp[y]) or 0
+		if gx ~= gy then
+			return gx > gy
+		end
+		return x < y
+	end)
+	local out = {}
+	for i = 1, math.ceil(#l / 4) do
+		out[i] = l[i]
+	end
+	return out
+end
+-- web mbAiTick: one new AI government base every 2 game days, up to 4, never your own country
+function M.AiTick(s, now, log)
+	local a = M.AiS(s)
+	if #a.g >= M.AI.max or now - a.t < M.AI.every * H then
+		return
+	end
+	local me = s.pol and (s.pol.r or -1) >= 0 and s.pol.c or nil
+	local have = {}
+	for _, x in ipairs(a.g) do
+		have[x.c] = true
+	end
+	for _, c in ipairs(M.AiTop(s)) do
+		if c ~= me and not have[c] then
+			table.insert(a.g, { c = c, at = now })
+			a.t = now
+			table.insert(log, ("🔴 %s lands a government crew on Mars and starts building a base"):format(c))
+			return
+		end
+	end
+end
+-- web mbAiObs: each AI base's buildings, from the country name and its age (display only)
+function M.AiObs(s, now)
+	now = now or os.time()
+	local out = {}
+	if type(s.mbai) ~= "table" or type(s.mbai.g) ~= "table" then
+		return out
+	end
+	for i, x in ipairs(s.mbai.g) do
+		if i > M.AI.max then
+			break
+		end
+		if type(x) == "table" and type(x.c) == "string" then
+			local at = tonumber(x.at) or now
+			local n = math.clamp(M.AI.b0 + math.floor(math.max(0, now - at) / (M.AI.grow * H)), M.AI.b0, M.AI.bMax)
+			local cnt = {}
+			for j = 0, n - 1 do
+				local k = j < 2 and (j == 1 and "lander" or "hab") or M.KS[spH(x.c .. ":" .. j) % #M.KS + 1]
+				cnt[k] = (cnt[k] or 0) + 1
+			end
+			table.insert(out, { c = x.c, at = at, n = n, cnt = cnt })
+		end
+	end
+	return out
+end
+-- every 5 s: AI Mars governments, land the crew ship, pay colony income
 function M.Tick(s, log)
+	pcall(M.AiTick, s, os.time(), log)
 	local m = s.mb
 	if type(m) ~= "table" then
 		return

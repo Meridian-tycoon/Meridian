@@ -3719,6 +3719,10 @@ local function renderPhone(target, appKey, plain)
 					for _, b in ipairs(mb.b) do
 						cnt[b.k] = (cnt[b.k] or 0) + 1
 					end
+					if (cnt.solar or 0) > 0 then
+						n += 1
+						text(body, ("🌫️ Solar dust %d%% · arrays lose up to %d%% power after %d sols · %s"):format(math.floor(Mars.DustAvg(state) * 100 + 0.5), math.floor(Mars.DUST.loss * 100), Mars.DUST.full, (cnt.rover or 0) > 0 and "your rover garage cleans them every sol" or "build a Rover garage to clean them"), 12, T.muted, SANS, n)
+					end
 					for _, k in ipairs(Mars.ORDER) do
 						local K = Mars.K[k]
 						n += 1
@@ -3738,6 +3742,11 @@ local function renderPhone(target, appKey, plain)
 					for _, v in ipairs({ 1e10, 1e11, 1e12, 1e13 }) do
 						pill(bt, "Fund " .. money(v), "solid", function() act("mars", "tf", v) end)
 					end
+				end
+				-- web mbAiObs: AI government bases on Mars (display only)
+				for _, o in ipairs(Mars.AiObs(state)) do
+					n += 1
+					text(body, ("🏳️ %s · AI government · %d buildings (%d hab, %d solar) · landed %dd ago"):format(o.c, o.n, o.cnt.hab or 0, o.cnt.solar or 0, math.max(0, os.time() - o.at) // 3600), 12, T.muted, SANS, n)
 				end
 			end
 		end
