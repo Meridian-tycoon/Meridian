@@ -188,6 +188,8 @@ end
 -- ---------- Air One Evacuation (web AIRCFG.tiers, evBuy, evLand, evTick, airLose) ----------
 check("evacuation API exists", type(T.Evac) == "function" and type(T.EV) == "table" and #T.EV.tiers == 3)
 if type(T.Evac) == "function" then
+	check("evacuation buying is closed by default", T.EV.open == false)
+	T.EV.open = true -- the rest of this block tests the tiers themselves
 	local function gsave(cash)
 		local s = save({ cash = cash or 20e9, pol = { r = 1, c = "USA" } })
 		T.GovSt(s)

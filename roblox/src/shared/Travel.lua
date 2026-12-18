@@ -109,6 +109,8 @@ T.EV = {
 		{ n = "Continuity of government", cost = 5e9, prep = 35, jets = 6, cd = 3, d = "A second crew and a dedicated runway: the fastest takeoff and a full escort wing." },
 	},
 	clr = 45, short = 0.3, atk = 0.25, jetP = 0.15, maxP = 0.9, flyS = { 60, 600 }, kmS = 12, k = { icbm = true }, warn = 180,
+	-- Buying is off until something launches an ICBM at the player (Army retaliation is msl/gas/nuke, Intel aim is msl): a tier bought now would never trigger.
+	open = false,
 }
 local GDAY = 3600 -- one web game day (DAYMS) = one real hour
 function T.Gov(s)
@@ -472,7 +474,9 @@ function T.GovAct(s, a, k)
 		-- web evBuy: the next tier, paid on top of the one before, from cash on the server
 		local nx = (s.a1.ev or 0) + 1
 		local L = T.EV.tiers[nx]
-		if not s.a1.own then
+		if not T.EV.open then
+			return false, "Evacuation is not available yet: nothing launches ICBMs at you in this game."
+		elseif not s.a1.own then
 			return false, "Requires Air One"
 		elseif not L then
 			return false, "Evacuation is at max tier"
