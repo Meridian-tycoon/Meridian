@@ -43,6 +43,19 @@ function Economy.Upkeep(op, city)
 	return op.upkeep
 end
 
+-- web wevGoodF (world events, Bazaar.GoodF): 1.3 / 1.4 on the running event's goods; the factor comes from the shared week, so every
+-- server agrees. Loaded lazily (Bazaar needs Retail, which needs this module's callers).
+local Baz
+function Economy.EvGoodF(good)
+	if not Baz then -- only a successful load is kept (a failed one, e.g. mid-load, is tried again next call)
+		local ok, m = pcall(function()
+			return require(Shared:WaitForChild("Bazaar"))
+		end)
+		Baz = ok and type(m) == "table" and m or nil
+	end
+	local f = Baz and Baz.GoodF and Baz.GoodF(good) or 1
+	return (type(f) == "number" and f >= 1 and f <= 1.5) and f or 1
+end
 function Economy.SellPrice(good, city)
 	local g = Data.Goods[good]
 	if not g then
@@ -51,8 +64,15 @@ function Economy.SellPrice(good, city)
 	return g.price * Config.SellSpread * Economy.CityF(good, city)
 end
 -- Web cityF0: raw goods sell for 0.75 where the city has the deposit, crops 0.85 in small cities and 1.1 in big ones,
--- other raw 1.2; mid goods 1; finished goods 0.8 + 0.1 × city size.
+-- other raw 1.2; mid goods 1; finished goods 0.8 + 0.1 × city size. Times the world-event factor (web cityF = cityF0 × wevGoodF).
 function Economy.CityF(good, city)
+	local g = Data.Goods[good]
+	if not g or g.gov then
+		return 1
+	end
+	return Economy.CityF0(good, city) * Economy.EvGoodF(good)
+end
+function Economy.CityF0(good, city)
 	local g = Data.Goods[good]
 	if not g or g.gov then
 		return 1
@@ -73,9 +93,10 @@ function Economy.CityF(good, city)
 	return 0.8 + 0.1 * size
 end
 
+-- web buyGood prices through cityF too, so an event moves the buy price with the sell price (no in-event buy/sell gap opens up)
 function Economy.BuyPrice(good)
 	local g = Data.Goods[good]
-	return g and g.price * Config.BuyMarkup or math.huge
+	return g and g.price * Config.BuyMarkup * (g.gov and 1 or Economy.EvGoodF(good)) or math.huge
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.

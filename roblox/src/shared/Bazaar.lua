@@ -7,7 +7,10 @@
 -- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
--- Not ported: event price moves for goods, fuel, property and stocks; story: fault-line rows other than
+-- Event price moves (web WEVFX prices, wevGoodF, wevFuelF, wevPropF, wevRenoF, wevStk, wevBoom/wevRnd/wevPropAt): GoodF, FuelF, PropF,
+-- RenoF, WevStk, Boom. Every factor comes from the shared week (os.time), never from a per-server roll, so all servers agree; read by
+-- Economy.CityF/BuyPrice (goods, both ways as web cityF), Fleet.FuelM, Props.Mk/RvCost and Market.WevStep.
+-- Not ported: story: fault-line rows other than
 -- the Yellow Sea one, backer-offer echoes (B3/B4), Priya/Ines calls, generals and occupation lines, the F2 needle trigger (F2 fires 2 days in).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -439,12 +442,12 @@ end
 
 -- ---------- weekly world events ----------
 B.WEVK = {
-	{ k = "rush", n = "Freight Rush", i = "🚚", goal = 250000, how = "Deliver haulage contracts. Score = what your contract trucks earn.", fx = "Trucking, railways, seaports and airlines +15% income" },
-	{ k = "tour", n = "Tourism Week", i = "🏖️", goal = 400000, how = "Run tourism businesses. Score = what your hotels, restaurants, casinos, airlines, airports, taxis, buses and street carts earn.", fx = "Those businesses +20% income" },
-	{ k = "harvest", n = "Harvest Festival", i = "🌾", goal = 100000, how = "Sell farm goods on the market. Score = sale value of wheat, corn, cattle, flour, beef, bread and burgers, minus what you paid on the market for the same good this week or last.", fx = "Street carts, corner shops and restaurants +10% income" },
-	{ k = "build", n = "Construction Boom", i = "🏗️", goal = 150000, how = "Build. Score = what you spend on business upgrades.", fx = "A week for builders" },
-	{ k = "tech", n = "Tech Boom", i = "💻", goal = 50000, how = "Trade on the Stocks app. Score = realised profit when you sell above what you paid.", fx = "A week for traders" },
-	{ k = "oil", n = "Oil Shock", i = "🛢️", goal = 150000, how = "Sell crude oil and fuel: on the market, through contracts or from your oil rigs. Score = sale value, minus what you paid on the market for the same good this week or last.", fx = "A week for oil sellers" },
+	{ k = "rush", n = "Freight Rush", i = "🚚", goal = 250000, how = "Deliver haulage contracts. Score = what your contract trucks earn.", fx = "Your fleet's fuel costs −25% · Trucking, railways, seaports and airlines +15% income" },
+	{ k = "tour", n = "Tourism Week", i = "🏖️", goal = 400000, how = "Run tourism businesses. Score = what your hotels, restaurants, casinos, airlines, airports, taxis, buses and street carts earn.", fx = "Those businesses +20% income · Airline stocks rally up to +20%" },
+	{ k = "harvest", n = "Harvest Festival", i = "🌾", goal = 100000, how = "Sell farm goods on the market. Score = sale value of wheat, corn, cattle, flour, beef, bread and burgers, minus what you paid on the market for the same good this week or last.", fx = "Wheat, corn, cattle, flour, beef, bread and burgers +30% price · Street carts, corner shops and restaurants +10% income" },
+	{ k = "build", n = "Construction Boom", i = "🏗️", goal = 150000, how = "Build. Score = what you spend on business upgrades.", fx = "Property market up 6–18% in every city: the boom starts at an unannounced time in the first 3 days and builds over a day · Renovations −15%" },
+	{ k = "tech", n = "Tech Boom", i = "💻", goal = 50000, how = "Trade on the Stocks app. Score = realised profit when you sell above what you paid.", fx = "Tech stocks rally up to +25%" },
+	{ k = "oil", n = "Oil Shock", i = "🛢️", goal = 150000, how = "Sell crude oil and fuel: on the market, through contracts or from your oil rigs. Score = sale value, minus what you paid on the market for the same good this week or last.", fx = "Crude oil and fuel +40% price · Fuel index +30%: freight costs more · Energy stocks rally up to +25%" },
 }
 local TOUR = { hotel = 0.2, rest = 0.2, casino = 0.2, airline = 0.2, airport = 0.2, taxico = 0.2, busline = 0.2 }
 for k in pairs(Retail.CARTS) do
@@ -454,7 +457,16 @@ local HARV = { shop = 0.1, rest = 0.1 }
 for k in pairs(Retail.CARTS) do
 	HARV[k] = 0.1
 end
-B.WEVFX = { rush = { biz = { trucking = 0.15, rail = 0.15, port = 0.15, airline = 0.15 } }, tour = { biz = TOUR }, harvest = { biz = HARV, goods = { wheat = true, corn = true, cattle = true, flour = true, beef = true, bread = true, burgers = true } }, build = {}, tech = {}, oil = { goods = { oil = true, fuel = true } } }
+-- web WEVFX 13726 (goods: price share added; fuel: fuel index factor; prop: Construction Boom base lift; reno: renovation cost factor;
+-- stk: the one sector that rallies and by how much)
+B.WEVFX = {
+	rush = { fuel = 0.75, biz = { trucking = 0.15, rail = 0.15, port = 0.15, airline = 0.15 } },
+	tour = { biz = TOUR, stk = { "travel", 0.2 } },
+	harvest = { biz = HARV, goods = { wheat = 0.3, corn = 0.3, cattle = 0.3, flour = 0.3, beef = 0.3, bread = 0.3, burgers = 0.3 } },
+	build = { prop = 0.12, reno = 0.85 },
+	tech = { stk = { "tech", 0.25 } },
+	oil = { goods = { oil = 0.4, fuel = 0.4 }, fuel = 1.3, stk = { "energy", 0.25 } },
+}
 B.WEVR = { { a = 1, b = 1, pct = 0.03, min = 250000, t = "🏆", n = "Champion" }, { a = 2, b = 2, pct = 0.02, min = 150000, t = "🥈", n = "Runner-up" }, { a = 3, b = 3, pct = 0.015, min = 100000, t = "🥉", n = "Third place" }, { a = 4, b = 5, pct = 0.01, min = 60000, t = "🎖️", n = "Top 5" }, { a = 6, b = 10, pct = 0.005, min = 30000, t = "🎗️", n = "Top 10" } }
 B.WEVRCAP, B.WEVGB, B.WEVCAP = 2.5e8, { pct = 0.005, min = 20000, cap = 5e7 }, 5e6
 function B.EvCur(now)
@@ -465,6 +477,65 @@ function B.EvCur(now)
 		return { w = w, e = B.WEVK[(w * 5) % 6 + 1], t0 = t0, t1 = t1 }
 	end
 	return nil
+end
+local function evFx(now)
+	local c = B.EvCur(now)
+	return c and B.WEVFX[c.e.k], c
+end
+-- web wevGoodF: goods price factor (1.3 / 1.4 on the event's goods, else 1)
+function B.GoodF(g, now)
+	local f = evFx(now)
+	return f and f.goods and f.goods[g] and 1 + f.goods[g] or 1
+end
+-- web wevFuelF: fuel index factor (0.75 Freight Rush, 1.3 Oil Shock, else 1)
+function B.FuelF(now)
+	local f = evFx(now)
+	return f and f.fuel or 1
+end
+-- web wevRenoF: renovation cost factor (0.85 in a Construction Boom)
+function B.RenoF(now)
+	local f = evFx(now)
+	return f and f.reno or 1
+end
+-- web wevRnd 13747: quadratic mixing mod 65521 (exact in doubles, the same numbers as the web)
+function B.WevRnd(w, n)
+	local m = 65521
+	local wm = w % m
+	local x = (wm + 12345) % m
+	local o = {}
+	for i = 0, n - 1 do
+		for j = 0, 3 do
+			x = (x * x + wm * 31 + i * 977 + j * 131 + 7) % m
+		end
+		table.insert(o, x / m)
+	end
+	return o
+end
+-- web wevBoom 13748: lift = prop x (0.5..1.5) and start 0-72 h after the event opens, from a hash of the week
+function B.Boom(w)
+	local r = B.WevRnd(w, 2)
+	return { lift = B.WEVFX.build.prop * (0.5 + r[1]), at = (w * 7 + 4) * RDAY + r[2] * 72 * 3600 }
+end
+-- web wevPropF / wevPropAt: property market factor, builds over 24 h from the boom start and eases off over the event's last 24 h
+function B.PropF(now)
+	now = now or os.time()
+	local f, c = evFx(now)
+	if not (f and f.prop) then
+		return 1
+	end
+	local b = B.Boom(c.w)
+	local r = math.max(0, math.min(1, (now - b.at) / RDAY, (c.t1 - now) / RDAY))
+	return 1 + b.lift * r
+end
+-- web wevStk 13757: {sec, f} for the sector that rallies (ramps up over the first 24 h, holds, eases off over the last 24 h), or nil
+function B.WevStk(now)
+	now = now or os.time()
+	local f, c = evFx(now)
+	if not (f and f.stk) then
+		return nil
+	end
+	local r = math.max(0, math.min(1, (now - c.t0) / RDAY, (c.t1 - now) / RDAY))
+	return { sec = f.stk[1], f = 1 + f.stk[2] * r }
 end
 function B.EvBiz(k)
 	local c = B.EvCur()

@@ -2540,6 +2540,7 @@ task.spawn(function()
 		local news = Market.Step(MKT.px, MKT.hist)
 		do -- RPL rally (web xrpBoomStep) and the daily candles (web mkdTick, mkdClose), in web mktStep order
 			local now = os.time()
+			Market.WevStep(MKT, now, More.mods.baz.WevStk(now)) -- web wevMk: world-event sector rally (same week factor on every server)
 			local cool = Market.RplStep(MKT, now)
 			local h = MKT.hist[Market.XRPB.sym]
 			if h and #h > 0 then
