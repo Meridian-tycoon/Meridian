@@ -135,13 +135,14 @@ local function logm(m, t)
 		table.remove(m.log)
 	end
 end
+-- web mbaLv through Office.BLv (whole levels 0..10, only while you govern the base's country), so Barracks and Airfield bonuses
+-- stay within +30% strength, -20% upkeep and -40% build time and never turn a value negative
 local function blv(s, k)
-	local mb, p = s.mbase, s.pol
-	if not (mb and mb.b and mb.b[k] and p and (p.r or -1) >= 1 and p.c == mb.cty) then
-		return 0
-	end
-	return math.clamp(mb.b[k].lv or 0, 0, 10)
+	local ok, Off = pcall(require, Shared:WaitForChild("Office"))
+	local v = ok and Off.BLv and Off.BLv(s, k) or 0
+	return (type(v) == "number" and v == v) and math.clamp(math.floor(v), 0, 10) or 0
 end
+A.BLv = blv
 function A.AnnexCost(s, n)
 	local k = 0
 	for _ in pairs(A.M(s) and s.pol.ctrl) do

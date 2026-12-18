@@ -67,6 +67,12 @@ local Mods = {
 			return 0
 		end,
 	},
+	-- Office.BLv stub: levels from s.blvT so the Army side of the base effects can be checked
+	Office = {
+		BLv = function(s, k)
+			return (s.blvT or {})[k] or 0
+		end,
+	},
 }
 local Shared = {
 	WaitForChild = function(_, n)
@@ -297,6 +303,28 @@ do
 	check("disall message", msg:find("Disbanded 22 units") ~= nil, msg)
 	ok = A.Act(s, "disall")
 	check("disall twice: nothing free", not ok)
+end
+
+-- ---------- military base effects (web milStr 7481 / milUpkeep 7482 / wpnBuild 7627 through mbaLv) ----------
+do
+	local s, m = leader()
+	m.units.inf = 100
+	local str0, up0 = A.Str(s), A.Upkeep(s)
+	s.blvT = { bar = 5 }
+	check("Barracks L5: +15% strength", math.abs(A.Str(s) - str0 * 1.15) < 1e-6, A.Str(s))
+	check("Barracks L5: -10% upkeep", math.abs(A.Upkeep(s) - up0 * 0.9) < 1e-6, A.Upkeep(s))
+	s.blvT = { bar = 99 }
+	check("Barracks capped at L10", math.abs(A.Str(s) - str0 * 1.3) < 1e-6 and math.abs(A.Upkeep(s) - up0 * 0.8) < 1e-6)
+	s.blvT = { bar = -50 }
+	check("negative level reads 0", A.Str(s) == str0 and A.Upkeep(s) == up0)
+	s.blvT = { bar = 0 / 0 }
+	check("NaN level reads 0", A.Str(s) == str0 and A.Upkeep(s) == up0)
+	-- Airfield: -4% build time per level
+	s.blvT = { air = 5 }
+	m.units.air = 10
+	local ok = A.Act(s, "build", "msl")
+	local q = m.wq[#m.wq]
+	check("Airfield L5: -20% build time", ok and q and math.abs((q.done - clock) - A.W.msl.build * 3600 * 0.8) < 1e-6, q and (q.done - clock))
 end
 
 print(("army: %d passed, %d failed"):format(pass, fail))

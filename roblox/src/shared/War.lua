@@ -4,7 +4,8 @@
 -- Living wars (web WLCFG, wlInit, wlSide, wlTarget, wlDay, wlStrike, wlLost): War.WlDay runs from Diplomacy.Day; shown in GovApps Diplomacy.
 -- Conquest and diplomacy live in Shared/Diplomacy.lua.
 -- A collapse of the side you govern starts the invasion of your country (Diplomacy.Invade) instead of handing it over at once.
--- Not ported: the shared online tension board, world-war alerts (plan task 10), arrests, the living-war map drawing (wlDraw*, wlMarch).
+-- World-war alert level (web wwScore/wwHour, s.wwL) runs at the end of War.Hour; War.TensList feeds the Gov tab "Rising tensions" list (web tensHtml).
+-- Not ported: the shared online tension board, the World War itself (web WWCFG/wwarDay), arrests, the living-war map drawing (wlDraw*, wlMarch).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -179,6 +180,102 @@ function War.Hour(s, log)
 	prune(s)
 	require(Shared:WaitForChild("Diplomacy")).Day(s, log)
 	War.SupDay(s, log)
+	War.WwHour(s, log)
+end
+
+-- web wwFullWars: wars at stage 4, minus ruled countries and minus your-country-vs-X wars already counted as a player war
+local function wfTens(s)
+	local d = type(s.wf) == "table" and s.wf or nil
+	return d and type(d.tens) == "table" and d.tens or {}
+end
+function War.WwFull(s)
+	local ruler = type(s.dip) == "table" and type(s.dip.ruler) == "table" and s.dip.ruler or {}
+	local pc = War.PlayerC(s)
+	local m = s.pol and s.pol.mil
+	local mw = m and type(m.wars) == "table" and m.wars or {}
+	local o = {}
+	for _, w in ipairs(s.wars or {}) do
+		if w and (w.l or 0) >= 4 and not ruler[w.a] and not ruler[w.b] and not (pc and ((w.a == pc and mw[w.b]) or (w.b == pc and mw[w.a]))) then
+			table.insert(o, w)
+		end
+	end
+	return o
+end
+-- web wwPlayerWars + wwarCount (player alliances are online only, so .al counts AI allies only)
+function War.WwCount(s)
+	local ws = War.WwFull(s)
+	local m = s.pol and s.pol.mil
+	local pn = 0
+	for _, v in pairs(m and type(m.wars) == "table" and m.wars or {}) do
+		if v then
+			pn += 1
+		end
+	end
+	local al = 0
+	for _, w in ipairs(ws) do
+		if type(w.al) == "table" and next(w.al) then
+			al += 1
+		end
+	end
+	return { n = #ws + pn, al = al }
+end
+-- web wwScore: full wars + tension meters at 80 or more
+function War.WwScore(s)
+	local w, t = War.WwCount(s).n, 0
+	for _, T in pairs(wfTens(s)) do
+		if (tonumber(type(T) == "table" and T.v) or 0) >= 80 then
+			t += 1
+		end
+	end
+	return { w = w, t = t, n = w + t }
+end
+War.WWMSG = {
+	"⚠️ World on the brink: %d full-scale wars and %d tensions near breaking point. A world war could start soon.",
+	"🚨 WORLD WAR WARNING: %d full-scale wars and %d tensions at breaking point. The world is on the edge of a world war.",
+}
+-- web wwHour: level 1 at a score of 3+, level 2 at 5+; only a rise writes the warning (s.wwL keeps the last level)
+function War.WwHour(s, log, quiet)
+	local r = War.WwScore(s)
+	local lv = r.n >= 5 and 2 or r.n >= 3 and 1 or 0
+	local was = tonumber(s.wwL) or 0
+	s.wwL = lv
+	if lv <= was or quiet then
+		return
+	end
+	table.insert(log, War.WWMSG[lv]:format(r.w, r.t))
+end
+-- web tensHtml filter: meters above 0 that involve n (or all when n is nil), not already at war, highest first.
+-- Shown only when you own a business in some country (web: COUNTRIES.some(ownsIn) || spDev()).
+function War.TensList(s, n, dev)
+	local Gov = require(Shared:WaitForChild("Gov"))
+	if not dev then
+		local any = false
+		for _, c in ipairs(COUNTRIES) do
+			if Gov.OwnsIn(s, c) then
+				any = true
+				break
+			end
+		end
+		if not any then
+			return {}
+		end
+	end
+	local WF = require(Shared:WaitForChild("WarFund"))
+	local T, ks = wfTens(s), {}
+	for k, x in pairs(T) do
+		local a, b = WF.Split(k)
+		if a and type(x) == "table" and (tonumber(x.v) or 0) > 0 and (not n or a == n or b == n) and not WF.AtWar(s, a, b) then
+			table.insert(ks, k)
+		end
+	end
+	table.sort(ks, function(x, y)
+		local vx, vy = tonumber(T[x].v) or 0, tonumber(T[y].v) or 0
+		if vx ~= vy then
+			return vx > vy
+		end
+		return x < y
+	end)
+	return ks
 end
 function War.SupDay(s, log)
 	local L = s.wsup

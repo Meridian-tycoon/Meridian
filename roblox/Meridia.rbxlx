@@ -939,13 +939,14 @@ local function logm(m, t)
 		table.remove(m.log)
 	end
 end
+-- web mbaLv through Office.BLv (whole levels 0..10, only while you govern the base's country), so Barracks and Airfield bonuses
+-- stay within +30% strength, -20% upkeep and -40% build time and never turn a value negative
 local function blv(s, k)
-	local mb, p = s.mbase, s.pol
-	if not (mb and mb.b and mb.b[k] and p and (p.r or -1) >= 1 and p.c == mb.cty) then
-		return 0
-	end
-	return math.clamp(mb.b[k].lv or 0, 0, 10)
+	local ok, Off = pcall(require, Shared:WaitForChild("Office"))
+	local v = ok and Off.BLv and Off.BLv(s, k) or 0
+	return (type(v) == "number" and v == v) and math.clamp(math.floor(v), 0, 10) or 0
 end
+A.BLv = blv
 function A.AnnexCost(s, n)
 	local k = 0
 	for _ in pairs(A.M(s) and s.pol.ctrl) do
@@ -2215,11 +2216,13 @@ return Bank
           <string name="Source"><![CDATA[-- Auction house (web AUCL, aucLots, aucBid, aucMult), item shop (web ISH_DEFS, ishE, ishQuote, ishBuy, ishSell),
 -- weekly world events (web WEVK, WEVFX, WEVR), the story chapters (web STORYCH, stUnlock, stJournal) and the narration-only story
 -- layer: Yellow Sea arc (ysStep), fault-line lines (stSeen) and company feud lines F1-F5 (stRvHour).
--- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr};
+-- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr, pl, fin = {{k, n, left, pay}}};
+-- Item-shop financing (web ISH_DOWN/ISH_INT/ISH_TERM/ISH_MAXFIN, ishBuy fin, ishFinHr, ishTick billing capped at the balance) and shop trucks
+-- in the contract fleet (web s.pl, ishTr clamped to the truck count, ishSpd) are ported; Logistics reads them through Fleet.ShopTrucks/ShopSpd.
 -- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
--- Not ported: item financing, truck speed bonus, event price moves for goods, fuel, property and stocks; story: fault-line rows other than
+-- Not ported: event price moves for goods, fuel, property and stocks; story: fault-line rows other than
 -- the Yellow Sea one, backer-offer echoes (B3/B4), Priya/Ines calls, generals and occupation lines, the F2 needle trigger (F2 fires 2 days in).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -2368,12 +2371,12 @@ end
 -- ---------- item shop ----------
 B.CATS = { { "veh", "Vehicles" }, { "mac", "Machinery" }, { "upg", "Upgrades" }, { "fac", "Facilities" }, { "tec", "Tech" } }
 local DEFS = {
-	{ "pickup", "veh", "Light pickup", "Adds a contract truck; small loads pay a little less.", 16000, 5, 6, 1, "", "", { pay = -0.08 }, 1 },
-	{ "box", "veh", "Box truck", "The all-rounder. Adds a truck; slightly bigger loads.", 38000, 12, 5, 1, "", "pickup", { pay = 0.05 }, 1 },
-	{ "semi", "veh", "Semi-trailer", "Big loads. Adds a truck.", 95000, 30, 3, 2, "", "box", { pay = 0.32 }, 1 },
+	{ "pickup", "veh", "Light pickup", "Adds a contract truck; small loads pay a little less.", 16000, 5, 6, 1, "", "", { pay = -0.08, spd = 0.12 }, 1 },
+	{ "box", "veh", "Box truck", "The all-rounder. Adds a truck; slightly bigger loads.", 38000, 12, 5, 1, "", "pickup", { pay = 0.05, spd = 0.04 }, 1 },
+	{ "semi", "veh", "Semi-trailer", "Big loads. Adds a truck.", 95000, 30, 3, 2, "", "box", { pay = 0.32, spd = -0.04 }, 1 },
 	{ "reefer", "veh", "Refrigerated semi", "Premium freight rates. Adds a truck.", 150000, 48, 2, 3, "logi", "semi", { pay = 0.45 }, 1 },
-	{ "roadtrain", "veh", "Road train", "Triple trailers. Adds two trucks and heavy loads.", 420000, 120, 2, 4, "container", "reefer", { pay = 0.38 }, 2 },
-	{ "convoy", "veh", "Autonomous convoy", "Driverless platoon. Adds three trucks, best paid.", 1400000, 320, 1, 5, "robotics", "roadtrain", { pay = 0.5 }, 3 },
+	{ "roadtrain", "veh", "Road train", "Triple trailers. Adds two trucks and heavy loads.", 420000, 120, 2, 4, "container", "reefer", { pay = 0.38, spd = -0.06 }, 2 },
+	{ "convoy", "veh", "Autonomous convoy", "Driverless platoon. Adds three trucks, best paid.", 1400000, 320, 1, 5, "robotics", "roadtrain", { pay = 0.5, spd = 0.2 }, 3 },
 	{ "tractor", "mac", "Tractor", "Farms and ranches produce 10% more.", 60000, 14, 3, 1, "", "", { farm = 0.10 } },
 	{ "combine", "mac", "Combine harvester", "Farms and ranches produce 20% more.", 210000, 40, 2, 2, "mechfarm", "tractor", { farm = 0.20 } },
 	{ "rig", "mac", "Drill rig", "Mines and wells produce 10% more.", 90000, 22, 3, 1, "", "", { mine = 0.10 } },
@@ -2400,37 +2403,119 @@ for _, a in ipairs(DEFS) do
 	table.insert(B.ISH, i)
 	B.ISHC[i.k] = i
 end
-B.CAP = { biz = 0.25, ret = 0.4, farm = 0.6, mine = 0.6, fac = 0.6, wh = 3, upk = 0.35, rp = 40, pay = 0.6 }
+B.CAP = { biz = 0.25, ret = 0.4, farm = 0.6, mine = 0.6, fac = 0.6, wh = 3, upk = 0.35, rp = 40, pay = 0.6, spd = 0.4 }
 B.DIM, B.SELL, B.PB = 0.6, 0.5, 50
+-- web ISH_DOWN, ISH_INT, ISH_TERM (game days = real hours), ISH_MAXFIN, TRK_CEIL
+B.DOWN, B.INT, B.TERM, B.MAXFIN, B.CEIL = 0.25, 0.12, 72, 8, 1e6
 B.RET = { shop = true, rest = true, smkt = true }
 function B.Ish(s)
 	local x = type(s.ish) == "table" and s.ish or {}
 	s.ish = x
-	x.own = x.own or {}
-	x.val = x.val or {}
-	x.st = x.st or {}
+	x.own = type(x.own) == "table" and x.own or {}
+	x.val = type(x.val) == "table" and x.val or {}
+	x.st = type(x.st) == "table" and x.st or {}
+	-- web ishS: finance deals keep only sane entries for items still owned, at most ISH_MAXFIN
+	local fin = {}
+	for _, f in ipairs(type(x.fin) == "table" and x.fin or {}) do
+		local left, pay = type(f) == "table" and tonumber(f.left), type(f) == "table" and tonumber(f.pay)
+		-- a huge balance is clamped to 1e15, never dropped (dropping would forgive the debt and keep the item)
+		if left and pay and left == left and pay == pay and left > 0 and pay > 0 and B.ISHC[f.k] and (x.own[f.k] or 0) > 0 and #fin < B.MAXFIN then
+			table.insert(fin, { k = f.k, n = math.clamp(math.floor(tonumber(f.n) or 1), 1, 99), left = math.min(left, 1e15), pay = pay })
+		end
+	end
+	x.fin = fin
+	-- web ishS: s.pl = trucks the shop put into the contract pool. Old Roblox saves wrote them to an unused s.lg, so the trucks of
+	-- vehicles already owned join the pool once here (clamped to TRK_CEIL), as the web counts them.
+	if type(x.pl) ~= "number" or x.pl ~= x.pl then
+		local t = 0
+		for _, i in ipairs(B.ISH) do
+			t += i.tr * math.max(0, math.floor(tonumber(x.own[i.k]) or 0))
+		end
+		x.pl = 0
+		if t > 0 then
+			local l = require(Shared:WaitForChild("Logistics")).LG(s)
+			local a = math.max(0, math.min(t, B.CEIL - (l.trucks or 2)))
+			l.trucks = (l.trucks or 2) + a
+			x.pl = a
+		end
+	end
+	x.pl = math.max(0, math.floor(x.pl))
+	-- one-time: old saves kept x.le = 0 (read from the never-existing s.lg), so the first tick would pay lifetime contract earnings
+	-- times the vehicle pay bonus as cash. Start the bonus from what the trucks have earned so far (all saves, with or without x.pl).
+	if not x.lem then
+		x.lem = true
+		local le = tonumber(type(s.logi) == "table" and s.logi.earned) or 0
+		x.le = le == le and le or 0
+	end
 	return x
+end
+-- web ishTr: shop trucks in the pool, never more than the pool itself
+function B.Tr(s)
+	local x = s and s.ish
+	local pl = type(x) == "table" and tonumber(x.pl) or 0
+	return math.max(0, math.min(pl or 0, s and type(s.logi) == "table" and tonumber(s.logi.trucks) or 2))
+end
+-- web ishFinHr: finance payments per game day
+function B.FinHr(s)
+	local u = 0
+	for _, f in ipairs(type(s.ish) == "table" and type(s.ish.fin) == "table" and s.ish.fin or {}) do
+		u += tonumber(f.pay) or 0
+	end
+	return u
+end
+function B.FinLeft(s)
+	local u = 0
+	for _, f in ipairs(type(s.ish) == "table" and type(s.ish.fin) == "table" and s.ish.fin or {}) do
+		u += tonumber(f.left) or 0
+	end
+	return u
+end
+-- web ishTick billing: pay = min(left, pay x days), the last cent settles the deal; never pays out
+function B.FinBill(s, hours)
+	local x = s.ish
+	if type(x) ~= "table" or type(x.fin) ~= "table" or not hours or hours <= 0 then
+		return 0, 0
+	end
+	local h = math.min(hours, 48)
+	local paid, keep = 0, {}
+	for _, f in ipairs(x.fin) do
+		local left, pay = tonumber(f.left) or 0, tonumber(f.pay) or 0
+		local p = math.clamp(pay * h, 0, math.max(0, left))
+		if left - p <= 0.5 then
+			p = math.max(0, left)
+		end
+		f.left = left - p
+		s.cash -= p
+		paid += p
+		if f.left > 0.5 then
+			table.insert(keep, f)
+		end
+	end
+	local done = #x.fin - #keep
+	x.fin = keep
+	return paid, done
 end
 local function dim(n)
 	return n > 0 and 1 + B.DIM * (n - 1) or 0
 end
 function B.E(s)
-	local e = { biz = 0, ret = 0, farm = 0, mine = 0, fac = 0, wh = 0, upk = 0, rp = 0, pay = 0 }
+	local e = { biz = 0, ret = 0, farm = 0, mine = 0, fac = 0, wh = 0, upk = 0, rp = 0, pay = 0, spd = 0 }
 	local x = s and s.ish
 	if type(x) ~= "table" or type(x.own) ~= "table" then
 		return e
 	end
-	local p, tr = 0, math.max(1, s.lg and s.lg.trucks or 2)
+	local p, sp, tr = 0, 0, math.max(1, type(s.logi) == "table" and tonumber(s.logi.trucks) or 2)
 	for _, i in ipairs(B.ISH) do
 		local n = x.own[i.k] or 0
 		if n > 0 then
 			for k, v in pairs(i.eff) do
-				if k ~= "pay" then
+				if k ~= "pay" and k ~= "spd" then
 					e[k] += v * dim(n)
 				end
 			end
 			if i.tr > 0 then
 				p += n * i.tr * (i.eff.pay or 0)
+				sp += n * i.tr * (i.eff.spd or 0)
 			end
 		end
 	end
@@ -2438,7 +2523,12 @@ function B.E(s)
 		e[k] = math.min(c, e[k])
 	end
 	e.pay = math.clamp(p / tr, -0.3, B.CAP.pay)
+	e.spd = math.clamp(sp / tr, -0.3, B.CAP.spd)
 	return e
+end
+-- web ishSpd: contract trucks drive 1 + spd times as fast (fleet average, -30%..+40%)
+function B.Spd(s)
+	return s and type(s.ish) == "table" and (1 + B.E(s).spd) or 1
 end
 function B.IshUpkeep(s)
 	local u = 0
@@ -2678,6 +2768,12 @@ function B.EvBoard(w, mine)
 end
 local function evTick(s, log, ctx)
 	local now = ctx.now
+	-- one-time: old saves kept E.le = 0, so a live Freight Rush would score lifetime contract earnings at once
+	if type(s.evt) == "table" and not s.evt.lem then
+		s.evt.lem = true
+		local le = tonumber(type(s.logi) == "table" and s.logi.earned) or 0
+		s.evt.le = le == le and le or 0
+	end
 	local c = B.EvCur(now)
 	if c then
 		local E = B.Evt(s)
@@ -2690,7 +2786,7 @@ local function evTick(s, log, ctx)
 			end
 			B.Score(s, "tour", t * ctx.hours)
 		end
-		local le = s.lg and s.lg.earned or 0
+		local le = type(s.logi) == "table" and tonumber(s.logi.earned) or 0
 		if E.le and le > E.le then
 			B.Score(s, "rush", le - E.le)
 		end
@@ -3369,6 +3465,7 @@ function B.Worth(s)
 		for _, v in pairs(s.ish.val or {}) do
 			t += v * B.SELL
 		end
+		t -= B.FinLeft(s) -- web ishAssets: open finance debt counts against you
 	end
 	return t
 end
@@ -3378,19 +3475,23 @@ function B.Tick(s, log, ctx)
 	storyTick(s, log, ctx)
 	if type(s.ish) == "table" then
 		local x = B.Ish(s)
+		local _, done = B.FinBill(s, ctx.hours)
+		if done > 0 then
+			table.insert(log, ("🛒 Item shop: %d finance deal%s paid off"):format(done, done > 1 and "s" or ""))
+		end
 		local e = B.E(s)
 		if e.rp > 0 and ctx.hours then
 			s.rp = (s.rp or 0) + e.rp * ctx.hours
 		end
 		-- vehicle pay bonus on what the contract trucks earned since the last tick
-		local le = s.lg and s.lg.earned or 0
+		local le = type(s.logi) == "table" and tonumber(s.logi.earned) or 0
 		if x.le and le > x.le and e.pay ~= 0 then
 			s.cash += (le - x.le) * e.pay
 		end
 		x.le = le
 	end
 end
-function B.Act(s, ctx, a, x, y)
+function B.Act(s, ctx, a, x, y, z)
 	local now = ctx.now
 	if a == "bid" then
 		local o = B.Lots(B.Wk(now))[tonumber(x) or 0]
@@ -3427,23 +3528,59 @@ function B.Act(s, ctx, a, x, y)
 			return false, "Not enough stock this week"
 		end
 		local tot = B.Quote(s, i, q, now)
-		if s.cash < tot then
-			return false, "Needs " .. money(tot)
+		local fin = z == true or z == 1 or z == "fin"
+		if fin then
+			-- web ishBuy fin: 25% down, the rest plus 12% interest over 72 game days
+			if #S.fin >= B.MAXFIN then
+				return false, "Too many open finance deals"
+			end
+			local down = math.floor(tot * B.DOWN + 0.5)
+			if s.cash < down then
+				return false, "Need " .. money(down) .. " down"
+			end
+			local debt = math.floor((tot - down) * (1 + B.INT) + 0.5)
+			s.cash -= down
+			if debt > 0 then
+				table.insert(S.fin, { k = i.k, n = q, left = debt, pay = debt / B.TERM })
+			end
+		else
+			if s.cash < tot then
+				return false, "Needs " .. money(tot)
+			end
+			s.cash -= tot
 		end
-		s.cash -= tot
 		S.own[i.k] = (S.own[i.k] or 0) + q
 		S.val[i.k] = (S.val[i.k] or 0) + tot
 		S.st[i.k] = (S.st[i.k] or 0) + q
-		if i.tr > 0 and type(s.lg) == "table" then
-			s.lg.trucks = (s.lg.trucks or 2) + i.tr * q
+		if i.tr > 0 then
+			-- web: shop trucks always join the contract pool (clamped to TRK_CEIL), tracked in s.pl
+			local l = require(Shared:WaitForChild("Logistics")).LG(s)
+			local a = math.max(0, math.min(i.tr * q, B.CEIL - (l.trucks or 2)))
+			l.trucks = (l.trucks or 2) + a
+			S.pl += a
 		end
-		return true, ("Bought %d × %s for %s"):format(q, i.n, money(tot))
+		return true, ("Bought %d × %s%s for %s"):format(q, i.n, fin and " on finance" or "", money(tot))
 	elseif a == "isell" then
 		local i = B.ISHC[x]
 		local S = B.Ish(s)
 		local n = i and S.own[i.k] or 0
 		if n < 1 then
 			return false, "Nothing to sell"
+		end
+		for _, f in ipairs(S.fin) do
+			if f.k == i.k then
+				return false, "Pay off the finance deal first"
+			end
+		end
+		-- web ishSell: its trucks leave the pool, never trucks you bought yourself and never busy ones
+		-- (Roblox has no idle fleet vehicles, so all of its trucks come from the pool: fewer than i.tr shop trucks there = busy)
+		local fromP, l = 0, nil
+		if i.tr > 0 then
+			l = require(Shared:WaitForChild("Logistics")).LG(s)
+			fromP = i.tr
+			if fromP > S.pl or (l.trucks or 2) - fromP < math.max(1, #(l.jobs or {})) then
+				return false, "Its trucks are busy"
+			end
 		end
 		for _, j in ipairs(B.ISH) do
 			if j.prev == i.k and (S.own[j.k] or 0) > 0 and n == 1 then
@@ -3454,8 +3591,9 @@ function B.Act(s, ctx, a, x, y)
 		S.val[i.k] = (S.val[i.k] or 0) * (n - 1) / n
 		S.own[i.k] = n - 1
 		s.cash += v
-		if i.tr > 0 and type(s.lg) == "table" then
-			s.lg.trucks = math.max(2, (s.lg.trucks or 2) - i.tr)
+		if fromP > 0 then
+			l.trucks = (l.trucks or 2) - fromP
+			S.pl -= fromP
 		end
 		return true, ("Sold a %s for %s"):format(string.lower(i.n), money(v))
 	end
@@ -3537,6 +3675,18 @@ local function shopUI(body, kit)
 			kit.repaint()
 		end)
 	end
+	local fins = type(s.ish) == "table" and type(s.ish.fin) == "table" and s.ish.fin or {}
+	local tr = type(s.logi) == "table" and tonumber(s.logi.trucks) or 2
+	txt(("Finance %s/day · %d deal%s · %s left · Fleet %d trucks (%d from the shop) · pay %+d%% · speed %+d%%"):format(kit.money(B.FinHr(s)), #fins, #fins == 1 and "" or "s", kit.money(B.FinLeft(s)), tr, B.Tr(s), math.floor(e.pay * 100 + 0.5), math.floor(e.spd * 100 + 0.5)), T.muted, 12, kit.MONO)
+	local fb = kit.buttons(kit.row(body, nx()), 1)
+	kit.pill(fb, "Pay cash", ui.fin and "ghost" or "solid", function()
+		ui.fin = false
+		kit.repaint()
+	end)
+	kit.pill(fb, ("Finance: %d%% down, %d days, %d%% interest"):format(B.DOWN * 100, B.TERM, B.INT * 100), ui.fin and "solid" or "ghost", function()
+		ui.fin = true
+		kit.repaint()
+	end)
 	txt(("Prices move each week (now ×%.2f). Each extra copy costs 5%% more and adds 60%% of the first one's effect. Stock refills every 7 days."):format(B.Mk(ui.cat, now)))
 	for _, i in ipairs(B.ISH) do
 		if i.cat == ui.cat then
@@ -3549,16 +3699,29 @@ local function shopUI(body, kit)
 			if #req > 0 then
 				kit.text(b, "Needs: " .. table.concat(req, ", "), 11, T.bad, kit.SANS, 1)
 			else
-				kit.pill(b, "Buy " .. kit.money(B.Quote(s, i, 1, now)), "solid", function()
-					kit.act("more", "baz", "ibuy", i.k, 1)
+				local tot = B.Quote(s, i, 1, now)
+				kit.pill(b, ui.fin and (kit.money(math.floor(tot * B.DOWN + 0.5)) .. " down") or ("Buy " .. kit.money(tot)), "solid", function()
+					kit.act("more", "baz", "ibuy", i.k, 1, ui.fin == true)
 				end)
 			end
-			if n > 0 then
+			local owed = false
+			for _, f in ipairs(fins) do
+				owed = owed or f.k == i.k
+			end
+			if n > 0 and not owed then
 				kit.pill(b, "Sell", "ghost", function()
 					kit.act("more", "baz", "isell", i.k)
 				end)
 			end
 		end
+	end
+	kit.section(body, "Finance deals", nx())
+	for _, f in ipairs(fins) do
+		local it = B.ISHC[f.k]
+		txt(("%d x %s · %s/day · %s left · about %d days"):format(f.n or 1, it and it.n or f.k, kit.money(f.pay or 0), kit.money(f.left or 0), math.ceil((f.left or 0) / math.max(1e-9, f.pay or 1))), T.ink)
+	end
+	if #fins == 0 then
+		txt("No open finance deals.")
 	end
 end
 local function eventsUI(body, kit)
@@ -10513,6 +10676,16 @@ function Fleet.ServiceAll(s)
 	end
 	return true, ("Serviced %d vehicle%s for $%d"):format(n, n > 1 and "s" or "", t)
 end
+-- Item-shop trucks in the contract pool (web ishTr: Bazaar s.ish.pl, never more than the pool) and their speed (web ishSpd)
+function Fleet.ShopTrucks(s)
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	return ok and B.Tr(s) or 0
+end
+function Fleet.ShopSpd(s)
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	local v = ok and B.Spd(s) or 1
+	return math.clamp(v, 0.7, 1.4)
+end
 -- web vSellOk: parked, empty and idle (not on the road, no route, job, line, auction or shop duty)
 function Fleet.SellOk(v)
 	return v ~= nil and not v.ish and not v.arr and not v.job and not v.lco and not v.route and not v.al and not v.cargo and v.hm == nil and v.city ~= nil
@@ -12149,29 +12322,70 @@ function W.mba(body, ctx)
 		return
 	end
 	if not m then
-		B.m(right, ("Site ONE base on open land in %s. Barracks, airfield, missile silo, radar, Patriot site, depot and a research lab. Effects work only while you govern %s."):format(p.c, p.c))
-		B.pk(right, "Building plots", tostring(Office.MB.cap))
-		B.pk(right, "Max level", tostring(Office.MB.lvMax))
+		-- web mbaPlace: pick a spot of open land; here from the candidate plots around each city of your country
+		B.m(right, ("Site ONE base on open land in %s, at least %d km from any city. The farther from the nearest city, the bigger the land and the more building plots. Effects work only while you govern %s."):format(p.c, Office.MB.minKm, p.c))
+		for i, z in ipairs(Office.MB.sz) do
+			B.pk(right, z[2] .. " land", ("%d%s km → %d plots"):format(i > 1 and Office.MB.sz[i - 1][1] or Office.MB.minKm, z[1] < 1e8 and ("–" .. z[1]) or "+", z[3]))
+		end
 		B.pk(right, "Siting fee", money(Office.MB.fee))
-		B.b(right, "📍 Found the base", function()
-			ctx.act("office", "mbase")
-		end, nil, not lead(s))
+		B.txt(right, "Country · " .. p.c, 13, C.ink, BOLD)
+		local sites = Office.Sites(p.c)
+		local byCity, order = {}, {}
+		for _, x in ipairs(sites) do
+			if not byCity[x.ci] then
+				byCity[x.ci] = {}
+				table.insert(order, x.ci)
+			end
+			table.insert(byCity[x.ci], x)
+		end
+		for _, ci in ipairs(order) do
+			local it = B.it(right)
+			B.txt(it, "Near " .. Data.Cities[ci].name, 12, C.ink, BOLD)
+			local r = B.row(it)
+			for _, x in ipairs(byCity[ci]) do
+				B.b(r, ("📍 %s · %d km · %d plots"):format(x.sz, x.km, x.cap), function()
+					ctx.act("office", "mbase", x.id)
+				end, nil, not lead(s) or (s.cash or 0) < Office.MB.fee)
+			end
+		end
+		if #order == 0 then
+			B.m(right, "No open land found in " .. p.c .. ".")
+		end
 		return
+	end
+	local pl, cap = tonumber(m.pl) or 0, tonumber(m.cap) or Office.MB.cap
+	if type(m.cap) ~= "number" then
+		pl = cap -- old bases (before plots): all 8 plots count as cleared, as Office.MBase migrates them
+	end
+	local used = 0
+	for k in pairs(m.b or {}) do
+		if Office.MB.b[k] then
+			used += 1
+		end
 	end
 	B.txt(right, ("🏰 %s base"):format(m.cty), 14, C.ink, BOLD)
 	B.m(right, p.c == m.cty and "Your base is active." or ("Inactive: you no longer govern %s."):format(m.cty))
+	B.pk(right, "Land", ("%s%s · %d/%d plots cleared · %d built"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or "", pl, cap, used))
+	if pl < cap then
+		local pc = math.floor(Office.MB.plot.c * Office.MB.plot.g ^ pl + 0.5)
+		B.b(right, ("🚧 Clear plot %d · %s"):format(pl + 1, money(pc)), function()
+			ctx.act("office", "mplot")
+		end, nil, not lead(s) or (s.cash or 0) < pc)
+	else
+		B.m(right, ("%s land: all %d plots are cleared."):format(m.sz or "Medium", cap))
+	end
 	for _, k in ipairs(Office.MB.order) do
 		local Bd, cur = Office.MB.b[k], m.b[k]
 		local lv = cur and cur.lv or 0
 		local it = B.it(right)
 		B.head(it, ("%s %s"):format(Bd.i, Bd.n), "L" .. lv)
-		B.txt(it, Bd.fx:format(Bd.k * math.max(1, lv)), 12, C.mut)
+		B.txt(it, Bd.fx:format(Bd.k * math.max(1, lv), (Bd.k2 or 0) * math.max(1, lv)), 12, C.mut)
 		if cur and cur.to then
 			B.tag(it, "building · " .. dur(cur.to - os.time()))
 		elseif lv < Office.MB.lvMax then
 			B.b(it, (lv == 0 and "Build · " or "Upgrade · ") .. money(Office.BCost(k, lv)), function()
 				ctx.act("office", "mbuild", k)
-			end, nil, not lead(s) or s.cash < Office.BCost(k, lv))
+			end, nil, not lead(s) or s.cash < Office.BCost(k, lv) or (not cur and used >= pl))
 		end
 	end
 end
@@ -18950,7 +19164,7 @@ end
 function L.UpCost(s, k)
 	local u = L.LUK[k]
 	if k == "trucks" then
-		local n = L.LG(s).trucks - 2
+		local n = math.max(0, L.LG(s).trucks - 2 - Fleet.ShopTrucks(s)) -- web luCost: item-shop trucks don't raise the price
 		if #L.Hubs(s) > 0 then
 			return math.floor(u.base * (1 + n * 0.03) + 0.5)
 		end
@@ -18967,7 +19181,7 @@ function L.Upgrade(s, k)
 	if k ~= "trucks" and lvl(s, k) >= u.max then
 		return false, "Maxed out"
 	end
-	if k == "trucks" and #L.Hubs(s) == 0 and l.trucks - 2 >= u.max then
+	if k == "trucks" and #L.Hubs(s) == 0 and l.trucks - 2 - Fleet.ShopTrucks(s) >= u.max then
 		return false, "Own a trucking company for a bigger fleet"
 	end
 	local p = L.UpCost(s, k)
@@ -19010,7 +19224,7 @@ local function makeOffer(s, from)
 	return { id = id, ri = ri, from = from, to = to, km = km, tons = tons, g = g, pay = math.floor(pay + 0.5), exp = os.time() + (20 + math.random() * 40) * 60 * (1 + 0.25 * lvl(s, "broker")) }
 end
 function L.JobSec(s, o)
-	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine") * 0.95 ^ (L.HB(s, o.from).drv or 0))
+	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine") * 0.95 ^ (L.HB(s, o.from).drv or 0) / Fleet.ShopSpd(s))
 end
 function L.Accept(s, id)
 	local l = L.LG(s)
@@ -22367,7 +22581,11 @@ return OB
 -- polIncome salary part; MBACFG, mbase, mbaCost, mbaTime, buildings). Roblox has no cabinet of other players, so seats are never full.
 -- Election campaigns for the next office (web ELCFG, elCamp, elCost, elBonus, elDebateChance, elAct): ads, rallies and debates build
 -- support 0-100 in that country, worth up to +35% win chance in Off.Chance; support is spent when the race is run.
--- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd, camp = {c, r, sup, ad, ra, db, rcd, dcd}}; s.mbase = {cty, sz, b = {[k] = {lv, to}}, rp}.
+-- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd, camp = {c, r, sup, ad, ra, db, rcd, dcd}};
+-- s.mbase = {cty, lat, lon, km, near, sz, cap, pl, b = {[k] = {lv, to}}, at}. The base is sited from a list of candidate plots around
+-- each city of your country (Off.Sites, instead of the web map pick in mbaPlace): land size and plot cap come from the distance to the
+-- nearest city (web MBACFG.sz, mbaNear), plots are cleared one at a time (web mbaPlot, mbaPlotC). Barracks / Airfield / Patriot effects
+-- are read in Army.lua (Off.BLv); Radar stays stored (Roblox strikes have no flight time). Not ported: the map pick and the base map.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -22382,15 +22600,19 @@ Off.MB = {
 	fee = 500e6, lvMax = 10, lvG = 1.6,
 	order = { "bar", "air", "sil", "rad", "pat", "dep", "lab" },
 	b = {
-		bar = { n = "Barracks", i = "🪖", c = 400e6, h = 2, fx = "+%d%% army strength (stored until the army is ported)", k = 3 },
-		air = { n = "Airfield & Hangar", i = "✈", c = 900e6, h = 4, fx = "−%d%% weapon production time (stored)", k = 4 },
+		bar = { n = "Barracks", i = "🪖", c = 400e6, h = 2, fx = "+%d%% army strength, −%d%% army upkeep", k = 3, k2 = 2 },
+		air = { n = "Airfield & Hangar", i = "✈", c = 900e6, h = 4, fx = "−%d%% weapon production time", k = 4 },
 		sil = { n = "Missile Silo", i = "🚀", c = 1.2e9, h = 6, fx = "%d missile bays (stored)", k = 2 },
 		rad = { n = "Radar", i = "📡", c = 600e6, h = 3, fx = "+%ds warning on incoming strikes (stored)", k = 3 },
-		pat = { n = "Patriot Site", i = "🛡", c = 1.5e9, h = 5, fx = "+%d%% Patriot intercept at home (stored)", k = 3 },
+		pat = { n = "Patriot Site", i = "🛡", c = 1.5e9, h = 5, fx = "+%d%% Patriot intercept at home", k = 3 },
 		dep = { n = "Depot", i = "⛽", c = 300e6, h = 2, fx = "%d fuel & ammo stock (stored)", k = 500 },
 		lab = { n = "Research Lab", i = "🔬", c = 2e9, h = 8, fx = "%d research points a day", k = 1 },
 	},
-	cap = 8,
+	cap = 8, -- old Roblox saves (before plots) keep this cap
+	-- web MBACFG minKm/maxKm/plot/sz: nearest-city distance (km) -> land size, plot cap
+	minKm = 40, maxKm = 600,
+	plot = { c = 150e6, g = 1.35 },
+	sz = { { 80, "Small", 4 }, { 150, "Medium", 8 }, { 250, "Large", 14 }, { 1e9, "Vast", 20 } },
 }
 local function money(n)
 	n = math.floor(n + 0.5)
@@ -22610,15 +22832,149 @@ end
 function Off.BTime(k, lv)
 	return math.floor(Off.MB.b[k].h * (1 + 0.5 * lv) * 3600)
 end
+-- web mbaLv: level of a finished building, only while you hold office in the base's country (whole number 0..10)
 function Off.BLv(s, k)
-	local m, p = s.mbase, s.pol
-	if not (m and m.b and m.b[k] and p and p.r >= 1 and p.c == m.cty) then
+	local m, p = s and s.mbase, s and s.pol
+	if not (type(m) == "table" and type(m.b) == "table" and type(m.b[k]) == "table" and type(p) == "table" and (tonumber(p.r) or -1) >= 1 and p.c == m.cty) then
 		return 0
 	end
-	return math.clamp(m.b[k].lv or 0, 0, 10)
+	local v = math.floor(tonumber(m.b[k].lv) or 0)
+	if v ~= v then
+		return 0
+	end
+	return math.clamp(v, 0, Off.MB.lvMax)
+end
+-- web mbaSz / mbaPlotC / mbaUsed
+function Off.Sz(km)
+	for _, z in ipairs(Off.MB.sz) do
+		if km < z[1] then
+			return z
+		end
+	end
+	return Off.MB.sz[#Off.MB.sz]
+end
+function Off.Used(m)
+	local n = 0
+	for k in pairs(type(m) == "table" and type(m.b) == "table" and m.b or {}) do
+		if Off.MB.b[k] then
+			n += 1
+		end
+	end
+	return n
+end
+-- old saves (fixed 8 free plots, no plot count): all 8 plots count as cleared
+function Off.MBase(s)
+	local m = s.mbase
+	if type(m) ~= "table" then
+		return nil
+	end
+	m.b = type(m.b) == "table" and m.b or {}
+	if type(m.cap) ~= "number" then
+		m.cap, m.sz = Off.MB.cap, m.sz or "Medium"
+		m.pl = m.cap -- old bases paid for 8 free plots: all of them count as cleared, no new paid gate
+	end
+	local pl = math.floor(tonumber(m.pl) or 0)
+	m.pl = pl == pl and math.clamp(pl, 0, m.cap) or 0
+	return m
+end
+function Off.PlotCost(m)
+	return math.floor(Off.MB.plot.c * Off.MB.plot.g ^ (tonumber(m and m.pl) or 0) + 0.5)
+end
+-- web distKm / mbaNear (nearest city of any country)
+local function distKm(la1, lo1, la2, lo2)
+	local r = math.pi / 180
+	local h = math.sin((la2 - la1) * r / 2) ^ 2 + math.cos(la1 * r) * math.cos(la2 * r) * math.sin((lo2 - lo1) * r / 2) ^ 2
+	return 12742 * math.asin(math.min(1, math.sqrt(h)))
+end
+function Off.Near(lat, lon)
+	local best, d = nil, 1e9
+	for i, c in ipairs(Data.Cities) do
+		local x = distKm(c.lat, c.lon, lat, lon)
+		if x < d then
+			best, d = i, x
+		end
+	end
+	return best, d
+end
+-- point on land inside a country (web wtLand), from the exported country outlines
+local function inRing(r, x, y)
+	local inside, n = false, #r // 2
+	local j = n
+	for i = 1, n do
+		local xi, yi, xj, yj = r[2 * i - 1], r[2 * i], r[2 * j - 1], r[2 * j]
+		if (yi > y) ~= (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi then
+			inside = not inside
+		end
+		j = i
+	end
+	return inside
+end
+function Off.InLand(cty, lat, lon)
+	local ok, Bd = pcall(require, Shared:WaitForChild("Borders"))
+	local rings = ok and type(Bd) == "table" and Bd[cty] or nil
+	if not rings then
+		-- no outline: accept only spots whose nearest city is in that country
+		local ci = Off.Near(lat, lon)
+		return ci ~= nil and Data.Cities[ci].country == cty
+	end
+	for _, r in ipairs(rings) do
+		if inRing(r, lon, lat) then
+			return true
+		end
+	end
+	return false
+end
+-- candidate plots: around each city of the country, 8 bearings x a few distances; for each land size the first spot that lies in
+-- the country, is at least minKm from every city and at most maxKm. Same list on client and server (the server never takes a km).
+Off.SITE_KM = { 45, 60, 90, 120, 160, 200, 260, 330, 420, 520 }
+local siteCache = {}
+function Off.Sites(cty)
+	if siteCache[cty] then
+		return siteCache[cty]
+	end
+	local out, r = {}, math.pi / 180
+	for ci, c in ipairs(Data.Cities) do
+		if c.country == cty then
+			local got = {}
+			for _, dk in ipairs(Off.SITE_KM) do
+				for b = 0, 7 do
+					local th, dl, p1, l1 = b * math.pi / 4, dk / 6371, c.lat * r, c.lon * r
+					local p2 = math.asin(math.sin(p1) * math.cos(dl) + math.cos(p1) * math.sin(dl) * math.cos(th))
+					local l2 = l1 + math.atan2(math.sin(th) * math.sin(dl) * math.cos(p1), math.cos(dl) - math.sin(p1) * math.sin(p2))
+					local lat, lon = p2 / r, ((l2 / r + 540) % 360) - 180
+					local near, km = Off.Near(lat, lon)
+					if km >= Off.MB.minKm and km <= Off.MB.maxKm then
+						local z = Off.Sz(km)
+						if not got[z[2]] and Off.InLand(cty, lat, lon) then
+							got[z[2]] = { ci = ci, lat = math.floor(lat * 1000 + 0.5) / 1000, lon = math.floor(lon * 1000 + 0.5) / 1000, km = math.floor(km + 0.5), near = near, sz = z[2], cap = z[3] }
+						end
+					end
+				end
+			end
+			for _, z in ipairs(Off.MB.sz) do
+				if got[z[2]] then
+					got[z[2]].id = ("%d|%s"):format(ci, z[2])
+					table.insert(out, got[z[2]])
+				end
+			end
+		end
+	end
+	siteCache[cty] = out
+	return out
+end
+function Off.Site(cty, id)
+	if type(id) ~= "string" then
+		return nil
+	end
+	for _, x in ipairs(Off.Sites(cty)) do
+		if x.id == id then
+			return x
+		end
+	end
+	return nil
 end
 function Off.BaseTick(s, log)
-	local m = s.mbase
+	local m = Off.MBase(s)
 	if not m then
 		return
 	end
@@ -22725,14 +23081,34 @@ function Off.Act(s, a, x, nw, isDev)
 		if s.mbase then
 			return false, "You already have a base"
 		end
+		local st = Off.Site(p.c, x)
+		if not st then
+			return false, "Pick a site in " .. tostring(p.c)
+		end
 		if s.cash < Off.MB.fee then
-			return false, "Need " .. money(Off.MB.fee)
+			return false, "Siting a base costs " .. money(Off.MB.fee)
 		end
 		s.cash -= Off.MB.fee
-		s.mbase = { cty = p.c, b = {} }
-		return true, "Military base founded in " .. p.c
+		s.mbase = { cty = p.c, lat = st.lat, lon = st.lon, km = st.km, near = st.near, sz = st.sz, cap = st.cap, pl = 0, b = {}, at = now }
+		return true, ("🏰 Command Post established %d km from %s · %s land, %d plots"):format(st.km, Data.Cities[st.near].name, st.sz, st.cap)
+	elseif a == "mplot" then
+		-- web mbaPlot: clear the next plot, price 150M x 1.35^plots cleared, up to the land's cap
+		local m = Off.MBase(s)
+		if not m or not Off.Leader(s) then
+			return false, "Only a Leader can fund the base"
+		end
+		if m.pl >= m.cap then
+			return false, ("%s land: all %d plots are cleared. The land can't take more"):format(m.sz, m.cap)
+		end
+		local c = Off.PlotCost(m)
+		if s.cash < c then
+			return false, "The next plot costs " .. money(c)
+		end
+		s.cash -= c
+		m.pl += 1
+		return true, ("🚧 Plot %d/%d cleared"):format(m.pl, m.cap)
 	elseif a == "mbuild" then
-		local m, B = s.mbase, Off.MB.b[x]
+		local m, B = Off.MBase(s), Off.MB.b[x]
 		if not (m and B) then
 			return false, "No base"
 		end
@@ -22740,14 +23116,8 @@ function Off.Act(s, a, x, nw, isDev)
 			return false, "Only the Leader of " .. m.cty .. " can build here"
 		end
 		local cur = m.b[x]
-		if not cur then
-			local used = 0
-			for _ in pairs(m.b) do
-				used += 1
-			end
-			if used >= Off.MB.cap then
-				return false, "No free plots"
-			end
+		if not cur and Off.Used(m) >= m.pl then
+			return false, "Clear a free plot first"
 		end
 		local lv = cur and cur.lv or 0
 		if cur and cur.to then
@@ -31660,7 +32030,8 @@ return UG
 -- Living wars (web WLCFG, wlInit, wlSide, wlTarget, wlDay, wlStrike, wlLost): War.WlDay runs from Diplomacy.Day; shown in GovApps Diplomacy.
 -- Conquest and diplomacy live in Shared/Diplomacy.lua.
 -- A collapse of the side you govern starts the invasion of your country (Diplomacy.Invade) instead of handing it over at once.
--- Not ported: the shared online tension board, world-war alerts (plan task 10), arrests, the living-war map drawing (wlDraw*, wlMarch).
+-- World-war alert level (web wwScore/wwHour, s.wwL) runs at the end of War.Hour; War.TensList feeds the Gov tab "Rising tensions" list (web tensHtml).
+-- Not ported: the shared online tension board, the World War itself (web WWCFG/wwarDay), arrests, the living-war map drawing (wlDraw*, wlMarch).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -31835,6 +32206,102 @@ function War.Hour(s, log)
 	prune(s)
 	require(Shared:WaitForChild("Diplomacy")).Day(s, log)
 	War.SupDay(s, log)
+	War.WwHour(s, log)
+end
+
+-- web wwFullWars: wars at stage 4, minus ruled countries and minus your-country-vs-X wars already counted as a player war
+local function wfTens(s)
+	local d = type(s.wf) == "table" and s.wf or nil
+	return d and type(d.tens) == "table" and d.tens or {}
+end
+function War.WwFull(s)
+	local ruler = type(s.dip) == "table" and type(s.dip.ruler) == "table" and s.dip.ruler or {}
+	local pc = War.PlayerC(s)
+	local m = s.pol and s.pol.mil
+	local mw = m and type(m.wars) == "table" and m.wars or {}
+	local o = {}
+	for _, w in ipairs(s.wars or {}) do
+		if w and (w.l or 0) >= 4 and not ruler[w.a] and not ruler[w.b] and not (pc and ((w.a == pc and mw[w.b]) or (w.b == pc and mw[w.a]))) then
+			table.insert(o, w)
+		end
+	end
+	return o
+end
+-- web wwPlayerWars + wwarCount (player alliances are online only, so .al counts AI allies only)
+function War.WwCount(s)
+	local ws = War.WwFull(s)
+	local m = s.pol and s.pol.mil
+	local pn = 0
+	for _, v in pairs(m and type(m.wars) == "table" and m.wars or {}) do
+		if v then
+			pn += 1
+		end
+	end
+	local al = 0
+	for _, w in ipairs(ws) do
+		if type(w.al) == "table" and next(w.al) then
+			al += 1
+		end
+	end
+	return { n = #ws + pn, al = al }
+end
+-- web wwScore: full wars + tension meters at 80 or more
+function War.WwScore(s)
+	local w, t = War.WwCount(s).n, 0
+	for _, T in pairs(wfTens(s)) do
+		if (tonumber(type(T) == "table" and T.v) or 0) >= 80 then
+			t += 1
+		end
+	end
+	return { w = w, t = t, n = w + t }
+end
+War.WWMSG = {
+	"⚠️ World on the brink: %d full-scale wars and %d tensions near breaking point. A world war could start soon.",
+	"🚨 WORLD WAR WARNING: %d full-scale wars and %d tensions at breaking point. The world is on the edge of a world war.",
+}
+-- web wwHour: level 1 at a score of 3+, level 2 at 5+; only a rise writes the warning (s.wwL keeps the last level)
+function War.WwHour(s, log, quiet)
+	local r = War.WwScore(s)
+	local lv = r.n >= 5 and 2 or r.n >= 3 and 1 or 0
+	local was = tonumber(s.wwL) or 0
+	s.wwL = lv
+	if lv <= was or quiet then
+		return
+	end
+	table.insert(log, War.WWMSG[lv]:format(r.w, r.t))
+end
+-- web tensHtml filter: meters above 0 that involve n (or all when n is nil), not already at war, highest first.
+-- Shown only when you own a business in some country (web: COUNTRIES.some(ownsIn) || spDev()).
+function War.TensList(s, n, dev)
+	local Gov = require(Shared:WaitForChild("Gov"))
+	if not dev then
+		local any = false
+		for _, c in ipairs(COUNTRIES) do
+			if Gov.OwnsIn(s, c) then
+				any = true
+				break
+			end
+		end
+		if not any then
+			return {}
+		end
+	end
+	local WF = require(Shared:WaitForChild("WarFund"))
+	local T, ks = wfTens(s), {}
+	for k, x in pairs(T) do
+		local a, b = WF.Split(k)
+		if a and type(x) == "table" and (tonumber(x.v) or 0) > 0 and (not n or a == n or b == n) and not WF.AtWar(s, a, b) then
+			table.insert(ks, k)
+		end
+	end
+	table.sort(ks, function(x, y)
+		local vx, vy = tonumber(T[x].v) or 0, tonumber(T[y].v) or 0
+		if vx ~= vy then
+			return vx > vy
+		end
+		return x < y
+	end)
+	return ks
 end
 function War.SupDay(s, log)
 	local L = s.wsup
@@ -39825,6 +40292,42 @@ local function govPage(parent, ci)
 	end
 	n0 = officeBox(parent, n0, n)
 	n0 = warList(parent, n, n0)
+	do
+		-- web tensHtml(n): the WarFund tension meters that involve this country
+		local WF = require(Shared:WaitForChild("WarFund"))
+		local ks = War.TensList(state, n, isDev)
+		if #ks > 0 then
+			local TS = state.wf.tens
+			n0 += 1
+			section(parent, "Rising tensions", n0)
+			n0 += 1
+			local xr = buttonRow(parent, n0)
+			local cur = WF.TensX(state)
+			for _, m in ipairs(WF.C.tensx) do
+				pill(xr, "×" .. m, cur == m and "solid" or "ghost", function()
+					act("more", "wf", "tx", m)
+				end)
+			end
+			for _, k in ipairs(ks) do
+				local a, b = WF.Split(k)
+				local v = tonumber(TS[k].v) or 0
+				local st = WF.Stage(v)
+				local hx = string.sub(st[3], 2)
+				local c = WF.TensAmt(state, a, b)
+				n0 += 1
+				local tr = row(parent, n0)
+				text(tr, ('%s – %s  <font color="#%s">%s %d/100</font>'):format(a, b, #hx == 3 and (string.gsub(hx, ".", "%0%0")) or hx, string.upper(st[2]), math.floor(v + 0.5)), 14, T.ink, BOLD, 1)
+				text(tr, (WF.Allied(state, a, b) and "🛡 Allies: stays at 0 unless players fund it. " or "") .. "Shared with every player. At 100 it turns into a war. Talks lower it; selling arms raises it and pays 60% profit.", 12, T.muted, SANS, 2)
+				local br = buttonRow(tr, 3)
+				pill(br, "Fund talks " .. money(c), (state.cash or 0) >= c and "solid" or "ghost", function()
+					act("more", "wf", "tens", k, "tpeace")
+				end)
+				pill(br, "Sell arms " .. money(c), "ghost", function()
+					act("more", "wf", "tens", k, "tarms")
+				end)
+			end
+		end
+	end
 	n0 += 1
 	section(parent, "Research licence", n0)
 	n0 += 1

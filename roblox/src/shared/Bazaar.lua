@@ -1,11 +1,13 @@
 -- Auction house (web AUCL, aucLots, aucBid, aucMult), item shop (web ISH_DEFS, ishE, ishQuote, ishBuy, ishSell),
 -- weekly world events (web WEVK, WEVFX, WEVR), the story chapters (web STORYCH, stUnlock, stJournal) and the narration-only story
 -- layer: Yellow Sea arc (ysStep), fault-line lines (stSeen) and company feud lines F1-F5 (stRvHour).
--- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr};
+-- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr, pl, fin = {{k, n, left, pay}}};
+-- Item-shop financing (web ISH_DOWN/ISH_INT/ISH_TERM/ISH_MAXFIN, ishBuy fin, ishFinHr, ishTick billing capped at the balance) and shop trucks
+-- in the contract fleet (web s.pl, ishTr clamped to the truck count, ishSpd) are ported; Logistics reads them through Fleet.ShopTrucks/ShopSpd.
 -- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
--- Not ported: item financing, truck speed bonus, event price moves for goods, fuel, property and stocks; story: fault-line rows other than
+-- Not ported: event price moves for goods, fuel, property and stocks; story: fault-line rows other than
 -- the Yellow Sea one, backer-offer echoes (B3/B4), Priya/Ines calls, generals and occupation lines, the F2 needle trigger (F2 fires 2 days in).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -154,12 +156,12 @@ end
 -- ---------- item shop ----------
 B.CATS = { { "veh", "Vehicles" }, { "mac", "Machinery" }, { "upg", "Upgrades" }, { "fac", "Facilities" }, { "tec", "Tech" } }
 local DEFS = {
-	{ "pickup", "veh", "Light pickup", "Adds a contract truck; small loads pay a little less.", 16000, 5, 6, 1, "", "", { pay = -0.08 }, 1 },
-	{ "box", "veh", "Box truck", "The all-rounder. Adds a truck; slightly bigger loads.", 38000, 12, 5, 1, "", "pickup", { pay = 0.05 }, 1 },
-	{ "semi", "veh", "Semi-trailer", "Big loads. Adds a truck.", 95000, 30, 3, 2, "", "box", { pay = 0.32 }, 1 },
+	{ "pickup", "veh", "Light pickup", "Adds a contract truck; small loads pay a little less.", 16000, 5, 6, 1, "", "", { pay = -0.08, spd = 0.12 }, 1 },
+	{ "box", "veh", "Box truck", "The all-rounder. Adds a truck; slightly bigger loads.", 38000, 12, 5, 1, "", "pickup", { pay = 0.05, spd = 0.04 }, 1 },
+	{ "semi", "veh", "Semi-trailer", "Big loads. Adds a truck.", 95000, 30, 3, 2, "", "box", { pay = 0.32, spd = -0.04 }, 1 },
 	{ "reefer", "veh", "Refrigerated semi", "Premium freight rates. Adds a truck.", 150000, 48, 2, 3, "logi", "semi", { pay = 0.45 }, 1 },
-	{ "roadtrain", "veh", "Road train", "Triple trailers. Adds two trucks and heavy loads.", 420000, 120, 2, 4, "container", "reefer", { pay = 0.38 }, 2 },
-	{ "convoy", "veh", "Autonomous convoy", "Driverless platoon. Adds three trucks, best paid.", 1400000, 320, 1, 5, "robotics", "roadtrain", { pay = 0.5 }, 3 },
+	{ "roadtrain", "veh", "Road train", "Triple trailers. Adds two trucks and heavy loads.", 420000, 120, 2, 4, "container", "reefer", { pay = 0.38, spd = -0.06 }, 2 },
+	{ "convoy", "veh", "Autonomous convoy", "Driverless platoon. Adds three trucks, best paid.", 1400000, 320, 1, 5, "robotics", "roadtrain", { pay = 0.5, spd = 0.2 }, 3 },
 	{ "tractor", "mac", "Tractor", "Farms and ranches produce 10% more.", 60000, 14, 3, 1, "", "", { farm = 0.10 } },
 	{ "combine", "mac", "Combine harvester", "Farms and ranches produce 20% more.", 210000, 40, 2, 2, "mechfarm", "tractor", { farm = 0.20 } },
 	{ "rig", "mac", "Drill rig", "Mines and wells produce 10% more.", 90000, 22, 3, 1, "", "", { mine = 0.10 } },
@@ -186,37 +188,119 @@ for _, a in ipairs(DEFS) do
 	table.insert(B.ISH, i)
 	B.ISHC[i.k] = i
 end
-B.CAP = { biz = 0.25, ret = 0.4, farm = 0.6, mine = 0.6, fac = 0.6, wh = 3, upk = 0.35, rp = 40, pay = 0.6 }
+B.CAP = { biz = 0.25, ret = 0.4, farm = 0.6, mine = 0.6, fac = 0.6, wh = 3, upk = 0.35, rp = 40, pay = 0.6, spd = 0.4 }
 B.DIM, B.SELL, B.PB = 0.6, 0.5, 50
+-- web ISH_DOWN, ISH_INT, ISH_TERM (game days = real hours), ISH_MAXFIN, TRK_CEIL
+B.DOWN, B.INT, B.TERM, B.MAXFIN, B.CEIL = 0.25, 0.12, 72, 8, 1e6
 B.RET = { shop = true, rest = true, smkt = true }
 function B.Ish(s)
 	local x = type(s.ish) == "table" and s.ish or {}
 	s.ish = x
-	x.own = x.own or {}
-	x.val = x.val or {}
-	x.st = x.st or {}
+	x.own = type(x.own) == "table" and x.own or {}
+	x.val = type(x.val) == "table" and x.val or {}
+	x.st = type(x.st) == "table" and x.st or {}
+	-- web ishS: finance deals keep only sane entries for items still owned, at most ISH_MAXFIN
+	local fin = {}
+	for _, f in ipairs(type(x.fin) == "table" and x.fin or {}) do
+		local left, pay = type(f) == "table" and tonumber(f.left), type(f) == "table" and tonumber(f.pay)
+		-- a huge balance is clamped to 1e15, never dropped (dropping would forgive the debt and keep the item)
+		if left and pay and left == left and pay == pay and left > 0 and pay > 0 and B.ISHC[f.k] and (x.own[f.k] or 0) > 0 and #fin < B.MAXFIN then
+			table.insert(fin, { k = f.k, n = math.clamp(math.floor(tonumber(f.n) or 1), 1, 99), left = math.min(left, 1e15), pay = pay })
+		end
+	end
+	x.fin = fin
+	-- web ishS: s.pl = trucks the shop put into the contract pool. Old Roblox saves wrote them to an unused s.lg, so the trucks of
+	-- vehicles already owned join the pool once here (clamped to TRK_CEIL), as the web counts them.
+	if type(x.pl) ~= "number" or x.pl ~= x.pl then
+		local t = 0
+		for _, i in ipairs(B.ISH) do
+			t += i.tr * math.max(0, math.floor(tonumber(x.own[i.k]) or 0))
+		end
+		x.pl = 0
+		if t > 0 then
+			local l = require(Shared:WaitForChild("Logistics")).LG(s)
+			local a = math.max(0, math.min(t, B.CEIL - (l.trucks or 2)))
+			l.trucks = (l.trucks or 2) + a
+			x.pl = a
+		end
+	end
+	x.pl = math.max(0, math.floor(x.pl))
+	-- one-time: old saves kept x.le = 0 (read from the never-existing s.lg), so the first tick would pay lifetime contract earnings
+	-- times the vehicle pay bonus as cash. Start the bonus from what the trucks have earned so far (all saves, with or without x.pl).
+	if not x.lem then
+		x.lem = true
+		local le = tonumber(type(s.logi) == "table" and s.logi.earned) or 0
+		x.le = le == le and le or 0
+	end
 	return x
+end
+-- web ishTr: shop trucks in the pool, never more than the pool itself
+function B.Tr(s)
+	local x = s and s.ish
+	local pl = type(x) == "table" and tonumber(x.pl) or 0
+	return math.max(0, math.min(pl or 0, s and type(s.logi) == "table" and tonumber(s.logi.trucks) or 2))
+end
+-- web ishFinHr: finance payments per game day
+function B.FinHr(s)
+	local u = 0
+	for _, f in ipairs(type(s.ish) == "table" and type(s.ish.fin) == "table" and s.ish.fin or {}) do
+		u += tonumber(f.pay) or 0
+	end
+	return u
+end
+function B.FinLeft(s)
+	local u = 0
+	for _, f in ipairs(type(s.ish) == "table" and type(s.ish.fin) == "table" and s.ish.fin or {}) do
+		u += tonumber(f.left) or 0
+	end
+	return u
+end
+-- web ishTick billing: pay = min(left, pay x days), the last cent settles the deal; never pays out
+function B.FinBill(s, hours)
+	local x = s.ish
+	if type(x) ~= "table" or type(x.fin) ~= "table" or not hours or hours <= 0 then
+		return 0, 0
+	end
+	local h = math.min(hours, 48)
+	local paid, keep = 0, {}
+	for _, f in ipairs(x.fin) do
+		local left, pay = tonumber(f.left) or 0, tonumber(f.pay) or 0
+		local p = math.clamp(pay * h, 0, math.max(0, left))
+		if left - p <= 0.5 then
+			p = math.max(0, left)
+		end
+		f.left = left - p
+		s.cash -= p
+		paid += p
+		if f.left > 0.5 then
+			table.insert(keep, f)
+		end
+	end
+	local done = #x.fin - #keep
+	x.fin = keep
+	return paid, done
 end
 local function dim(n)
 	return n > 0 and 1 + B.DIM * (n - 1) or 0
 end
 function B.E(s)
-	local e = { biz = 0, ret = 0, farm = 0, mine = 0, fac = 0, wh = 0, upk = 0, rp = 0, pay = 0 }
+	local e = { biz = 0, ret = 0, farm = 0, mine = 0, fac = 0, wh = 0, upk = 0, rp = 0, pay = 0, spd = 0 }
 	local x = s and s.ish
 	if type(x) ~= "table" or type(x.own) ~= "table" then
 		return e
 	end
-	local p, tr = 0, math.max(1, s.lg and s.lg.trucks or 2)
+	local p, sp, tr = 0, 0, math.max(1, type(s.logi) == "table" and tonumber(s.logi.trucks) or 2)
 	for _, i in ipairs(B.ISH) do
 		local n = x.own[i.k] or 0
 		if n > 0 then
 			for k, v in pairs(i.eff) do
-				if k ~= "pay" then
+				if k ~= "pay" and k ~= "spd" then
 					e[k] += v * dim(n)
 				end
 			end
 			if i.tr > 0 then
 				p += n * i.tr * (i.eff.pay or 0)
+				sp += n * i.tr * (i.eff.spd or 0)
 			end
 		end
 	end
@@ -224,7 +308,12 @@ function B.E(s)
 		e[k] = math.min(c, e[k])
 	end
 	e.pay = math.clamp(p / tr, -0.3, B.CAP.pay)
+	e.spd = math.clamp(sp / tr, -0.3, B.CAP.spd)
 	return e
+end
+-- web ishSpd: contract trucks drive 1 + spd times as fast (fleet average, -30%..+40%)
+function B.Spd(s)
+	return s and type(s.ish) == "table" and (1 + B.E(s).spd) or 1
 end
 function B.IshUpkeep(s)
 	local u = 0
@@ -464,6 +553,12 @@ function B.EvBoard(w, mine)
 end
 local function evTick(s, log, ctx)
 	local now = ctx.now
+	-- one-time: old saves kept E.le = 0, so a live Freight Rush would score lifetime contract earnings at once
+	if type(s.evt) == "table" and not s.evt.lem then
+		s.evt.lem = true
+		local le = tonumber(type(s.logi) == "table" and s.logi.earned) or 0
+		s.evt.le = le == le and le or 0
+	end
 	local c = B.EvCur(now)
 	if c then
 		local E = B.Evt(s)
@@ -476,7 +571,7 @@ local function evTick(s, log, ctx)
 			end
 			B.Score(s, "tour", t * ctx.hours)
 		end
-		local le = s.lg and s.lg.earned or 0
+		local le = type(s.logi) == "table" and tonumber(s.logi.earned) or 0
 		if E.le and le > E.le then
 			B.Score(s, "rush", le - E.le)
 		end
@@ -1155,6 +1250,7 @@ function B.Worth(s)
 		for _, v in pairs(s.ish.val or {}) do
 			t += v * B.SELL
 		end
+		t -= B.FinLeft(s) -- web ishAssets: open finance debt counts against you
 	end
 	return t
 end
@@ -1164,19 +1260,23 @@ function B.Tick(s, log, ctx)
 	storyTick(s, log, ctx)
 	if type(s.ish) == "table" then
 		local x = B.Ish(s)
+		local _, done = B.FinBill(s, ctx.hours)
+		if done > 0 then
+			table.insert(log, ("🛒 Item shop: %d finance deal%s paid off"):format(done, done > 1 and "s" or ""))
+		end
 		local e = B.E(s)
 		if e.rp > 0 and ctx.hours then
 			s.rp = (s.rp or 0) + e.rp * ctx.hours
 		end
 		-- vehicle pay bonus on what the contract trucks earned since the last tick
-		local le = s.lg and s.lg.earned or 0
+		local le = type(s.logi) == "table" and tonumber(s.logi.earned) or 0
 		if x.le and le > x.le and e.pay ~= 0 then
 			s.cash += (le - x.le) * e.pay
 		end
 		x.le = le
 	end
 end
-function B.Act(s, ctx, a, x, y)
+function B.Act(s, ctx, a, x, y, z)
 	local now = ctx.now
 	if a == "bid" then
 		local o = B.Lots(B.Wk(now))[tonumber(x) or 0]
@@ -1213,23 +1313,59 @@ function B.Act(s, ctx, a, x, y)
 			return false, "Not enough stock this week"
 		end
 		local tot = B.Quote(s, i, q, now)
-		if s.cash < tot then
-			return false, "Needs " .. money(tot)
+		local fin = z == true or z == 1 or z == "fin"
+		if fin then
+			-- web ishBuy fin: 25% down, the rest plus 12% interest over 72 game days
+			if #S.fin >= B.MAXFIN then
+				return false, "Too many open finance deals"
+			end
+			local down = math.floor(tot * B.DOWN + 0.5)
+			if s.cash < down then
+				return false, "Need " .. money(down) .. " down"
+			end
+			local debt = math.floor((tot - down) * (1 + B.INT) + 0.5)
+			s.cash -= down
+			if debt > 0 then
+				table.insert(S.fin, { k = i.k, n = q, left = debt, pay = debt / B.TERM })
+			end
+		else
+			if s.cash < tot then
+				return false, "Needs " .. money(tot)
+			end
+			s.cash -= tot
 		end
-		s.cash -= tot
 		S.own[i.k] = (S.own[i.k] or 0) + q
 		S.val[i.k] = (S.val[i.k] or 0) + tot
 		S.st[i.k] = (S.st[i.k] or 0) + q
-		if i.tr > 0 and type(s.lg) == "table" then
-			s.lg.trucks = (s.lg.trucks or 2) + i.tr * q
+		if i.tr > 0 then
+			-- web: shop trucks always join the contract pool (clamped to TRK_CEIL), tracked in s.pl
+			local l = require(Shared:WaitForChild("Logistics")).LG(s)
+			local a = math.max(0, math.min(i.tr * q, B.CEIL - (l.trucks or 2)))
+			l.trucks = (l.trucks or 2) + a
+			S.pl += a
 		end
-		return true, ("Bought %d × %s for %s"):format(q, i.n, money(tot))
+		return true, ("Bought %d × %s%s for %s"):format(q, i.n, fin and " on finance" or "", money(tot))
 	elseif a == "isell" then
 		local i = B.ISHC[x]
 		local S = B.Ish(s)
 		local n = i and S.own[i.k] or 0
 		if n < 1 then
 			return false, "Nothing to sell"
+		end
+		for _, f in ipairs(S.fin) do
+			if f.k == i.k then
+				return false, "Pay off the finance deal first"
+			end
+		end
+		-- web ishSell: its trucks leave the pool, never trucks you bought yourself and never busy ones
+		-- (Roblox has no idle fleet vehicles, so all of its trucks come from the pool: fewer than i.tr shop trucks there = busy)
+		local fromP, l = 0, nil
+		if i.tr > 0 then
+			l = require(Shared:WaitForChild("Logistics")).LG(s)
+			fromP = i.tr
+			if fromP > S.pl or (l.trucks or 2) - fromP < math.max(1, #(l.jobs or {})) then
+				return false, "Its trucks are busy"
+			end
 		end
 		for _, j in ipairs(B.ISH) do
 			if j.prev == i.k and (S.own[j.k] or 0) > 0 and n == 1 then
@@ -1240,8 +1376,9 @@ function B.Act(s, ctx, a, x, y)
 		S.val[i.k] = (S.val[i.k] or 0) * (n - 1) / n
 		S.own[i.k] = n - 1
 		s.cash += v
-		if i.tr > 0 and type(s.lg) == "table" then
-			s.lg.trucks = math.max(2, (s.lg.trucks or 2) - i.tr)
+		if fromP > 0 then
+			l.trucks = (l.trucks or 2) - fromP
+			S.pl -= fromP
 		end
 		return true, ("Sold a %s for %s"):format(string.lower(i.n), money(v))
 	end
@@ -1323,6 +1460,18 @@ local function shopUI(body, kit)
 			kit.repaint()
 		end)
 	end
+	local fins = type(s.ish) == "table" and type(s.ish.fin) == "table" and s.ish.fin or {}
+	local tr = type(s.logi) == "table" and tonumber(s.logi.trucks) or 2
+	txt(("Finance %s/day · %d deal%s · %s left · Fleet %d trucks (%d from the shop) · pay %+d%% · speed %+d%%"):format(kit.money(B.FinHr(s)), #fins, #fins == 1 and "" or "s", kit.money(B.FinLeft(s)), tr, B.Tr(s), math.floor(e.pay * 100 + 0.5), math.floor(e.spd * 100 + 0.5)), T.muted, 12, kit.MONO)
+	local fb = kit.buttons(kit.row(body, nx()), 1)
+	kit.pill(fb, "Pay cash", ui.fin and "ghost" or "solid", function()
+		ui.fin = false
+		kit.repaint()
+	end)
+	kit.pill(fb, ("Finance: %d%% down, %d days, %d%% interest"):format(B.DOWN * 100, B.TERM, B.INT * 100), ui.fin and "solid" or "ghost", function()
+		ui.fin = true
+		kit.repaint()
+	end)
 	txt(("Prices move each week (now ×%.2f). Each extra copy costs 5%% more and adds 60%% of the first one's effect. Stock refills every 7 days."):format(B.Mk(ui.cat, now)))
 	for _, i in ipairs(B.ISH) do
 		if i.cat == ui.cat then
@@ -1335,16 +1484,29 @@ local function shopUI(body, kit)
 			if #req > 0 then
 				kit.text(b, "Needs: " .. table.concat(req, ", "), 11, T.bad, kit.SANS, 1)
 			else
-				kit.pill(b, "Buy " .. kit.money(B.Quote(s, i, 1, now)), "solid", function()
-					kit.act("more", "baz", "ibuy", i.k, 1)
+				local tot = B.Quote(s, i, 1, now)
+				kit.pill(b, ui.fin and (kit.money(math.floor(tot * B.DOWN + 0.5)) .. " down") or ("Buy " .. kit.money(tot)), "solid", function()
+					kit.act("more", "baz", "ibuy", i.k, 1, ui.fin == true)
 				end)
 			end
-			if n > 0 then
+			local owed = false
+			for _, f in ipairs(fins) do
+				owed = owed or f.k == i.k
+			end
+			if n > 0 and not owed then
 				kit.pill(b, "Sell", "ghost", function()
 					kit.act("more", "baz", "isell", i.k)
 				end)
 			end
 		end
+	end
+	kit.section(body, "Finance deals", nx())
+	for _, f in ipairs(fins) do
+		local it = B.ISHC[f.k]
+		txt(("%d x %s · %s/day · %s left · about %d days"):format(f.n or 1, it and it.n or f.k, kit.money(f.pay or 0), kit.money(f.left or 0), math.ceil((f.left or 0) / math.max(1e-9, f.pay or 1))), T.ink)
+	end
+	if #fins == 0 then
+		txt("No open finance deals.")
 	end
 end
 local function eventsUI(body, kit)
