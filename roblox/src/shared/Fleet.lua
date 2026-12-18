@@ -1,4 +1,5 @@
--- Depots (per-city stock, S.inv) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs).
+-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
+-- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk).
 -- Goods live in the city depot where they were made or bought; vehicles move them between cities.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -97,10 +98,172 @@ end
 function Fleet.CanGo(v, from, to)
 	return from ~= to and (Fleet.ByKey[v.type].cls ~= "truck" or Fleet.Landmass(from) == Fleet.Landmass(to))
 end
--- Units of g one vehicle loads (cap is tonnes).
+-- Vehicle upgrades, bought per vehicle (web FUP, index.html 1533): Engine tuning +8% speed and Reinforced chassis +12% capacity
+-- a level, max 20, cost base x 1.6^level and x1.3 a level past level 10. Every vehicle type can be upgraded (web isTruck).
+Fleet.FUP = {
+	spd = { n = "Engine tuning", d = "drives faster", per = 0.08, max = 20, base = 25000, g = 1.6 },
+	cap = { n = "Reinforced chassis", d = "carries more weight", per = 0.12, max = 20, base = 30000, g = 1.6 },
+}
+Fleet.FUPK = { "spd", "cap" }
+local function rnd(x)
+	return math.floor(x + 0.5)
+end
+-- web fupMig: old fleet-wide levels (s.fup) carry over once to every vehicle owned at the switch that has no levels yet.
+-- Levels only; no cash moves, and v.upPaid stays 0 so resale never pays back for levels bought fleet-wide.
+function Fleet.Mig(s)
+	if s.fupMig then
+		return
+	end
+	s.fupMig = 1
+	local o = type(s.fup) == "table" and s.fup or {}
+	local sp, ca = tonumber(o.spd) or 0, tonumber(o.cap) or 0
+	if sp == 0 and ca == 0 then
+		return
+	end
+	for _, v in ipairs(s.fleet or {}) do
+		if Fleet.ByKey[v.type] and not v.up then
+			v.up = { spd = math.min(Fleet.FUP.spd.max, sp), cap = math.min(Fleet.FUP.cap.max, ca) }
+		end
+	end
+end
+-- web fupLv: whole level 0..max
+function Fleet.Lv(v, k)
+	local F = Fleet.FUP[k]
+	if not (F and v and Fleet.ByKey[v.type]) then
+		return 0
+	end
+	local l = tonumber(type(v.up) == "table" and v.up[k]) or 0
+	if l ~= l then
+		return 0
+	end
+	return math.max(0, math.min(F.max, math.floor(l)))
+end
+-- web fupM
+function Fleet.M(v, k)
+	return 1 + Fleet.FUP[k].per * Fleet.Lv(v, k)
+end
+-- web fupCostL
+function Fleet.UpCostL(k, l)
+	local F = Fleet.FUP[k]
+	return rnd(F.base * F.g ^ math.min(l, 10) * 1.3 ^ math.max(0, l - 10))
+end
+-- web fupCost (0 when maxed)
+function Fleet.UpCost(v, k)
+	local l = Fleet.Lv(v, k)
+	return l >= Fleet.FUP[k].max and 0 or Fleet.UpCostL(k, l)
+end
+-- web fupMaxCost: every remaining level
+function Fleet.UpMaxCost(v, k)
+	local t = 0
+	for l = Fleet.Lv(v, k), Fleet.FUP[k].max - 1 do
+		t += Fleet.UpCostL(k, l)
+	end
+	return t
+end
+-- web fupSpent: list price of the levels the vehicle has
+function Fleet.UpSpent(v)
+	local t = 0
+	for _, k in ipairs(Fleet.FUPK) do
+		for l = 0, Fleet.Lv(v, k) - 1 do
+			t += Fleet.UpCostL(k, l)
+		end
+	end
+	return t
+end
+local function vname(v)
+	return ("%s #%s"):format(Fleet.ByKey[v.type].name, tostring(v.id))
+end
+local function findV(s, id)
+	id = tonumber(id)
+	for i, v in ipairs(s.fleet or {}) do
+		if v.id == id then
+			return v, i
+		end
+	end
+	return nil
+end
+local function addPaid(v, c)
+	v.upPaid = math.max(0, tonumber(v.upPaid) or 0) + c
+end
+-- web fupBuy: one level. Server computes level and price; the client only names the vehicle and the upgrade.
+function Fleet.UpBuy(s, id, k)
+	local F, v = Fleet.FUP[k], findV(s, id)
+	if not (F and v and Fleet.ByKey[v.type]) then
+		return false, "Vehicle not found"
+	end
+	local l, c = Fleet.Lv(v, k), Fleet.UpCost(v, k)
+	if l >= F.max then
+		return false, ("%s is maxed out on %s"):format(F.n, vname(v))
+	end
+	if s.cash < c then
+		return false, ("Need $%d for %s"):format(c, F.n)
+	end
+	s.cash -= c
+	v.up = type(v.up) == "table" and v.up or {}
+	v.up[k] = l + 1
+	addPaid(v, c)
+	return true, ("%s: %s level %d, %s +%d%%"):format(vname(v), F.n, l + 1, k == "spd" and "drives" or "carries", rnd(F.per * (l + 1) * 100))
+end
+-- web fupMax: every remaining level, or as many as the cash covers
+function Fleet.UpMax(s, id, k)
+	local F, v = Fleet.FUP[k], findV(s, id)
+	if not (F and v and Fleet.ByKey[v.type]) then
+		return false, "Vehicle not found"
+	end
+	local l0 = Fleet.Lv(v, k)
+	if l0 >= F.max then
+		return false, ("%s is maxed out on %s"):format(F.n, vname(v))
+	end
+	local l, spent = l0, 0
+	while l < F.max and s.cash - spent >= Fleet.UpCostL(k, l) do
+		spent += Fleet.UpCostL(k, l)
+		l += 1
+	end
+	if l == l0 then
+		return false, ("Need $%d for %s"):format(Fleet.UpCostL(k, l0), F.n)
+	end
+	s.cash -= spent
+	v.up = type(v.up) == "table" and v.up or {}
+	v.up[k] = l
+	addPaid(v, spent)
+	return true, ("%s: %s %d→%d%s for $%d, %s +%d%%"):format(vname(v), F.n, l0, l, l < F.max and " (as far as your cash went)" or " (maxed)", spent, k == "spd" and "drives" or "carries", rnd(F.per * l * 100))
+end
+-- web fxCond: condition 0-100 (100 until freight wear is ported)
+function Fleet.Cond(v)
+	local c = tonumber(v and v.cond)
+	return (c and c >= 0 and c <= 100) and c or 100
+end
+-- web vSellOk: parked, empty and idle (not on the road, no route, job, line, auction or shop duty)
+function Fleet.SellOk(v)
+	return v ~= nil and not v.ish and not v.arr and not v.job and not v.lco and not v.route and not v.al and not v.cargo and v.hm == nil and v.city ~= nil
+end
+-- web vSellP: 60% of the price paid, scaled by condition, plus half of the upgrades. Upgrades count only up to the cash actually
+-- paid for them on this vehicle (v.upPaid), so levels carried over by fupMig pay nothing back and resale never tops what was paid.
+function Fleet.SellP(v)
+	local V = Fleet.ByKey[v.type]
+	local paid = math.max(0, tonumber(v.paid) or (V and V.cost) or 0)
+	local up = math.min(Fleet.UpSpent(v), math.max(0, tonumber(v.upPaid) or 0))
+	return rnd(paid * 0.6 * Fleet.Cond(v) / 100 + up * 0.5)
+end
+-- Sell in one step: the vehicle leaves the fleet and the cash lands together; a second request finds no vehicle.
+function Fleet.Sell(s, id)
+	local v, i = findV(s, id)
+	if not (v and Fleet.ByKey[v.type]) then
+		return false, "Vehicle not found"
+	end
+	if not Fleet.SellOk(v) then
+		return false, "That vehicle is busy and can't be sold right now"
+	end
+	local p = Fleet.SellP(v)
+	table.remove(s.fleet, i)
+	s.cash += p
+	return true, ("Sold %s for $%d"):format(vname(v), p)
+end
+
+-- Units of g one vehicle loads (cap is tonnes), with its own chassis upgrade (web capV).
 function Fleet.CapU(v, g, s)
 	local V = Fleet.ByKey[v.type]
-	return V.cap * (s and Research.VehCap(s, V.cls) or 1) / Fleet.Tpu(g)
+	return V.cap * (s and Research.VehCap(s, V.cls) or 1) * Fleet.M(v, "cap") / Fleet.Tpu(g)
 end
 -- Fuel for a leg: full-load cost per km × (40% fixed + 60% by load).
 function Fleet.Fuel(v, km, tons)
@@ -116,7 +279,7 @@ function Fleet.LegSec(v, from, to, s)
 			k = V.cls == "truck" and 0.75 or 0.8
 		end
 	end
-	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / (V.spd * Research.VehSpd(s or {}, V.cls)) * 3600 * k
+	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / (V.spd * Research.VehSpd(s or {}, V.cls) * Fleet.M(v, "spd")) * 3600 * k
 end
 -- Send a vehicle; g loads up to capacity from the depot. Returns ok, message.
 function Fleet.Depart(s, v, to, g)
