@@ -292,6 +292,125 @@ do
 	check("direct same-server fallback", ok and s.cash == 60 and t.cash == 40)
 end
 
+-- ---------- 8. NaN / inf amounts (Send, Check, Act, Sweep claim) ----------
+do
+	local nan = 0 / 0
+	local S = newStore()
+	local a = player(1, 1e9)
+	local d = player(DEV, 1e15, true)
+	local function no(who, amt, want, label)
+		local ok, msg = O.Send(who.s, who.ctx(), S.st, 2, "P2", amt)
+		check("send refused " .. label, not ok and type(msg) == "string" and msg:find(want, 1, true) ~= nil, msg)
+	end
+	no(a, nan, "Minimum transfer is $1", "NaN")
+	no(a, "nan", "Minimum transfer is $1", '"nan"')
+	no(a, math.huge, "Maximum per transfer is $500.00B", "inf")
+	no(a, "inf", "Maximum per transfer is $500.00B", '"inf"')
+	no(a, -math.huge, "Minimum transfer is $1", "-inf")
+	no(d, math.huge, "Dev account: max $100.00T per transfer", "dev inf")
+	no(d, nan, "Minimum transfer is $1", "dev NaN")
+	check("NaN/inf: cash untouched", a.s.cash == 1e9 and d.s.cash == 1e15 and a.s.cash == a.s.cash)
+	check("NaN/inf: nothing sent", qlen(S, 2) == 0 and next(a.s.xfo) == nil and a.saves == 0)
+	for _, v in ipairs({ nan, math.huge, -math.huge }) do
+		check("Check refuses " .. tostring(v), O.Check({ cash = 1e30 }, false, v) ~= nil)
+		check("Check refuses (dev) " .. tostring(v), O.Check({ cash = 1e30 }, true, v) ~= nil)
+	end
+	check("Check refuses non-number", O.Check({ cash = 10 }, false, "5") ~= nil)
+	check("Check still allows $5", O.Check({ cash = 10 }, false, 5) == nil)
+	-- direct same-server path
+	for _, v in ipairs({ nan, "nan", math.huge, -math.huge, "inf" }) do
+		local s, t = { cash = 100 }, { cash = 0 }
+		local ok = O.Act(s, { direct = true, dev = false, now = clock, player = { UserId = 1, Name = "A" }, peer = function()
+			return t, "B"
+		end }, "send", 2, v)
+		check("Act refuses " .. tostring(v), not ok and s.cash == 100 and t.cash == 0, s.cash)
+	end
+	-- forged inbox entries with NaN / inf / "nan" values are dropped unpaid
+	local b = player(2, 50)
+	S.box[2] = { q = {}, done = {} }
+	for i, v in ipairs({ nan, "nan", math.huge, -math.huge, "inf" }) do
+		table.insert(S.box[2].q, { id = "bad" .. i, f = DEV, fn = "X", to = 2, v = v, t = clock })
+	end
+	table.insert(S.box[2].q, { id = "good", f = 5, fn = "Y", to = 2, v = 10, t = clock })
+	O.Sweep(b.s, b.ctx(), S.st)
+	check("Sweep pays only the good entry", b.s.cash == 60, b.s.cash)
+	check("Sweep clears the bad entries too", qlen(S, 2) == 0)
+end
+
+-- ---------- 9. join window (ctx.syncing) ----------
+do
+	local S = newStore()
+	local a, b = player(1, 1000), player(2, 0)
+	local c = a.ctx()
+	c.syncing = true
+	local ok, msg = O.Send(a.s, c, S.st, 2, "P2", 100)
+	check("send refused while syncing", not ok and msg == O.SYNC and a.s.cash == 1000 and a.saves == 0, msg)
+	check("syncing message", O.SYNC:find("syncing", 1, true) ~= nil)
+	check("send works after the window", (O.Send(a.s, a.ctx(), S.st, 2, "P2", 100)))
+	local cb = b.ctx()
+	cb.syncing = true
+	O.Sweep(b.s, cb, S.st)
+	check("no sweep while syncing", b.s.cash == 0 and qlen(S, 2) == 1)
+	O.Sweep(b.s, b.ctx(), S.st)
+	check("swept after the window", b.s.cash == 100 and qlen(S, 2) == 0)
+end
+
+-- ---------- 10. flags reset after an error ----------
+do
+	local S = newStore()
+	local a = player(1, 1000)
+	local boom = deep(S.st)
+	boom.qget = function()
+		error("qget exploded")
+	end
+	boom.qupdate = function()
+		error("qupdate exploded")
+	end
+	check("Sweep error passed on", not pcall(O.Sweep, a.s, a.ctx(), boom))
+	check("sweeping flag reset", O.sweeping[1] == nil)
+	a.s.xfo = { x1 = { id = "x1", f = 1, fn = "P1", to = 2, tn = "P2", v = 5, t = clock } }
+	O.Flush(a.s, a.ctx(), S.st) -- delivers x1
+	a.s.xfo = { x2 = { id = "x2", f = 1, fn = "P1", to = 2, tn = "P2", v = 5, t = clock } }
+	local c = a.ctx()
+	c.save = function()
+		error("save exploded")
+	end
+	-- Flush delivers x2 then its save throws
+	check("Flush error passed on", not pcall(O.Flush, a.s, c, S.st))
+	check("flushing flag reset", O.flushing[1] == nil)
+	-- Send: a throwing save is undone like a failed one; a throwing store leaves the entry queued
+	local ok, msg = O.Send(a.s, c, S.st, 2, "P2", 100)
+	check("Send with throwing save refused and undone", not ok and a.s.cash == 1000 and O.busy[1] == nil, msg)
+	local ok2, _, r = O.Send(a.s, a.ctx(), boom, 2, "P2", 100)
+	check("Send with throwing store queues", ok2 and r == "err" and a.s.cash == 900 and O.busy[1] == nil)
+	-- an error anywhere inside the send still clears busy
+	local c3 = a.ctx()
+	c3.id = function()
+		error("id exploded")
+	end
+	check("Send error passed on", not pcall(O.Send, a.s, c3, S.st, 2, "P2", 1))
+	check("busy flag reset", O.busy[1] == nil)
+	check("can send again", (O.Send(a.s, a.ctx(), S.st, 2, "P2", 1)))
+end
+
+-- ---------- 11. Flush refund of a full inbox updates the original history row ----------
+do
+	local S = newStore()
+	local a = player(1, 1000)
+	S.down = true
+	local ok, _, r = O.Send(a.s, a.ctx(), S.st, 4, "P4", 300)
+	S.down = false
+	check("queued while store down", ok and r == "err" and a.s.xf[1].q == true and a.s.cash == 700)
+	S.box[4] = { q = {}, done = {} }
+	for i = 1, O.QMAX do
+		table.insert(S.box[4].q, { id = "z" .. i, f = 9, fn = "Z", to = 4, v = 1, t = clock })
+	end
+	local log = O.Flush(a.s, a.ctx(), S.st)
+	check("refunded", a.s.cash == 1000 and next(a.s.xfo) == nil and #log == 1, log[1])
+	check("one history row, marked failed and not queued", #a.s.xf == 1 and a.s.xf[1].fail == true and a.s.xf[1].q == nil, #a.s.xf)
+	check("refund saved", a.saved.cash == 1000 and a.saved.xf[1].fail == true)
+end
+
 print(("test_online: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failed")

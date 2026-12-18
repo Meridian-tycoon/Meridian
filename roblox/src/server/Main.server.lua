@@ -2477,13 +2477,31 @@ end)
 -- in DataStore "meridia_xfer_v1" (key "x<UserId>", UpdateAsync, idempotent by transfer id). The sender's save is written first (the send
 -- stops and is undone if it fails); unsent entries stay in the sender's save and are retried every minute. The recipient's server sweeps
 -- the inbox when they join, every minute and on a MessagingService ping ("meridia_xf"); a recipient in this server is swept at once.
--- Without DataStores (Studio without API access) Send Money falls back to the old same-server direct transfer (Online.Act).
+-- Without the DataStore API (Studio without API access, XF.ds nil) Send Money falls back to the old same-server direct transfer
+-- (Online.Act). With the API, sends are refused while the availability probe is pending or failed ("The bank is unavailable").
+-- Join window: a player's first Online.JOIN (20) seconds are not swept and can't send, because a quick server hop lets the old
+-- server's PlayerRemoving save land after this server's transfer save and overwrite it. This only narrows that race for transfers;
+-- a real session lock on the player save is a separate, game-wide save issue.
 do
 	local XO = require(Shared:WaitForChild("Online"))
-	local XF = { ok = false }
+	local XF = { ok = false, joinT = {} }
 	pcall(function()
 		XF.ds = DataStoreService:GetDataStore("meridia_xfer_v1")
 	end)
+	-- join time per UserId (os.clock), for the join window
+	Players.PlayerAdded:Connect(function(player)
+		XF.joinT[player.UserId] = os.clock()
+	end)
+	for _, p in ipairs(Players:GetPlayers()) do
+		XF.joinT[p.UserId] = XF.joinT[p.UserId] or os.clock()
+	end
+	Players.PlayerRemoving:Connect(function(player)
+		XF.joinT[player.UserId] = nil
+	end)
+	local function syncing(player)
+		local t0 = XF.joinT[player.UserId]
+		return t0 ~= nil and os.clock() - t0 < XO.JOIN
+	end
 	XF.st = {
 		qget = function(uid)
 			return pcall(function()
@@ -2506,6 +2524,7 @@ do
 			name = string.sub(player.Name, 1, 20),
 			dev = Economy.IsDev(player),
 			now = os.time(),
+			syncing = syncing(player),
 			id = function()
 				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 			end,
@@ -2539,8 +2558,8 @@ do
 	-- retry my unsent transfers, then claim my inbox
 	local function sweep(player)
 		local s = states[player]
-		if not (XF.ok and s and store) then
-			return
+		if not (XF.ok and s and store) or syncing(player) then
+			return -- the 60 s timer or the join sweep picks it up after the join window
 		end
 		local okF, l1 = pcall(XO.Flush, s, XF.ctx(player, s), XF.st)
 		if okF then
@@ -2595,8 +2614,12 @@ do
 		if to == player.UserId then
 			return false, "That is you"
 		end
-		if not (XF.ok and store) then
-			-- no DataStores here: same-server direct transfer only
+		if XF.ds and not (XF.ok and store) then
+			-- DataStore API present but the probe is pending or failed: never fall back to the unsaved direct path
+			return false, "The bank is unavailable, try again shortly"
+		end
+		if not XF.ds then
+			-- no DataStore API here (Studio without API access): same-server direct transfer only, nothing saved
 			return More.Act(s, { direct = true, dev = Economy.IsDev(player), now = os.time(), player = player, peer = function(uid)
 				for p, st in pairs(states) do
 					if p.UserId == uid then
@@ -2605,6 +2628,9 @@ do
 				end
 				return nil
 			end }, "online", "send", to, y)
+		end
+		if syncing(player) then
+			return false, XO.SYNC
 		end
 		local tn = nameOf(to)
 		if not tn then
@@ -2624,16 +2650,20 @@ do
 	end
 	task.spawn(function()
 		-- availability probe, then sweeps: on join, on a ping, and every 60 s
-		for try = 1, 3 do
-			XF.ok = (XF.ds and XF.st.qget(0)) and true or false
-			if XF.ok or not XF.ds then
-				break
-			end
-			task.wait(5 * try)
-		end
-		if not XF.ok then
-			warn("Meridia: cross-server transfers unavailable (DataStore not reachable); Send Money works inside this server only")
+		if not XF.ds then
+			warn("Meridia: no DataStore API; Send Money works inside this server only")
 			return
+		end
+		local try = 0
+		while not XF.ok do
+			XF.ok = XF.st.qget(0) and true or false
+			if not XF.ok then
+				try += 1
+				if try == 3 then
+					warn("Meridia: transfer bank not reachable (DataStore); Send Money is refused until it is, retrying every minute")
+				end
+				task.wait(try < 3 and 5 * try or 60)
+			end
 		end
 		pcall(function()
 			game:GetService("MessagingService"):SubscribeAsync("meridia_xf", function(m)
@@ -2643,6 +2673,7 @@ do
 				end
 			end)
 		end)
+		-- first sweep once the save is loaded and the join window is over (see the comment above this block)
 		local function onJoin(player)
 			for _ = 1, 30 do
 				if states[player] or not player.Parent then
@@ -2650,7 +2681,13 @@ do
 				end
 				task.wait(1)
 			end
-			sweep(player)
+			local t0 = XF.joinT[player.UserId]
+			if t0 then
+				task.wait(math.max(0, XO.JOIN - (os.clock() - t0)) + 0.1)
+			end
+			if player.Parent then
+				sweep(player)
+			end
 		end
 		Players.PlayerAdded:Connect(onJoin)
 		for _, p in ipairs(Players:GetPlayers()) do

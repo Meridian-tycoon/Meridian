@@ -22,6 +22,31 @@ O.KEEP = 30 * 86400 -- claimed ids are remembered at least this long (and in s.x
 O.DONEMAX = 5000 -- claimed-id tombstones kept in an inbox
 O.HIST = 10 -- web xfLog keeps 10
 O.busy, O.pend, O.sweeping, O.flushing = {}, {}, {}, {}
+O.JOIN = 20 -- seconds after joining before sends and sweeps run (the last server's leave-save may still land)
+O.SYNC = "Your bank is syncing, try again in a few seconds"
+
+-- whole-dollar amount like web Math.floor(+XF.amt||0): NaN (tonumber("nan"), a NaN remote arg) becomes 0; ±inf stays and is refused by Check
+local function whole(v)
+	local n = math.floor(tonumber(v) or 0)
+	if n ~= n then
+		return 0
+	end
+	return n
+end
+O.whole = whole
+local function finite(n)
+	return type(n) == "number" and n == n and n > -math.huge and n < math.huge
+end
+-- run f with flag tbl[key] set, and clear it even if f errors (the error is passed on)
+local function guarded(tbl, key, f, ...)
+	tbl[key] = true
+	local r = table.pack(pcall(f, ...))
+	tbl[key] = nil
+	if not r[1] then
+		error(r[2], 0)
+	end
+	return table.unpack(r, 2, r.n)
+end
 
 local function money(v)
 	local a = math.abs(v)
@@ -53,6 +78,9 @@ local function cleanNote(n)
 end
 -- web xfSend's checks, same order and caps
 function O.Check(s, dev, amt)
+	if type(amt) ~= "number" or amt ~= amt or amt == -math.huge then
+		return ("Minimum transfer is %s"):format(money(O.MIN))
+	end
 	if dev and amt > O.DEVCAP then
 		return ("Dev account: max %s per transfer"):format(money(O.DEVCAP))
 	end
@@ -61,6 +89,9 @@ function O.Check(s, dev, amt)
 	end
 	if not dev and amt > O.CAP then
 		return ("Maximum per transfer is %s"):format(money(O.CAP))
+	end
+	if not finite(amt) then
+		return ("Maximum per transfer is %s"):format(money(dev and O.DEVCAP or O.CAP))
 	end
 	if amt > (s.cash or 0) then
 		return ("You only have %s in cash"):format(money(math.max(0, s.cash or 0)))
@@ -103,7 +134,7 @@ end
 function O.Send(s, ctx, st, to, toName, amt, note)
 	O.S(s)
 	to = tonumber(to)
-	amt = math.floor(tonumber(amt) or 0)
+	amt = whole(amt)
 	if not to or to <= 0 or to ~= math.floor(to) then
 		return false, "Pick who to send to"
 	end
@@ -114,9 +145,15 @@ function O.Send(s, ctx, st, to, toName, amt, note)
 	if why then
 		return false, why
 	end
+	if ctx.syncing then
+		return false, O.SYNC
+	end
 	if O.busy[ctx.uid] then
 		return false, "A transfer is already being sent"
 	end
+	return guarded(O.busy, ctx.uid, O._send, s, ctx, st, to, toName, amt, note)
+end
+function O._send(s, ctx, st, to, toName, amt, note)
 	toName = string.sub(tostring(toName or "Player"), 1, 20)
 	local id = ctx.id()
 	local e = { id = id, f = ctx.uid, fn = string.sub(tostring(ctx.name or "Player"), 1, 20), to = to, tn = toName, v = amt, t = ctx.now }
@@ -125,21 +162,22 @@ function O.Send(s, ctx, st, to, toName, amt, note)
 		e.n = n
 	end
 	-- 1. take the cash and keep the entry in my save; stop and undo if the save fails (the inbox is not touched)
-	O.busy[ctx.uid] = true
 	O.pend[id] = true
 	s.cash -= amt
 	s.xfo[id] = e
-	if not ctx.save() then
+	local okSave, saved = pcall(ctx.save)
+	if not (okSave and saved) then
 		s.cash += amt
 		s.xfo[id] = nil
 		O.pend[id] = nil
-		O.busy[ctx.uid] = nil
 		return false, "Transfer failed, nothing was sent (your game couldn't be saved). Try again in a moment"
 	end
 	-- 2. deliver to the recipient's inbox
-	local r = O.Deliver(st, e)
+	local okD, r = pcall(O.Deliver, st, e)
 	O.pend[id] = nil
-	O.busy[ctx.uid] = nil
+	if not okD then
+		r = "err" -- the entry stays in s.xfo (saved) and Flush retries it
+	end
 	local ent = { to = toName, u = to, v = amt, t = ctx.now, note = e.n }
 	hist(s, ent)
 	if r == "ok" then
@@ -163,7 +201,9 @@ function O.Flush(s, ctx, st)
 	if O.flushing[ctx.uid] or not next(s.xfo) then
 		return log
 	end
-	O.flushing[ctx.uid] = true
+	return guarded(O.flushing, ctx.uid, O._flush, s, ctx, st, log)
+end
+function O._flush(s, ctx, st, log)
 	local ids = {}
 	for id in pairs(s.xfo) do
 		if not O.pend[id] then
@@ -186,13 +226,27 @@ function O.Flush(s, ctx, st)
 				table.insert(log, ("💸 Your %s to %s was delivered"):format(money(e.v), tostring(e.tn)))
 			elseif r == "full" then
 				s.xfo[id] = nil
-				s.cash += tonumber(e.v) or 0
-				hist(s, { to = tostring(e.tn), u = e.to, v = e.v, t = ctx.now, fail = true })
+				local v = whole(e.v)
+				if finite(v) and v > 0 then
+					s.cash += v
+				end
+				-- mark the original "on its way" row as failed; add a row only if it has scrolled out of the history
+				local row
+				for _, h in ipairs(s.xf) do
+					if h.u == e.to and h.v == e.v and h.t == e.t and not h.fail then
+						row = h
+						break
+					end
+				end
+				if row then
+					row.q, row.fail = nil, true
+				else
+					hist(s, { to = tostring(e.tn), u = e.to, v = e.v, t = ctx.now, fail = true })
+				end
 				table.insert(log, ("💸 %s had too many transfers waiting. Refunded %s"):format(tostring(e.tn), money(e.v)))
 			end
 		end
 	end
-	O.flushing[ctx.uid] = nil
 	if #log > 0 then
 		ctx.save()
 	end
@@ -203,13 +257,14 @@ end
 function O.Sweep(s, ctx, st)
 	O.S(s)
 	local log = {}
-	if O.sweeping[ctx.uid] then
+	if O.sweeping[ctx.uid] or ctx.syncing then
 		return log
 	end
-	O.sweeping[ctx.uid] = true
+	return guarded(O.sweeping, ctx.uid, O._sweep, s, ctx, st, log)
+end
+function O._sweep(s, ctx, st, log)
 	local okQ, box = st.qget(ctx.uid)
 	if not okQ then
-		O.sweeping[ctx.uid] = nil
 		return log
 	end
 	local q = type(box) == "table" and type(box.q) == "table" and box.q or {}
@@ -218,10 +273,10 @@ function O.Sweep(s, ctx, st)
 		if type(e) == "table" and type(e.id) == "string" then
 			inq[e.id] = true
 			if not s.xfd[e.id] then
-				local amt = math.floor(tonumber(e.v) or 0)
+				local amt = whole(e.v)
 				local f = tonumber(e.f)
-				-- same check as xfClaim: addressed to me, $1 up to the sender's cap
-				if tonumber(e.to) == ctx.uid and amt >= O.MIN and amt <= ((f and ctx.devUid(f)) and O.DEVCAP or O.CAP) then
+				-- same check as xfClaim: addressed to me, $1 up to the sender's cap (NaN and ±inf are never paid)
+				if tonumber(e.to) == ctx.uid and finite(amt) and amt >= O.MIN and amt <= ((f and ctx.devUid(f)) and O.DEVCAP or O.CAP) then
 					s.cash += amt
 					local fn = string.sub(tostring(e.fn or "Player"), 1, 20)
 					hist(s, { from = fn, u = f, v = amt, t = ctx.now, note = type(e.n) == "string" and e.n:sub(1, 40) or nil })
@@ -279,7 +334,6 @@ function O.Sweep(s, ctx, st)
 			s.xfd[id] = nil
 		end
 	end
-	O.sweeping[ctx.uid] = nil
 	return log
 end
 
@@ -287,7 +341,7 @@ end
 function O.Act(s, ctx, a, x, y)
 	if a == "send" then
 		O.S(s)
-		local uid, amt = tonumber(x), math.floor(tonumber(y) or 0)
+		local uid, amt = tonumber(x), whole(y)
 		if not ctx.direct then
 			return false, "Use the Send Money app"
 		end
