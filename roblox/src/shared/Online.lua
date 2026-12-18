@@ -1,13 +1,28 @@
--- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend with XF_MIN / XF_CAP).
+-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
 -- Leaderboard: the server writes each player's net worth to an OrderedDataStore and mirrors the top 25 to ReplicatedStorage attribute "LB" (JSON).
--- Send money: to a player in the same server, $1 to $500B a transfer (developer $100T), no fee, like the web.
+-- Send money (web xfSend): to any player, in this server or another one or offline, $1 to $500B a transfer (developer $100T), no fee.
+--   Web writes Firestore transfers/{id} and the recipient's client claims and deletes it (xfClaim, deduped by S.xfer.seen).
+--   Roblox: each recipient has an inbox in a DataStore (key "x<UserId>", value {q = {entry}, done = {id = t}}), written with UpdateAsync.
+--   Send: check, take the cash, write the sender's save (stop and undo if that fails), then add the entry to the inbox (idempotent by id).
+--         The entry stays in the sender's save (s.xfo) until the inbox has it, and Flush retries it, so a crash between the two is put right.
+--   Sweep (recipient's server, on join, every minute and on a MessagingService ping): credit entries not in s.xfd, write the save, and only
+--         then clear them from the inbox (their ids go to the inbox's done list). An id stays in s.xfd while the inbox still holds it, so a
+--         failed save or crash is replayed exactly once and nothing is paid twice.
+-- Rules and flow only here; no Roblox services are touched at load, storage is injected (roblox/tools/test_online.luau):
+--   st  = { qget(uid) -> ok, box|nil ; qupdate(uid, fn) -> ok }   fn(oldBox) returns the new box, or nil to leave it
+--   ctx = { uid, name, dev, now, save() -> ok, id() -> unique string, devUid(uid) -> bool }
 -- Business auctions between players live in Shared/PAuction.lua (phone Biz Auctions).
 -- Not ported: the player goods market, fuel market, ore exchange, shared wars and cabinets
 -- (a Roblox server holds separate worlds per player; those need a shared world first).
-local Shared = script.Parent
 local O = { KEY = "online" }
-O.MIN, O.CAP, O.DEVCAP = 1, 5e11, 1e14
+O.MIN, O.CAP, O.DEVCAP = 1, 5e11, 1e14 -- XF_MIN, XF_CAP, XF_DEV_CAP
 O.AMT = { 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 5e11 }
+O.QMAX = 200 -- entries an inbox holds before new transfers are refused (refunded)
+O.KEEP = 30 * 86400 -- claimed ids are remembered at least this long (and in s.xfd until the inbox no longer holds them)
+O.DONEMAX = 5000 -- claimed-id tombstones kept in an inbox
+O.HIST = 10 -- web xfLog keeps 10
+O.busy, O.pend, O.sweeping, O.flushing = {}, {}, {}, {}
+
 local function money(v)
 	local a = math.abs(v)
 	for _, u in ipairs({ { 1e15, "Q" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
@@ -17,38 +32,284 @@ local function money(v)
 	end
 	return ("$%d"):format(math.floor(a + 0.5))
 end
+O.money = money
+
+function O.S(s)
+	s.xf = type(s.xf) == "table" and s.xf or {} -- recent transfers (web S.xfer.hist)
+	s.xfo = type(s.xfo) == "table" and s.xfo or {} -- sent, not yet in the recipient's inbox
+	s.xfd = type(s.xfd) == "table" and s.xfd or {} -- claimed ids -> time (web S.xfer.seen)
+	return s
+end
+local function hist(s, e)
+	table.insert(s.xf, 1, e)
+	while #s.xf > O.HIST do
+		table.remove(s.xf)
+	end
+end
+local function cleanNote(n)
+	n = type(n) == "string" and n or ""
+	n = n:gsub("[%c<>]", ""):match("^%s*(.-)%s*$") or ""
+	return n:sub(1, 40)
+end
+-- web xfSend's checks, same order and caps
+function O.Check(s, dev, amt)
+	if dev and amt > O.DEVCAP then
+		return ("Dev account: max %s per transfer"):format(money(O.DEVCAP))
+	end
+	if amt < O.MIN then
+		return ("Minimum transfer is %s"):format(money(O.MIN))
+	end
+	if not dev and amt > O.CAP then
+		return ("Maximum per transfer is %s"):format(money(O.CAP))
+	end
+	if amt > (s.cash or 0) then
+		return ("You only have %s in cash"):format(money(math.max(0, s.cash or 0)))
+	end
+	return nil
+end
+
+-- add one entry to the recipient's inbox; "ok" (now there, or was already there or claimed), "full", or "err" (not reached; retry later)
+function O.Deliver(st, e)
+	local res = "err"
+	local ok = st.qupdate(e.to, function(old)
+		local box = type(old) == "table" and old or {}
+		box.q = type(box.q) == "table" and box.q or {}
+		box.done = type(box.done) == "table" and box.done or {}
+		if box.done[e.id] then
+			res = "ok"
+			return nil
+		end
+		for _, x in ipairs(box.q) do
+			if type(x) == "table" and x.id == e.id then
+				res = "ok"
+				return nil
+			end
+		end
+		if #box.q >= O.QMAX then
+			res = "full"
+			return nil
+		end
+		table.insert(box.q, e)
+		res = "ok"
+		return box
+	end)
+	if not ok then
+		return "err"
+	end
+	return res
+end
+
+-- web xfSend: to = recipient UserId, toName = their name
+function O.Send(s, ctx, st, to, toName, amt, note)
+	O.S(s)
+	to = tonumber(to)
+	amt = math.floor(tonumber(amt) or 0)
+	if not to or to <= 0 or to ~= math.floor(to) then
+		return false, "Pick who to send to"
+	end
+	if to == ctx.uid then
+		return false, "That is you"
+	end
+	local why = O.Check(s, ctx.dev, amt)
+	if why then
+		return false, why
+	end
+	if O.busy[ctx.uid] then
+		return false, "A transfer is already being sent"
+	end
+	toName = string.sub(tostring(toName or "Player"), 1, 20)
+	local id = ctx.id()
+	local e = { id = id, f = ctx.uid, fn = string.sub(tostring(ctx.name or "Player"), 1, 20), to = to, tn = toName, v = amt, t = ctx.now }
+	local n = cleanNote(note)
+	if n ~= "" then
+		e.n = n
+	end
+	-- 1. take the cash and keep the entry in my save; stop and undo if the save fails (the inbox is not touched)
+	O.busy[ctx.uid] = true
+	O.pend[id] = true
+	s.cash -= amt
+	s.xfo[id] = e
+	if not ctx.save() then
+		s.cash += amt
+		s.xfo[id] = nil
+		O.pend[id] = nil
+		O.busy[ctx.uid] = nil
+		return false, "Transfer failed, nothing was sent (your game couldn't be saved). Try again in a moment"
+	end
+	-- 2. deliver to the recipient's inbox
+	local r = O.Deliver(st, e)
+	O.pend[id] = nil
+	O.busy[ctx.uid] = nil
+	local ent = { to = toName, u = to, v = amt, t = ctx.now, note = e.n }
+	hist(s, ent)
+	if r == "ok" then
+		s.xfo[id] = nil
+		return true, ("💸 Sent %s to %s"):format(money(amt), toName), r
+	elseif r == "full" then
+		s.xfo[id] = nil
+		s.cash += amt
+		ent.fail = true
+		ctx.save()
+		return false, ("%s has too many transfers waiting. Refunded %s"):format(toName, money(amt)), r
+	end
+	ent.q = true
+	return true, ("💸 Sent %s to %s. It's on its way (the bank is slow right now)"):format(money(amt), toName), r
+end
+
+-- retry entries in my save that haven't reached their inbox yet (after a crash or a failed DataStore call)
+function O.Flush(s, ctx, st)
+	O.S(s)
+	local log = {}
+	if O.flushing[ctx.uid] or not next(s.xfo) then
+		return log
+	end
+	O.flushing[ctx.uid] = true
+	local ids = {}
+	for id in pairs(s.xfo) do
+		if not O.pend[id] then
+			table.insert(ids, id)
+		end
+	end
+	for _, id in ipairs(ids) do
+		local e = s.xfo[id]
+		if type(e) ~= "table" or not tonumber(e.to) then
+			s.xfo[id] = nil
+		else
+			local r = O.Deliver(st, e)
+			if r == "ok" then
+				s.xfo[id] = nil
+				for _, h in ipairs(s.xf) do
+					if h.u == e.to and h.v == e.v and h.t == e.t then
+						h.q = nil
+					end
+				end
+				table.insert(log, ("💸 Your %s to %s was delivered"):format(money(e.v), tostring(e.tn)))
+			elseif r == "full" then
+				s.xfo[id] = nil
+				s.cash += tonumber(e.v) or 0
+				hist(s, { to = tostring(e.tn), u = e.to, v = e.v, t = ctx.now, fail = true })
+				table.insert(log, ("💸 %s had too many transfers waiting. Refunded %s"):format(tostring(e.tn), money(e.v)))
+			end
+		end
+	end
+	O.flushing[ctx.uid] = nil
+	if #log > 0 then
+		ctx.save()
+	end
+	return log
+end
+
+-- web xfClaim: credit my inbox (deduped by s.xfd), save, then clear the claimed entries from the inbox
+function O.Sweep(s, ctx, st)
+	O.S(s)
+	local log = {}
+	if O.sweeping[ctx.uid] then
+		return log
+	end
+	O.sweeping[ctx.uid] = true
+	local okQ, box = st.qget(ctx.uid)
+	if not okQ then
+		O.sweeping[ctx.uid] = nil
+		return log
+	end
+	local q = type(box) == "table" and type(box.q) == "table" and box.q or {}
+	local inq, claim, any = {}, {}, false
+	for _, e in ipairs(q) do
+		if type(e) == "table" and type(e.id) == "string" then
+			inq[e.id] = true
+			if not s.xfd[e.id] then
+				local amt = math.floor(tonumber(e.v) or 0)
+				local f = tonumber(e.f)
+				-- same check as xfClaim: addressed to me, $1 up to the sender's cap
+				if tonumber(e.to) == ctx.uid and amt >= O.MIN and amt <= ((f and ctx.devUid(f)) and O.DEVCAP or O.CAP) then
+					s.cash += amt
+					local fn = string.sub(tostring(e.fn or "Player"), 1, 20)
+					hist(s, { from = fn, u = f, v = amt, t = ctx.now, note = type(e.n) == "string" and e.n:sub(1, 40) or nil })
+					table.insert(log, ("💸 Received %s from %s"):format(money(amt), fn))
+				end
+				s.xfd[e.id] = ctx.now -- a bad entry is dropped without paying
+			end
+			claim[e.id] = true
+			any = true
+		end
+	end
+	if any and ctx.save() then
+		-- the money is in the saved game: now the entries can leave the inbox
+		local left
+		local okU = st.qupdate(ctx.uid, function(old)
+			left = {}
+			local b = type(old) == "table" and old or {}
+			local keep = {}
+			b.done = type(b.done) == "table" and b.done or {}
+			for _, e in ipairs(type(b.q) == "table" and b.q or {}) do
+				if type(e) == "table" and type(e.id) == "string" and claim[e.id] then
+					b.done[e.id] = ctx.now
+				elseif type(e) == "table" and type(e.id) == "string" then
+					table.insert(keep, e)
+					left[e.id] = true
+				end
+			end
+			b.q = keep
+			-- forget old tombstones; keep at most DONEMAX (newest)
+			local all = {}
+			for id, t in pairs(b.done) do
+				if ctx.now - (tonumber(t) or 0) > O.KEEP * 12 then
+					b.done[id] = nil
+				else
+					table.insert(all, { id, tonumber(t) or 0 })
+				end
+			end
+			if #all > O.DONEMAX then
+				table.sort(all, function(x, y)
+					return x[2] > y[2]
+				end)
+				for i = O.DONEMAX + 1, #all do
+					b.done[all[i][1]] = nil
+				end
+			end
+			return b
+		end)
+		if okU and left then
+			inq = left
+		end
+	end
+	-- claimed ids older than KEEP are forgotten once the inbox no longer holds them
+	for id, t in pairs(s.xfd) do
+		if ctx.now - (tonumber(t) or 0) > O.KEEP and not inq[id] then
+			s.xfd[id] = nil
+		end
+	end
+	O.sweeping[ctx.uid] = nil
+	return log
+end
+
+-- Same-server only fallback, used when the DataStores aren't reachable (Studio without API access): direct, nothing saved here.
 function O.Act(s, ctx, a, x, y)
 	if a == "send" then
+		O.S(s)
 		local uid, amt = tonumber(x), math.floor(tonumber(y) or 0)
+		if not ctx.direct then
+			return false, "Use the Send Money app"
+		end
 		if not (uid and ctx.peer) then
-			return false, "Pick a player"
+			return false, "Pick who to send to"
 		end
 		if ctx.player and ctx.player.UserId == uid then
 			return false, "That is you"
 		end
-		local cap = ctx.dev and O.DEVCAP or O.CAP
-		if amt < O.MIN or amt > cap then
-			return false, ("Send %s to %s per transfer"):format(money(O.MIN), money(cap))
-		end
-		if s.cash < amt then
-			return false, "Not enough cash"
+		local why = O.Check(s, ctx.dev, amt)
+		if why then
+			return false, why
 		end
 		local t, name = ctx.peer(uid)
 		if not t then
-			return false, "That player is not in this server"
+			return false, "That player is not in this server (transfers to other servers need the bank, which is offline here)"
 		end
+		O.S(t)
 		s.cash -= amt
 		t.cash = (t.cash or 0) + amt
-		s.xf = type(s.xf) == "table" and s.xf or {}
-		table.insert(s.xf, 1, { to = name, v = amt, t = ctx.now })
-		while #s.xf > 10 do
-			table.remove(s.xf)
-		end
-		t.xf = type(t.xf) == "table" and t.xf or {}
-		table.insert(t.xf, 1, { from = ctx.player and ctx.player.Name or "A player", v = amt, t = ctx.now })
-		while #t.xf > 10 do
-			table.remove(t.xf)
-		end
+		hist(s, { to = name, u = uid, v = amt, t = ctx.now })
+		hist(t, { from = ctx.player and ctx.player.Name or "A player", u = ctx.player and ctx.player.UserId, v = amt, t = ctx.now })
 		return true, ("💸 Sent %s to %s"):format(money(amt), name)
 	end
 	return false, "Unknown action"
@@ -81,7 +342,33 @@ local function ranksUI(body, kit)
 		txt("No rankings yet. They appear a minute after the server starts.")
 	end
 end
-local ui = { to = nil }
+-- client-side picks only (the server checks everything again)
+local ui = { to = nil, tn = nil, q = "", amt = "", note = "" }
+local function esc(t)
+	return (tostring(t):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+local function box(kit, parent, order, placeholder, value, onChange)
+	local T = kit.T
+	local b = kit.make("TextBox", {
+		Text = value,
+		PlaceholderText = placeholder,
+		ClearTextOnFocus = false,
+		TextSize = 14,
+		Font = kit.SANS,
+		TextColor3 = T.ink,
+		PlaceholderColor3 = T.muted,
+		BackgroundColor3 = T.chip,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, 0, 0, 32),
+		LayoutOrder = order,
+	}, parent)
+	kit.make("UICorner", { CornerRadius = UDim.new(0, 8) }, b)
+	kit.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, b)
+	b:GetPropertyChangedSignal("Text"):Connect(function()
+		onChange(b.Text)
+	end)
+	return b
+end
 local function sendUI(body, kit)
 	local s, T = kit.state, kit.T
 	local n = 0
@@ -89,50 +376,114 @@ local function sendUI(body, kit)
 		n += 1
 		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, n)
 	end
+	local cap = kit.dev and O.DEVCAP or O.CAP
 	txt("💸 Send money", T.ink, 15, kit.BOLD)
-	txt(("To a player in this server · %s to %s per transfer · no fee"):format(money(O.MIN), money(kit.dev and O.DEVCAP or O.CAP)))
-	local others = {}
+	txt(("To any player, in this server or not · %s–%s per transfer · no fee"):format(money(O.MIN), money(cap)))
+	-- pick: by username, players here, or the leaderboard
+	local me
+	local seen, list = {}, {}
 	pcall(function()
 		local P = game:GetService("Players")
+		me = P.LocalPlayer.UserId
 		for _, p in ipairs(P:GetPlayers()) do
 			if p ~= P.LocalPlayer then
-				table.insert(others, { id = p.UserId, n = p.Name })
+				seen[p.UserId] = true
+				table.insert(list, { id = p.UserId, n = p.Name, w = "In this server" })
 			end
 		end
 	end)
-	if #others == 0 then
-		txt("Nobody else is in this server right now.")
+	for i, e in ipairs(board()) do
+		local id = tonumber(e.u)
+		if id and id ~= me and not seen[id] then
+			seen[id] = true
+			table.insert(list, { id = id, n = tostring(e.n), w = ("Rank #%d · %s"):format(i, kit.money(tonumber(e.v) or 0)) })
+		end
 	end
-	for _, p in ipairs(others) do
-		n += 1
-		local r = kit.row(body, n)
-		kit.text(r, p.n, 13, T.ink, kit.BOLD, 1)
-		local b = kit.buttons(r, 2)
-		if ui.to == p.id then
-			for _, v in ipairs(O.AMT) do
-				if v <= (s.cash or 0) then
-					kit.pill(b, money(v), "chip", function()
-						ui.to = nil
-						kit.act("more", "online", "send", p.id, v)
-					end)
-				end
-			end
-			kit.pill(b, "Cancel", "ghost", function()
-				ui.to = nil
-				kit.repaint()
-			end)
-		else
-			kit.pill(b, "Send", "solid", function()
-				ui.to = p.id
+	n += 1
+	box(kit, body, n, "Search players or type a username", ui.q, function(v)
+		ui.q = v
+	end)
+	n += 1
+	local fb = kit.buttons(body, n)
+	kit.pill(fb, "Search", "ghost", function()
+		kit.repaint()
+	end)
+	local q = string.lower((ui.q:gsub("^%s+", ""):gsub("%s+$", "")))
+	if q:match("^[%w_]+$") and #q >= 3 and #q <= 20 then
+		kit.pill(fb, "Send to @" .. q, "chip", function()
+			ui.to, ui.tn = q, q
+			kit.repaint()
+		end)
+	end
+	local shown = 0
+	for _, p in ipairs(list) do
+		if shown < 8 and (q == "" or string.find(string.lower(p.n), q, 1, true)) then
+			shown += 1
+			n += 1
+			local r = kit.row(body, n)
+			kit.text(r, ("<b>%s</b> · %s"):format(esc(p.n), p.w), 13, ui.to == p.id and T.accent or T.ink, kit.SANS, 1)
+			local b = kit.buttons(r, 2)
+			kit.pill(b, ui.to == p.id and "Picked" or "Pick", ui.to == p.id and "chipOn" or "solid", function()
+				ui.to, ui.tn = p.id, p.n
 				kit.repaint()
 			end)
 		end
 	end
-	if #(s.xf or {}) > 0 then
-		kit.section(body, "Recent transfers", n + 1)
+	if shown == 0 then
+		txt("No players found. Type their exact Roblox username to send to them.")
+	end
+	if ui.to then
 		n += 1
+		box(kit, body, n, "Amount ($)", ui.amt, function(v)
+			ui.amt = v
+		end)
+		n += 1
+		box(kit, body, n, "Note (optional)", ui.note, function(v)
+			ui.note = string.sub(v, 1, 40)
+		end)
+		n += 1
+		local ab = kit.buttons(body, n)
+		for _, v in ipairs(O.AMT) do
+			if v <= (s.cash or 0) and v <= cap then
+				kit.pill(ab, money(v), "chip", function()
+					ui.amt = tostring(v)
+					kit.repaint()
+				end)
+			end
+		end
+		n += 1
+		local sb = kit.buttons(body, n)
+		kit.pill(sb, "Send to " .. tostring(ui.tn), "solid", function()
+			local amt = math.floor(tonumber((ui.amt:gsub("[,%s%$]", ""))) or 0)
+			if kit.act("xfer", "send", ui.to, amt, ui.note) then
+				ui.to, ui.tn, ui.amt, ui.note = nil, nil, "", ""
+			end
+			kit.repaint()
+		end)
+		kit.pill(sb, "Cancel", "ghost", function()
+			ui.to, ui.tn = nil, nil
+			kit.repaint()
+		end)
+	end
+	local out = 0
+	for _ in pairs(type(s.xfo) == "table" and s.xfo or {}) do
+		out += 1
+	end
+	if out > 0 then
+		txt(("%d transfer%s on the way (retried every minute until delivered)"):format(out, out == 1 and "" or "s"), T.accent)
+	end
+	if #(s.xf or {}) > 0 then
+		n += 1
+		kit.section(body, "Recent transfers", n)
 		for _, x in ipairs(s.xf) do
-			txt(x.to and ("Sent %s to %s"):format(kit.money(x.v), x.to) or ("Received %s from %s"):format(kit.money(x.v), tostring(x.from)), x.to and T.muted or T.good)
+			local line = x.to and ("−%s to %s"):format(kit.money(x.v), esc(x.to)) or ("+%s from %s"):format(kit.money(x.v), esc(tostring(x.from)))
+			if x.fail then
+				line ..= " · failed"
+			end
+			if x.note then
+				line ..= " · " .. esc(x.note)
+			end
+			txt(line, x.fail and T.bad or (x.to and T.ink or T.good))
 		end
 	end
 end

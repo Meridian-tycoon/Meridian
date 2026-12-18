@@ -2472,3 +2472,195 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- Money transfers across servers (Shared/Online.lua; web xfSend / xfClaim with XF_MIN, XF_CAP, XF_DEV_CAP): each recipient has an inbox
+-- in DataStore "meridia_xfer_v1" (key "x<UserId>", UpdateAsync, idempotent by transfer id). The sender's save is written first (the send
+-- stops and is undone if it fails); unsent entries stay in the sender's save and are retried every minute. The recipient's server sweeps
+-- the inbox when they join, every minute and on a MessagingService ping ("meridia_xf"); a recipient in this server is swept at once.
+-- Without DataStores (Studio without API access) Send Money falls back to the old same-server direct transfer (Online.Act).
+do
+	local XO = require(Shared:WaitForChild("Online"))
+	local XF = { ok = false }
+	pcall(function()
+		XF.ds = DataStoreService:GetDataStore("meridia_xfer_v1")
+	end)
+	XF.st = {
+		qget = function(uid)
+			return pcall(function()
+				local o = Instance.new("DataStoreGetOptions")
+				o.UseCache = false
+				return (XF.ds:GetAsync("x" .. uid, o))
+			end)
+		end,
+		qupdate = function(uid, fn)
+			return (pcall(function()
+				XF.ds:UpdateAsync("x" .. uid, function(old)
+					return fn(old)
+				end)
+			end))
+		end,
+	}
+	XF.ctx = function(player, s)
+		return {
+			uid = player.UserId,
+			name = string.sub(player.Name, 1, 20),
+			dev = Economy.IsDev(player),
+			now = os.time(),
+			id = function()
+				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
+			end,
+			devUid = function(uid)
+				return Economy.IsDev({ UserId = uid })
+			end,
+			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			save = function()
+				if not store or states[player] ~= s then
+					return false
+				end
+				local ok, err = pcall(function()
+					store:SetAsync("u" .. player.UserId, s)
+				end)
+				if not ok then
+					warn("Meridia: transfer save failed for", player.Name, err)
+				end
+				return ok
+			end,
+		}
+	end
+	local function report(player, s, log)
+		if #log > 0 and states[player] == s then
+			for _, line in ipairs(log) do
+				logLine(s, line)
+				notice(player, line)
+			end
+			push(player)
+		end
+	end
+	-- retry my unsent transfers, then claim my inbox
+	local function sweep(player)
+		local s = states[player]
+		if not (XF.ok and s and store) then
+			return
+		end
+		local okF, l1 = pcall(XO.Flush, s, XF.ctx(player, s), XF.st)
+		if okF then
+			report(player, s, l1)
+		else
+			warn("Meridia: transfer flush failed for", player.Name, l1)
+		end
+		local okS, l2 = pcall(XO.Sweep, s, XF.ctx(player, s), XF.st)
+		if okS then
+			report(player, s, l2)
+		else
+			warn("Meridia: transfer sweep failed for", player.Name, l2)
+		end
+	end
+	local function ping(uid)
+		pcall(function()
+			game:GetService("MessagingService"):PublishAsync("meridia_xf", uid)
+		end)
+	end
+	local function nameOf(uid)
+		local p = Players:GetPlayerByUserId(uid)
+		if p then
+			return p.Name
+		end
+		local ok, nm = pcall(function()
+			return Players:GetNameFromUserIdAsync(uid)
+		end)
+		return ok and nm or nil
+	end
+	function handlers.xfer(player, s, a, x, y, z)
+		if a ~= "send" then
+			return false, "Unknown action"
+		end
+		local to
+		if type(x) == "number" then
+			to = math.floor(x)
+		elseif type(x) == "string" then
+			local nm = x:gsub("^%s*@?", ""):gsub("%s+$", "")
+			if not nm:match("^[%w_]+$") or #nm < 3 or #nm > 20 then
+				return false, "Type a Roblox username"
+			end
+			local ok, id = pcall(function()
+				return Players:GetUserIdFromNameAsync(nm)
+			end)
+			if not (ok and tonumber(id)) then
+				return false, "No Roblox player called " .. nm
+			end
+			to = tonumber(id)
+		else
+			return false, "Pick who to send to"
+		end
+		if to == player.UserId then
+			return false, "That is you"
+		end
+		if not (XF.ok and store) then
+			-- no DataStores here: same-server direct transfer only
+			return More.Act(s, { direct = true, dev = Economy.IsDev(player), now = os.time(), player = player, peer = function(uid)
+				for p, st in pairs(states) do
+					if p.UserId == uid then
+						return st, p.Name
+					end
+				end
+				return nil
+			end }, "online", "send", to, y)
+		end
+		local tn = nameOf(to)
+		if not tn then
+			return false, "Couldn't find that player. Try again"
+		end
+		local ok, msg, r = XO.Send(s, XF.ctx(player, s), XF.st, to, tn, y, type(z) == "string" and z or "")
+		if ok and r == "ok" then
+			-- fast path: recipient here is credited now; elsewhere their server is pinged (and sweeps every minute anyway)
+			local p = Players:GetPlayerByUserId(to)
+			if p and states[p] then
+				task.spawn(sweep, p)
+			else
+				task.spawn(ping, to)
+			end
+		end
+		return ok, msg
+	end
+	task.spawn(function()
+		-- availability probe, then sweeps: on join, on a ping, and every 60 s
+		for try = 1, 3 do
+			XF.ok = (XF.ds and XF.st.qget(0)) and true or false
+			if XF.ok or not XF.ds then
+				break
+			end
+			task.wait(5 * try)
+		end
+		if not XF.ok then
+			warn("Meridia: cross-server transfers unavailable (DataStore not reachable); Send Money works inside this server only")
+			return
+		end
+		pcall(function()
+			game:GetService("MessagingService"):SubscribeAsync("meridia_xf", function(m)
+				local p = Players:GetPlayerByUserId(tonumber(m and m.Data) or 0)
+				if p then
+					task.spawn(sweep, p)
+				end
+			end)
+		end)
+		local function onJoin(player)
+			for _ = 1, 30 do
+				if states[player] or not player.Parent then
+					break
+				end
+				task.wait(1)
+			end
+			sweep(player)
+		end
+		Players.PlayerAdded:Connect(onJoin)
+		for _, p in ipairs(Players:GetPlayers()) do
+			task.spawn(onJoin, p)
+		end
+		while true do
+			task.wait(60)
+			for player in pairs(states) do
+				task.spawn(sweep, player)
+			end
+		end
+	end)
+end
