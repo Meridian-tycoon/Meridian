@@ -4,7 +4,9 @@
 -- A manager adds 25%. Income lands in the exchange account (s.exch.cap); deposit or withdraw any time.
 -- The manager is the head office Exchange head (web OFD exch, exBoost, exMgrSal): only the exchange owner can hire it; its boost grows
 -- with level (Staff.Lv from s.exch.mat: +25% at level 1 up to +50% at level 5) and its salary is the head's pay (web ofPay("exch")).
--- Not ported: player trades routed through another player's exchange, selling the exchange to another player.
+-- Players trading through the exchange (owner's stock, Buy/Sell with the 0.4% fee, exchange accounts and pool, "Where your trades go"
+-- routing and commissions): Shared/ExStock.lua. Buying the exchange claims world_nyse atomically (web exClaim, Main.server.lua).
+-- Not ported: selling the exchange to another player (web exOffer / exAccept / exPaid).
 -- s.exch = {name, at, mgr, mat (manager hired at), cap, tot, t}
 local X = {}
 X.C = { city = "New York", cost = 2e9, base = 15e6, com = 0.001, mgrHire = 100e6, mgrSal = 750e3, mgrBoost = 1.25, ai = 15e9 }

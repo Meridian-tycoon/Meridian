@@ -521,7 +521,24 @@ function handlers.trade(player, s, sym, amt)
 	local p = MKT.px[sym] and MKT.px[sym] * (MKT.cf or 1)
 	local h = m.hold[sym] or { q = 0, avg = 0 }
 	local dev = Economy.IsDev(player)
+	-- Exchange stock (Shared/ExStock.lua): web prodBlock (only the exchange owner or the dev buys on the game market), fee() 1% public /
+	-- 0.4% through an exchange, exOnTrade (the fee goes to the exchange owner)
+	local XS = require(Shared:WaitForChild("ExStock"))
+	XS.S(s)
+	local fee = XS.Fee(s, NYSE.owner, player.UserId)
+	local function onTrade(v)
+		XS.OnTrade(s, { uid = player.UserId, name = player.Name, owner = NYSE.owner, now = os.time(), id = function()
+			return player.UserId .. "-" .. HttpService:GenerateGUID(false)
+		end }, v)
+	end
 	if amt > 0 then -- amt = dollars to spend
+		local blk = XS.PubBlock(s, NYSE.owner, player.UserId, dev, sym)
+		if blk then
+			return false, blk
+		end
+		if XS.Via(s, NYSE.owner, player.UserId) ~= "" then
+			return false, "Public market buying is off while you trade on an exchange. Buy from the exchange's stock"
+		end
 		local room, why = Market.Room(s, sym, MKT.px, dev)
 		local v = math.min(amt, room)
 		if not dev and v > Market.CAP then
@@ -537,11 +554,12 @@ function handlers.trade(player, s, sym, amt)
 		if q <= 0 then
 			return false, "Not enough for one share"
 		end
-		local cost = p * q * (1 + Market.FEE)
+		local cost = p * q * (1 + fee)
 		if s.cash < cost then
 			return false, "Not enough cash"
 		end
 		s.cash -= cost
+		onTrade(p * q)
 		h.avg = (h.avg * h.q + p * q) / (h.q + q)
 		h.q += q
 		m.hold[sym] = h
@@ -556,8 +574,9 @@ function handlers.trade(player, s, sym, amt)
 	if q <= 0 then
 		return false, "You don't hold " .. sym
 	end
-	local v = p * q * (1 - Market.FEE)
+	local v = p * q * (1 - fee)
 	s.cash += v
+	onTrade(p * q)
 	m.realized = (m.realized or 0) + (p - h.avg) * q
 	m.hold[sym] = nil
 	return true, ("Sold %s for $%d"):format(sym, math.floor(v))
@@ -1894,9 +1913,37 @@ function handlers.council(player, s, a, k, v)
 end
 function handlers.exch(player, s, a, v)
 	local here = s.loc and Data.Cities[s.loc.city] and Data.Cities[s.loc.city].name
-	local ok, msg = Exchange.Act2(s, a, v, NYSE.owner, player.UserId, Economy.IsDev(player) and Exchange.C.city or here)
+	local city = Economy.IsDev(player) and Exchange.C.city or here
+	local claimed = false
+	if a == "buy" and store and not Exchange.Own(s) and city == Exchange.C.city and s.cash >= Exchange.C.cost and not (NYSE.owner and NYSE.owner ~= player.UserId) then
+		-- web exClaim: one exchange for every server, so claim world_nyse in one atomic write (a stale server can't sell it twice)
+		local other
+		local okC = pcall(function()
+			store:UpdateAsync("world_nyse", function(old)
+				local o = tonumber(old) or 0
+				if o > 0 and o ~= player.UserId then
+					other = o
+					return nil
+				end
+				other = nil
+				return player.UserId
+			end)
+		end)
+		if not okC then
+			return false, "Couldn't reach the exchange, try again in a moment"
+		end
+		if other then
+			NYSE.owner = other
+			RS:SetAttribute("NyseOwner", other)
+			return false, "Another player owns the exchange"
+		end
+		claimed = true
+	end
+	local ok, msg = Exchange.Act2(s, a, v, NYSE.owner, player.UserId, city)
 	if ok and a == "buy" then
 		nyseSet(player.UserId)
+	elseif claimed then
+		nyseSet(NYSE.owner) -- not bought after all: give the claim back
 	end
 	return ok, msg
 end
@@ -3694,4 +3741,191 @@ do
 		end
 		return ok, msg
 	end
+end
+
+-- Exchange stock (Shared/ExStock.lua; web exiDo / exiTx world/exinv / exiCollect exfill / exiAcctPub exacct / exiPool / exOnTrade excom):
+-- the owner stocks the exchange and other players buy from / sell back to that stock with the 0.4% fee. One exchange for every server:
+-- DataStore "meridia_exch_v1" key "inv" (the stock, owner, per-player trade ids; one UpdateAsync a trade), key "acct" (published
+-- accounts) and the owner's fill / commission inbox "f<UserId>" (Online.Deliver format). Board mirrored to ReplicatedStorage.ExInv
+-- (JSON) every 60 s and 5 s after a trade here; ExAcct only while the owner plays in this server. The exchange owner (world_nyse) is
+-- re-read every 60 s so every server routes fills to the same owner. Players with open trades, waiting fills or an unpublished account,
+-- and the owner, are swept every 30 s (never in the Online.JOIN window). Without DataStores the exchange stock is unavailable.
+do
+	local XS = require(Shared:WaitForChild("ExStock"))
+	local EXS = { ok = false, inv = {}, dirty = false, at = -math.huge, nm = nil }
+	pcall(function()
+		EXS.ds = DataStoreService:GetDataStore("meridia_exch_v1")
+	end)
+	EXS.st = {
+		get = function(k)
+			return pcall(function()
+				local o = Instance.new("DataStoreGetOptions")
+				o.UseCache = false
+				return (EXS.ds:GetAsync(k, o))
+			end)
+		end,
+		update = function(k, fn)
+			return (pcall(function()
+				EXS.ds:UpdateAsync(k, function(old)
+					return fn(old)
+				end)
+			end))
+		end,
+		qget = function(uid)
+			return pcall(function()
+				local o = Instance.new("DataStoreGetOptions")
+				o.UseCache = false
+				return (EXS.ds:GetAsync("f" .. uid, o))
+			end)
+		end,
+		qupdate = function(uid, fn)
+			return (pcall(function()
+				EXS.ds:UpdateAsync("f" .. uid, function(old)
+					return fn(old)
+				end)
+			end))
+		end,
+	}
+	EXS.ctx = function(player, s)
+		return {
+			uid = player.UserId,
+			name = string.sub(player.Name, 1, 20),
+			dev = Economy.IsDev(player),
+			now = os.time(),
+			owner = NYSE.owner,
+			syncing = joinSyncing ~= nil and joinSyncing(player) or false,
+			id = function()
+				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
+			end,
+			px = function(sym)
+				return MKT.px[sym] and MKT.px[sym] * (MKT.cf or 1)
+			end,
+			pxAll = MKT.px,
+			stock = function(sym)
+				return EXS.inv[sym] or 0
+			end,
+			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			save = function()
+				if not store or states[player] ~= s then
+					return false
+				end
+				local ok, err = pcall(function()
+					store:SetAsync("u" .. player.UserId, s)
+				end)
+				if not ok then
+					warn("Meridia: exchange save failed for", player.Name, err)
+				end
+				return ok
+			end,
+		}
+	end
+	local function report(player, s, log)
+		if #log > 0 and states[player] == s then
+			for _, line in ipairs(log) do
+				logLine(s, line)
+				notice(player, line)
+			end
+			push(player)
+		end
+	end
+	local function sweep(player)
+		local s = states[player]
+		if not (EXS.ok and store and s) or (joinSyncing and joinSyncing(player)) then
+			return
+		end
+		local ok, log = pcall(XS.Sweep, s, EXS.ctx(player, s), EXS.st)
+		if ok then
+			report(player, s, log)
+		else
+			warn("Meridia: exchange sweep failed for", player.Name, log)
+		end
+	end
+	local function refresh()
+		if store then
+			local okN, v = pcall(store.GetAsync, store, "world_nyse")
+			v = okN and tonumber(v) or nil
+			if v and v > 0 and v ~= NYSE.owner then
+				NYSE.owner = v
+				RS:SetAttribute("NyseOwner", v)
+			end
+		end
+		local okI, doc = EXS.st.get("inv")
+		if okI then
+			local d = XS.Norm(doc)
+			EXS.inv = XS.Inv(doc, NYSE.owner)
+			EXS.nm = d.uid == NYSE.owner and d.nm or nil
+			pcall(function()
+				RS:SetAttribute("ExInv", HttpService:JSONEncode({ u = NYSE.owner or 0, nm = EXS.nm, on = d.uid == NYSE.owner and d.on or nil, i = EXS.inv }))
+			end)
+		end
+		local op = NYSE.owner and Players:GetPlayerByUserId(NYSE.owner)
+		if op then
+			local okA, acct = EXS.st.get("acct")
+			if okA then
+				pcall(function()
+					RS:SetAttribute("ExAcct", HttpService:JSONEncode(XS.Accts(acct, NYSE.owner)))
+				end)
+			end
+		else
+			RS:SetAttribute("ExAcct", "[]")
+		end
+	end
+	function handlers.exstk(player, s, a, x, y)
+		if not (EXS.ok and store) then
+			return false, "The exchange stock is unavailable here (no DataStores)"
+		end
+		local ctx = EXS.ctx(player, s)
+		if a == "via" then
+			return XS.SetVia(s, ctx, x, EXS.nm)
+		elseif a == "dep" or a == "wd" then
+			return XS.Pool(s, ctx, a, x)
+		end
+		if type(a) ~= "string" or type(x) ~= "string" or type(y) ~= "number" then
+			return false, "Pick a stock"
+		end
+		local ok, msg = XS.Trade(s, ctx, EXS.st, a, x, y)
+		if ok then
+			EXS.dirty = true
+			-- the owner in this server is credited now, not at the next sweep
+			local op = NYSE.owner and NYSE.owner ~= player.UserId and Players:GetPlayerByUserId(NYSE.owner)
+			if op then
+				task.spawn(sweep, op)
+			end
+		end
+		return ok, msg
+	end
+	task.spawn(function()
+		if not EXS.ds then
+			warn("Meridia: no DataStore API; the exchange stock is unavailable")
+			return
+		end
+		for try = 1, 3 do
+			EXS.ok = (EXS.st.get("inv")) and true or false
+			if EXS.ok then
+				break
+			end
+			task.wait(5 * try)
+		end
+		if not EXS.ok then
+			warn("Meridia: exchange stock unavailable (DataStore not reachable)")
+			return
+		end
+		local sweepAt = -30
+		while true do
+			local t = os.clock()
+			if next(states) and (t - EXS.at >= 60 or (EXS.dirty and t - EXS.at >= 5)) then
+				EXS.at, EXS.dirty = t, false
+				pcall(refresh)
+			end
+			if t - sweepAt >= 30 then
+				sweepAt = t
+				for player, s in pairs(states) do
+					if XS.Due(s, NYSE.owner, player.UserId) then
+						task.spawn(sweep, player)
+					end
+				end
+			end
+			task.wait(5)
+		end
+	end)
 end
