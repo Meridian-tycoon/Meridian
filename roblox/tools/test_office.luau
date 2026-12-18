@@ -145,7 +145,7 @@ do
 	local s4 = S(100)
 	check("short of cash", not Off.Campaign(s4, "ad", 0, T0) and s4.cash == 100)
 	local s5 = { cash = 1e6 }
-	check("no location refused", not Off.Campaign(s5, "ad", 0, T0) and s5.cash == 1e6)
+	check("never travelled: falls back to city 1 without writing s.loc", Off.Here(s5) == Data.Cities[1].country and s5.loc == nil)
 end
 
 -- rally scales with approval when in office (0.6 + appr/125)
