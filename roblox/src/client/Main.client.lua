@@ -3860,6 +3860,19 @@ local function renderPhone(target, appKey, plain)
 				end)
 			end
 		end
+		-- web exiHtml / exiAcctHtml / exApp: exchange stock, Stock up / Buy / Sell, accounts and pool, where your trades go (Shared/ExStock.lua)
+		require(Shared:WaitForChild("ExStock")).UI(body, {
+			state = state, act = act, text = text, pill = pill, row = row, section = section, buttons = buttonRow, money = money,
+			T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev, repaint = render, make = make, uid = player.UserId,
+			owner = RS:GetAttribute("NyseOwner") or 0,
+			px = (function()
+				local mf, out = RS:FindFirstChild("Market"), {}
+				for _, v in ipairs(mf and mf:GetChildren() or {}) do
+					out[v.Name] = v.Value
+				end
+				return out
+			end)(),
+		}, 10)
 	elseif app == "army" then
 		local p = state.pol or {}
 		local m = p.mil or {}
@@ -4299,8 +4312,9 @@ local function renderPhone(target, appKey, plain)
 			px[a.s] = v and v.Value or a.p0
 		end
 		local hv = Market.HoldVal(state, px)
-		text(body, ("Portfolio %s · realized %s · fee 1%% per trade"):format(money(hv), money((state.mkt and state.mkt.realized) or 0)), 13, T.ink, MONO, 1)
-		text(body, "Prices move all the time and every trade pays a small fee, so quick back-and-forth trading usually loses money.", 12, T.muted, SANS, 2)
+		text(body, ("Portfolio %s · realized %s · fee %s%% per trade"):format(money(hv), money((state.mkt and state.mkt.realized) or 0), tostring(require(Shared:WaitForChild("ExStock")).Fee(state, RS:GetAttribute("NyseOwner"), player.UserId) * 100)), 13, T.ink, MONO, 1)
+		-- web prodBlock / exViaHtml: the game market is closed to players (they buy from the exchange's stock; selling stays open)
+		text(body, require(Shared:WaitForChild("ExStock")).ViaLine(state, RS:GetAttribute("NyseOwner"), player.UserId) .. "\n" .. (require(Shared:WaitForChild("ExStock")).PubBlock(state, RS:GetAttribute("NyseOwner"), player.UserId, isDev, "stocks") and "Only the exchange owner buys on the game market. Buy from the exchange's stock in the Exchange app; you can still sell what you hold here." or "Prices move all the time and every trade pays a small fee, so quick back-and-forth trading usually loses money."), 12, T.muted, SANS, 2)
 		if isDev then
 			local dr = buttonRow(body, 2)
 			pill(dr, "Dev: crash the market", "ghost", function()
@@ -4350,7 +4364,7 @@ local function renderPhone(target, appKey, plain)
 				text(r, ("You hold %s · worth %s · %s%s"):format(a.t == "c" and ("%.4f"):format(h.q) or tostring(h.q), money(p * h.q), pl >= 0 and "+" or "-", money(math.abs(pl))), 12, pl >= 0 and T.good or T.bad, MONO, 2)
 			end
 			local br = buttonRow(r, 3)
-			for _, amt in ipairs({ 1000, 10000, 100000 }) do
+			for _, amt in ipairs((require(Shared:WaitForChild("ExStock")).PubBlock(state, RS:GetAttribute("NyseOwner"), player.UserId, isDev, a.s) or require(Shared:WaitForChild("ExStock")).Via(state, RS:GetAttribute("NyseOwner"), player.UserId) ~= "") and {} or { 1000, 10000, 100000 }) do
 				pill(br, "Buy " .. money(amt), "chip", function()
 					act("trade", a.s, amt)
 				end)
