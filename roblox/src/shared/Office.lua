@@ -184,17 +184,30 @@ function Off.PRq(p)
 	local gb = math.max(0, math.min(Off.C.prGain, 95 - p.appr))
 	return gb, math.floor(Off.Cost(p.r, p.c) * Off.C.prCost * gb / Off.C.prGain + 0.5)
 end
+-- web polFall (also on the fall of your country, Diplomacy.Fall / web dipFall); a fallen Leader's controlled countries drop to loyalty 40.
+-- Returns true when the office was lost (never for the dev account, web polImmune).
 function Off.Fall(s)
 	if s.devp then
-		return
+		return false
 	end
 	local p = Off.P(s)
+	if (p.r or -1) < 1 then
+		return false
+	end
 	local g = p.c and (s.gov or {})[p.c]
 	if g and g.polCtrl then
 		g.ctrl, g.contract, g.polCtrl = false, false, nil
 	end
+	if p.r == #Off.O and type(p.ctrl) == "table" then
+		for _, x in pairs(p.ctrl) do
+			if type(x) == "table" and tonumber(x.loy) then
+				x.loy = math.min(x.loy, 40)
+			end
+		end
+	end
 	p.r, p.tax = -1, nil
 	p.cd = os.time() + Off.C.loseCd
+	return true
 end
 -- One real hour: salary, approval drift, removal, Leaders run their government and keep their tax rate.
 function Off.Hour(s, log)
