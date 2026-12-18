@@ -55,6 +55,9 @@ Off.EL = { ad = { c = 0.04, g = 5, max = 8 }, ra = { c = 0.06, g = 9, cd = 2 }, 
 -- web polHere: the country you are standing in
 function Off.Here(s)
 	local ci = s.loc and tonumber(s.loc.city)
+	if not ci then -- never travelled: same fallback as Travel.Loc, without writing s.loc
+		ci = s.home and s.home.city or (s.shops and s.shops[1] and s.shops[1].city) or (s.biz and s.biz[1] and s.biz[1].city) or 1
+	end
 	local c = ci and Data.Cities[ci]
 	return c and c.country or nil
 end
