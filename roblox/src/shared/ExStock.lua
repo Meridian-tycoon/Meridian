@@ -211,15 +211,17 @@ end
 
 -- web exOnTrade: called after every public market trade of value v. "me": the fee lands in your own exchange account;
 -- "ny": a commission entry for the owner goes into the outbox (u = 1: not saved yet, so the flush saves before delivering it)
--- Futures (web futOpen / futClose call exOnTrade with the contract value): rate = Exchange.C.com (0.1%) and fu = 1. Roblox pays the
--- owner the trader's own 0.1% futures fee (moved from the game to the owner) instead of the web's extra 0.4% of the contract value:
--- futures fees don't change with the route, so the web amount would be new money, and opening and closing futures on your own
--- exchange would earn 0.8% for 0.2% in fees (an endless money loop).
+-- Futures (web futOpen / futClose call exOnTrade with the contract value, fu = 1): like web, the owner earns EXFEE (0.4%) of the
+-- contract value, paid by the game on top of the trader's unchanged 0.1% futures fee (Mark chose the web rate 2026-12-18; the new
+-- money is accepted). Same caps as stock commissions: one outbox entry per trade, at most COMMAX.
 function E.OnTrade(s, ctx, v, rate, fu)
 	E.S(s)
 	local via = E.Via(s, ctx.owner, ctx.uid)
 	if via == "" or not (finite(v) and v > 0) then
 		return
+	end
+	if fu == 1 then
+		rate = E.EXFEE -- web exOnTrade: c = v * EXFEE, futures included
 	end
 	local c = v * (finite(rate) and rate > 0 and rate <= E.EXFEE and rate or E.EXFEE)
 	if via == "me" then
@@ -1020,7 +1022,8 @@ function E.Lost(s, now)
 end
 
 -- the tick saw world_nyse name another owner. One stale read must never take the exchange away: l = what this server noted at the
--- first sighting ({t, rn} or nil), clock = os.clock(), rn = confirmed views of world_nyse so far (reads kept + writes done).
+-- first sighting ({t, rn = the start sequence then} or nil), clock = os.clock(), rn = the start sequence of the newest fresh view
+-- kept (NyseSeen: a write, or a UseCache = false read), so only a fresh view started after the first sighting confirms.
 -- Returns "first" (note {t, rn} and re-read now), "wait", "retry" (5 s on and still no newer view: re-read once more) or "lost"
 -- (a second, newer view >= 5 s later agrees). always = no DataStore (one server, nothing to re-read).
 function E.LostCheck(l, clock, rn, always)
@@ -1034,6 +1037,16 @@ function E.LostCheck(l, clock, rn, always)
 		return "retry"
 	end
 	return "wait"
+end
+
+-- a world_nyse view finished: rn = start sequence of the newest fresh view so far, my = this view's start sequence. Only a fresh view
+-- (a write, or a GetAsync with UseCache = false) counts; a cached read may be old, so rn stays.
+function E.NyseSeen(rn, my, fresh)
+	rn = num(rn)
+	if fresh and finite(my) and my > rn then
+		return my
+	end
+	return rn
 end
 
 -- offer target by name (web exOffer toName): here = {{uid, name, dn (display name), cash}} the other players in this server,
@@ -1191,7 +1204,8 @@ local function collect(s, ctx, st, log, saleOnly)
 end
 
 -- every 30 s (and on join after the join window): settle my open trade, send waiting fills, publish my account, and as owner
--- collect my fills. Returns log lines.
+-- collect my fills. ctx.join = first sweep since joining: a non-owner reads the inbox once for a late sale payment; ctx.jd is set
+-- true once the inbox was read this sweep (owner collect, sale wait or that join check). Returns log lines.
 function E.Sweep(s, ctx, st)
 	E.S(s)
 	local log = {}
@@ -1229,7 +1243,8 @@ function E.Sweep(s, ctx, st)
 		flush(s, ctx, st)
 		pubAcct(s, ctx, st)
 		if E.IsOwner(s, ctx.owner, ctx.uid) then
-			collect(s, ctx, st, log)
+			local read = collect(s, ctx, st, log)
+			ctx.jd = read
 		elseif type(s.exoff) == "table" then
 			-- ex-owner waiting for the sale payment: always look first (a seller back after a long break still gets paid), and stop
 			-- looking only after EXOFFWAIT on the clock AND EXOFFDAYS days played since the wait began AND an empty inbox read
@@ -1247,13 +1262,20 @@ function E.Sweep(s, ctx, st)
 					s.exoff = nil
 				end
 			end
+			ctx.jd = read
+		elseif ctx.join then
+			-- first sweep since joining (ctx.join), not the owner, no s.exoff: a sale payment delivered after the wait above ended
+			-- would otherwise never be collected, so read the inbox once for "sale" entries (credited once, s.exfd / tombstones)
+			local read = collect(s, ctx, st, log, true)
+			ctx.jd = read -- the caller stops asking once a join collect read the inbox
 		end
 		return log
 	end)
 end
--- does this player need a sweep (open trade, waiting fills, unpublished account, or they own the exchange)?
-function E.Due(s, owner, uid)
-	return type(s) == "table" and ((type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or (type(s.exlf) == "table" and #s.exlf > 0) or type(s.exbuy) == "table" or type(s.exoff) == "table" or E.IsOwner(s, owner, uid))
+-- does this player need a sweep (open trade, waiting fills, unpublished account, they own the exchange, or join = the one sale
+-- payment check after joining is still to do)?
+function E.Due(s, owner, uid, join)
+	return type(s) == "table" and (join == true or (type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or (type(s.exlf) == "table" and #s.exlf > 0) or type(s.exbuy) == "table" or type(s.exoff) == "table" or E.IsOwner(s, owner, uid))
 end
 
 -- web exiOwed: every account's shares at today's prices

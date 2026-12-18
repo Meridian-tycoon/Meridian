@@ -870,6 +870,101 @@ do
 	check("G: unknown name", c == nil and why == "No player called nobody", why)
 end
 
+
+-- H. futures through the exchange at the web rate (Mark chose it 2026-12-18): the owner earns EXFEE (0.4%) of the contract value
+-- on top of the trader's unchanged 0.1% futures fee; per-trade cap COMMAX; one outbox entry per trade
+do
+	local function fx(uid, ownerId, id)
+		return { uid = uid, name = "P" .. uid, owner = ownerId, now = clock, id = function()
+			return id
+		end }
+	end
+	local me = { cash = 100, exVia = "me", exch = { name = "Mark Exchange", at = 1000, mgr = 0, cap = 0, tot = 0 } }
+	E.OnTrade(me, fx(OWNER, OWNER, "h0"), 1e6, 0.001, 1)
+	check("H: own exchange: 0.4% of the contract value to the account", near(me.exch.cap, 4000) and near(me.exch.tot, 4000) and me.cash == 100)
+	check("H: own exchange: today's stats", me.exch.d and me.exch.d.n == 1 and near(me.exch.d.vol, 1e6) and near(me.exch.d.com, 4000))
+	check("H: own exchange: no outbox entry", me.exo == nil or next(me.exo) == nil)
+	local tr = { cash = 100, exVia = "ny" }
+	E.OnTrade(tr, fx(50, OWNER, "h1"), 1e6, 0.001, 1)
+	local e = tr.exo and tr.exo.h1
+	check("H: other's exchange: one commission entry of 0.4%", e and e.amt == 4000 and e.fu == 1 and e.k == "c" and e.to == OWNER and e.vol == 1e6 and tr.cash == 100)
+	local n = 0
+	for _ in pairs(tr.exo) do
+		n += 1
+	end
+	check("H: one entry per trade", n == 1)
+	E.OnTrade(tr, fx(50, OWNER, "h2"), 1e15, 0.001, 1)
+	check("H: capped like stock commissions", tr.exo.h2.amt == E.COMMAX and tr.exo.h2.vol <= E.AMTMAX)
+	E.OnTrade(tr, fx(50, OWNER, "h3"), 1e6, 0 / 0, 1)
+	check("H: futures always EXFEE whatever rate is passed", tr.exo.h3.amt == 4000)
+	E.OnTrade(tr, fx(50, OWNER, "h4"), 100, 0.001, 1)
+	check("H: under $1 commission not queued", tr.exo.h4 == nil)
+	local pub = { cash = 100, exVia = "" }
+	E.OnTrade(pub, fx(51, OWNER, "h5"), 1e6, 0.001, 1)
+	check("H: public market route pays no commission", pub.exo == nil or next(pub.exo) == nil)
+	local st = { cash = 100, exVia = "ny" }
+	E.OnTrade(st, fx(52, OWNER, "h6"), 1e6, 0.001)
+	check("H: stock trades unchanged (rate passed, max EXFEE)", st.exo.h6.amt == 1000 and st.exo.h6.fu == nil)
+end
+
+-- I. world_nyse confirmation: only a fresh view STARTED after the first sighting counts (start sequence; cached reads never move rn)
+do
+	local rn, sq = 0, 0
+	local function start()
+		sq += 1
+		return sq
+	end
+	local inflight = start() -- a minute read started before the first sighting
+	local l = { t = 100, rn = sq } -- first sighting: note the start sequence
+	local fresh = start() -- the confirmation re-read (UseCache = false)
+	rn = E.NyseSeen(rn, inflight, true) -- the older read lands first
+	check("I: a read in flight at the first sighting doesn't confirm", E.LostCheck(l, 106, rn) == "retry")
+	local cached = start()
+	rn = E.NyseSeen(rn, cached, false)
+	check("I: a cached read started later doesn't confirm", rn == inflight and E.LostCheck(l, 106, rn) == "retry")
+	rn = E.NyseSeen(rn, fresh, true)
+	check("I: the fresh re-read started after confirms", rn == fresh and E.LostCheck(l, 106, rn) == "lost")
+	check("I: an older fresh view landing late never moves rn back", E.NyseSeen(rn, 1, true) == fresh)
+	check("I: bad values", E.NyseSeen(nil, 0 / 0, true) == 0 and E.NyseSeen(5, math.huge, true) == 5)
+end
+
+-- J. a sale payment delivered after the exoff wait ended: collected by the one sale check on join (non-owners), credited once
+do
+	local S = newStore()
+	world.owner = 60
+	local sel = player(OWNER, 10)
+	sel.s.exfd = {}
+	check("J: due on join even with nothing else open", E.Due(sel.s, world.owner, OWNER, true) and not E.Due(sel.s, world.owner, OWNER))
+	E.Deliver(S.st, { id = "late-sale", to = OWNER, k = "sale", by = 60, bn = "P60", amt = 5000, t = clock })
+	E.Deliver(S.st, { id = "old-com", to = OWNER, k = "c", by = 61, bn = "P61", amt = 50, vol = 1e4, t = clock })
+	local ctx = sel.ctx()
+	E.Sweep(sel.s, ctx, S.st) -- a sweep that isn't the first since joining: nothing read
+	check("J: no exoff, not a join sweep: not collected", sel.s.cash == 10 and qlen(S, OWNER) == 2 and not ctx.jd)
+	ctx = sel.ctx()
+	ctx.join = true
+	E.Sweep(sel.s, ctx, S.st)
+	check("J: join sweep collects the late sale payment", sel.s.cash == 5010 and ctx.jd == true, sel.s.cash)
+	check("J: only the sale entry leaves the inbox", qlen(S, OWNER) == 1 and S.box[OWNER].q[1].id == "old-com")
+	E.Deliver(S.st, { id = "late-sale", to = OWNER, k = "sale", by = 60, bn = "P60", amt = 5000, t = clock })
+	ctx = sel.ctx()
+	ctx.join = true
+	E.Sweep(sel.s, ctx, S.st)
+	check("J: a resent payment is never paid twice", sel.s.cash == 5010 and ctx.jd == true)
+	S.down = true
+	local s2 = player(70, 0)
+	ctx = s2.ctx()
+	ctx.join = true
+	E.Sweep(s2.s, ctx, S.st)
+	check("J: inbox unreadable: join check not marked done (retried)", not ctx.jd)
+	S.down = false
+	sel.sync = true
+	ctx = sel.ctx()
+	ctx.join = true
+	E.Sweep(sel.s, ctx, S.st)
+	check("J: join window: nothing read, retried later", not ctx.jd)
+	world.owner = OWNER
+end
+
 print(("test_exchange: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_exchange failed")

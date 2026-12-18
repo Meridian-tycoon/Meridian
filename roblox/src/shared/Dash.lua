@@ -911,7 +911,7 @@ function D.exch(body, ctx)
 		for _, o in ipairs(st.cl) do
 			kv(pc, ('%s <font color="#9aa8bd">on %s %s</font>'):format(esc(o.bn or "Trader"), money(tonumber(o.vol) or 0), o.fu == 1 and "of futures" or "traded"), money(tonumber(o.amt) or 0))
 		end
-		lbl(pc, "Other players pick your exchange in their Exchange app (Where your trades go). The 0.4% fee on every trade they make (and the 0.1% fee on their futures) lands in the exchange account automatically; withdraw it any time.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		lbl(pc, "Other players pick your exchange in their Exchange app (Where your trades go). The 0.4% fee on every trade they make (and 0.4% of the value of every futures contract they open or close) lands in the exchange account automatically; withdraw it any time.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 	end
 end
 

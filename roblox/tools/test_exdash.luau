@@ -359,7 +359,8 @@ do
 			return "fx-" .. n
 		end }
 	end
-	-- my own exchange ("me"): the 0.1% futures fee lands in my exchange account, nothing made
+	-- my own exchange ("me"): web rate (Mark 2026-12-18): 0.4% of the contract value lands in my exchange account, paid by the game
+	-- on top of my unchanged 0.1% futures fee
 	local s = { cash = 1e12, exVia = "me", exch = { name = "Big Board", at = NOW - 5000, mgr = 0, cap = 0, tot = 0 } }
 	local n = 0
 	local fctx = { now = T0, dev = false, exTrade = function(v)
@@ -373,16 +374,16 @@ do
 	local ok = Fu.Act(s, fctx, "open", "oil", e, 10)
 	check("fut open ok", ok)
 	check("fut open pays margin + 0.1% fee", near(c0 - s.cash, nv * 0.2 + nv * 0.001))
-	check("fut fee to my exchange account (no money made)", near(s.exch.cap, nv * 0.001) and near(s.exch.cap, nv * Fu.C.fee))
-	check("fut commission in today's stats", s.exch.d.n == 1 and near(s.exch.d.vol, nv) and near(s.exch.d.com, nv * 0.001))
+	check("fut commission 0.4% to my exchange account", near(s.exch.cap, nv * 0.004) and near(s.exch.cap, nv * E.EXFEE))
+	check("fut commission in today's stats", s.exch.d.n == 1 and near(s.exch.d.vol, nv) and near(s.exch.d.com, nv * 0.004))
 	check("fut volume today", near(Fu.VolToday(s, T0), nv) and s.fut.d.n == 1)
 	local _, _, _, fv = D.Fut(s, Fu, T0)
 	check("dashboard futures volume today", near(fv, nv))
 	local id = s.fut.pos[1].id
 	local cap1 = s.exch.cap
 	Fu.Act(s, fctx, "close", id)
-	check("fut close routed too", n == 2 and near(s.exch.cap - cap1, nv * 0.001, 1e-6) and near(Fu.VolToday(s, T0), 2 * nv))
-	check("fut round trip on my own exchange makes nothing", s.cash + s.exch.cap <= c0 + 1e-3, s.cash + s.exch.cap - c0)
+	check("fut close routed too", n == 2 and near(s.exch.cap - cap1, nv * 0.004, 1e-6) and near(Fu.VolToday(s, T0), 2 * nv))
+	check("fut round trip on my own exchange: trader fee unchanged, owner earns web 0.4% each way", near(s.exch.cap, nv * 0.008, 1e-3) and #s.fut.pos == 0)
 	-- expiry / margin call are not trades
 	Fu.Act(s, fctx, "open", "oil", e, 1)
 	local before = n
@@ -396,7 +397,7 @@ do
 		E.OnTrade(pub, ectx(8, 7, 100 + pn), v, X.C.com, 1)
 	end }, "open", "grain", e, 2)
 	check("fut public route no commission", pn == 1 and (pub.exo == nil or next(pub.exo) == nil))
-	-- another player's exchange ("ny"): an outbox commission of 0.1% (max $50M), credited to the owner once
+	-- another player's exchange ("ny"): an outbox commission of 0.4% (max $50M), credited to the owner once
 	local tr = { cash = 1e12, exVia = "ny" }
 	local tn = 0
 	local tctx = { now = T0, exTrade = function(v)
@@ -405,14 +406,14 @@ do
 	end }
 	Fu.Act(tr, tctx, "open", "oil", e, 10)
 	local ent = tr.exo["fx-201"]
-	check("fut ny commission queued", ent and ent.fu == 1 and ent.k == "c" and ent.to == 7 and ent.amt == math.min(E.COMMAX, math.floor(nv * 0.001)), ent and ent.amt)
+	check("fut ny commission queued", ent and ent.fu == 1 and ent.k == "c" and ent.to == 7 and ent.amt == math.min(E.COMMAX, math.floor(nv * 0.004)), ent and ent.amt)
 	local big = { cash = 0, exVia = "ny" }
 	E.OnTrade(big, ectx(8, 7, 300), 1e14, X.C.com, 1)
 	check("fut commission capped at $50M", big.exo["fx-300"].amt == E.COMMAX)
 	local odd = { cash = 0, exVia = "ny" }
 	E.OnTrade(odd, ectx(8, 7, 301), 1e9, 5, 1)
 	E.OnTrade(odd, ectx(8, 7, 302), 1e9, 0 / 0, 1)
-	check("fut bad rate falls back to the 0.4% exchange fee at most", odd.exo["fx-301"].amt == 4e6 and odd.exo["fx-302"].amt == 4e6)
+	check("fut rate is always the 0.4% exchange fee", odd.exo["fx-301"].amt == 4e6 and odd.exo["fx-302"].amt == 4e6)
 	local box = { q = { (function()
 		local c = table.clone(ent)
 		c.u = nil
