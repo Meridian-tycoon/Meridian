@@ -141,3 +141,7 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-builder] (low, roblox/air-defence) No s.dome toggle (web dev panel "dome"): Iron Dome always on for devs, so a dev can't play-test batteries/bunker over their own country
 - [ ] [meridian-builder] (low, roblox/supermarket) Supermarket.lua:157 `tonumber(f.i) and f.i >= 1` throws on a string id in a corrupted save; compare tonumber(f.i)
 - [ ] [meridian-builder] (low, roblox/air-defence) For Mark to decide (web and Roblox alike): Patriot Site bonus applies to every weapon kind (nukes/ICBMs too); ADCover doesn't check THAAD/GMD dev-only at roll time
+- [ ] [meridian-builder] (low, roblox/command-station) Deep.lua:1020 gate expedition message says D.GATE.days but eta is divided by D.Spd; show the real days
+- [ ] [meridian-builder] (low, roblox/travel) Main.client.lua:3799 travel option rows show the undiscounted price; show Travel.Disc price
+- [ ] [meridian-builder] (low, roblox/command-station) Deep.lua:353 repeat runs resume on any Sol arrival and run across galaxies via the gate (web stops); decide and document or match web
+- [ ] [meridian-builder] (low, roblox/disasters) Main.client.lua:949 STORM line shares LayoutOrder 0 with the boom/slump line
