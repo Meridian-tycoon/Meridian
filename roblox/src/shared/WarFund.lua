@@ -770,7 +770,12 @@ function WF.Act(s, ctx, a, x, y, z, v)
 			if not WF.Apply(s, { k = "e", to = to, vs = vs, amt = c }) then
 				-- a leftover meter for a pair now at war (or otherwise refused): no arms sold, the cost back (Roblox only: web pays anyway)
 				s.cash += c
-				return false, ("%s and %s are already at war: no arms deal"):format(to, vs)
+				if WF.AtWar(s, to, vs) then
+					return false, ("%s and %s are already at war: no arms deal"):format(to, vs)
+				elseif round(c) < C.min then
+					return false, "Minimum arms deal is " .. money(C.min)
+				end
+				return false, ("No arms deal between %s and %s"):format(to, vs)
 			end
 			s.cash += round(c * 1.6)
 			return true, ("Arms sold: +%s profit · tension up"):format(money(round(c * 0.6)))

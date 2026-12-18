@@ -44,6 +44,8 @@ T.MAXH = 100 -- holder entries one listing can hold (Roblox only: a MemoryStore 
 T.HKEEP = 30 * 86400 -- an empty holder entry is kept this long after its last order
 T.COL = 600 -- dividends collected at most every 10 min per holding (web ipoDiv marks hold docs every 10 min)
 T.TOUCH = 86400 -- a holder refreshes a held listing's expiry once a day
+T.RSTGAP = 3600 -- a restore refused only because the listing is full (MAXH) is tried again at most once an hour
+T.NORST = "Nothing to restore" -- the one refusal of a restore that zeroes the saved holding (the listing's rq is used up)
 T.OLDCHK = 300 -- my delisted listings are checked every 5 min
 T.QMAX = 1e9
 T.BOARD, T.PAGE, T.PAGES, T.EVERY = 200, 200, 3, 30 -- web ipo .limit(200); range reads of 200 keys, at most 3; every 30 s
@@ -422,7 +424,7 @@ local function apply(l, uid, op, now)
 		end
 		local q = math.min(math.floor(n0(op.q)), l.rq, math.floor(l.N * T.C.hold))
 		if q <= 0 then
-			return false, "Nothing to restore"
+			return false, T.NORST
 		end
 		if n >= T.MAXH then
 			return false, ("%s has the most shareholders a listing can hold (%d)"):format(l.tk, T.MAXH)
@@ -509,6 +511,7 @@ local function finalize(s, ctx, A, fid, op, e, l, log)
 		if h then
 			local q0 = n0(h.q)
 			h.q, h.at, h.d0, h.dq, h.dps = e.q, e.t, e.d0, e.dq, e.dps
+			h.rt = nil
 			if l then
 				h.tk, h.n, h.px = l.tk, l.name, T.Bid(l, now)
 			end
@@ -599,9 +602,15 @@ local function settle(s, ctx, st, A, fid, op, log)
 		end
 		undo(s, A, fid, op)
 		local m = r == "gone" and "Listing not found" or e
-		if op.k == "rst" then -- nothing left to restore (the listing's rq is used up): the save follows the listing
-			if r == "refused" and s.iph[fid] then
-				s.iph[fid].q = 0
+		if op.k == "rst" then
+			local h = s.iph[fid]
+			if r == "refused" and h and e ~= T.NORST then
+				-- refused for a passing reason (the listing holds MAXH holders): keep the saved shares and try again later
+				h.rt = ctx.now
+				return false, m
+			end
+			if r == "refused" and h then -- nothing left to restore (the listing's rq is used up): the save follows the listing
+				h.q = 0
 				m = ("Markets: %s was published again, but your %s shares could not be restored (%s)"):format(op.tk or "?", sh(n0(op.q)), tostring(e))
 				if log then
 					table.insert(log, m)
@@ -1004,8 +1013,11 @@ local function holdings(s, ctx, st, A, log)
 			local e = x.h[uk]
 			h.tk, h.n, h.px = x.tk, x.name, T.Bid(x, now)
 			if not e and n0(h.q) > 0 and x.rq > 0 and x.u ~= ctx.uid then
-				-- the listing was published again after it expired: restore my entry from my save (shares only, capped by rq)
-				ops[fid] = { k = "rst", id = ctx.id(), t = now, tk = x.tk, n = ctx.name, q = math.floor(n0(h.q)), at = h.at, d0 = h.d0, dq = h.dq }
+				-- the listing was published again after it expired: restore my entry from my save (shares only, capped by rq);
+				-- after a refusal because the listing was full, wait RSTGAP before trying again
+				if now - n0(h.rt) >= T.RSTGAP then
+					ops[fid] = { k = "rst", id = ctx.id(), t = now, tk = x.tk, n = ctx.name, q = math.floor(n0(h.q)), at = h.at, d0 = h.d0, dq = h.dq }
+				end
 			else
 				h.q = e and e.q or 0
 			end

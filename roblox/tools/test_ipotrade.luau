@@ -471,6 +471,39 @@ check("restored entry: nothing paid twice", R1.s.cash == c2, R1.s.cash - c2)
 check("restored holder can sell", (trade(R1, kid, -1000)) and R1.s.iph[kid].q == 0 and R1.s.cash > c2)
 L = T.Clean(S.map[kid], kid)
 check("pool back after the restored sale", L.pool + sumHeld(L) == L.pub)
+-- a restore refused because the listing is full (MAXH) keeps the saved shares and is retried later (throttled)
+do
+	local maxh = T.MAXH
+	local L4 = T.Clean(S.map[kid], kid)
+	local rq0 = L4.rq
+	L4.rq = 50 -- shares still to restore
+	S.map[kid] = L4
+	local n = 0
+	for _ in pairs(L4.h) do
+		n += 1
+	end
+	T.MAXH = n -- the listing is full
+	local R4 = player(204, 0)
+	R4.s.iph = { [kid] = { tk = "KILO", q = 40, avg = 0, px = 0, at = 0, d0 = 0, dq = 0, dv = 0, ct = 0, tt = 0 } }
+	sweep(R4)
+	L4 = T.Clean(S.map[kid], kid)
+	check("MAXH refusal keeps the saved shares", R4.s.iph[kid].q == 40 and L4.h["204"] == nil and L4.rq == 50, R4.s.iph[kid].q)
+	check("MAXH refusal: nothing pending", next(R4.s.ipt.p) == nil)
+	T.MAXH = maxh
+	clock += 60
+	sweep(R4)
+	L4 = T.Clean(S.map[kid], kid)
+	check("restore retry throttled", R4.s.iph[kid].q == 40 and L4.h["204"] == nil)
+	clock += T.RSTGAP
+	sweep(R4)
+	L4 = T.Clean(S.map[kid], kid)
+	check("restore retried once there is room", R4.s.iph[kid].q == 40 and L4.h["204"] and L4.h["204"].q == 40 and L4.rq == 10, R4.s.iph[kid].q)
+	check("restore retry clears the throttle", R4.s.iph[kid].rt == nil)
+	-- put the listing back as the following checks expect it
+	L4.h["204"] = nil
+	L4.rq = rq0
+	S.map[kid] = L4
+end
 -- rst on a listing that already holds my entry is a no-op (lost-answer resend)
 do
 	local l2 = T.Clean(S.map[kid], kid)
