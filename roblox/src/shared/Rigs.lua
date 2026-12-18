@@ -2,14 +2,15 @@
 -- FXCFG fxTick/fxDeliver export contracts, SCCFG scTick/scSign/scDevDone supply contracts).
 -- One web game day (DAYMS) = 1 real hour. Rigs drill crude and refine part of it into fuel on board; output stays on the rig
 -- (up to 7 days) until a tanker ships it to one of your depots, you sell it to the market, or a company contract takes it.
--- Not ported: the online player fuel market (Firestore fuelsell/fuelord) and the map helicopter/supply-ship animation.
+-- The online player fuel market (Firestore fuelsell/fuelord) is in Shared/PMarket.lua (kind "fu"). Not ported: the map helicopter/supply-ship animation.
 -- s.rigs = {{id, lat, lon, lv, t, at, st={oil,fuel}, n, tk={{id,k,back}}, sh={{g,q,to,arr,tk}}}}
 -- s.rigPmt = {ok, next}; s.fx = {of, next, done, cid, so, sc, snext}
-local Shared = script.Parent
-local Data = require(Shared:WaitForChild("GameData"))
-local Fleet = require(Shared:WaitForChild("Fleet"))
-local Retail = require(Shared:WaitForChild("Retail"))
-local MapImage = require(Shared:WaitForChild("MapImage"))
+-- Outside Roblox (roblox/tools/test_pmarket.luau) only GameData loads; Fleet, Retail and MapImage are Roblox-only (used in functions)
+local Shared = script and script.Parent
+local Data = Shared and require(Shared:WaitForChild("GameData")) or require("./GameData")
+local Fleet = Shared and require(Shared:WaitForChild("Fleet"))
+local Retail = Shared and require(Shared:WaitForChild("Retail"))
+local MapImage = Shared and require(Shared:WaitForChild("MapImage"))
 
 local R = {}
 local DAY = 3600
@@ -195,9 +196,52 @@ function R.Hub(r)
 	return best, bd
 end
 
--- production and tanker arrivals (rigTick)
+-- fuel held in escrow by my open player fuel listings (Shared/PMarket.lua s.pmk.esc, kind "fu"): it left the rigs but comes back
+-- on a cancel, an expiry or an unsold rest, so it keeps its room on the rigs (Roblox only: web keeps listed fuel on the rig)
+function R.Esc(s)
+	local e = 0
+	local esc = type(s.pmk) == "table" and type(s.pmk.esc) == "table" and s.pmk.esc or {}
+	for _, x in pairs(esc) do
+		if type(x) == "table" and x.k == "fu" then
+			local q = tonumber(x.q) or 0
+			if q == q and q > 0 and q < math.huge then
+				e += q
+			end
+		end
+	end
+	return e
+end
+-- total fuel room on my rigs (rigCapU summed)
+function R.Room(s)
+	local t = 0
+	for _, r in ipairs(R.List(s)) do
+		t += R.CapU(r).fuel
+	end
+	return t
+end
+-- escrowed fuel handed back (PMarket ctx.back): onto the rigs in order, never above a rig's room; returns what didn't fit
+function R.Back(s, q)
+	local left = math.max(0, tonumber(q) or 0)
+	for _, r in ipairs(R.List(s)) do
+		if left <= 0 then
+			break
+		end
+		r.st = r.st or { oil = 0, fuel = 0 }
+		local add = math.max(0, math.min(left, R.CapU(r).fuel - (r.st.fuel or 0)))
+		r.st.fuel = (r.st.fuel or 0) + add
+		left -= add
+	end
+	return math.max(0, left)
+end
+
+-- production and tanker arrivals (rigTick). Refining stops once the rigs' fuel plus my escrowed listing (R.Esc) fills their room,
+-- so a listing handed back always fits; fuel already on board is never cut below what it is (only a rig's own room caps it)
 function R.Tick(s, log, now)
 	now = now or os.time()
+	local free = R.Room(s) - R.Esc(s)
+	for _, r in ipairs(R.List(s)) do
+		free -= math.max(0, r.st and r.st.fuel or 0)
+	end
 	for _, r in ipairs(R.List(s)) do
 		r.st = r.st or { oil = 0, fuel = 0 }
 		if not ((r.at or 0) > 0) then
@@ -211,15 +255,19 @@ function R.Tick(s, log, now)
 		local n = dt > 0 and math.min(2000, math.ceil(dt * 48)) or 0
 		local st = n > 0 and dt / n or 0
 		local oil, fuel = r.st.oil or 0, r.st.fuel or 0
+		local f0 = fuel
+		-- this rig's fuel may grow to its room, less the escrow share still unfilled across all rigs (free)
+		local top = math.max(fuel, math.min(cp.fuel, fuel + math.max(0, free)))
 		for _ = 1, n do
 			oil += d.oil * st
-			fuel = math.min(cp.fuel, fuel + d.fuel * st)
-			local q = math.max(0, math.min(oil, rate * st, (cp.fuel - fuel) / cv))
+			fuel = math.max(fuel, math.min(top, fuel + d.fuel * st))
+			local q = math.max(0, math.min(oil, rate * st, (top - fuel) / cv))
 			oil -= q
 			fuel += q * cv
 			oil = math.min(cp.oil, oil)
 		end
 		r.st.oil, r.st.fuel = math.min(cp.oil, oil), math.min(cp.fuel, fuel)
+		free -= math.max(0, r.st.fuel - math.max(0, f0))
 		if type(r.sh) == "table" and #r.sh > 0 then
 			local keep = {}
 			for _, x in ipairs(r.sh) do

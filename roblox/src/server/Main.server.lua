@@ -2704,17 +2704,19 @@ do
 	end)
 end
 
--- Player goods exchange (Shared/PMarket.lua; web gxList / gxBuy / gxCancel / gxClaim, Firestore gdask / gdsale): lots live in the
--- MemoryStore sorted map "meridia_pmkt_v1" keyed "<kind>:<TMAX - listed at>-<uid>-<GUID>" (gd now; fuel and ore lots reuse it
--- later; key order = newest first), so UpdateAsync makes a buy atomic (no double sale); seller payouts go to a per-seller inbox in
--- DataStore "meridia_pmkt_v1" (key "p<UserId>", same format and Deliver as Send Money). The newest 200 open gd lots (PM.Board, at
--- most PM.PAGES range reads) are mirrored to ReplicatedStorage.PMKT (JSON) every 15 s, or at the next 5 s tick after an action
--- (debounced, never more than once per 5 s); availability to PMktOk. Every player with lots, purchases or payouts is swept every
+-- Player markets (Shared/PMarket.lua): goods (web gxList / gxBuy / gxCancel / gxClaim, Firestore gdask / gdsale), ore (oxList /
+-- oxBuy / oxCancel / oxClaim, oreask / oresale) and fuel (foEnsure / foOrder, fuelsell / fuelord). Lots live in the MemoryStore
+-- sorted map "meridia_pmkt_v1" keyed "<kind>:<TMAX - listed at>-<uid>-<GUID>" (kind gd, ore or fu; key order = newest first), so
+-- UpdateAsync makes a buy atomic (no double sale); seller payouts go to a per-seller inbox in DataStore "meridia_pmkt_v1" (key
+-- "p<UserId>", same format and Deliver as Send Money). Each kind's board (PM.KB: gd newest 200 in at most 5 range reads every 15 s;
+-- ore newest 80 / fuel newest 30 in one read of 100 every 60 s) is mirrored to ReplicatedStorage.PMKT / PMKT_ore / PMKT_fu (JSON),
+-- or at the next 5 s tick after an action on that kind (debounced, never more than once per 5 s per kind); no board reads while
+-- the server has no players; availability to PMktOk. Every player with lots, purchases or payouts is swept every
 -- 30 s (their inbox every 5 min otherwise). Like Send Money, nothing runs in a player's first Online.JOIN seconds (joinSyncing).
 -- Studio without API services: every call is pcall'd and the app says the market is unavailable here.
 do
 	local PM = More.mods.pmkt
-	local PX = { ok = false, qAt = {}, dirty = false }
+	local PX = { ok = false, qAt = {}, dirty = {}, at = {} }
 	pcall(function()
 		PX.map = game:GetService("MemoryStoreService"):GetSortedMap("meridia_pmkt_v1")
 	end)
@@ -2798,8 +2800,20 @@ do
 			lcSub = function(c, g, q)
 				LC.Sub(LC.Get(s, c), g, q)
 			end,
-			-- web pmBack: to the logistics center it came from, else the warehouse
+			-- web pmBack: to the logistics center it came from, else the warehouse. Fuel goes back onto the rigs (web keeps it there
+			-- until an order is filled): Rigs.Tick keeps room on them for my escrowed listing, so it fits. Only if that room is gone
+			-- (no rigs left) is the rest sold at the rigs' market price (web rigSell), never written above a rig's room or lost
 			back = function(c, g, q, src)
+				if src == "rig" then
+					Rigs.Tick(s, nil, os.time()) -- produce up to now with the escrow still reserved, then hand it back
+					local left = q > 0 and Rigs.Back(s, q) or 0
+					if left > 1e-9 then
+						local v = math.floor(left * Rigs.Px("fuel") * Rigs.C.sell + 0.5)
+						s.cash = (s.cash or 0) + v
+						return ("rigs (%s fuel with no room on a rig sold for %s)"):format(PM.gq(left), PM.money(v))
+					end
+					return "rigs"
+				end
 				if not (city(c) and q > 0) then
 					return "warehouse"
 				end
@@ -2840,16 +2854,50 @@ do
 				return sec
 			end,
 			toWh = wh,
+			hasTech = function(k)
+				return Research.Has(s, k)
+			end,
+			-- web spPorts: a city where I run a spaceport
+			port = function(c)
+				for _, b in ipairs(s.biz or {}) do
+					if b.op == "spaceport" and tonumber(b.city) == tonumber(c) then
+						return true
+					end
+				end
+				return false
+			end,
+			whInv = function(c)
+				return Fleet.HasWh(s, c) and Fleet.Inv(s, c) or nil
+			end,
+			whSub = function(c, g, q)
+				local inv = Fleet.Inv(s, c)
+				inv[g] = math.max(0, (inv[g] or 0) - q)
+			end,
+			rigs = function()
+				return #Rigs.List(s)
+			end,
+			-- web rigTick before reading the rigs' fuel
+			rigFuel = function()
+				Rigs.Tick(s, nil, os.time())
+				return Rigs.Fuel(s)
+			end,
+			rigTake = function(q)
+				Rigs.Take(s, q)
+			end,
+			fuelPx = function()
+				return Rigs.Px("fuel")
+			end,
 		}
 	end
-	local function refresh()
+	local function refresh(kind)
+		local cfg = PM.KB[kind]
 		local lots = PM.Board(function(after)
 			return pcall(function()
-				return PX.map:GetRangeAsync(Enum.SortDirection.Ascending, 200, { key = after or "gd:" }, { key = "gd;" })
+				return PX.map:GetRangeAsync(Enum.SortDirection.Ascending, cfg.page, { key = after or (kind .. ":") }, { key = kind .. ";" })
 			end)
 		end, function(a)
-			return Data.Goods[a.g] ~= nil and not Data.Goods[a.g].gov and Data.Cities[tonumber(a.c)] ~= nil
-		end)
+			return PM.Valid(kind, a, Data)
+		end, cfg)
 		if not lots then
 			return
 		end
@@ -2857,7 +2905,7 @@ do
 		for _, a in ipairs(lots) do
 			table.insert(out, { id = a.id, uid = a.uid, name = a.name, c = tonumber(a.c), g = a.g, q = math.floor(a.q), px = a.px, at = a.at })
 		end
-		RS:SetAttribute("PMKT", HttpService:JSONEncode(out))
+		RS:SetAttribute(PM.Attr(kind), HttpService:JSONEncode(out))
 	end
 	local function report(player, s, log)
 		if #log > 0 and states[player] == s then
@@ -2873,15 +2921,25 @@ do
 			return false, PM.DOWN
 		end
 		local ctx, ok, msg = PX.ctx(player, s), false, "Unknown action"
+		local kind = PM.Kind(x)
 		if a == "list" then
+			kind = "gd"
 			ok, msg = PM.List(s, ctx, PX.st, "gd", x, y, z, w)
+		elseif a == "lore" then
+			kind = "ore"
+			ok, msg = PM.List(s, ctx, PX.st, "ore", x, y, z, w)
+		elseif a == "lfu" then
+			kind = "fu"
+			ok, msg = PM.List(s, ctx, PX.st, "fu", x, y)
 		elseif a == "buy" then
 			ok, msg = PM.Buy(s, ctx, PX.st, x, y, z)
 		elseif a == "cancel" then
 			ok, msg = PM.Cancel(s, ctx, PX.st, x)
 		end
 		if ok then
-			PX.dirty = true -- the board is refreshed at the loop's next tick
+			if kind and PM.KB[kind] then
+				PX.dirty[kind] = true -- that board is refreshed at the loop's next tick
+			end
 			-- a seller in this server is paid now, not at their next sweep (skipped in their join window, like every sweep)
 			local lot = PM.Seller(x)
 			local p = a == "buy" and lot and Players:GetPlayerByUserId(lot)
@@ -2916,12 +2974,17 @@ do
 			warn("Meridia: player market unavailable (MemoryStore/DataStore not reachable; turn on Studio API access to test)")
 			return
 		end
-		local last, sweepAt = -15, -30
+		local sweepAt = -30
 		while true do
 			local t = os.clock()
-			if t - last >= 15 or (PX.dirty and t - last >= 5) then
-				last, PX.dirty = t, false
-				pcall(refresh)
+			if next(states) then
+				for _, kind in ipairs(PM.ORDER) do
+					local last = PX.at[kind] or -math.huge
+					if t - last >= PM.KB[kind].every or (PX.dirty[kind] and t - last >= 5) then
+						PX.at[kind], PX.dirty[kind] = t, nil
+						pcall(refresh, kind)
+					end
+				end
 			end
 			if t - sweepAt >= 30 then
 				sweepAt = t

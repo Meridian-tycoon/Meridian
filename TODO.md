@@ -106,5 +106,9 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-tester] (normal, roblox/warfund) Live Studio play-test of war funding: send funding, tension buttons x1/x100, meter 100 starts war, backer offers, feud profit cut
 - [ ] [meridian-builder] (medium, roblox-pmarket) PMarket.lua ~656/716/789: DONEMAX count-trim of inbox tombstones / A.done: a lost-answer buyer away while the seller makes >5000 newer sales gets refunded although the seller was paid; trim by age only or raise the cap
 - [ ] [meridian-builder] (medium, roblox-pmarket) Main.server.lua ~2922 + PMarket.lua PAGES: board refresh reads 200-1000 sorted-map items every 5-15 s per server; check MemoryStore request-unit cost, use longer interval/smaller pages/single publisher
-- [ ] [meridian-builder] (low, roblox-pmarket) PMarket.lua ~930 mineUI rows unsorted; list form should show MAXOPEN reached
+- [x] [meridian-builder] (low, roblox-pmarket) PMarket.lua ~930 mineUI rows unsorted; list form should show MAXOPEN reached — done 2026-12-18: rows sorted (listings then purchases, newest first), per-kind counts shown, every list form says when its cap is reached (fuel/ore exchange PR)
 - [ ] [meridian-tester] (high, roblox-pmarket) live two-server test of goods exchange: 10 listings/11th refused, cross-server buy, cancel, join-window refusal, board newest-first
+- [ ] [meridian-tester] (high, roblox-pmarket) live two-server test of the ore and fuel tabs: ore list from a spaceport depot (price band, 10 lots), cross-server ore buy into a depot + 5% fee payout; fuel list from rigs (one listing, ask 90-125%), buy >= 100 into a depot, full payout, cancel puts fuel back on the rigs
+- [ ] [meridian-builder] (low, roblox-pmarket) Rigs.lua ~243 Tick free room subtracts a rig's raw fuel before the over-room clip; use math.min(fuel, CapU(r).fuel)
+- [ ] [meridian-builder] (low, roblox-pmarket) Main.server.lua ~2808 ctx.back/rigFuel run Rigs.Tick with no log, tanker arrivals in that tick are silent
+- [ ] [meridian-builder] (low, roblox/dash) Dash.lua:338 Rigs.CapU(r) returns a table {oil,fuel}; rig card arithmetic will throw, use st.fuel / CapU(r).fuel
