@@ -227,11 +227,12 @@ do
 		check("fee needed", not Off.Act(poor, "mbase", sites[1].id, 0, false) and poor.mbase == nil)
 		local minister = S(1e12, { pol = { r = 2, c = "Canada", appr = 50, cd = 0 } })
 		check("Leader only", not Off.Act(minister, "mbase", sites[1].id, 0, false))
-		-- old save: fixed 8 plots, the buildings it has count as cleared plots, nothing more
+		-- old save: fixed 8 free plots already paid for: all 8 count as cleared, no new paid gate
 		local o = S(1e12, { pol = { r = 3, c = "Canada", appr = 50, cd = 0 }, mbase = { cty = "Canada", b = { bar = { lv = 2 }, air = { lv = 1 } } } })
 		Off.MBase(o)
-		check("old save: cap 8, plots = buildings", o.mbase.cap == 8 and o.mbase.pl == 2 and o.mbase.sz == "Medium")
-		check("old save: no free plot for a third building", not Off.Act(o, "mbuild", "rad", 0, false))
+		check("old save: cap 8, all 8 plots cleared", o.mbase.cap == 8 and o.mbase.pl == 8 and o.mbase.sz == "Medium", o.mbase.pl)
+		check("old save: a third building needs no new plot", (Off.Act(o, "mbuild", "rad", 0, false)))
+		o.mbase.b.rad = nil
 		check("old save: upgrade still works", (Off.Act(o, "mbuild", "bar", 0, false)))
 		-- mbaLv: whole levels 0..10, only while you govern the base's country
 		o.mbase.b.air = { lv = 0 / 0 }

@@ -203,8 +203,9 @@ function B.Ish(s)
 	local fin = {}
 	for _, f in ipairs(type(x.fin) == "table" and x.fin or {}) do
 		local left, pay = type(f) == "table" and tonumber(f.left), type(f) == "table" and tonumber(f.pay)
-		if left and pay and left == left and pay == pay and left > 0 and pay > 0 and left < 1e15 and B.ISHC[f.k] and (x.own[f.k] or 0) > 0 and #fin < B.MAXFIN then
-			table.insert(fin, { k = f.k, n = math.clamp(math.floor(tonumber(f.n) or 1), 1, 99), left = left, pay = pay })
+		-- a huge balance is clamped to 1e15, never dropped (dropping would forgive the debt and keep the item)
+		if left and pay and left == left and pay == pay and left > 0 and pay > 0 and B.ISHC[f.k] and (x.own[f.k] or 0) > 0 and #fin < B.MAXFIN then
+			table.insert(fin, { k = f.k, n = math.clamp(math.floor(tonumber(f.n) or 1), 1, 99), left = math.min(left, 1e15), pay = pay })
 		end
 	end
 	x.fin = fin
@@ -224,6 +225,13 @@ function B.Ish(s)
 		end
 	end
 	x.pl = math.max(0, math.floor(x.pl))
+	-- one-time: old saves kept x.le = 0 (read from the never-existing s.lg), so the first tick would pay lifetime contract earnings
+	-- times the vehicle pay bonus as cash. Start the bonus from what the trucks have earned so far (all saves, with or without x.pl).
+	if not x.lem then
+		x.lem = true
+		local le = tonumber(type(s.logi) == "table" and s.logi.earned) or 0
+		x.le = le == le and le or 0
+	end
 	return x
 end
 -- web ishTr: shop trucks in the pool, never more than the pool itself
@@ -545,6 +553,12 @@ function B.EvBoard(w, mine)
 end
 local function evTick(s, log, ctx)
 	local now = ctx.now
+	-- one-time: old saves kept E.le = 0, so a live Freight Rush would score lifetime contract earnings at once
+	if type(s.evt) == "table" and not s.evt.lem then
+		s.evt.lem = true
+		local le = tonumber(type(s.logi) == "table" and s.logi.earned) or 0
+		s.evt.le = le == le and le or 0
+	end
 	local c = B.EvCur(now)
 	if c then
 		local E = B.Evt(s)
@@ -1344,11 +1358,12 @@ function B.Act(s, ctx, a, x, y, z)
 			end
 		end
 		-- web ishSell: its trucks leave the pool, never trucks you bought yourself and never busy ones
-		local fromP = 0
-		local l = type(s.logi) == "table" and s.logi or nil
-		if i.tr > 0 and l then
-			fromP = math.min(i.tr, S.pl, math.max(0, (l.trucks or 2) - 1))
-			if fromP > 0 and (l.trucks or 2) - fromP < math.max(1, #(l.jobs or {})) then
+		-- (Roblox has no idle fleet vehicles, so all of its trucks come from the pool: fewer than i.tr shop trucks there = busy)
+		local fromP, l = 0, nil
+		if i.tr > 0 then
+			l = require(Shared:WaitForChild("Logistics")).LG(s)
+			fromP = i.tr
+			if fromP > S.pl or (l.trucks or 2) - fromP < math.max(1, #(l.jobs or {})) then
 				return false, "Its trucks are busy"
 			end
 		end

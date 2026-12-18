@@ -283,7 +283,7 @@ function Off.Used(m)
 	end
 	return n
 end
--- old saves (fixed 8 plots, no plot count): the plots already built on count as cleared, nothing more
+-- old saves (fixed 8 free plots, no plot count): all 8 plots count as cleared
 function Off.MBase(s)
 	local m = s.mbase
 	if type(m) ~= "table" then
@@ -292,7 +292,7 @@ function Off.MBase(s)
 	m.b = type(m.b) == "table" and m.b or {}
 	if type(m.cap) ~= "number" then
 		m.cap, m.sz = Off.MB.cap, m.sz or "Medium"
-		m.pl = Off.Used(m)
+		m.pl = m.cap -- old bases paid for 8 free plots: all of them count as cleared, no new paid gate
 	end
 	local pl = math.floor(tonumber(m.pl) or 0)
 	m.pl = pl == pl and math.clamp(pl, 0, m.cap) or 0

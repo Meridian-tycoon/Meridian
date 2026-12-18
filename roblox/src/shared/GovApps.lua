@@ -795,12 +795,7 @@ function W.mba(body, ctx)
 	end
 	local pl, cap = tonumber(m.pl) or 0, tonumber(m.cap) or Office.MB.cap
 	if type(m.cap) ~= "number" then
-		pl = 0
-		for k in pairs(m.b or {}) do
-			if Office.MB.b[k] then
-				pl += 1
-			end
-		end
+		pl = cap -- old bases (before plots): all 8 plots count as cleared, as Office.MBase migrates them
 	end
 	local used = 0
 	for k in pairs(m.b or {}) do
