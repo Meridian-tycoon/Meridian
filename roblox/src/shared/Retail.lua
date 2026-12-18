@@ -254,7 +254,8 @@ function Retail.Step(s, h)
 			end
 			if x.auto and x.stock < rate * 2 then
 				local q = math.ceil(rate * 12 - x.stock)
-				local cost = q * Retail.UnitCost(x, c) * Retail.AUTO_FEE
+				-- web ofFee: +10% surcharge, +5% with a Logistics head (Staff.Fee, never below cost)
+				local cost = q * Retail.UnitCost(x, c) * require(Shared:WaitForChild("Staff")).Fee(s)
 				if s.cash >= cost then
 					s.cash -= cost
 					spent += cost

@@ -105,6 +105,14 @@ function Bank.DebtRateMul(s, isDev)
 	end
 	return math.clamp(m, 0.75, 1.6)
 end
+-- the lowest rate any loan is ever offered at (score 800+, mortgage, best debt history): a CFO's cut never goes below it
+Bank.MINRATE = 0.0008 * 0.6 * 0.75
+-- web ofCfoCut: interest this hour on a loan, CFO cut included, never under Bank.MINRATE (or the loan's own rate if lower)
+function Bank.RateNow(s, l)
+	local r = tonumber(l.rate) or 0
+	local cut = require(script.Parent:WaitForChild("Staff")).CfoCut(s)
+	return math.min(r, math.max(r * cut, Bank.MINRATE))
+end
 function Bank.LoanRate(s, sc, typ, isDev)
 	local r = sc >= 800 and 0.0008 or sc >= 740 and 0.0012 or sc >= 670 and 0.002 or sc >= 580 and 0.0035 or 0.006
 	return r * (typ == "business" and 0.8 or 1) * Bank.DebtRateMul(s, isDev) * (typ == "mortgage" and 0.6 or 1)
@@ -282,14 +290,15 @@ end
 -- Returns a list of log lines.
 function Bank.Hour(s)
 	local b, log = Bank.State(s), {}
+	local cred = require(script.Parent:WaitForChild("Staff")).CredK(s) -- web cfoCredK
 	for _, l in ipairs(b.loans) do
-		l.bal *= 1 + l.rate
+		l.bal *= 1 + Bank.RateNow(s, l)
 		local due = math.min(l.pay, l.bal)
 		if s.cash >= due then
 			s.cash -= due
 			l.bal -= due
 			l.miss = 0
-			b.ontime += 1
+			b.ontime += cred
 			l.left -= 1
 		else
 			l.miss += 1
@@ -329,7 +338,7 @@ function Bank.Hour(s)
 				if s.cash >= min then
 					s.cash -= min
 					c.bal -= min
-					b.ontime += 1
+					b.ontime += cred
 				else
 					c.bal += 35
 					table.insert(b.lates, now())

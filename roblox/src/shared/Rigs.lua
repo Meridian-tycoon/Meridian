@@ -153,17 +153,25 @@ function R.Val(r)
 	return R.Lv(r).val * R.C.fuelX
 end
 -- units made per game day (1 real hour)
-function R.Day(r)
-	local L = R.Lv(r)
-	return { oil = L.val * (1 - L.ref) / R.Px("oil"), fuel = L.val * L.ref / R.Px("fuel") * R.C.fuelX }
+-- web rigDay 8108: an Energy head pumps 10% more (Staff.NrgK, at most +20%); s is optional (no head without it)
+local function nrgK(s)
+	if not (s and Shared) then
+		return 1
+	end
+	return require(Shared:WaitForChild("Staff")).NrgK(s)
 end
-function R.CapU(r)
-	local d = R.Day(r)
+function R.Day(r, s)
+	local L = R.Lv(r)
+	local m = nrgK(s)
+	return { oil = m * L.val * (1 - L.ref) / R.Px("oil"), fuel = m * L.val * L.ref / R.Px("fuel") * R.C.fuelX }
+end
+function R.CapU(r, s)
+	local d = R.Day(r, s)
 	return { oil = d.oil * R.C.store, fuel = (d.fuel + d.oil * R.Px("oil") / R.Px("fuel") * R.C.fuelX) * R.C.store }
 end
 -- web oil-rigs.js full(r): how full the rig's storage is, in whole percent
-function R.Full(r)
-	local cp, st = R.CapU(r), type(r.st) == "table" and r.st or nil
+function R.Full(r, s)
+	local cp, st = R.CapU(r, s), type(r.st) == "table" and r.st or nil
 	if not st then
 		return 0
 	end
@@ -224,7 +232,7 @@ end
 function R.Room(s)
 	local t = 0
 	for _, r in ipairs(R.List(s)) do
-		t += R.CapU(r).fuel
+		t += R.CapU(r, s).fuel
 	end
 	return t
 end
@@ -236,7 +244,7 @@ function R.Back(s, q)
 			break
 		end
 		r.st = r.st or { oil = 0, fuel = 0 }
-		local add = math.max(0, math.min(left, R.CapU(r).fuel - (r.st.fuel or 0)))
+		local add = math.max(0, math.min(left, R.CapU(r, s).fuel - (r.st.fuel or 0)))
 		r.st.fuel = (r.st.fuel or 0) + add
 		left -= add
 	end
@@ -251,7 +259,7 @@ function R.Tick(s, log, now)
 	for _, r in ipairs(R.List(s)) do
 		-- a rig over its room (its level's room shrank, or the fuel price moved) only takes up its room: what it holds above that
 		-- is clipped to the room below, so it must not count against the other rigs' room
-		free -= math.max(0, math.min(r.st and r.st.fuel or 0, R.CapU(r).fuel))
+		free -= math.max(0, math.min(r.st and r.st.fuel or 0, R.CapU(r, s).fuel))
 	end
 	for _, r in ipairs(R.List(s)) do
 		r.st = r.st or { oil = 0, fuel = 0 }
@@ -260,7 +268,7 @@ function R.Tick(s, log, now)
 		end
 		local dt = math.max(0, now - r.at) / DAY
 		r.at = now
-		local d, cp = R.Day(r), R.CapU(r)
+		local d, cp = R.Day(r, s), R.CapU(r, s)
 		local cv = R.Px("oil") / R.Px("fuel") * R.C.fuelX
 		local rate = math.max(d.oil, d.fuel / R.C.fuelX * R.Px("fuel") / R.Px("oil"))
 		local n = dt > 0 and math.min(2000, math.ceil(dt * 48)) or 0
@@ -333,7 +341,7 @@ end
 function R.FuelDay(s)
 	local f = 0
 	for _, r in ipairs(R.List(s)) do
-		local d = R.Day(r)
+		local d = R.Day(r, s)
 		f += d.fuel + d.oil * R.Px("oil") / R.Px("fuel") * R.C.fuelX
 	end
 	return f
@@ -342,7 +350,7 @@ end
 function R.StoreHr(s)
 	local v = 0
 	for _, r in ipairs(R.List(s)) do
-		local d, cp, st = R.Day(r), R.CapU(r), r.st or {}
+		local d, cp, st = R.Day(r, s), R.CapU(r, s), r.st or {}
 		if not ((st.fuel or 0) >= cp.fuel - 1e-6 and (st.oil or 0) >= cp.oil - 1e-6) then
 			v += d.oil * R.Px("oil") + d.fuel * R.Px("fuel") * R.C.sell
 		end

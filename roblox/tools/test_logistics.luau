@@ -66,7 +66,7 @@ local function load(src, name, mods)
 	return f()
 end
 local L = load(logiSrc, "Logistics", { GameData = Data, Research = Research, Retail = Retail, Fleet = Fleet })
-local LC = load(lcSrc, "LogiCenter", { GameData = Data, Fleet = Fleet, Economy = Economy })
+local LC = load(lcSrc, "LogiCenter", { GameData = Data, Fleet = Fleet, Economy = Economy, Staff = { WhK = function() return 1 end } })
 
 for _, n in ipairs({ "HubPol", "Pick", "SetPol" }) do
 	check("Logistics." .. n .. " exists", type(L[n]) == "function")

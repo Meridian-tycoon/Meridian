@@ -137,7 +137,8 @@ function A.Est(s, k, r, dir)
 	local pax = math.floor(P.seats * lf + 0.5)
 	local tons = P.cargo > 0 and math.floor(P.cargo * math.min(0.95, lf + 0.05) + 0.5) or 0
 	local rev = pax * fare + tons * 0.5 * km * r.p
-	local fuel = P.burn * km * (1 - 0.06 * lv(s, "hedge"))
+	-- web airEst 12234: an Airline head cuts fuel 20% (Staff.AirK, grows with level, never below 10%)
+	local fuel = P.burn * km * (1 - 0.06 * lv(s, "hedge")) * require(script.Parent:WaitForChild("Staff")).AirK(s)
 	local fees = (A.OwnAp(s, to) and 0 or P.fee) + (A.OwnAp(s, from) and 0 or P.fee) * 0.5
 	local sec = km / P.spd * DAY / 24 + A.C.turn * (1 - 0.15 * hb.crew)
 	return { km = km, lf = lf, pax = pax, tons = tons, fare = fare, rev = rev, cost = fuel + fees, fuel = fuel, fees = fees, net = rev - fuel - fees, sec = sec }
