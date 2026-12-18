@@ -1115,6 +1115,18 @@ function rotateTo(c,k,done){const z0=MM.getZoom(),z=Math.max(z0,Math.min(ZST-.5,
 
 /* ---------- city sheet ---------- */
 const sheet=$("#sheet");
+/* Buy scroll anchor (Mark, 2026-12-18): buying from "Open a business" re-renders the sheet and adds the dashboard button, the
+   "Your businesses here" header and the new card above the list, so it jumped by hundreds of px. Remember where the clicked row
+   sat (relative to the sheet, so the slide-out/in transform doesn't matter) and after the re-render put the same row, or the
+   next Buy row if it moved into "Your businesses", back at that spot. "Open another" anchors on its own button. */
+let bzAnc=null;
+function bzAncSave(btn){bzAnc=null;try{if(mode!=="city"||tab!=="biz"||!btn||!sheet.contains(btn))return;const k=btn.dataset.buy||btn.dataset.rent;if(!k)return;
+  const row=btn.closest("[data-bzrow]"),el=row&&row.querySelector("[data-buy]")||btn,st=sheet.getBoundingClientRect().top;
+  const next=row?[...sheet.querySelectorAll("[data-bzrow]")].map(r=>r.dataset.bzrow):[];
+  bzAnc={k,row:!!row,next:row?next.slice(next.indexOf(k)):[],off:el.getBoundingClientRect().top-st}}catch(e){bzAnc=null}}
+function bzAncApply(){const a=bzAnc;bzAnc=null;if(!a||mode!=="city"||tab!=="biz")return;try{let el=null;
+  if(a.row){for(const k of a.next){el=sheet.querySelector(`[data-bzrow="${k}"] [data-buy]`);if(el)break}}else el=sheet.querySelector(`.bz-it [data-buy="${a.k}"]`);
+  if(el)sheet.scrollTop+=el.getBoundingClientRect().top-sheet.getBoundingClientRect().top-a.off}catch(e){}}
 function openCity(c){const fresh=mode!=="city"||sel!==c;mode="city";if(sel!==c)shipForm=null;sel=c;renderSheet();if(fresh)sheet.scrollTop=0;sheet.classList.add("open");draw()}
 function closeSheet(){sel=null;sheet.classList.remove("open","full");draw()}
 /* the one new-game path: erase this slot's local save and reload. Locks saving/cloud upload first so nothing (pagehide upload, autosave) rewrites the old game; the cloud save document and the online account are not touched. */
@@ -1162,20 +1174,20 @@ function renderSheet(){sheet.classList.remove("bzv");if(mode==="sv")return;if(mo
   h+=exRow(c);h+=fchHtml(c);
   if(bzF.v!=="mine"){h+=`<div class="sec">Open a business${bzq||bzF.aff?` <small>${avail.length} of ${avail0.length}</small>`:""}</div><div class="list">`;
   for(const b of avail){const k=cost(b,c),blk=bizBlock(b,c),lock=0,p=potential(b,c,1),pn=p-(SUP[b.k]?useRate(b,1,c)*unitCost(b,c):0),pay=pn>0?Math.ceil(k/pn):null;
-    h+=`<div class="row"${lock?' style="opacity:.6"':""}><div class="n">${lock?"🔒 ":""}${b.n}</div>
+    h+=`<div class="row" data-bzrow="${b.k}"${lock?' style="opacity:.6"':""}><div class="n">${lock?"🔒 ":""}${b.n}</div>
     <div class="d">${b.d} ${lock?"":`<b style="color:${p<0?"var(--bad)":"var(--ink)"}">${fmt(p)}</b>/hr${pay?` · pays back in ${pay<48?pay+" h":(pay/24).toFixed(1)+" days"}`:p>0?" · never pays back after stock costs":" · loses money here"}`}${blk?`<br><b style="color:var(--bad)">${lock?"Locked: ":""}${blk}.</b>`:""}${!lock&&!blk&&bizRent(b,c)>pn?`<br><small style="color:var(--bad)">⚠ Renting: rent exceeds profit after stock costs</small>`:""}</div>
     <span style="display:flex;flex-direction:column;gap:6px;grid-row:1/3;grid-column:2"><button class="buy" data-buy="${b.k}" ${blk?'data-fixed="1" ':""}${S.cash<k||blk?"disabled":""}>${lock?"Locked":"Buy "+fmt(k)}</button>${lock?"":`<button class="buy up" data-rent="${b.k}" ${blk?'data-fixed="1" ':""}${S.cash<k*FIT||blk?"disabled":""} ${!blk&&bizRent(b,c)>pn?'title="Rent exceeds profit after stock costs" style="border-color:var(--bust,#c0392b)"':""}>Rent · ${fmt(k*FIT)} + ${fmt(bizRent(b,c))}/hr${!blk&&bizRent(b,c)>pn?" ⚠":""}</button>`}</span></div>`}
   if(!avail.length)h+=`<p class="d" style="color:var(--muted);padding:10px 0">${avail0.length?"Nothing matches these filters.":`You own every business type in ${c.name}.`}</p>`;
   h+=`</div>`}h+=cbHtml(c)+propsHtml(c)+skyHtml(c)+popHtml(c)+onPlayersHere(c)+baHtml(c)+`<div class="foot">${mine.length?`<button id="sellall">Sell everything here (75%)</button>`:""}</div>`;
   sheet.innerHTML=h;sheet.classList.add("bzv");exBind(c);baBind(c);pfCollapse(BZCKEY);
   $("#cls").onclick=closeSheet;
-  sheet.querySelectorAll("[data-buy]").forEach(btn=>btn.onclick=()=>buy(c,btn.dataset.buy));
+  sheet.querySelectorAll("[data-buy]").forEach(btn=>btn.onclick=()=>{if(!bypass)bzAncSave(btn);buy(c,btn.dataset.buy);bzAncApply()});
   sheet.querySelectorAll("[data-act=bzdash]").forEach(btn=>btn.onclick=()=>bzdOpen(c));
   sheet.querySelectorAll("[data-smk]").forEach(btn=>btn.onclick=()=>btn.dataset.smk==="walk"?smEnter(c):smOpen(c));
   sheet.querySelectorAll("[data-buyn]").forEach(btn=>btn.onclick=()=>{const[k,n]=btn.dataset.buyn.split("|");buyN(c,k,+n)});
   sheet.querySelectorAll("[data-xsell]").forEach(btn=>btn.onclick=()=>{const[k,m]=btn.dataset.xsell.split("|");xSell(c,k,m==="all")});
-  sheet.querySelectorAll("[data-rent]").forEach(btn=>btn.onclick=()=>{const k=btn.dataset.rent,b=BIZ.find(x=>x.k===k),p=cost(b,c)*FIT;if(S.cash<p)return;const blk=bizBlock(b,c);if(blk){toast(blk);return}
-    S.cash-=p;(S.own[c.id]=S.own[c.id]||{})[k]=1;(S.lease[c.id]=S.lease[c.id]||{})[k]=1;toast(`Renting premises for ${b.n} in ${c.name}`);commit()});
+  sheet.querySelectorAll("[data-rent]").forEach(btn=>btn.onclick=()=>{if(!bypass)bzAncSave(btn);const k=btn.dataset.rent,b=BIZ.find(x=>x.k===k),p=cost(b,c)*FIT;if(S.cash<p)return;const blk=bizBlock(b,c);if(blk){toast(blk);return}
+    S.cash-=p;(S.own[c.id]=S.own[c.id]||{})[k]=1;(S.lease[c.id]=S.lease[c.id]||{})[k]=1;toast(`Renting premises for ${b.n} in ${c.name}`);commit();bzAncApply()});
   sheet.querySelectorAll("[data-own]").forEach(btn=>btn.onclick=()=>{const k=btn.dataset.own,b=BIZ.find(x=>x.k===k),p=cost(b,c)*(1-FIT);if(S.cash<p)return;
     S.cash-=p;delete S.lease[c.id][k];toast(`You now own the ${b.n.toLowerCase()} premises. No more rent.`);commit()});
   sheet.querySelectorAll("[data-up]").forEach(btn=>btn.onclick=()=>{const [k,i]=btn.dataset.up.split("|");upgrade(c,k,i)});
@@ -3715,7 +3727,7 @@ sheet.addEventListener("click",e=>{if(!HAS_STREET||bypass)return;const b=e.targe
   e.stopImmediatePropagation();e.preventDefault();
   const attrs=[...b.attributes].filter(a=>a.name.startsWith("data-")).map(a=>`[${a.name}="${a.value}"]`).join("");
   const row=b.closest(".row"),label=(row&&row.querySelector(".n")?row.querySelector(".n").childNodes[0].textContent:"property").trim();
-  if(offer)closeOffer();placing={sel:attrs,city:sel,label,mode,tab};
+  bzAncSave(b);if(offer)closeOffer();placing={sel:attrs,city:sel,label,mode,tab};
   sheet.classList.remove("open","full");enterStreet(sel,15);
   placeBar.hidden=false;placeBar.innerHTML=`<div><b>Place your ${label}</b><br><span>Tap the map where it should go in ${sel.name}.</span></div><button class="buy up" id="plcancel">Cancel</button>`;
   $("#plcancel").onclick=cancelPlace},true);
@@ -3739,7 +3751,7 @@ function confirmPlace(spot){const p=placing;placing=null;placeBar.hidden=true;if
   if(pendingPos&&!b.dataset.arm)pendingPos=null;           // nothing was bought (e.g. not enough cash)
   ensurePositions();save();renderPins();
   const kept=Object.values(S.pos).some(q=>q.lat===spot.lat&&q.lon===spot.lon);if(kept)toast(`${p.label} placed${spot.addr?" at "+spot.addr:""}`)}
-function cancelPlace(){if(!placing)return;const p=placing;placing=null;placeBar.hidden=true;if(tempMark){tempMark.remove();tempMark=null}
+function cancelPlace(){if(!placing)return;const p=placing;placing=null;bzAnc=null;placeBar.hidden=true;if(tempMark){tempMark.remove();tempMark=null}
   mode=p.mode;tab=p.tab;sel=p.city;renderSheet();sheet.classList.add("open")}
 /* ---------- for-sale rental listings on the streets: tap a pin, buy it on the spot ---------- */
 /* each city has a few listings that change every game day; some are priced below market */
