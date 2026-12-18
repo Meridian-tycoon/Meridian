@@ -262,7 +262,7 @@ local function strike(s, x, now, log)
 		s.unh[key] = now + C.UNH_DAYS * DAY
 		-- web unhStrike(c, by, pub): only your own ICBM is shared with every other player
 		if mine then
-			C.ShQueue(s, { k = "unh", ci = ci, u = s.unh[key] })
+			C.ShQueue(s, { k = "unh", ci = ci, u = s.unh[key], at = now })
 		end
 	end
 	local pop = C.POP.cityPop[c.size or 1]
@@ -355,7 +355,9 @@ function C.Sued(s, o, now)
 end
 
 -- court event hooks (web crtSpyRing, crtPlot, crtExpose, crtLate, crtCargo). Each is called inside the caller's pcall.
--- web ctyScale: the sizes of a country's cities added up; intCost(k, n) = INTCFG.k x op cost x max(1, ctyScale(n))
+-- web ctyScale: the sizes of a country's cities added up (still used for crtPlot). Claim and suit amounts use intCost(k, n), which on
+-- Roblox is the op cost Intel actually charges (Intel.Cost: largest city size, not the web's sum), so a counterintelligence run
+-- can never pay more in expected damages than it costs.
 local function ctyScale(n)
 	local t = 0
 	for _, c in ipairs(Data.Cities) do
@@ -367,7 +369,7 @@ local function ctyScale(n)
 end
 local function intCost(k, n)
 	local I = require(Shared:WaitForChild("Intel"))
-	return math.floor(I.C.k * I.OP[k].cost * math.max(1, ctyScale(n)) + 0.5)
+	return I.Cost({}, k, n)
 end
 C.CtyScale, C.IntCost = ctyScale, intCost
 -- web intTens: on Roblox the tension between two countries is their s.wars level
@@ -651,33 +653,68 @@ function C.ShQueue(s, op)
 		table.remove(q, 1)
 	end
 end
--- the key an op writes, and (inside the store's atomic update) the new value from the old one; nil value = remove, false = leave it
+-- the key an op writes, and (inside the store's atomic UpdateAsync) the new value from the old one; false = leave the stored value
 function C.ShKey(op)
 	return (op.k == "unh" and "u" or "r") .. tostring(op.ci)
+end
+-- when a fallout op happened: the strike or the paid clear (op.at); an op queued before `at` was carried works it out from u
+local function opAt(op, now)
+	if fin(op.at) then
+		return op.at
+	end
+	return (fin(op.u) and op.u > 0) and op.u - C.UNH_DAYS * DAY or now
+end
+local function liveJob(v, now)
+	return type(v) == "table" and fin(v.till) and v.till > now
 end
 function C.ShWrite(op, old, uid, name, now)
 	if not cityIx(op.ci) then
 		return false
 	end
 	if op.k == "unh" then
-		if not (fin(op.u) and (op.u == 0 or (op.u > now and op.u <= now + C.UNH_DAYS * DAY + C.SH.slack))) then
+		local at = opAt(op, now)
+		if not (at <= now + C.SH.slack and at >= now - C.UNH_DAYS * DAY) then
 			return false
 		end
-		-- web unhPub: {u, by, c, at}; u = 0 says the city was rebuilt early
-		return { u = math.floor(op.u), by = uid, at = now }
+		if not (fin(op.u) and (op.u == 0 or (op.u > now and op.u <= at + C.UNH_DAYS * DAY + C.SH.slack))) then
+			return false
+		end
+		-- a stale op (queued before a newer strike or a government's paid clear was stored) never overwrites the newer entry
+		if type(old) == "table" and fin(old.at) and old.at > at then
+			return false
+		end
+		-- web unhPub: {u, by, c, at}; u = 0 says the city was rebuilt early; at = when it happened
+		return { u = math.floor(op.u), by = uid, at = math.floor(at) }
 	elseif op.k == "rbj" then
 		if not (fin(op.till) and op.till > now and op.till <= now + (C.DMG.rep[1] + C.DMG.rep[2]) * DAY + C.SH.slack) then
 			return false
 		end
-		return { by = uid, name = tostring(name or "A player"):sub(1, C.SH.name), till = math.floor(op.till), at = now }
-	elseif op.k == "rbjx" then
-		-- web rbjDel; only the job's own holder clears it
-		if type(old) == "table" and old.by ~= uid then
+		-- someone else's job there is still live: leave it
+		if liveJob(old, now) and old.by ~= uid then
 			return false
 		end
-		return nil
+		return { by = uid, name = tostring(name or "A player"):sub(1, C.SH.name), till = math.floor(op.till), at = now }
+	elseif op.k == "rbjx" then
+		-- web rbjDel; only the job's own holder clears it. A sorted map can't remove conditionally, so the clear is an ended job
+		-- (till = 0, read as nothing by ShRead) written in the same atomic update that checked the owner
+		if not (liveJob(old, now) and old.by == uid) then
+			return false
+		end
+		return { by = uid, name = "", till = 0, at = now }
 	end
 	return false
+end
+-- how long the store keeps what ShWrite returned (s)
+function C.ShTtl(v, now)
+	local ttl = 0
+	if type(v) == "table" then
+		if v.u ~= nil then
+			ttl = v.u > 0 and v.u - now or C.UNH_DAYS * DAY
+		elseif fin(v.till) then
+			ttl = v.till - now
+		end
+	end
+	return math.clamp(math.floor(ttl) + 60, 60, 3888000)
 end
 -- check what was read (key -> value) and split it into fallout and rebuild jobs
 function C.ShRead(entries, now)
@@ -728,13 +765,16 @@ function C.ShMerge(s, unh, uid, now)
 		local key = tostring(ci)
 		s.unh = type(s.unh) == "table" and s.unh or {}
 		local mine = s.unh[key] or 0
-		if v.u > now and v.u > mine + 60 then
+		local cleared = type(s.unhx) == "table" and tonumber(s.unhx[key]) or 0
+		if v.u > now and v.u > mine + 60 and v.at > cleared then
 			s.unh[key] = v.u
 			s.dmg = type(s.dmg) == "table" and s.dmg or {}
 			s.dmg[key] = { l0 = 1, t = math.min(v.at, now), k = "icbm" }
 			ch = true
 		elseif v.u == 0 and mine > now and v.at > mine - C.UNH_DAYS * DAY + 60 then
 			s.unh[key] = now
+			s.unhx = type(s.unhx) == "table" and s.unhx or {}
+			s.unhx[key] = v.at
 			if s.dmg and s.dmg[key] then
 				s.dmg[key].t = now
 			end
@@ -999,12 +1039,15 @@ function C.Act(s, ctx, a, x, y, z)
 		end
 		s.cash -= cost
 		s.unh[key] = now
+		-- when this city was last cleared: a shared strike from before it can't make it uninhabitable again (ShMerge)
+		s.unhx = type(s.unhx) == "table" and s.unhx or {}
+		s.unhx[key] = now
 		s.roy = type(s.roy) == "table" and s.roy or {}
 		s.roy[key] = { n = c.country, amt = cost, t = now }
 		if e then
 			e.t = now
 		end
-		C.ShQueue(s, { k = "unh", ci = ci, u = 0 })
+		C.ShQueue(s, { k = "unh", ci = ci, u = 0, at = now })
 		return true, ("%s: rebuilding starts now"):format(c.name)
 	elseif a == "royx" then
 		if not (s.roy and s.roy[key]) then

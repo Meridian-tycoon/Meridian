@@ -290,6 +290,13 @@ function handlers.build(player, s, opKey, cityIndex)
 	if not (op and city) then
 		return false, "Unknown business or city"
 	end
+	-- web bizBlock: no new businesses in an uninhabitable city or one that is being rebuilt (Civil.Block), as for shops and brands
+	do
+		local why = require(Shared:WaitForChild("Civil")).Block(s, cityIndex)
+		if why ~= "" then
+			return false, why
+		end
+	end
 	if #s.biz >= Config.MaxBusinessesPerPlayer then
 		return false, "You own the maximum number of businesses"
 	end
@@ -2250,7 +2257,12 @@ do
 	end)
 end
 
+local civLeave -- (player, s): writes the player's queued shared fallout / rebuild-job ops; set by the shared fallout loop below
 Players.PlayerRemoving:Connect(function(player)
+	local s0 = states[player]
+	if civLeave and s0 then
+		pcall(civLeave, player, s0)
+	end
 	save(player)
 	states[player] = nil
 	PA.qAt[player.UserId] = nil
@@ -3224,31 +3236,40 @@ task.spawn(function()
 	if not (okM and map) then
 		return
 	end
-	local function drain(player, s, now)
+	-- every write is one atomic UpdateAsync: ShWrite sees what is stored and refuses (false = cancel) a stale fallout op older than the
+	-- stored entry, a job over another player's live job, or clearing a job that isn't this player's
+	local function drain(player, s, now, max)
 		local q = type(s.civo) == "table" and s.civo or {}
 		local n = 0
-		while #q > 0 and n < 5 do
+		while #q > 0 and n < (max or 5) do
 			n += 1
 			local op = q[1]
 			local key = CV.ShKey(op)
 			local ok = pcall(function()
-				if op.k == "rbjx" then
-					local old = map:GetAsync(key)
-					if CV.ShWrite(op, old, player.UserId, player.Name, now) == nil and old ~= nil then
-						map:RemoveAsync(key)
+				local ttl = CV.ShTtl(CV.ShWrite(op, nil, player.UserId, player.Name, now), now)
+				map:UpdateAsync(key, function(old)
+					local v = CV.ShWrite(op, old, player.UserId, player.Name, now)
+					if type(v) ~= "table" then
+						return nil
 					end
-					return
-				end
-				local v = CV.ShWrite(op, nil, player.UserId, player.Name, now)
-				if v then
-					local ttl = v.u ~= nil and (v.u > 0 and v.u - now or CV.UNH_DAYS * 3600) or v.till - now
-					map:SetAsync(key, v, math.clamp(math.floor(ttl) + 60, 60, 3888000))
-				end
+					return v
+				end, ttl)
 			end)
 			if not ok then
 				break -- MemoryStore busy: keep the op for the next round
 			end
-			table.remove(q, 1)
+			-- by identity: the leave drain and this loop can both be mid-write, and a newer op may have replaced this one
+			for i = #q, 1, -1 do
+				if q[i] == op then
+					table.remove(q, i)
+				end
+			end
+		end
+	end
+	-- a player who leaves within 30 s of a strike, a paid clear or a cancelled job still has it written
+	civLeave = function(player, s)
+		if type(s.civo) == "table" and #s.civo > 0 and not (joinSyncing and joinSyncing(player)) then
+			drain(player, s, os.time(), CV.SH.max)
 		end
 	end
 	local function readAll()
