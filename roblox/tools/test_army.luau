@@ -360,6 +360,17 @@ do
 	check("no hook (client): no error", ok2)
 end
 
+-- ---------- NaN quantity must not corrupt cash (adchg) ----------
+do
+	local s = leader(1e12)
+	local nan = 0 / 0
+	local ok = A.Act(s, "adchg", nan)
+	check("adchg NaN does not leave NaN cash", s.cash == s.cash and s.cash <= 1e12, s.cash)
+	local s2 = leader(1e12)
+	A.Act(s2, "adchg", 2.5)
+	check("adchg fractional buys whole charges", s2.cash == 1e12 - 2 * A.AD.chg.cost, s2.cash)
+end
+
 print(("army: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_army failed")

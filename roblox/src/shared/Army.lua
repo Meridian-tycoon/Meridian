@@ -966,7 +966,11 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			return false, "Only a Leader can order interceptors"
 		end
 		local am = A.ADSt(s)
-		local q = math.min(tonumber(x) or 1, A.AD.chg.max - am.adc, math.floor(s.cash / A.AD.chg.cost))
+		local qx = math.floor(tonumber(x) or 1)
+		if qx ~= qx then
+			qx = 1
+		end
+		local q = math.min(qx, A.AD.chg.max - am.adc, math.floor(s.cash / A.AD.chg.cost))
 		if A.AD.chg.max - am.adc <= 0 then
 			return false, "Interceptor stock is full (" .. A.AD.chg.max .. ")"
 		end
