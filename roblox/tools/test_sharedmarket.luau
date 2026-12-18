@@ -669,6 +669,66 @@ do
 	check("…but not forever (runner never adopted it)", F2.MKT.xb2 == nil)
 end
 
+-- ---------- a follower's fresh rally vs. an old ended rally in the record ----------
+do
+	local s = newStore()
+	local R = server(s, "R", T0)
+	R.sm:Tick(T0)
+	Market.RplGo(R.MKT, T0, T0) -- an earlier rally, long over by T0 + 1000
+	for t = T0 + 10, T0 + 320, 10 do
+		Market.RplStep(R.MKT, t)
+	end
+	check("runner's old rally ended", R.MKT.xb2 and R.MKT.xb2["end"] == true)
+	R.sm.lastW = -math.huge
+	tick(R, T0 + 1000)
+	check("record carries the old ended rally", s.val.xb2 and s.val.xb2.e == true and s.val.xb2.t0 == T0)
+	local F = server(s, "F", T0 + 1000)
+	F.sm:Tick(T0 + 1000)
+	Market.RplGo(F.MKT, T0 + 1005, T0 + 1005) -- WMD on the follower
+	R.sm.lastW = -math.huge
+	tick(R, T0 + 1010) -- the runner's record still has the old one
+	F.sm.lastR = -math.huge
+	tick(F, T0 + 1011)
+	check("follower's new rally isn't overwritten by an old ended one", Market.RplOn(F.MKT, T0 + 1011) and F.MKT.xb2.t0 == T0 + 1005, F.MKT.xb2 and F.MKT.xb2.t0)
+	-- the runner adopts it: the record's rally (same t0) is taken
+	Market.RplGo(R.MKT, T0 + 1015, T0 + 1005)
+	R.sm.lastW = -math.huge
+	tick(R, T0 + 1020)
+	F.sm.lastR = -math.huge
+	tick(F, T0 + 1021)
+	check("the runner's copy (t0 >= mine) is taken", F.MKT.xb2.t0 == T0 + 1005 and math.abs(F.MKT.xb2.lf - R.MKT.xb2.lf) < 1e-9 and F.MKT.xb2.lf > 1)
+	-- a follower with no running rally takes the record's ended one as before
+	local G = server(s, "G", T0 + 1022)
+	G.sm:Tick(T0 + 1022)
+	check("no rally here: the record's rally is copied", G.MKT.xb2 and G.MKT.xb2.t0 == T0 + 1005)
+	-- the runner never adopts it: after a minute the record's (old) rally wins
+	local s2 = newStore()
+	local R2 = server(s2, "R2", T0)
+	R2.sm:Tick(T0)
+	R2.MKT.xb2 = { t0 = T0 - 1000, lf = 1, ["end"] = true }
+	local F2 = server(s2, "F2", T0)
+	F2.sm:Tick(T0)
+	Market.RplGo(F2.MKT, T0 + 5, T0 + 5)
+	R2.sm.lastW = -math.huge
+	tick(R2, T0 + 80)
+	F2.sm.lastR = -math.huge
+	tick(F2, T0 + 81)
+	check("…but only for a minute", F2.MKT.xb2 and F2.MKT.xb2.t0 == T0 - 1000)
+	-- a rally running on the runner (it refused ours) is taken at once
+	local s3 = newStore()
+	local R3 = server(s3, "R3", T0)
+	R3.sm:Tick(T0)
+	Market.RplGo(R3.MKT, T0, T0)
+	local F3 = server(s3, "F3", T0)
+	F3.sm:Tick(T0)
+	Market.RplGo(F3.MKT, T0 + 10, T0 + 10)
+	R3.sm.lastW = -math.huge
+	tick(R3, T0 + 20)
+	F3.sm.lastR = -math.huge
+	tick(F3, T0 + 21)
+	check("the runner's own running rally wins over ours", F3.MKT.xb2.t0 == T0)
+end
+
 -- ---------- world-event factor: applied once, by the runner ----------
 do
 	local s = newStore()

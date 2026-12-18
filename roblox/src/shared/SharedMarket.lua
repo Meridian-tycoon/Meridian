@@ -239,12 +239,15 @@ function SM:adopt(rec, now, force)
 		MK.day = rec.day
 	end
 	MK.evx = rec.evx and { sec = rec.evx.sec, lf = rec.evx.lf } or nil
-	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl")
-	local mine = MK.xb2
-	if rec.xb2 then
-		MK.xb2 = { t0 = rec.xb2.t0, lf = rec.xb2.lf, ["end"] = rec.xb2["end"] }
-	elseif not (mine and Market.RplOn(MK, now) and now - mine.t0 < 60) then
-		MK.xb2 = nil
+	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl"),
+	-- also when the record still holds an older, ended rally; for a minute at most, and never against a rally running there
+	local mine, rb = MK.xb2, rec.xb2
+	local keep = mine and Market.RplOn(MK, now) and now - mine.t0 < 60
+	if keep and rb and (rb.t0 >= mine.t0 or Market.RplOn({ xb2 = rb }, now)) then
+		keep = false
+	end
+	if not keep then
+		MK.xb2 = rb and { t0 = rb.t0, lf = rb.lf, ["end"] = rb["end"] } or nil
 	end
 	MK.noFill, MK.filled, self.filled = true, nil, nil
 	self.rseq = rec.seq
