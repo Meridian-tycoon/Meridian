@@ -1149,6 +1149,9 @@ local function shopPage(parent, ci)
 		text(r, ('<font color="#%s">%s%s/hr</font> at level 1 · payback %s%s'):format(est >= 0 and "4ade80" or "f87171", est >= 0 and "+" or "", money(est), est > 0 and (math.ceil(p / est) .. " h") or "never", why ~= "" and (" · " .. why) or ""), 12, T.muted, MONO, 3)
 		if why == "" then
 			pill(buttonRow(r, 4), "Buy " .. money(p), state.cash >= p and "solid" or "ghost", function()
+				-- remember where the list was: the new shop adds a row above this list, so keep the Buy button under the finger
+				sheetBody:SetAttribute("buyY", sheetBody.CanvasPosition.Y)
+				sheetBody:SetAttribute("buyH", sheetBody.AbsoluteCanvasSize.Y)
 				act("buyshop", b.key, ci)
 			end)
 		end
@@ -5332,6 +5335,18 @@ render = function()
 		local y = sheetBody.CanvasPosition
 		renderSheet()
 		sheetBody.CanvasPosition = y
+		local by, bh = sheetBody:GetAttribute("buyY"), sheetBody:GetAttribute("buyH")
+		if by and bh then
+			sheetBody:SetAttribute("buyY", nil)
+			sheetBody:SetAttribute("buyH", nil)
+			-- layout settles a frame later: shift the scroll by how much the page grew above the Buy button
+			task.defer(function()
+				local grew = sheetBody.AbsoluteCanvasSize.Y - bh
+				if grew > 0 then
+					sheetBody.CanvasPosition = Vector2.new(y.X, by + grew)
+				end
+			end)
+		end
 	end
 	if phone.Visible then
 		renderPhone()
