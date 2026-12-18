@@ -169,14 +169,36 @@ function Economy.Value(b)
 	return Economy.BuildCost(op, c) * (b.level or 1)
 end
 
--- mult scales output (HQ network and staff bonus).
-function Economy.RunDay(biz, stock, mult, room, s)
+-- Nuclear licence gate (web runIndustry and the site build action): the Uranium mine (gate "uranium") and every
+-- plant that burns uranium need the World Council nuclear licence (web nlcNeed / nlcOk; Intel.NlcNeed).
+function Economy.NeedsNlc(op)
+	return op ~= nil and (op.gate == "uranium" or (op.inputs ~= nil and op.inputs.uranium ~= nil))
+end
+-- nil when the op may run or be built, else the reason (Intel.NlcNeed text). dev = the dev account (web devGod).
+function Economy.NlcWhy(op, s, dev)
+	if not (s and Economy.NeedsNlc(op)) then
+		return nil
+	end
+	return require(Shared:WaitForChild("Intel")).NlcNeed(s, dev)
+end
+Economy.NLC_WHY = "Needs a nuclear licence" -- web runIndustry why-text
+
+-- mult scales output (HQ network and staff bonus). dev (optional) = the dev account, which needs no nuclear licence.
+function Economy.RunDay(biz, stock, mult, room, s, dev)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
 	if not op or not city then
 		return {}, 0
 	end
 	local level = biz.level or 1
+	local f0 = Config.DaySeconds / 3600
+	local upkeep = Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1) * f0 * (s and require(Shared:WaitForChild("Council")).Up(s, biz.op) or 1)
+	-- web runIndustry: no licence -> k = 0, why "Needs a nuclear licence"; nothing used or made, upkeep still due
+	if Economy.NlcWhy(op, s, dev) then
+		biz.why = Economy.NLC_WHY
+		return {}, upkeep
+	end
+	biz.why = nil
 	-- One production cycle is Config.DaySeconds; the web pays its rates per real hour, so scale each cycle down.
 	local f = Config.DaySeconds / 3600
 	-- how much of the recipe we can afford with the inputs on hand
@@ -219,7 +241,7 @@ function Economy.RunDay(biz, stock, mult, room, s)
 		stock[good] = (stock[good] or 0) + n
 		made[good] = n
 	end
-	return made, Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1) * f * (s and require(Shared:WaitForChild("Council")).Up(s, biz.op) or 1)
+	return made, upkeep
 end
 
 -- Profit of one business per real hour (web siteEst) (sales minus inputs and upkeep).

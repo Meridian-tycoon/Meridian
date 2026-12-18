@@ -1,0 +1,305 @@
+-- Stub tests for Army garrisons abroad, missile barrage, batch build and disband all (web AGCFG, agSend, agHome, agHour, agDefend,
+-- BARRAGE / wpnBarrage, wpnBuildN, milDisbandAll). Army.lua and Diplomacy.lua read `script.Parent` at load and the luau CLI sandboxes
+-- required modules, so their sources are passed in as arguments and loaded with loadstring + setfenv into a stub environment.
+-- Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_army.luau -a "$(cat roblox/src/shared/Army.lua)" "$(cat roblox/src/shared/Diplomacy.lua)"
+local armySrc, dipSrc = ...
+assert(type(armySrc) == "string" and #armySrc > 1000 and type(dipSrc) == "string" and #dipSrc > 1000, "pass Army.lua and Diplomacy.lua sources as arguments (see header)")
+
+local Data = require("../src/shared/GameData")
+
+local pass, fail = 0, 0
+local function check(name, cond, extra)
+	if cond then
+		pass += 1
+	else
+		fail += 1
+		print("FAIL " .. name .. (extra ~= nil and (" :: " .. tostring(extra)) or ""))
+	end
+end
+
+local clock = 1.8e9
+local fakeOs = setmetatable({
+	time = function(t)
+		return t and os.time(t) or clock
+	end,
+}, { __index = os })
+local govs = {}
+local Mods = {
+	GameData = Data,
+	Intel = {
+		NLCK = { nuke = true, hbomb = true, icbm = true },
+		NlcNeed = function(s, dev)
+			if dev or s.nlc == "ok" then
+				return nil
+			end
+			return "need licence"
+		end,
+		Foil = function()
+			return false
+		end,
+	},
+	Council = {
+		Arms = function()
+			return 1
+		end,
+		NUKES = { nuke = true, hbomb = true, icbm = true },
+		On = function()
+			return false
+		end,
+	},
+	Pres = {
+		S = function(s)
+			s.pres = s.pres or {}
+			s.pres.rel = s.pres.rel or {}
+			s.pres.ally = s.pres.ally or {}
+			return s.pres
+		end,
+	},
+	Gov = {
+		G = function(_, n)
+			govs[n] = govs[n] or { appr = 50, laws = {} }
+			return govs[n]
+		end,
+	},
+	War = {
+		Lvl = function()
+			return 0
+		end,
+	},
+}
+local Shared = {
+	WaitForChild = function(_, n)
+		return n
+	end,
+}
+-- dice: 0.99 means no random world events (AI allies joining, AI peace, booms) get in the way
+local fakeMath = setmetatable({
+	random = function(a)
+		if a ~= nil then
+			return a
+		end
+		return 0.99
+	end,
+}, { __index = math })
+local function load(src, name)
+	local env = setmetatable({ script = { Parent = Shared }, os = fakeOs, math = fakeMath }, { __index = getfenv(1) })
+	env.require = function(n)
+		local m = Mods[n]
+		assert(m ~= nil, "unstubbed module " .. tostring(n))
+		return m
+	end
+	local f = assert(loadstring(src, name))
+	setfenv(f, env)
+	return f()
+end
+local A = load(armySrc, "Army")
+Mods.Army = A
+local D = load(dipSrc, "Diplomacy")
+
+local function leader(cash)
+	local s = { cash = cash or 1e12, pol = { r = 3, c = "Canada", appr = 50 }, pres = { ally = { France = 1 }, rel = {} } }
+	local m = A.M(s)
+	return s, m
+end
+
+-- ---------- garrisons abroad (agSend, agHome) ----------
+do
+	local s, m = leader()
+	m.units.inf = 60
+	local ok, msg = A.Act(s, "agsend", "France", 1)
+	check("agsend ok", ok, msg)
+	check("agsend one batch", m.agar.France == 5, m.agar.France)
+	check("garrison abroad counts in Gar", A.Gar(s) == 5, A.Gar(s))
+	check("garrison abroad stays out of battles (Str)", A.Str(s) == 55 * A.C.units.inf.str, A.Str(s))
+	ok = A.Act(s, "agsend", "Germany", 1)
+	check("agsend to a non-ally refused", not ok and m.agar.Germany == nil)
+	ok = A.Act(s, "agsend", { "France" }, 1)
+	check("agsend with a table refused", not ok)
+	for _ = 1, 20 do
+		A.Act(s, "agsend", "France", 1)
+	end
+	check("agsend capped at 50 per ally", m.agar.France == 50, m.agar.France)
+	m.agar.France = 10
+	m.units.inf = 12
+	ok, msg = A.Act(s, "agsend", "France", 1)
+	check("agsend needs 5 free infantry", not ok and msg == "Not enough free infantry", msg)
+	ok = A.Act(s, "agsend", "France", -1)
+	check("agsend -1 brings a batch home", ok and m.agar.France == 5, m.agar.France)
+	ok = A.Act(s, "aghome", "France")
+	check("aghome removes the garrison", ok and m.agar.France == nil)
+	ok = A.Act(s, "aghome", "France")
+	check("aghome twice refused", not ok)
+	s.pol.r = 1
+	ok, msg = A.Act(s, "agsend", "France", 1)
+	check("only a Leader moves garrisons", not ok and msg == "Only a Leader can move garrisons", msg)
+end
+
+-- ---------- agHour: fee, relations, alliance ended, losses ----------
+do
+	local s, m = leader(0)
+	m.units.inf = 40
+	m.agar.France = 20
+	A.AgHour(s, {})
+	check("ally pays 50% of garrison upkeep", math.abs(s.cash - 20 * A.C.units.inf.up * 0.5) < 1e-9, s.cash)
+	check("relations rise rel x g / batch", math.abs(s.pres.rel.France - 0.5 * 20 / 5) < 1e-9, s.pres.rel.France)
+	s.pres.rel.France = 59.5
+	A.AgHour(s, {})
+	check("relations capped at 60", s.pres.rel.France == 60, s.pres.rel.France)
+	-- losses: more garrisoned than infantry left -> garrisons abroad shrink
+	m.units.inf = 12
+	m.occ.Mexico = { gar = 5, resist = 50 }
+	local c0 = s.cash
+	A.AgHour(s, {})
+	check("losses come out of garrisons abroad", m.agar.France == 7, m.agar.France)
+	check("fee paid on what is left", math.abs(s.cash - c0 - 7 * A.C.units.inf.up * 0.5) < 1e-9, s.cash - c0)
+	-- alliance ended: garrison comes home, no fee
+	s.pres.ally.France = nil
+	local log = {}
+	c0 = s.cash
+	A.AgHour(s, log)
+	check("alliance ended: garrison home", m.agar.France == nil)
+	check("alliance ended: no fee", s.cash == c0)
+	check("alliance ended: logged", log[1] ~= nil and log[1]:find("alliance ended") ~= nil, log[1])
+	-- out of office: the ally pays half of the reserve upkeep only (no profit from a reserve garrison)
+	s.pres.ally.France = 1
+	m.agar.France = 10
+	m.units.inf = 40
+	s.pol.r = 1
+	c0 = s.cash
+	A.AgHour(s, {})
+	check("reserve garrison fee below its upkeep", math.abs(s.cash - c0 - 10 * A.C.units.inf.up * 0.5 * A.C.reserveUp) < 1e-9, s.cash - c0)
+	s.pol.r = 3
+	-- old saves: no agar field
+	local s2 = { cash = 0, pol = { r = 3, c = "Canada", mil = { units = { inf = 10 } } } }
+	A.AgHour(s2, {})
+	check("old save: AgHour no-op", s2.cash == 0)
+	check("old save: Gar works", A.Gar(s2) == 0)
+end
+
+-- ---------- agDefend in Diplomacy.Day ----------
+do
+	local s, m = leader()
+	m.units.inf = 40
+	m.agar.France = 10
+	s.wars = { { a = "Germany", b = "France", l = 3, id = 1 } }
+	local dl = {}
+	D.Day(s, dl)
+	local w = s.wars[1]
+	check("attack on a garrisoned ally pulls your army in", w and w.al and w.al.Canada == "b", w and w.al and w.al.Canada)
+	local s2, m2 = leader()
+	m2.units.inf = 40
+	s2.wars = { { a = "Germany", b = "France", l = 3, id = 1 } }
+	D.Day(s2, {})
+	check("no garrison: army stays out", not (s2.wars[1].al and s2.wars[1].al.Canada))
+	local s3, m3 = leader()
+	m3.agar.France = 10
+	m3.units.inf = 40
+	s3.wars = { { a = "Germany", b = "France", l = 2, id = 1 } }
+	D.Day(s3, {})
+	check("below border clashes: army stays out", not (s3.wars[1] and s3.wars[1].al and s3.wars[1].al.Canada))
+end
+
+-- ---------- batch build (wpnBuildN) ----------
+do
+	local s, m = leader()
+	m.units.air = 100
+	local cost = A.W.msl.cost
+	s.cash = cost * 7 + 1
+	local ok, msg = A.Act(s, "buildn", "msl", 10)
+	check("buildn stops at cash", ok and #m.wq == 7, #m.wq)
+	check("buildn charges N x cost at once", math.abs(s.cash - 1) < 1e-6, s.cash)
+	check("buildn says where it stopped", msg:find("stopped at 7 of 10") ~= nil, msg)
+	s.cash = 1e15
+	m.wq = {}
+	A.Act(s, "buildn", "msl", 500)
+	check("buildn capped at 99", #m.wq == 99, #m.wq)
+	m.wq = {}
+	A.Act(s, "buildn", "msl", -4)
+	check("buildn at least 1", #m.wq == 1, #m.wq)
+	m.wq = {}
+	A.Act(s, "buildn", "msl", 0 / 0)
+	check("buildn NaN = 1", #m.wq == 1, #m.wq)
+	m.wq = {}
+	local c0 = s.cash
+	A.Act(s, "buildn", "msl", "3")
+	check("buildn 3 costs 3x", math.abs(c0 - s.cash - 3 * cost) < 1e-6 and #m.wq == 3, c0 - s.cash)
+	-- queue limit on nukes
+	m.units.air = 100
+	s.nlc = "ok"
+	m.wq = {}
+	c0 = s.cash
+	ok, msg = A.Act(s, "buildn", "nuke", 10, nil, true, false)
+	check("buildn nukes stop at the queue", ok and #m.wq == A.WC.queue, #m.wq)
+	check("buildn nukes charged only for the queued ones", math.abs(c0 - s.cash - A.WC.queue * A.W.nuke.cost) < 1e-6, c0 - s.cash)
+	ok = A.Act(s, "buildn", "nuke", 1, nil, true, false)
+	check("buildn queue full refused", not ok)
+	s.cash = 0
+	ok = A.Act(s, "buildn", "msl", 5)
+	check("buildn with no cash refused", not ok)
+	-- dev: instant
+	s.cash = 1e15
+	local w0 = m.wpn.msl
+	A.Act(s, "buildn", "msl", 4, nil, false, true)
+	check("dev buildn instant", m.wpn.msl == w0 + 4, m.wpn.msl)
+	-- plain build still works
+	m.wq = {}
+	ok = A.Act(s, "build", "msl")
+	check("build one", ok and #m.wq == 1)
+end
+
+-- ---------- barrage ----------
+do
+	local s, m = leader()
+	local ci
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "Germany" then
+			ci = i
+			break
+		end
+	end
+	m.wars.Germany = { since = clock, front = 50, enemyStr = 1000, enemyMax = 1000, terrain = "plains", weariness = 0, battles = {}, pcd = 0 }
+	m.wpn.msl = 1
+	local ok, msg = A.Act(s, "barrage", ci)
+	check("barrage needs 2 missiles", not ok and msg == "A barrage needs at least 2 missiles in stock", msg)
+	m.wpn.msl = 45
+	ok, msg = A.Act(s, "barrage", ci)
+	check("barrage ok", ok, msg)
+	check("barrage fires at most 30", m.wpn.msl == 15, m.wpn.msl)
+	m.wpn.msl = 5
+	A.Act(s, "barrage", ci)
+	check("barrage fires all when fewer than 30", m.wpn.msl == 0, m.wpn.msl)
+	m.wpn.msl = 10
+	local fr
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "France" then
+			fr = i
+			break
+		end
+	end
+	ok = A.Act(s, "barrage", fr)
+	check("barrage needs a war", not ok and m.wpn.msl == 10)
+	s.pol.r = 1
+	ok = A.Act(s, "barrage", ci)
+	check("barrage Leader only", not ok and m.wpn.msl == 10)
+end
+
+-- ---------- disband all ----------
+do
+	local s, m = leader()
+	m.units.inf, m.units.arm, m.units.air, m.units.log = 30, 4, 2, 1
+	m.agar.France = 10
+	m.occ.Mexico = { gar = 5, resist = 50 }
+	local ok, msg = A.Act(s, "disall")
+	check("disall ok", ok, msg)
+	check("disall keeps garrisoned infantry", m.units.inf == 15, m.units.inf)
+	check("disall clears the rest", m.units.arm == 0 and m.units.air == 0 and m.units.log == 0)
+	check("disall message", msg:find("Disbanded 22 units") ~= nil, msg)
+	ok = A.Act(s, "disall")
+	check("disall twice: nothing free", not ok)
+end
+
+print(("army: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then
+	error("test_army failed")
+end

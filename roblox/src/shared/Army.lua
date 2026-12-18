@@ -1,10 +1,13 @@
 -- National army, wars of conquest, occupation and weapons (web MILCFG, mil, milStr, milUpkeep, milSupply, milKill, WARPACE, milRecruit,
 -- milDisband, milDeclare, milEndWar, milPeace, milGarrison, milHome, milReinforce, milHour, milOccIncome; WPNCFG, wpnBuild, wpnTick, wpnFire,
--- wpnRetal, wpnLand). Only a Leader (Office.lua) runs it. s.pol.mil = {units, morale, supply, wars, occ, cd, rep, log, wpn, wq, strikes};
+-- wpnRetal, wpnLand, wpnBuildN, BARRAGE / wpnBarrage, milDisbandAll; AGCFG, agSend, agHome, agHour garrisons abroad). Only a Leader (Office.lua) runs it.
+-- s.pol.mil = {units, morale, supply, wars, occ, cd, rep, log, wpn, wq, strikes, agar = {ally country = infantry stationed there}};
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
--- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes, the shared online strike feed, the ICBM fallout zone, garrisons abroad for allies, president perks.
+-- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes (so no peacetime barrage), the shared online strike feed, the ICBM fallout zone,
+-- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
+-- Garrisons abroad: the ally pays 50% of their upkeep and relations rise each hour; Diplomacy.Day pulls your army into a war on a garrisoned ally (agDefend).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -26,6 +29,9 @@ A.C = {
 	annexCost = 4e6, annexStep = 0.3, share = 0.6,
 }
 A.ORDER = { "inf", "arm", "air", "log" }
+A.AG = { max = 50, fee = 0.5, rel = 0.5, relCap = 60 } -- web AGCFG: max infantry per ally, share of upkeep the ally pays, relations per hour per batch, relations cap
+A.BARRAGE = { n = 30 } -- web BARRAGE: at most 30 missiles in one salvo
+A.BUILDN = 99 -- web wpnBuildN: 1-99 at once
 A.PACE = { low = 0.2, lowMult = 1.5, rfN = 25, rfMult = 0.15, rfMax = 5 }
 A.PEACE = { lo = 0.4, hi = 0.6 }
 A.W = {
@@ -112,6 +118,7 @@ function A.M(s)
 	m.wars, m.occ, m.rep, m.log = m.wars or {}, m.occ or {}, m.rep or {}, m.log or {}
 	m.cd = m.cd or 0
 	m.wpn, m.wq, m.strikes, m.sanc = m.wpn or {}, m.wq or {}, m.strikes or {}, m.sanc or {}
+	m.agar = type(m.agar) == "table" and m.agar or {}
 	for k in pairs(A.W) do
 		m.wpn[k] = m.wpn[k] or 0
 	end
@@ -119,6 +126,12 @@ function A.M(s)
 end
 local function lead(s)
 	return s.pol and s.pol.r == 3
+end
+local function logm(m, t)
+	table.insert(m.log, 1, t)
+	while #m.log > 8 do
+		table.remove(m.log)
+	end
 end
 local function blv(s, k)
 	local mb, p = s.mbase, s.pol
@@ -134,13 +147,89 @@ function A.AnnexCost(s, n)
 	end
 	return math.floor(A.C.annexCost * A.Scale(n) * (1 + A.C.annexStep * k) + 0.5)
 end
+-- web agTot: infantry stationed with allies
+function A.AgTot(s)
+	local m = s.pol and s.pol.mil
+	local g = 0
+	for _, v in pairs(m and type(m.agar) == "table" and m.agar or {}) do
+		g += tonumber(v) or 0
+	end
+	return g
+end
+-- web milGar: occupation garrisons plus garrisons abroad (both stay out of your own battles)
 function A.Gar(s)
 	local m = A.M(s)
 	local g = 0
 	for _, o in pairs(m.occ) do
 		g += o.gar or 0
 	end
-	return g
+	return g + A.AgTot(s)
+end
+-- web allySet: your AI allies (Pres.lua); never your own country
+local function allies(s)
+	local o = {}
+	local p = s.pol
+	local me = p and (p.r or -1) >= 0 and p.c or nil
+	if not me then
+		return o
+	end
+	for n in pairs(type(s.pres) == "table" and type(s.pres.ally) == "table" and s.pres.ally or {}) do
+		if n ~= me then
+			o[n] = true
+		end
+	end
+	return o
+end
+A.Allies = allies
+-- web agHome
+local function agHome(m, n, why, log)
+	if m.agar[n] == nil then
+		return nil
+	end
+	m.agar[n] = nil
+	local t = ("🏠 Garrison home from %s%s"):format(n, why and (" (" .. why .. ")") or "")
+	logm(m, t)
+	if log and why then
+		table.insert(log, "Government: " .. t)
+	end
+	return t
+end
+-- web agHour: losses at the front come out of garrisons abroad, the ally pays part of their upkeep, relations rise
+function A.AgHour(s, log)
+	local m = s.pol and s.pol.mil
+	if not (m and type(m.agar) == "table" and next(m.agar)) then
+		return
+	end
+	local occ = 0
+	for _, o in pairs(m.occ or {}) do
+		occ += o.gar or 0
+	end
+	local over = A.AgTot(s) + occ - (m.units.inf or 0)
+	local als = allies(s)
+	local x = require(Shared:WaitForChild("Pres")).S(s)
+	local names = {}
+	for n in pairs(m.agar) do
+		table.insert(names, n)
+	end
+	table.sort(names)
+	for _, n in ipairs(names) do
+		local g = tonumber(m.agar[n]) or 0
+		if over > 0 then
+			local c = math.min(g, over)
+			g -= c
+			over -= c
+		end
+		m.agar[n] = g
+		if g <= 0 then
+			m.agar[n] = nil
+		elseif not als[n] then
+			agHome(m, n, "alliance ended", log)
+		else
+			-- out of office the army costs only reserve upkeep, so the ally pays half of that (never more than the troops cost you)
+			s.cash += g * A.C.units.inf.up * A.AG.fee * (lead(s) and 1 or A.C.reserveUp)
+			x.rel[n] = math.min(A.AG.relCap, (x.rel[n] or 0) + A.AG.rel * g / A.C.batch)
+		end
+	end
 end
 function A.Str(s, ter)
 	local m = A.M(s)
@@ -199,12 +288,6 @@ function A.Supply(s, n)
 		nw += 1
 	end
 	return math.max(10, math.min(100, C.supplyBase + lg - dist - (nw - 1) * 8))
-end
-local function logm(m, t)
-	table.insert(m.log, 1, t)
-	while #m.log > 8 do
-		table.remove(m.log)
-	end
 end
 local function kill(s, m, share)
 	for _, k in ipairs(A.ORDER) do
@@ -538,6 +621,7 @@ function A.Hour(s, log)
 		end
 	end
 	m.supply = nw > 0 and sup / nw or C.supplyBase
+	A.AgHour(s, log)
 	for n, o in pairs(m.occ) do
 		local need = math.max(1, A.Scale(n) * 0.5)
 		o.resist = math.max(0, math.min(100, o.resist + C.occDrift - C.occGar * 2 * math.min(1.5, (o.gar or 0) / need) + (ld and 0 or 0.5) + (math.random() - 0.5)))
@@ -681,7 +765,9 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			return true, "You withdrew from " .. x
 		end
 		return false, "Not occupied"
-	elseif a == "build" then
+	elseif a == "build" or a == "buildn" then
+		-- web wpnBuild / wpnBuildN: n = 1-99 (server clamps); the whole batch is checked and paid in one step, so it
+		-- builds as many as the queue and cash allow (web stops at the first one that fails) and says where it stopped
 		local W = A.W[x]
 		if not W then
 			return false, "Pick a weapon"
@@ -695,6 +781,12 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if m.units.air < W.air or (W.tech and not hasRocketry) then
 			return false, ("%s needs %s"):format(W.n, W.need)
 		end
+		local want = a == "buildn" and math.floor(tonumber(y) or 1) or 1
+		if want ~= want then
+			want = 1
+		end
+		want = math.clamp(want, 1, A.BUILDN)
+		local got, why = want, nil
 		if not isDev and not A.WC.free[x] then
 			local q = 0
 			for _, e in ipairs(m.wq) do
@@ -702,22 +794,121 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 					q += 1
 				end
 			end
-			if q >= A.WC.queue then
-				return false, ("At most %d nukes/ICBMs in production"):format(A.WC.queue)
+			local room = math.max(0, A.WC.queue - q)
+			if room < got then
+				got, why = room, ("At most %d nukes/ICBMs in production"):format(A.WC.queue)
 			end
 		end
 		local wcost = math.floor(W.cost * require(Shared:WaitForChild("Council")).Arms(s) + 0.5)
-		if s.cash < wcost then
-			return false, ("%s costs %s%s"):format(W.n, money(wcost), wcost > W.cost and " (World Council arms embargo)" or "")
+		local afford = wcost > 0 and math.floor(math.max(0, s.cash) / wcost) or got
+		if afford < got then
+			got, why = afford, ("%s costs %s%s"):format(W.n, money(wcost), wcost > W.cost and " (World Council arms embargo)" or "")
 		end
-		s.cash -= wcost
+		if got < 1 then
+			return false, why
+		end
+		s.cash -= wcost * got
+		local stop = got < want and why and (" · stopped at %d of %d: %s"):format(got, want, why) or ""
+		local what = got > 1 and ("%d × %s"):format(got, W.n) or W.n
 		if isDev then
-			m.wpn[x] += 1
-			return true, W.n .. " ready in your arsenal (developer: instant build)"
+			m.wpn[x] += got
+			return true, what .. " ready in your arsenal (developer: instant build)" .. stop
 		end
 		local bt = W.build * H * (1 - 0.04 * blv(s, "air"))
-		table.insert(m.wq, { k = x, done = now + bt })
-		return true, ("%s in production · ready in %d min"):format(W.n, math.ceil(bt / 60))
+		for _ = 1, got do
+			table.insert(m.wq, { k = x, done = now + bt })
+		end
+		return true, ("%s in production · ready in %d min%s"):format(what, math.ceil(bt / 60), stop)
+	elseif a == "disall" then
+		-- web milDisbandAll: every free unit goes; infantry on garrison duty (occupied and allied countries) stays
+		local g, n = A.Gar(s), 0
+		for _, k in ipairs(A.ORDER) do
+			local d = math.max(0, (m.units[k] or 0) - (k == "inf" and g or 0))
+			m.units[k] -= d
+			n += d
+		end
+		if n <= 0 then
+			return false, "No free troops to disband"
+		end
+		return true, ("Disbanded %d units. Upkeep is now %s/hr"):format(n, money(A.Upkeep(s)))
+	elseif a == "agsend" then
+		-- web agSend: a Leader stations infantry with an ally, one batch (5) at a time, at most 50 per ally
+		if not ld then
+			return false, "Only a Leader can move garrisons"
+		end
+		if type(x) ~= "string" then
+			return false, "Pick an ally"
+		end
+		local B = C.batch
+		if (tonumber(y) or 0) > 0 then
+			if not allies(s)[x] then
+				return false, x .. " is not your ally"
+			end
+			if m.units.inf - A.Gar(s) < B then
+				return false, "Not enough free infantry"
+			end
+			if (m.agar[x] or 0) + B > A.AG.max then
+				return false, ("At most %d infantry per ally"):format(A.AG.max)
+			end
+			m.agar[x] = (m.agar[x] or 0) + B
+			if m.agar[x] == B then
+				logm(m, "🛡 Garrison sent to " .. x)
+			end
+			return true, ("🛡 %d infantry now stationed in %s"):format(m.agar[x], x)
+		end
+		if not m.agar[x] then
+			return false, "No garrison in " .. x
+		end
+		m.agar[x] = math.max(0, m.agar[x] - B)
+		if m.agar[x] <= 0 then
+			return true, agHome(m, x, nil, nil)
+		end
+		return true, ("%d infantry stationed in %s"):format(m.agar[x], x)
+	elseif a == "aghome" then
+		if type(x) ~= "string" or m.agar[x] == nil then
+			return false, "No garrison there"
+		end
+		return true, agHome(m, x, nil, nil)
+	elseif a == "barrage" then
+		-- web wpnBarrage: up to 30 regular missiles at one city, each a normal missile strike; stops when the war ends
+		local ci = tonumber(y) or tonumber(x)
+		local c = ci and Data.Cities[ci]
+		if not c then
+			return false, "Pick a target"
+		end
+		if not ld then
+			return false, "Only a Leader can order strikes"
+		end
+		if not m.wars[c.country] then
+			return false, "You can't strike " .. c.country
+		end
+		local n = math.min(A.BARRAGE.n, m.wpn.msl or 0)
+		if n < 2 then
+			return false, "A barrage needs at least 2 missiles in stock"
+		end
+		local w = m.wars[c.country]
+		local e0, f0, fired, last = w.enemyStr, w.front, 0, nil
+		for _ = 1, n do
+			if not ((m.wpn.msl or 0) > 0 and m.wars[c.country]) then
+				break
+			end
+			local ok, msg = A.Act(s, "fire", "msl", ci, city, hasRocketry, isDev)
+			if not ok then
+				break
+			end
+			fired += 1
+			last = msg
+		end
+		if fired == 0 then
+			return false, "No missiles fired"
+		end
+		local t = ("🎆 Missile barrage: %d missiles launched at %s"):format(fired, c.name)
+		if m.wars[c.country] then
+			t ..= (": enemy −%d, front +%s"):format(math.floor(e0 - w.enemyStr + 0.5), tostring(math.floor((w.front - f0) * 10 + 0.5) / 10))
+		elseif last then
+			t ..= " · " .. last
+		end
+		return true, t
 	elseif a == "adbuy" then
 		local y, ci = A.AD.s[x], tonumber(y)
 		local c = ci and Data.Cities[ci]

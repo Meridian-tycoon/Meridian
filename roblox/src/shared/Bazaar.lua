@@ -355,7 +355,7 @@ B.WEVK = {
 	{ k = "harvest", n = "Harvest Festival", i = "🌾", goal = 100000, how = "Sell farm goods on the market. Score = sale value of wheat, corn, cattle, flour, beef, bread and burgers, minus what you paid on the market for the same good this week or last.", fx = "Street carts, corner shops and restaurants +10% income" },
 	{ k = "build", n = "Construction Boom", i = "🏗️", goal = 150000, how = "Build. Score = what you spend on business upgrades.", fx = "A week for builders" },
 	{ k = "tech", n = "Tech Boom", i = "💻", goal = 50000, how = "Trade on the Stocks app. Score = realised profit when you sell above what you paid.", fx = "A week for traders" },
-	{ k = "oil", n = "Oil Shock", i = "🛢️", goal = 150000, how = "Sell crude oil and fuel on the market. Score = sale value, minus what you paid on the market for the same good this week or last.", fx = "A week for oil sellers" },
+	{ k = "oil", n = "Oil Shock", i = "🛢️", goal = 150000, how = "Sell crude oil and fuel: on the market, through contracts or from your oil rigs. Score = sale value, minus what you paid on the market for the same good this week or last.", fx = "A week for oil sellers" },
 }
 local TOUR = { hotel = 0.2, rest = 0.2, casino = 0.2, airline = 0.2, airport = 0.2, taxico = 0.2, busline = 0.2 }
 for k in pairs(Retail.CARTS) do

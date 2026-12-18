@@ -2,7 +2,8 @@
 -- FXCFG fxTick/fxDeliver export contracts, SCCFG scTick/scSign/scDevDone supply contracts).
 -- One web game day (DAYMS) = 1 real hour. Rigs drill crude and refine part of it into fuel on board; output stays on the rig
 -- (up to 7 days) until a tanker ships it to one of your depots, you sell it to the market, or a company contract takes it.
--- The online player fuel market (Firestore fuelsell/fuelord) is in Shared/PMarket.lua (kind "fu"). Not ported: the map helicopter/supply-ship animation.
+-- The online player fuel market (Firestore fuelsell/fuelord) is in Shared/PMarket.lua (kind "fu"). Rig sales and export deliveries score in the
+-- Oil Shock weekly event (web wevAdd("oil"), R.EvSale -> Bazaar.Sale, net of market fuel buys). Not ported: the map helicopter/supply-ship animation.
 -- s.rigs = {{id, lat, lon, lv, t, at, st={oil,fuel}, n, tk={{id,k,back}}, sh={{g,q,to,arr,tk}}}}
 -- s.rigPmt = {ok, next}; s.fx = {of, next, done, cid, so, sc, snext}
 -- Outside Roblox (roblox/tools/test_pmarket.luau) only GameData loads; Fleet, Retail and MapImage are Roblox-only (used in functions)
@@ -349,6 +350,17 @@ function R.StoreHr(s)
 	return v
 end
 
+-- Oil Rush weekly event (web wevAdd("oil", v) in rigSell and fxDeliver): rig fuel sold scores, net of what you paid on the
+-- market for fuel this week and last (Bazaar.Sale: the same anti-farm ledger as market sales). Tests replace R.EvSale.
+function R.EvSale(s, v)
+	if not Shared then
+		return
+	end
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	if ok and type(B) == "table" and type(B.Sale) == "function" then
+		B.Sale(s, "fuel", v)
+	end
+end
 function R.FX(s)
 	if type(s.fx) ~= "table" then
 		s.fx = {}
@@ -518,6 +530,7 @@ function R.Act(s, a, x, y, dev)
 				R.Take(s, o.q)
 				local v = math.floor(o.q * o.px + 0.5)
 				s.cash += v
+				R.EvSale(s, v)
 				f.done += 1
 				table.remove(f.of, i)
 				return true, ("🛢 Contract delivered: %s fuel to %s for %s"):format(num(o.q), o.co, money(v))
@@ -583,6 +596,7 @@ function R.Act(s, a, x, y, dev)
 		end
 		r.st.fuel = 0
 		s.cash += v
+		R.EvSale(s, v)
 		return true, ("🛢 Sold the oil on %s for %s"):format(r.n, money(v))
 	elseif a == "tkbuy" then
 		local T = C.tk[y]
