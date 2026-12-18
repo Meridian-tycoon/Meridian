@@ -1,5 +1,7 @@
 -- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
--- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk).
+-- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk), freight systems (FXT, FXW,
+-- fuelM, fxTier, fxHire, fxCap, fxCond, fxUp, fxFee, fxWear, fxTon, fxDay, fxService). Not ported: the HQ Depot / Trucking manager
+-- auto-service (fxMgr) and the web lx shipment board (fxCap caps Roblox hired carriers instead).
 -- Goods live in the city depot where they were made or bought; vehicles move them between cities.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -228,10 +230,208 @@ function Fleet.UpMax(s, id, k)
 	addPaid(v, spent)
 	return true, ("%s: %s %d→%d%s for $%d, %s +%d%%"):format(vname(v), F.n, l0, l, l < F.max and " (as far as your cash went)" or " (maxed)", spent, k == "spd" and "drives" or "carries", rnd(F.per * l * 100))
 end
--- web fxCond: condition 0-100 (100 until freight wear is ported)
+-- web fxCond: condition 0-100 (100 when unset: old saves)
 function Fleet.Cond(v)
 	local c = tonumber(v and v.cond)
 	return (c and c >= 0 and c <= 100) and c or 100
+end
+-- ===== Freight systems (web FREIGHT SYSTEMS, index.html 11780-11816): fuel price index, condition and service, reputation =====
+-- s.fx = {tons, paid, svc, day}; per vehicle v.cond (100 when unset, so old saves keep working) and v.paid.
+-- Roblox: the fuel index is not stored per save. It is a seeded walk of the game day (one real hour, os.time() // 3600), so every
+-- server and the client show the same index and history for the same day (web keeps a random walk in S.lx.fx).
+Fleet.FXT = {
+	{ n = "Local Haulier", t = 0, disc = 0, jobs = 0, sv = 0 },
+	{ n = "Regional Carrier", t = 1500, disc = 0.03, jobs = 10, sv = 0.05 },
+	{ n = "National Freight", t = 15000, disc = 0.06, jobs = 20, sv = 0.1 },
+	{ n = "Global Freight", t = 150000, disc = 0.1, jobs = 40, sv = 0.15 },
+}
+Fleet.FXW = { truck = 4, ship = 1.5, plane = 2 }
+Fleet.FXM, Fleet.FXS = 3e-4, 0.015
+Fleet.FXSLOTS = 100 -- web lxc().maxJobs 40 + maxSh 60: base cap on hired shipments in flight (fxCap)
+Fleet.FXWIN = 120 -- days walked to reach today's index (0.94^120: the start point no longer matters)
+function Fleet.GameDay(t)
+	return math.floor((t or os.time()) / 3600)
+end
+-- deterministic dice for (day, k): integer mixing kept below 2^53
+local function dice(day, k)
+	local x = (day % 1000003) * 7919 + k * 104729 + 1013904223
+	for _ = 1, 3 do
+		x = (x * 69069 + 1) % 4294967296
+		x = bit32.bxor(x, bit32.rshift(x, 15))
+	end
+	return x / 4294967296
+end
+Fleet.Dice = dice
+local walkMemo = { day = nil, v = nil }
+-- web fxDay walk: mean reversion (log x 0.94 + noise ±5%), 3.5% a day chance of a spike (x1.3-1.55) or crash (x0.7-0.8)
+-- that is flagged for 6-11 days, clamped 0.6-2; 24 points of history. Returns {fuel, h, ev}.
+function Fleet.FuelWalk(day)
+	day = math.floor(tonumber(day) or Fleet.GameDay())
+	if walkMemo.day == day then
+		return walkMemo.v
+	end
+	local m, ev, h = 1, nil, {}
+	for d = day - Fleet.FXWIN + 1, day do
+		if ev then
+			ev.left -= 1
+			if ev.left <= 0 then
+				ev = nil
+			end
+		end
+		m = math.exp(math.log(m) * 0.94 + (dice(d, 1) + dice(d, 2) - 1) * 0.05)
+		if dice(d, 3) < 0.035 then
+			local up = dice(d, 4) < 0.5
+			m *= up and (1.3 + dice(d, 5) * 0.25) or (0.7 + dice(d, 6) * 0.1)
+			ev = { up = up, left = 6 + math.floor(dice(d, 7) * 6) }
+		end
+		m = math.min(2, math.max(0.6, m))
+		if d > day - 24 then
+			table.insert(h, math.floor(m * 1000 + 0.5) / 1000)
+		end
+	end
+	local v = { fuel = m, h = h, ev = ev and { up = ev.up, left = ev.left } or nil }
+	walkMemo.day, walkMemo.v = day, v
+	return v
+end
+-- web fuelM: today's fuel price index (0.6-2)
+function Fleet.FuelM(t)
+	return Fleet.FuelWalk(Fleet.GameDay(t)).fuel
+end
+-- web FX(): defaults every field (old saves have none)
+function Fleet.FX(s)
+	local f = type(s.fx) == "table" and s.fx or {}
+	s.fx = f
+	for _, k in ipairs({ "tons", "paid", "svc" }) do
+		local n = tonumber(f[k])
+		f[k] = (n and n == n and n > 0 and n < math.huge) and n or 0
+	end
+	f.day = math.floor(tonumber(f.day) or Fleet.GameDay())
+	return f
+end
+-- web fxTier
+function Fleet.Tier(s)
+	local t = tonumber(type(s.fx) == "table" and s.fx.tons) or 0
+	local i = 1
+	for k, T in ipairs(Fleet.FXT) do
+		if t >= T.t then
+			i = k
+		end
+	end
+	local T = Fleet.FXT[i]
+	return { i = i, n = T.n, t = T.t, disc = T.disc, jobs = T.jobs, sv = T.sv }
+end
+-- web fxHire: multiplier on hired-carrier fees
+function Fleet.HireM(s)
+	return (0.4 + 0.6 * Fleet.FuelM()) * (1 - Fleet.Tier(s).disc)
+end
+-- web fxCap: hired shipments in flight
+function Fleet.SlotCap(s)
+	return Fleet.FXSLOTS + Fleet.Tier(s).jobs
+end
+-- web vPrice
+function Fleet.Price(v)
+	local p = tonumber(v and v.paid)
+	if p and p > 0 then
+		return p
+	end
+	local V = v and Fleet.ByKey[v.type]
+	return V and V.cost or 0
+end
+-- web fxUp: upkeep per game day, up to twice as much when worn out
+function Fleet.Upkeep(v)
+	return Fleet.Price(v) * Fleet.FXM * (1 + (100 - Fleet.Cond(v)) / 100)
+end
+-- web fxFee: service back to 100%, less the reputation discount
+function Fleet.Fee(s, v)
+	return rnd(Fleet.Price(v) * Fleet.FXS * (100 - Fleet.Cond(v)) / 100 * (1 - Fleet.Tier(s).sv))
+end
+-- web fxWear: condition falls FXW[class] per 1000 km; below 40% a departure may break down (+15-50% on the leg). Cargo is never lost.
+function Fleet.Wear(v, km, rand)
+	rand = rand or math.random
+	local V = Fleet.ByKey[v.type]
+	local k = V and Fleet.FXW[V.cls] or 2
+	v.cond = math.max(0, Fleet.Cond(v) - (tonumber(km) or 0) / 1000 * k)
+	local c = v.cond
+	if c < 40 and v.arr and v.dep and rand() < 0.06 + 0.3 * (40 - c) / 40 then
+		local x = (v.arr - v.dep) * (0.15 + rand() * 0.35)
+		v.arr += x
+		v.bd = (tonumber(v.bd) or 0) + 1
+		return ("%s broke down (%d%% condition): +%d min delay"):format(vname(v), math.floor(c + 0.5), math.ceil(x / 60))
+	end
+	return nil
+end
+-- web fxTon: tonnes your own vehicles deliver build reputation
+function Fleet.Ton(s, g, q, log)
+	if not (tonumber(q) and q > 0) then
+		return
+	end
+	local f = Fleet.FX(s)
+	local a = Fleet.Tier(s).i
+	f.tons += q * Fleet.Tpu(g)
+	local b = Fleet.Tier(s)
+	if b.i > a and log then
+		table.insert(log, ("Freight reputation: %s. Hire fees -%d%%, +%d shipment slots"):format(b.n, rnd(b.disc * 100), b.jobs))
+	end
+end
+-- web fxDay upkeep: once per game day while you play (no back-charging for days offline), never more than the cash on hand
+function Fleet.Day(s, now)
+	local f = Fleet.FX(s)
+	local day = Fleet.GameDay(now)
+	if day <= f.day then
+		return 0
+	end
+	f.day = day
+	local tot = 0
+	for _, v in ipairs(s.fleet or {}) do
+		tot += Fleet.Upkeep(v)
+	end
+	local pay = math.min(tot, math.max(0, tonumber(s.cash) or 0))
+	if pay > 0 then
+		s.cash -= pay
+		f.paid += pay
+	end
+	return pay
+end
+-- web fxService: parked vehicles only; the fee is worked out here from the saved condition, never from the client
+function Fleet.Service(s, id)
+	local v = findV(s, id)
+	if not (v and Fleet.ByKey[v.type]) then
+		return false, "Vehicle not found"
+	end
+	if v.arr then
+		return false, "Service it when it is parked"
+	end
+	local fee = Fleet.Fee(s, v)
+	if not (fee > 0) then
+		return false, "Already in top condition"
+	end
+	if s.cash < fee then
+		return false, ("Need $%d for the service"):format(fee)
+	end
+	s.cash -= fee
+	Fleet.FX(s).svc += fee
+	v.cond = 100
+	return true, ("%s serviced for $%d"):format(vname(v), fee)
+end
+-- web vsvcall: every parked vehicle that needs it, while the cash lasts
+function Fleet.ServiceAll(s)
+	local n, t = 0, 0
+	for _, v in ipairs(s.fleet or {}) do
+		if not v.arr and Fleet.ByKey[v.type] then
+			local fee = Fleet.Fee(s, v)
+			if fee > 0 and s.cash >= fee then
+				s.cash -= fee
+				Fleet.FX(s).svc += fee
+				v.cond = 100
+				n += 1
+				t += fee
+			end
+		end
+	end
+	if n == 0 then
+		return false, "Nothing to service (or not enough cash)"
+	end
+	return true, ("Serviced %d vehicle%s for $%d"):format(n, n > 1 and "s" or "", t)
 end
 -- web vSellOk: parked, empty and idle (not on the road, no route, job, line, auction or shop duty)
 function Fleet.SellOk(v)
@@ -266,9 +466,10 @@ function Fleet.CapU(v, g, s)
 	return V.cap * (s and Research.VehCap(s, V.cls) or 1) * Fleet.M(v, "cap") / Fleet.Tpu(g)
 end
 -- Fuel for a leg: full-load cost per km × (40% fixed + 60% by load).
+-- web vFuel: x the fuel price index (fuelM)
 function Fleet.Fuel(v, km, tons)
 	local V = Fleet.ByKey[v.type]
-	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1))
+	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1)) * Fleet.FuelM()
 end
 -- Travel time in seconds: speed is km per game day (one real hour).
 function Fleet.LegSec(v, from, to, s)
@@ -308,7 +509,8 @@ function Fleet.Depart(s, v, to, g)
 	v.from, v.dest, v.city = from, to, nil
 	v.dep = os.time()
 	v.arr = v.dep + Fleet.LegSec(v, from, to, s)
-	return true, ("%s left %s for %s (%.1f h, fuel $%d)"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel))
+	local bd = Fleet.Wear(v, km) -- web depart -> fxWear
+	return true, ("%s left %s for %s (%.1f h, fuel $%d)%s"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel), bd and (". " .. bd) or "")
 end
 -- Routes: shuttle good g from -> to and back (optional return good).
 local function routeStep(s, v, log)
@@ -332,10 +534,12 @@ local function routeStep(s, v, log)
 end
 function Fleet.Run(s)
 	local log, now = {}, os.time()
+	Fleet.Day(s, now)
 	for _, v in ipairs(s.fleet or {}) do
 		if v.arr and now >= v.arr then
 			local d = v.dest
 			if v.cargo then
+				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
 				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, d, v.cargo.g, v.cargo.q) or v.cargo.q
 				if left > 0 then
 					Fleet.EnsureWh(s, d)

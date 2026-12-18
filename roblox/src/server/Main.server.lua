@@ -601,6 +601,13 @@ end
 function handlers.sellveh(player, s, id)
 	return Fleet.Sell(s, id)
 end
+-- web fxService / vsvcall (index.html 11816, 12099-12100): the fee comes from the saved condition, never from the client
+function handlers.vsvc(player, s, id)
+	return Fleet.Service(s, id)
+end
+function handlers.vsvcall(player, s)
+	return Fleet.ServiceAll(s)
+end
 -- web fupBuy / fupMax (index.html 1543-1548): per-vehicle Engine tuning / Reinforced chassis
 function handlers.vup(player, s, id, k)
 	if k ~= "spd" and k ~= "cap" then

@@ -1,5 +1,6 @@
 -- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
--- Hired carriers: rival companies move goods between your depots (even overseas) for a fee; lost loads are refunded.
+-- Hired carriers: rival companies move goods between your depots (even overseas) for a fee; lost loads are refunded. The fee follows
+-- the freight fuel index and your freight reputation (Fleet.HireM, web fxHire); shipments in flight are capped (Fleet.SlotCap, web fxCap).
 -- Contracts: with a Trucking company in a city (a hub), rivals post haulage jobs; your contract trucks deliver them for pay.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -97,7 +98,8 @@ function L.Quote(s, i, from, to, q, g)
 	local km = Fleet.Km(c, d)
 	local sea = Fleet.Landmass(from) ~= Fleet.Landmass(to)
 	local base = sea and L.LEGSPD.ship * 1.3 * Research.VehSpd(s, "ship") or L.LEGSPD.truck * Research.VehSpd(s, "truck")
-	local price = math.max(300, math.floor(km * w * C.rate * (sea and 0.7 or 1) * (1 - math.min(0.2, (L.LG(s).rep[tostring(i)] or 0) * 0.004)) + 0.5))
+	-- web carrierQuote x fxHire (fuel index and freight reputation discount)
+	local price = math.max(300, math.floor(km * w * C.rate * (sea and 0.7 or 1) * (1 - math.min(0.2, (L.LG(s).rep[tostring(i)] or 0) * 0.004)) * Fleet.HireM(s) + 0.5))
 	return { km = km, sea = sea, price = price, sec = math.max(300, km / (base * C.spd) * 3600), rel = C.rel }
 end
 function L.Hire(s, i, from, to, g, q)
@@ -106,6 +108,9 @@ function L.Hire(s, i, from, to, g, q)
 	end
 	if from == to or not Fleet.HasWh(s, to) then
 		return false, "Pick another city with a depot"
+	end
+	if #(s.hired or {}) >= Fleet.SlotCap(s) then
+		return false, "Too many shipments in flight"
 	end
 	local inv = Fleet.Inv(s, from)
 	q = math.min(q, inv[g] or 0)

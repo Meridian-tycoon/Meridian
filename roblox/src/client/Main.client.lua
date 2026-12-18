@@ -1277,6 +1277,40 @@ local depotMode = "Stock"
 local sendVeh, sendTo, sendGood = nil, nil, nil
 local function fleetSection(parent, ci, order)
 	local c = Data.Cities[ci]
+	do
+		-- web fxCard: freight network (reputation, fuel price index, fleet upkeep)
+		local fx = type(state.fx) == "table" and state.fx or {}
+		local tr = Fleet.Tier(state)
+		local nx = Fleet.FXT[tr.i + 1]
+		local tons = tonumber(fx.tons) or 0
+		local W = Fleet.FuelWalk(Fleet.GameDay())
+		local fm = W.fuel
+		local up, wn = 0, 0
+		for _, v in ipairs(state.fleet or {}) do
+			up += Fleet.Upkeep(v)
+			if Fleet.Cond(v) < 40 then
+				wn += 1
+			end
+		end
+		section(parent, "Freight network · " .. tr.n, order + 48)
+		local r = row(parent, order + 49)
+		text(r, ("Reputation · %s t hauled%s"):format(qty(tons), nx and (" · " .. qty(nx.t - tons) .. " t to " .. nx.n) or " · top tier"), 14, T.ink, BOLD, 1)
+		text(r, (tr.i > 1 and ("Perks: hire fees -%d%% · +%d shipment slots · service -%d%%"):format(math.floor(tr.disc * 100 + 0.5), tr.jobs, math.floor(tr.sv * 100 + 0.5)) or "Haul goods with your own vehicles to earn perks") .. (nx and (" · next: fees -%d%%, +%d slots"):format(math.floor(nx.disc * 100 + 0.5), nx.jobs) or ""), 12, T.muted, SANS, 2)
+		local band = fm < 0.85 and "cheap" or fm < 1.2 and "normal" or fm < 1.6 and "high" or "very high"
+		local spark = {}
+		for i = math.max(1, #W.h - 11), #W.h do
+			table.insert(spark, ("%.2f"):format(W.h[i]))
+		end
+		text(r, ("Fuel price index %.2fx%s · fuel is %s · applies to running costs and part of hire fees"):format(fm, W.ev and (W.ev.up and " · SPIKE" or " · CRASH") or "", band), 13, W.ev and (W.ev.up and T.bad or T.good) or T.ink, BOLD, 3)
+		text(r, "Last days: " .. table.concat(spark, " "), 11, T.muted, MONO, 4)
+		text(r, ("Fleet upkeep %s per game day · %s paid so far · %s on service"):format(money(up), money(tonumber(fx.paid) or 0), money(tonumber(fx.svc) or 0)), 12, T.muted, SANS, 5)
+		if wn > 0 then
+			text(r, ("%d vehicle%s below 40%% condition: breakdown risk"):format(wn, wn > 1 and "s" or ""), 12, T.bad, BOLD, 6)
+			pill(buttonRow(r, 7), "Service all", "chip", function()
+				act("vsvcall")
+			end)
+		end
+	end
 	section(parent, "Vehicles here", order)
 	local n = 0
 	for _, v in ipairs(state.fleet or {}) do
@@ -1287,8 +1321,15 @@ local function fleetSection(parent, ci, order)
 			if v.arr then
 				text(r, ("%s #%d · arriving in %.1f h%s"):format(V.name, v.id, math.max(0, v.arr - os.time()) / 3600, v.cargo and (" with " .. math.floor(v.cargo.q) .. " " .. Data.Goods[v.cargo.g].name) or ""), 14, T.muted, BOLD, 1)
 			else
-				text(r, ("%s #%d · %s t · %d km/day%s"):format(V.name, v.id, math.floor(V.cap * Fleet.M(v, "cap")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, T.ink, BOLD, 1)
+				text(r, ("%s #%d · %s t · %d km/day · %d%% condition%s"):format(V.name, v.id, math.floor(V.cap * Fleet.M(v, "cap")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), math.floor(Fleet.Cond(v)), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, Fleet.Cond(v) < 40 and T.bad or T.ink, BOLD, 1)
 				local br = buttonRow(r, 2)
+				-- web vsvc: service back to 100% (the server prices it)
+				local fee = Fleet.Fee(state, v)
+				if fee > 0 then
+					pill(br, "Service " .. money(fee), state.cash >= fee and "chip" or "ghost", function()
+						act("vsvc", v.id)
+					end)
+				end
 				pill(br, sendVeh == v.id and "Cancel" or "Ship", "solid", function()
 					sendVeh = sendVeh ~= v.id and v.id or nil
 					sendTo, sendGood = nil, nil
@@ -1526,7 +1567,7 @@ local function depotList(parent, cityIndex)
 		end
 	elseif depotMode == "Hire" then
 		section(parent, "Hire a logistics company", 3)
-		text(parent, "Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded.", 12, T.muted, SANS, 4)
+		text(parent, ("Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded. Fees follow the fuel index (%.2fx)%s · %d/%d shipments in flight."):format(Fleet.FuelM(), Fleet.Tier(state).disc > 0 and (" less your " .. Fleet.Tier(state).n .. " discount of " .. math.floor(Fleet.Tier(state).disc * 100 + 0.5) .. "%") or "", #(state.hired or {}), Fleet.SlotCap(state)), 12, T.muted, SANS, 4)
 		local goods, dests = {}, {}
 		for g, n in pairs(inv) do
 			if n >= 1 and Data.Goods[g] then
