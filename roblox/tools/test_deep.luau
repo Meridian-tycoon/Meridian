@@ -1,0 +1,291 @@
+-- Stub tests for Shared/Deep.lua Command Station extras (plan task 27): alien techs (web ALTK, ALTKX, alTech, alSpd, alFu, alShd,
+-- alTechGive on victory and alliance), known routes (web RTS, rtKey, rtN, rtMul, rtAdd, rtLbl) and repeat trade runs (web shpRepT, shpRep).
+-- Deep.lua reads `script.Parent` at load and the luau CLI sandboxes required modules, so its source is passed in as an argument and
+-- loaded with loadstring + setfenv into a stub environment (fake script/require, controllable os.time and math.random).
+-- Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_deep.luau -a "$(cat roblox/src/shared/Deep.lua)"
+local src = ...
+assert(type(src) == "string" and #src > 1000, "pass Deep.lua source as an argument (see header)")
+
+local Data = require("../src/shared/GameData")
+
+local pass, fail = 0, 0
+local function check(name, cond, extra)
+	if cond then
+		pass += 1
+	else
+		fail += 1
+		print("FAIL " .. name .. (extra ~= nil and (" :: " .. tostring(extra)) or ""))
+	end
+end
+
+local clock = 1.8e9
+local R = { q = {} }
+local fakeMath = setmetatable({
+	random = function(a, b)
+		local v = #R.q > 0 and table.remove(R.q, 1) or 0.999
+		if a == nil then
+			return v
+		end
+		if b == nil then
+			a, b = 1, a
+		end
+		return a + math.floor(v * (b - a + 1))
+	end,
+}, { __index = math })
+local fakeOs = setmetatable({
+	time = function(t)
+		return t and os.time(t) or clock
+	end,
+}, { __index = os })
+local Stubs = { GameData = Data, WorldExtras = {} }
+local Shared = {
+	WaitForChild = function(_, n)
+		return n
+	end,
+}
+local env = setmetatable({ script = { Parent = Shared }, math = fakeMath, os = fakeOs }, { __index = getfenv(1) })
+env.require = function(n)
+	local m = Stubs[n]
+	assert(m ~= nil, "unstubbed module " .. tostring(n))
+	return m
+end
+local f, err = loadstring(src, "=Deep")
+assert(f, err)
+setfenv(f, env)
+local D = f()
+local DAY = 3600
+
+check("tech API exists", type(D.TechGive) == "function" and type(D.RtMul) == "function" and type(D.Spd) == "function")
+if type(D.TechGive) ~= "function" or type(D.RtMul) ~= "function" or type(D.Spd) ~= "function" then
+	print(("deep: %d passed, %d failed"):format(pass, fail))
+	error("tests failed")
+end
+
+local function save(cash)
+	local s = { cash = cash or 1e15, deep = { lv = 5, gx = 4, ut = clock, dt = clock, sys = {}, sp = {}, ships = {}, op = {}, pr = {}, pc = {}, sid = 0 } }
+	for id in pairs(D.BY) do
+		s.deep.sys[tostring(id)] = 1
+	end
+	return s
+end
+local function sysOf(i)
+	return D.SP[i].sys[1]
+end
+local function ctx()
+	return { now = clock }
+end
+
+-- which tech each species gives (web: ALTK[x % 3] in the Milky Way by its place there, ALTKX[gi - 1] outside)
+do
+	local mw = {}
+	for i, sp in ipairs(D.SP) do
+		if sp.gi == 1 then
+			table.insert(mw, D.TechOf(i)[1])
+		end
+	end
+	check("Milky Way species give ALTK in order", mw[1] == "spd" and mw[2] == "sh" and mw[3] == "fu", table.concat(mw, ","))
+	for i, sp in ipairs(D.SP) do
+		if sp.gi > 1 then
+			check("outer galaxy " .. sp.gi .. " tech", D.TechOf(i)[1] == ({ "mf", "wd", "ds" })[sp.gi - 1])
+		end
+	end
+end
+
+-- tech effects (web alSpd, alFu, alShd)
+do
+	local s = save()
+	D.S(s)
+	check("no tech: x1", D.Spd(s) == 1 and D.Fu(s) == 1 and D.Shd(s) == 1)
+	local a = sysOf(1)
+	local c0, t0 = D.Trip("f", 0, a)
+	local c1, t1 = D.Trip("f", 0, a, s)
+	check("Trip without tech unchanged", c0 == c1 and t0 == t1)
+	s.deep.tech = { spd = 1, fu = 1, sh = 5 }
+	check("jump drives x1.25 speed", D.Spd(s) == 1.25)
+	check("fuel synthesis x0.75", D.Fu(s) == 0.75)
+	check("shields x0.5", D.Shd(s) == 0.5)
+	local c2, t2 = D.Trip("f", 0, a, s)
+	check("jump drives cut trip time", math.abs(t2 - t0 / 1.25) < 1e-6, t2)
+	check("fuel synthesis cuts fuel", c2 < c0 and c2 >= c0 * 0.75 - D.FUEL, c2)
+	s.deep.tech = { spd = 1, fu = 1, sh = 5, wd = 2, mf = 3, ds = 4 }
+	check("rare techs win", D.Spd(s) == 1.5 and D.Fu(s) == 0.5 and D.Shd(s) == 0.25)
+end
+
+-- victory takes the tech instead of salvage, once
+do
+	local s = save()
+	local g = D.S(s)
+	local i = 1
+	g.sp[tostring(i)] = { c = true, st = 0 }
+	g.sid = 1
+	table.insert(g.ships, { id = 1, k = "w", n = "War 1", loc = sysOf(i) })
+	local cash0 = s.cash
+	R.q = { 0.1 } -- win
+	local ok, msg = D.Act(s, ctx(), "attack", 1)
+	check("victory gives tech", ok and g.tech[D.TechOf(i)[1]] == i, msg)
+	check("victory with tech: no salvage", s.cash == cash0, s.cash - cash0)
+	check("victory message names the tech", msg and msg:find(D.TechOf(i)[2], 1, true) ~= nil, msg)
+	R.q = { 0.1 }
+	D.Act(s, ctx(), "attack", 1)
+	check("second victory: salvage", s.cash == cash0 + D.ALW.salv)
+end
+
+-- alliance gives the tech in the tick, once; a lower standing does not
+do
+	local s = save()
+	local g = D.S(s)
+	g.sp["2"] = { c = true, st = D.ALW.ally }
+	g.sp["3"] = { c = true, st = D.ALW.ally - 1 }
+	g.sp["4"] = { st = 90 } -- not contacted
+	local log = {}
+	D.Tick(s, log, ctx())
+	check("allied species gives its tech", g.tech[D.TechOf(2)[1]] == 2)
+	check("friendly species keeps it", g.tech[D.TechOf(3)[1]] == nil)
+	check("uncontacted species keeps it", g.tech[D.TechOf(4)[1]] == nil)
+	local n = 0
+	for _, l in ipairs(log) do
+		n += l:find("Alliance", 1, true) and 1 or 0
+	end
+	check("one alliance log line", n == 1, n)
+	local log2 = {}
+	D.Tick(s, log2, ctx())
+	check("no second gift", #log2 == 0 or not log2[1]:find("Alliance", 1, true))
+end
+
+-- known routes: arrival counts the route, risk falls 10% a run to 40%, capped at 99 runs
+do
+	local s = save()
+	local g = D.S(s)
+	local a = sysOf(1)
+	check("unknown route x1", D.RtMul(s, 0, a) == 1 and D.RtLbl(s, 0, a) == "")
+	g.sid = 1
+	table.insert(g.ships, { id = 1, k = "s", n = "Scout 1", loc = 0 })
+	for run = 1, 3 do
+		local sh = g.ships[1]
+		local ok = D.Act(s, ctx(), "send", 1, sh.loc == 0 and a or 0)
+		check("send run " .. run, ok)
+		clock = sh.eta + 1
+		D.Tick(s, {}, ctx())
+	end
+	check("3 runs counted both ways", D.RtN(s, 0, a) == 3 and D.RtN(s, a, 0) == 3, D.RtN(s, 0, a))
+	check("risk x0.7 after 3 runs", math.abs(D.RtMul(s, a, 0) - 0.7) < 1e-9)
+	check("route label", D.RtLbl(s, 0, a) == " · known route ×3 (risk −30%)", D.RtLbl(s, 0, a))
+	g.rt[(0 < a) and ("0|" .. a) or (a .. "|0")] = 98
+	D.RtAdd(s, 0, a)
+	D.RtAdd(s, 0, a)
+	check("capped at 99 runs", D.RtN(s, 0, a) == 99)
+	check("risk floor 40%", D.RtMul(s, 0, a) == 0.4)
+	D.RtAdd(s, a, a)
+	D.RtAdd(s, nil, a)
+	check("no route to itself or from nowhere", D.RtN(s, a, a) == 0 and D.RtN(s, nil, a) == 0)
+end
+
+-- raids: shields and known routes cut the chance (roll 0.2 raids at 25%, not at 12.5% or 25% x 0.7)
+do
+	local function raided(tech, runs)
+		local s = save()
+		local g = D.S(s)
+		local foe = 1
+		g.sp[tostring(foe)] = { c = true, st = -80 }
+		g.tech = tech or {}
+		local a = sysOf(foe)
+		if runs then
+			g.rt[(0 < a) and ("0|" .. a) or (a .. "|0")] = runs
+		end
+		g.sid = 1
+		table.insert(g.ships, { id = 1, k = "f", n = "Freighter 1", loc = 0 })
+		D.Act(s, ctx(), "send", 1, a)
+		clock = g.ships[1].eta + 1
+		R.q = { 0.2, 0.5 }
+		local log = {}
+		D.Tick(s, log, ctx())
+		R.q = {}
+		return g.ships[1] and g.ships[1].tr == true
+	end
+	check("raid without shields", raided(nil) == true)
+	check("shields halve the raid chance", raided({ sh = 3 }) == false)
+	check("known route cuts the raid chance", raided(nil, 3) == false)
+end
+
+-- repeat trade runs
+do
+	local s = save()
+	local g = D.S(s)
+	local i = 1
+	local a = sysOf(i)
+	g.sp[tostring(i)] = { c = true, st = 30 }
+	g.sid = 2
+	table.insert(g.ships, { id = 1, k = "f", n = "Freighter 1", loc = a })
+	table.insert(g.ships, { id = 2, k = "w", n = "War 2", loc = 0 })
+	local ok = D.Act(s, ctx(), "rep", 2)
+	check("warships don't repeat", ok == false and not g.ships[2].rp)
+	local ok1, m1 = D.Act(s, ctx(), "rep", 1)
+	check("repeat on before a trade", ok1 and g.ships[1].rp == true and m1:find("start a trade run first", 1, true) ~= nil, m1)
+	local okT = D.Act(s, ctx(), "trade", 1)
+	check("trade sets the target", okT and g.ships[1].rt == a)
+	-- fly home by hand; on arrival at Sol it heads back out by itself
+	D.Act(s, ctx(), "send", 1, 0)
+	local sh = g.ships[1]
+	local arr = sh.eta
+	clock = arr + 5
+	g.ut = clock -- no station upkeep in this tick
+	local cash0 = s.cash
+	local log = {}
+	D.Tick(s, log, ctx())
+	local c1, sec1 = D.Trip("f", 0, a, s)
+	check("at Sol it heads back out", sh.to == a and sh.from == 0, sh.to)
+	check("outbound leg leaves at the arrival time", sh.eta == arr + math.floor(sec1), sh.eta)
+	check("outbound fuel paid", cash0 - s.cash == c1, cash0 - s.cash)
+	-- at the target it sells and flies home
+	clock = sh.eta + 1
+	cash0 = s.cash
+	local pay = 0
+	do
+		local cp = { loc = a, k = "f" }
+		pay = D.TradePay(s, cp)
+	end
+	local c2 = D.Trip("f", a, 0, s)
+	g.ut = clock
+	D.Tick(s, {}, ctx())
+	check("at the target it sells and heads home", sh.to == 0 and sh.tr == true, sh.to)
+	check("sale minus fuel home", s.cash - cash0 == pay - c2, s.cash - cash0)
+	-- a standing that drops below Neutral stops the run at Sol
+	clock = sh.eta + 1
+	g.sp[tostring(i)].st = -30
+	local log2 = {}
+	D.Tick(s, log2, ctx())
+	check("standing too low stops repeating", not sh.rp and sh.to == nil)
+	local found = false
+	for _, l in ipairs(log2) do
+		found = found or l:find("stopped repeating", 1, true) ~= nil
+	end
+	check("stop is logged", found)
+	-- not enough cash for the round trip stops it, nothing charged
+	g.sp[tostring(i)].st = 30
+	sh.rp = true
+	s.cash = 1
+	D.Act(s, ctx(), "send", 1, a) -- refused, no fuel
+	sh.to, sh.eta = 0, clock - 1
+	sh.loc = a
+	local before = s.cash
+	D.Tick(s, {}, ctx())
+	check("no fuel: run stops, nothing charged at Sol", not sh.rp and sh.to == nil and s.cash <= before)
+	-- toggle off
+	sh.rp = true
+	local okOff, mOff = D.Act(s, ctx(), "rep", 1)
+	check("repeat off", okOff and not sh.rp and mOff:find("stops repeating", 1, true) ~= nil)
+end
+
+-- old saves (no tech / rt / from) keep working
+do
+	local s = { cash = 1e15, deep = { lv = 2, gx = 1, ut = clock, dt = clock, sys = {}, sp = {}, ships = { { id = 1, k = "s", n = "Old", loc = 0, to = sysOf(1), eta = clock - 1 } }, op = {}, pr = {}, pc = {}, sid = 1 } }
+	local ok = pcall(D.Tick, s, {}, ctx())
+	check("old save ticks", ok and s.deep.ships[1].loc == sysOf(1) and type(s.deep.tech) == "table" and type(s.deep.rt) == "table")
+	check("old in-flight ship without from adds no route", next(s.deep.rt) == nil)
+end
+
+print(("deep: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then
+	error("tests failed")
+end

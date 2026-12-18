@@ -1,11 +1,17 @@
 -- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
 -- God's Scythe (web SCY, developer satellite) and the personal bunker with its vault (web BUNKCFG, VAULT_CAP).
 -- s.deep = {lv, ut, sys = {id = 1 scouted | 2 surveyed}, pr = {{id, due}}, pc = {species}, sp = {i = {c, st, gd, calm}}, ships = {{id, k, n, loc, to, eta, tr}},
---           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt}; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
+--           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt, tech = {k = species}, rt = {"a|b" = runs}}; ship fields from, rp, rt; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
 -- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
 -- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on your city costs cash, not your life.
 -- The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
--- Not ported: the 3D galaxy map and hangar, trade routes, alien fuel markets, the Scythe manager queue and watch list, the bunker HUD.
+-- Alien techs (web ALTK/ALTKX, alTechGive): a species gives up its tech on defeat or once Allied (tribute and gifts get you there);
+-- jump drives/warp drives speed ships up, fuel synthesis/matter forge cut fuel, shields/deflectors cut raid chance and raid losses.
+-- Known routes (web RTS/rtMul): every completed jump on a route cuts its risk 10% (to 40% of base, counted up to 99 runs). Roblox has no
+-- jump fail/drift/loss rolls, so the cut applies to the raid roll on arrival. Repeat runs (web shpRepT/shpRep): a cargo ship with repeat on
+-- sells at its trade target and flies Sol <-> target by itself, paying fuel each leg, until something stops it.
+-- Not ported: the 3D galaxy map and hangar, cargo bought from species and sold on Earth (trade is one sale at the species), alien fuel markets,
+-- jump fail/drift/loss rolls, the Scythe manager queue and watch list, the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local GX = require(Shared:WaitForChild("WorldExtras"))
@@ -24,6 +30,10 @@ D.SHP = { s = { n = "Scout", c = 3.4e12, spd = 2, cap = 1500, fu = 0.5 }, f = { 
 D.SHPK = { "s", "f", "w" }
 D.SHN = { "Aurora", "Meridian", "Pioneer", "Horizon", "Vanguard", "Odyssey", "Solstice", "Tempest", "Halcyon", "Zenith", "Corsair", "Nomad" }
 D.ALW = { raid = 0.25, esc = 0.1, rl = 0.1, atk = -40, trib = 5e12, tribSt = 25, calm = 7, drift = 2, salv = 2e12, wl = 0.3, ally = 60, win = 0.55 }
+-- web ALTK / ALTKX: {key, name, effect}; ALTK by the species' place in the Milky Way, one ALTKX tech per outer galaxy
+D.ALTK = { { "spd", "Alien jump drives", "ships fly 25% faster" }, { "sh", "Alien shields", "raid chance and raid ship losses halved" }, { "fu", "Exotic fuel synthesis", "jump fuel use −25%" } }
+D.ALTKX = { { "mf", "Matter forge", "jump and gate fuel use −50%" }, { "wd", "Warp drives", "ships fly 50% faster" }, { "ds", "Deflector shields", "raid chance and raid ship losses −75%" } }
+D.RT = { cut = 0.1, min = 0.4, max = 99 } -- web RTCFG (+ the 99-run cap of rtAdd)
 D.OP = { cost = 4e12, day = 1e11, per = 2, rv = { Iron = 1, ["Water ice"] = 1.1, ["Helium-3"] = 1.6, ["Rare earths"] = 1.4, Deuterium = 1.3, Crystals = 1.8 } }
 D.RES = { "Iron", "Water ice", "Helium-3", "Rare earths", "Deuterium", "Crystals" }
 D.FUEL = 2e8 -- cash per fuel unit
@@ -114,6 +124,12 @@ function D.S(s)
 	x.op = x.op or {}
 	x.gx = x.gx or 1
 	x.sid = x.sid or 0
+	if type(x.tech) ~= "table" then
+		x.tech = {}
+	end
+	if type(x.rt) ~= "table" then
+		x.rt = {}
+	end
 	return x
 end
 local function gov(s)
@@ -194,13 +210,82 @@ function D.OpHr(s)
 	end
 	return t
 end
-function D.Trip(k, a, b)
+-- alien tech (web alTech, alSpd, alFu, alShd)
+function D.Tech(s, k)
+	local t = type(s.deep) == "table" and s.deep.tech
+	return type(t) == "table" and t[k] ~= nil
+end
+function D.Spd(s)
+	return D.Tech(s, "wd") and 1.5 or D.Tech(s, "spd") and 1.25 or 1
+end
+function D.Fu(s)
+	return D.Tech(s, "mf") and 0.5 or D.Tech(s, "fu") and 0.75 or 1
+end
+function D.Shd(s)
+	return D.Tech(s, "ds") and 0.25 or D.Tech(s, "sh") and 0.5 or 1
+end
+-- the tech species i gives up (web alTechGive: ALTKX[gi-1] in an outer galaxy, else ALTK[x % 3] by its place in the Milky Way)
+function D.TechOf(i)
+	local sp = D.SP[i]
+	if not sp then
+		return nil
+	end
+	if sp.gi > 1 then
+		return D.ALTKX[sp.gi - 1]
+	end
+	local x = 0
+	for j = 1, i - 1 do
+		if D.SP[j].gi == sp.gi then
+			x += 1
+		end
+	end
+	return D.ALTK[x % 3 + 1]
+end
+-- web alTechGive: once per tech; returns the log line or nil
+function D.TechGive(s, i, why)
+	local k = D.TechOf(i)
+	local T = D.S(s).tech
+	if not k or T[k[1]] ~= nil then
+		return nil
+	end
+	T[k[1]] = i
+	return ("👽 %s: the %s gave up %s (%s)"):format(why, D.SP[i].n, k[2], k[3])
+end
+-- known routes (web rtKey, rtN, rtMul, rtAdd, rtLbl)
+local function rtKey(a, b)
+	return a < b and (a .. "|" .. b) or (b .. "|" .. a)
+end
+function D.RtN(s, a, b)
+	local r = type(s.deep) == "table" and s.deep.rt
+	if type(a) ~= "number" or type(b) ~= "number" or type(r) ~= "table" then
+		return 0
+	end
+	return math.max(0, math.floor(tonumber(r[rtKey(a, b)]) or 0))
+end
+function D.RtMul(s, a, b)
+	return math.max(D.RT.min, 1 - D.RT.cut * D.RtN(s, a, b))
+end
+function D.RtAdd(s, a, b)
+	if type(a) ~= "number" or type(b) ~= "number" or a == b then
+		return
+	end
+	local r, k = D.S(s).rt, rtKey(a, b)
+	r[k] = math.min(D.RT.max, math.floor(tonumber(r[k]) or 0) + 1)
+end
+function D.RtLbl(s, a, b)
+	local n = D.RtN(s, a, b)
+	return n > 0 and (" · known route ×%d (risk −%d%%)"):format(n, math.floor((1 - D.RtMul(s, a, b)) * 100 + 0.5)) or ""
+end
+-- fuel cost and travel time; with s, alien tech cuts fuel (web shpFuel/shpGateFuel x alFu) and speeds the jump (shpDays / alSpd)
+function D.Trip(k, a, b, s)
 	local sh, d = D.SHP[k], dist(a, b)
 	local cross = gxOf(a) ~= gxOf(b)
-	local fu = math.max(1, math.ceil(d * sh.fu)) + (cross and D.GATE.fu or 0)
-	local sec = math.max(1, d / (15 * sh.spd)) * HR + (cross and D.GATE.days * DAY or 0)
+	local fm, sm = s and D.Fu(s) or 1, s and D.Spd(s) or 1
+	local fu = math.max(1, math.ceil(d * sh.fu * fm)) + (cross and math.ceil(D.GATE.fu * fm) or 0)
+	local sec = (math.max(1, d / (15 * sh.spd)) * HR + (cross and D.GATE.days * DAY or 0)) / sm
 	return fu * D.FUEL, sec
 end
+local repLeg
 local function hostile(s, gi, now)
 	for i, sp in ipairs(D.SP) do
 		local x = D.S(s).sp[tostring(i)]
@@ -225,6 +310,60 @@ function D.TradePay(s, sh)
 		return 0
 	end
 	return math.floor(D.SHP[sh.k].cap * D.UNIT * (D.OP.rv[sy.res] or 1) * D.GXT[sy.gi].cv * (1 + st / 200) + 0.5)
+end
+
+-- repeat trade runs (web shpRep): at the trade target sell and fly home, at Sol fly back out; anything that stops the run turns repeat off.
+-- dep is when the new leg leaves (the arrival time, no older than the away cap, like the web's max(now, Date.now() - away)).
+repLeg = function(s, g, sh, dep, now, log)
+	local K, rt = D.SHP[sh.k], tonumber(sh.rt)
+	local sy = rt and BY[rt]
+	local function stop(w)
+		sh.rp = nil
+		table.insert(log, ("🔁 %s stopped repeating: %s"):format(sh.n, w))
+	end
+	if not (K and K.cap > 0) then
+		return stop("it carries no cargo")
+	end
+	if not (sy and sy.sp) then
+		return -- no trade run yet: repeat stays on until the first sale sets the target (web keeps rp too)
+	end
+	if sh.loc ~= rt and sh.loc ~= 0 then
+		return -- sent somewhere else by hand: carry on once it is back at Sol
+	end
+	local st = D.St(s, sy.sp)
+	if not st or st < -20 or hostile(s, sy.gi, now) == sy.sp then
+		return stop(("the %s won't trade"):format(D.SP[sy.sp].n))
+	end
+	if sy.gi > (g.gx or 1) then
+		return stop("the route is in a galaxy you can't reach")
+	end
+	if sh.loc == rt then
+		if sh.tr then
+			return stop("raiders took the cargo")
+		end
+		local v = D.TradePay(s, sh)
+		sh.tr = true
+		s.cash += v
+		bump(s, sy.sp, 1)
+		g.earn = (g.earn or 0) + v
+		table.insert(log, ("💱 %s sold its cargo to the %s for %s"):format(sh.n, D.SP[sy.sp].n, money(v)))
+		local c, sec = D.Trip(sh.k, rt, 0, s)
+		if s.cash < c then
+			return stop(("needs %s fuel to fly home"):format(money(c)))
+		end
+		s.cash -= c
+		sh.from, sh.to, sh.eta = rt, 0, dep + math.floor(sec)
+		table.insert(log, ("🔁 %s heads home to Sol (%s fuel)"):format(sh.n, money(c)))
+		return
+	end
+	local c1, sec = D.Trip(sh.k, 0, rt, s)
+	local c2 = D.Trip(sh.k, rt, 0, s)
+	if s.cash < c1 + c2 then
+		return stop(("needs %s fuel for the round trip"):format(money(c1 + c2)))
+	end
+	s.cash -= c1
+	sh.from, sh.to, sh.eta = 0, rt, dep + math.floor(sec)
+	table.insert(log, ("🔁 %s heads back to %s (%.1f days)"):format(sh.n, sy.name, sec / DAY))
 end
 
 -- God's Scythe
@@ -373,12 +512,16 @@ function D.Tick(s, log, ctx)
 	for i = #g.ships, 1, -1 do
 		local sh = g.ships[i]
 		if sh.to and now >= (sh.eta or 0) then
-			sh.loc, sh.to, sh.eta, sh.tr = sh.to, nil, nil, nil
+			local arr, from = sh.eta or now, sh.from
+			sh.loc, sh.to, sh.eta, sh.tr, sh.from = sh.to, nil, nil, nil, nil
 			local gi = gxOf(sh.loc)
 			local foe = sh.loc ~= 0 and hostile(s, gi, now)
-			if foe and sh.k ~= "w" and math.random() < (hasWar(s) and D.ALW.esc or D.ALW.raid) then
-				if math.random() < D.ALW.rl then
+			-- raid chance: shields (alShd) and known routes (rtMul) cut it; losses are cut by shields too
+			local lost = false
+			if foe and sh.k ~= "w" and math.random() < (hasWar(s) and D.ALW.esc or D.ALW.raid) * D.Shd(s) * D.RtMul(s, from, sh.loc) then
+				if math.random() < D.ALW.rl * D.Shd(s) then
 					table.remove(g.ships, i)
+					lost = true
 					table.insert(log, ("☠ %s raiders destroyed %s near %s"):format(D.SP[foe].n, sh.n, D.SysName(sh.loc)))
 				else
 					sh.tr = true
@@ -386,6 +529,10 @@ function D.Tick(s, log, ctx)
 				end
 			else
 				table.insert(log, ("🚀 %s docked at %s"):format(sh.n, D.SysName(sh.loc)))
+			end
+			D.RtAdd(s, from, sh.loc) -- web shpArrive: rtAdd(sh.from, s.id)
+			if not lost and sh.rp then
+				repLeg(s, g, sh, math.max(arr, now - D.ICS.away * DAY), now, log)
 			end
 		end
 	end
@@ -403,6 +550,16 @@ function D.Tick(s, log, ctx)
 				local st = x.st or 0
 				local step = math.min(math.abs(sp.d0 - st), D.ALW.drift * days)
 				x.st = st + (sp.d0 > st and step or -step)
+			end
+		end
+	end
+	-- web alwTick: an Allied species that is not hostile gives up its tech
+	for i in ipairs(D.SP) do
+		local st = D.St(s, i)
+		if st and st >= D.ALW.ally and hostile(s, D.SP[i].gi, now) ~= i then
+			local t = D.TechGive(s, i, "Alliance")
+			if t then
+				table.insert(log, t)
 			end
 		end
 	end
@@ -698,6 +855,21 @@ function D.Act(s, ctx, a, x, y)
 		local nm = ("%s %d"):format(D.SHN[(g.sid - 1) % #D.SHN + 1], g.sid)
 		table.insert(g.ships, { id = g.sid, k = x, n = nm, loc = 0 })
 		return true, ("🚀 %s %s joins the fleet at Sol"):format(K.n, nm)
+	elseif a == "rep" then
+		-- web shpRepT: toggle repeat on a cargo ship
+		local sh
+		for _, v in ipairs(g.ships) do
+			if v.id == tonumber(x) then
+				sh = v
+			end
+		end
+		if not sh or sh.k == "w" then
+			return false, "Only cargo ships repeat trade runs"
+		end
+		sh.rp = not sh.rp or nil
+		local rt = tonumber(sh.rt)
+		return true, sh.rp and ("🔁 %s will repeat its trade run%s"):format(sh.n, rt and BY[rt] and (" to " .. BY[rt].name) or " (start a trade run first)")
+			or ("🔁 %s stops repeating after this run"):format(sh.n)
 	elseif a == "send" or a == "trade" or a == "attack" or a == "scrap" then
 		local sh, at
 		for i, v in ipairs(g.ships) do
@@ -731,12 +903,12 @@ function D.Act(s, ctx, a, x, y)
 			if gxOf(to) > g.gx then
 				return false, "Reach this galaxy first"
 			end
-			local c, sec = D.Trip(sh.k, sh.loc, to)
+			local c, sec = D.Trip(sh.k, sh.loc, to, s)
 			if s.cash < c then
 				return false, "Fuel costs " .. money(c)
 			end
 			s.cash -= c
-			sh.to, sh.eta = to, now + math.floor(sec)
+			sh.from, sh.to, sh.eta = sh.loc, to, now + math.floor(sec)
 			return true, ("🚀 %s is under way to %s"):format(sh.n, D.SysName(to))
 		end
 		local sy = BY[sh.loc]
@@ -756,6 +928,7 @@ function D.Act(s, ctx, a, x, y)
 			end
 			local v = D.TradePay(s, sh)
 			sh.tr = true
+			sh.rt = sh.loc -- web sh.rt: the last trade target, for repeat runs
 			s.cash += v
 			bump(s, sy.sp, 1)
 			g.earn = (g.earn or 0) + v
@@ -766,8 +939,13 @@ function D.Act(s, ctx, a, x, y)
 		end
 		bump(s, sy.sp, D.ALW.atk)
 		if math.random() < D.ALW.win then
-			s.cash += D.ALW.salv
 			g.sp[tostring(sy.sp)].calm = now + D.ALW.calm * DAY
+			-- web alAtk: victory takes their tech if they still have one to give, else salvage
+			local t = D.TechGive(s, sy.sp, "Victory")
+			if t then
+				return true, ("⚔ %s broke the %s fleet at %s, no raids for %d days · %s"):format(sh.n, D.SP[sy.sp].n, sy.name, D.ALW.calm, t)
+			end
+			s.cash += D.ALW.salv
 			return true, ("⚔ %s broke the %s fleet at %s: salvage %s, no raids for %d days"):format(sh.n, D.SP[sy.sp].n, sy.name, money(D.ALW.salv), D.ALW.calm)
 		end
 		if math.random() < D.ALW.wl then
@@ -833,12 +1011,12 @@ function D.Act(s, ctx, a, x, y)
 			end
 			return false, ("Research %s first"):format(nm)
 		end
-		local c = D.GATE.fu * D.FUEL
+		local c = math.ceil(D.GATE.fu * D.Fu(s)) * D.FUEL -- web shpGateFuel x alFu
 		if s.cash < c then
 			return false, "Gate fuel costs " .. money(c)
 		end
 		s.cash -= c
-		g.gate = { to = to, eta = now + D.GATE.days * DAY }
+		g.gate = { to = to, eta = now + math.floor(D.GATE.days * DAY / D.Spd(s)) }
 		return true, ("🌀 Gate expedition to %s: %d days"):format(D.GLXN[to], D.GATE.days)
 	end
 	return false, "Unknown action"
@@ -1027,6 +1205,22 @@ local function galaxyUI(body, kit)
 			txt("No species met yet. Probes that find signs of life open first contact.")
 		end
 		txt("Hostile species raid ships in their galaxy. A warship in the fleet cuts the raid chance; tribute buys a truce.")
+		-- web alwTechHtml
+		local got = {}
+		for _, k in ipairs(D.ALTK) do
+			table.insert(got, k)
+		end
+		for _, k in ipairs(D.ALTKX) do
+			table.insert(got, k)
+		end
+		local parts = {}
+		for _, k in ipairs(got) do
+			local by = (g.tech or {})[k[1]]
+			if by ~= nil then
+				table.insert(parts, ("%s (%s, from the %s)"):format(k[2], k[3], D.SP[tonumber(by) or 0] and D.SP[tonumber(by)].n or "?"))
+			end
+		end
+		txt("Alien tech: " .. (#parts > 0 and table.concat(parts, ", ") or ("none yet. Reach Allied (+%d) with a species or defeat one in battle."):format(D.ALW.ally)), #parts > 0 and T.good or T.muted)
 		return
 	end
 	-- fleet
@@ -1045,7 +1239,12 @@ local function galaxyUI(body, kit)
 		local r = kit.row(body, n)
 		kit.text(r, ("%s · %s"):format(sh.n, K.n), 13, T.ink, kit.BOLD, 1)
 		if sh.to then
-			kit.text(r, ("→ %s · %s"):format(D.SysName(sh.to), left(sh.eta - now)), 12, T.accent, kit.MONO, 2)
+			kit.text(r, ("→ %s · %s%s"):format(D.SysName(sh.to), left(sh.eta - now), sh.rp and " · 🔁 repeating" or ""), 12, T.accent, kit.MONO, 2)
+			if K.cap > 0 then
+				kit.pill(kit.buttons(r, 3), sh.rp and "🔁 Repeat on" or "🔁 Repeat off", sh.rp and "solid" or "chip", function()
+					act("rep", sh.id)
+				end)
+			end
 		else
 			kit.text(r, "Docked at " .. D.SysName(sh.loc), 12, T.muted, kit.SANS, 2)
 			local b = kit.buttons(r, 3)
@@ -1065,6 +1264,11 @@ local function galaxyUI(body, kit)
 				ui.n = ui.n ~= sh.id and sh.id or nil
 				kit.repaint()
 			end)
+			if K.cap > 0 then
+				kit.pill(b, sh.rp and "🔁 Repeat on" or "🔁 Repeat off", sh.rp and "solid" or "chip", function()
+					act("rep", sh.id)
+				end)
+			end
 			kit.pill(b, "Sell", "ghost", function()
 				act("scrap", sh.id)
 			end)
@@ -1079,11 +1283,11 @@ local function galaxyUI(body, kit)
 				end
 				for _, id in ipairs(list) do
 					if id ~= sh.loc then
-						local c, sec = D.Trip(sh.k, sh.loc, id)
+						local c, sec = D.Trip(sh.k, sh.loc, id, s)
 						local y = BY[id]
 						n += 1
 						local rr = kit.row(body, n)
-						kit.text(rr, ("   %s%s · fuel %s · %s"):format(D.SysName(id), y and y.sp and (" · 👽 " .. D.SP[y.sp].n) or "", kit.money(c), left(sec)), 12, T.muted, kit.SANS, 1)
+						kit.text(rr, ("   %s%s · fuel %s · %s%s"):format(D.SysName(id), y and y.sp and (" · 👽 " .. D.SP[y.sp].n) or "", kit.money(c), left(sec), D.RtLbl(s, sh.loc, id)), 12, T.muted, kit.SANS, 1)
 						kit.pill(kit.buttons(rr, 2), "Go", "chip", function()
 							ui.n = nil
 							act("send", sh.id, id)
