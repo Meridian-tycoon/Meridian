@@ -2,7 +2,7 @@
 -- FXCFG fxTick/fxDeliver export contracts, SCCFG scTick/scSign/scDevDone supply contracts).
 -- One web game day (DAYMS) = 1 real hour. Rigs drill crude and refine part of it into fuel on board; output stays on the rig
 -- (up to 7 days) until a tanker ships it to one of your depots, you sell it to the market, or a company contract takes it.
--- Not ported: the online player fuel market (Firestore fuelsell/fuelord) and the map helicopter/supply-ship animation.
+-- The online player fuel market (Firestore fuelsell/fuelord) is in Shared/PMarket.lua (kind "fu"). Not ported: the map helicopter/supply-ship animation.
 -- s.rigs = {{id, lat, lon, lv, t, at, st={oil,fuel}, n, tk={{id,k,back}}, sh={{g,q,to,arr,tk}}}}
 -- s.rigPmt = {ok, next}; s.fx = {of, next, done, cid, so, sc, snext}
 local Shared = script.Parent

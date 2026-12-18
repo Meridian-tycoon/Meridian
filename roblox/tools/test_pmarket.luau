@@ -1,4 +1,4 @@
--- Stub tests for Shared/PMarket.lua (player goods exchange) with in-memory storage standing in for the MemoryStore sorted map (lots)
+-- Stub tests for Shared/PMarket.lua (player goods exchange, ore exchange, fuel market) with in-memory storage standing in for the MemoryStore sorted map (lots)
 -- and the DataStore payout inboxes. Run from the repo root:
 --   /tmp/dl/luau/luau roblox/tools/test_pmarket.luau
 local M = require("../src/shared/PMarket")
@@ -74,13 +74,13 @@ local function newStore()
 	return S
 end
 
-local GOODS = { steel = { name = "Steel" }, beef = { name = "Beef" }, armored = { name = "Armored vehicles", gov = true } }
+local GOODS = { steel = { name = "Steel" }, beef = { name = "Beef" }, armored = { name = "Armored vehicles", gov = true }, fuel = { name = "Fuel", price = 45 }, he3 = { name = "Helium-3", price = 1000 }, ilm = { name = "Ilmenite", price = 200 } }
 local CITIES = { [1] = { name = "London" }, [2] = { name = "Paris" } }
 local clock = 1e6
 local guid = 0 -- stands in for HttpService:GenerateGUID (not stored in any save)
 -- a player: cash, a logistics center (inv) in city 1 with an HQ, a warehouse in city 1 with room, one idle truck
 local function player(uid, cash)
-	local P = { s = { cash = cash, fleet = { { id = 7, type = "truck", city = 2 } } }, lc = { [1] = { steel = 500, armored = 5 } }, wh = { [1] = {} }, room = 1e6, saveOk = true, saves = 0, syncing = false }
+	local P = { s = { cash = cash, fleet = { { id = 7, type = "truck", city = 2 } } }, lc = { [1] = { steel = 500, armored = 5 } }, wh = { [1] = {} }, room = 1e6, saveOk = true, saves = 0, syncing = false, tech = {}, ports = {}, nrig = 0, rig = 0 }
 	P.ctx = function()
 		return {
 			uid = uid,
@@ -113,6 +113,10 @@ local function player(uid, cash)
 				P.lc[c][g] -= q
 			end,
 			back = function(c, g, q, src)
+				if src == "rig" then
+					P.rig += q
+					return "rigs"
+				end
 				if src == "lc" and P.lc[c] then
 					P.lc[c][g] = (P.lc[c][g] or 0) + q
 					return "logistics center"
@@ -144,7 +148,32 @@ local function player(uid, cash)
 				return 120
 			end,
 			toWh = function(c, g, q)
+				P.wh[c] = P.wh[c] or {}
 				P.wh[c][g] = (P.wh[c][g] or 0) + q
+			end,
+			hasTech = function(k)
+				return P.tech[k] == true
+			end,
+			port = function(c)
+				return P.ports[c] == true
+			end,
+			whInv = function(c)
+				return P.wh[c]
+			end,
+			whSub = function(c, g, q)
+				P.wh[c][g] -= q
+			end,
+			rigs = function()
+				return P.nrig
+			end,
+			rigFuel = function()
+				return P.rig
+			end,
+			rigTake = function(q)
+				P.rig -= q
+			end,
+			fuelPx = function()
+				return 45
 			end,
 		}
 	end
@@ -169,7 +198,7 @@ local function first(t)
 end
 
 -- listing validation (web gxList)
-check("unknown kind", not list(A, "fu", 1, "steel", 10, 5))
+check("unknown kind", not list(A, "zz", 1, "steel", 10, 5))
 check("no city", not list(A, "gd", 99, "steel", 10, 5))
 check("gov good", not list(A, "gd", 1, "armored", 1, 5))
 check("unknown good", not list(A, "gd", 1, "gold", 1, 5))
@@ -615,6 +644,207 @@ for i = 1, M.DONEMAX + 100 do
 end
 M.Sweep(Y.s, Y.ctx(), S.st, { queue = true })
 check("donemax: inbox tombstones capped", nkeys(S.q[26].done) == M.DONEMAX and S.q[26].done.n1 ~= nil, nkeys(S.q[26].done))
+
+-------------------------------------------------------------------------------------------------------------------------------
+-- ORE exchange (web oxList / oxBuy / oxCancel / oxClaim) and FUEL market (web foEnsure / foOrder / foFill), same map, keys ore: / fu:
+S = newStore()
+clock += 1000
+local function nk(t)
+	local n = 0
+	for _ in pairs(t or {}) do
+		n += 1
+	end
+	return n
+end
+local OS = player(40, 0) -- ore seller: lunar research, a spaceport depot in London with 500 helium-3
+OS.tech.lunar, OS.ports[1] = true, true
+OS.wh[1] = { he3 = 500, steel = 50 }
+local OB = player(41, 1e6) -- ore buyer: lunar research, depots in London and Paris
+OB.tech.lunar = true
+OB.wh[2] = {}
+local function olist(P, ...)
+	return M.List(P.s, P.ctx(), S.st, "ore", ...)
+end
+local function obuy(P, ...)
+	return M.Buy(P.s, P.ctx(), S.st, ...)
+end
+-- listing validation (web oxWhy / oxList)
+OS.tech.lunar = false
+check("ore: lunar outpost needed", not olist(OS, 1, "he3", 10, 1500))
+OS.tech.lunar = true
+check("ore: spaceport depot needed", not olist(OS, 2, "he3", 10, 1500))
+check("ore: not an ore", not olist(OS, 1, "steel", 10, 5))
+check("ore: unknown ore", not olist(OS, 1, "perc", 10, 5))
+check("ore: zero qty", not olist(OS, 1, "he3", 0, 1500))
+check("ore: NaN qty", not olist(OS, 1, "he3", 0 / 0, 1500))
+check("ore: over qMax", not olist(OS, 1, "he3", M.OX.qMax + 1, 1500))
+check("ore: more than held", not olist(OS, 1, "he3", 501, 1500))
+check("ore: price under 50% of gov", not olist(OS, 1, "he3", 10, 499))
+check("ore: price over 200% of gov", not olist(OS, 1, "he3", 10, 2001))
+check("ore: NaN price", not olist(OS, 1, "he3", 10, 0 / 0))
+check("ore: inf price", not olist(OS, 1, "he3", 10, math.huge))
+check("ore: refusals take nothing", OS.wh[1].he3 == 500 and next(M.S(OS.s).esc) == nil and next(S.map) == nil)
+local okO, msgO = olist(OS, 1, "he3", 100, 1500.4)
+local okey, oe = first(OS.s.pmk.esc)
+check("ore: listed", okO and okey and S.map[okey] ~= nil, msgO)
+check("ore: key and kind", M.Kind(okey) == "ore" and S.map[okey].k == "ore" and oe.src == "wh")
+check("ore: whole-dollar price", S.map[okey].px == 1500 and oe.px == 1500)
+check("ore: escrow out of the depot", OS.wh[1].he3 == 400 and oe.q == 100)
+check("ore: valid on the ore board", M.Valid("ore", S.map[okey], { Goods = GOODS, Cities = CITIES }))
+-- buy validation (web oxBuy)
+OB.tech.lunar = false
+check("ore buy: lunar outpost needed", not obuy(OB, okey, 10, 2))
+OB.tech.lunar = true
+check("ore buy: no depot", not obuy(OB, okey, 10, 2 + 7))
+check("ore buy: depot that isn't mine", not obuy(OB, okey, 10, nil))
+check("ore buy: zero", not obuy(OB, okey, 0, 2))
+check("ore buy: more than listed", not obuy(OB, okey, 101, 2))
+check("ore buy: NaN", not obuy(OB, okey, 0 / 0, 2))
+OB.room = 5
+check("ore buy: no room", not obuy(OB, okey, 10, 2))
+OB.room = 1e6
+local poor = player(42, 100)
+poor.tech.lunar = true
+check("ore buy: cash", not obuy(poor, okey, 10, 1))
+check("ore buy: own lot", not obuy(OS, okey, 10, 1))
+check("ore buy: refusals cost nothing", OB.s.cash == 1e6 and S.map[okey].q == 100)
+-- a real buy: delivered into the Paris depot at once, no vehicle
+local okB, msgB = obuy(OB, okey, 10, 2)
+check("ore buy: ok", okB, msgB)
+check("ore buy: paid q*px", OB.s.cash == 1e6 - 15000, OB.s.cash)
+check("ore buy: in the Paris depot", OB.wh[2].he3 == 10 and OB.s.fleet[1].cargo == nil)
+check("ore buy: lot lowered and sale recorded", S.map[okey].q == 90 and nk(S.map[okey].sold) == 1)
+check("ore buy: payout delivered to the seller's inbox", S.q[40] and #S.q[40].q == 1 and S.q[40].q[1].k == "ore")
+-- seller paid minus the 5% fee, once
+M.Sweep(OS.s, OS.ctx(), S.st, { queue = true })
+check("ore: seller paid minus 5%", OS.s.cash == M.Net(15000, "ore") and M.Net(15000, "ore") == 14250, OS.s.cash)
+M.Sweep(OS.s, OS.ctx(), S.st, { queue = true })
+check("ore: paid once", OS.s.cash == 14250 and OS.s.pmk.esc[okey].q == 90)
+-- lost answer: settled by the sweep into the depot picked
+S.lose = true
+check("ore lost: answered", (obuy(OB, okey, 5, 1)))
+S.lose = false
+check("ore lost: pending", nk(OB.s.pmk.buy) == 1 and (OB.wh[1].he3 or 0) == 0)
+M.Sweep(OB.s, OB.ctx(), S.st)
+check("ore lost: delivered once to London", OB.wh[1].he3 == 5 and next(OB.s.pmk.buy) == nil and OB.s.cash == 1e6 - 15000 - 7500, OB.s.cash)
+M.Sweep(OB.s, OB.ctx(), S.st)
+check("ore lost: not twice", OB.wh[1].he3 == 5 and OB.s.cash == 1e6 - 22500)
+-- cancel: the unsold 85 back in the depot; sales still paid
+check("ore cancel", (M.Cancel(OS.s, OS.ctx(), S.st, okey)))
+check("ore cancel: back in the depot", OS.wh[1].he3 == 485, OS.wh[1].he3)
+M.Sweep(OS.s, OS.ctx(), S.st, { queue = true })
+check("ore cancel: paid for the lost-answer buy, lot collected", OS.s.cash == 14250 + M.Net(7500, "ore") and S.map[okey] == nil and next(OS.s.pmk.esc) == nil, OS.s.cash)
+check("ore: no ore created or lost", OS.wh[1].he3 + OB.wh[1].he3 + OB.wh[2].he3 == 500)
+-- per-kind caps: 10 ore lots, an 11th refused; goods lots don't use the ore cap
+OS.wh[1].he3 = 1000
+for i = 1, M.CAP.ore do
+	clock += 1
+	check("ore cap: lot " .. i, (olist(OS, 1, "he3", 1, 1000)))
+end
+local okC, msgC = olist(OS, 1, "he3", 1, 1000)
+check("ore cap: 11th refused", not okC and tostring(msgC):find(tostring(M.CAP.ore)) ~= nil, msgC)
+check("ore cap: goods still allowed", (M.List(OS.s, OS.ctx(), S.st, "gd", 1, "steel", 1, 1)))
+check("ore cap: counts by kind", M.CountK(OS.s.pmk.esc, "ore") == M.CAP.ore and M.CountK(OS.s.pmk.esc, "gd") == 1)
+
+-- FUEL
+local FS = player(50, 0) -- fuel seller: 2 rigs holding 1000 fuel
+FS.nrig, FS.rig = 2, 1000
+local FB = player(51, 1e6)
+local function flist(P, ...)
+	return M.List(P.s, P.ctx(), S.st, "fu", ...)
+end
+FS.nrig = 0
+check("fuel: rigs needed", not flist(FS, 500, 1))
+FS.nrig = 2
+check("fuel: ask not offered", not flist(FS, 500, 1.05))
+check("fuel: NaN ask", not flist(FS, 500, 0 / 0))
+check("fuel: under 100", not flist(FS, 99, 1))
+check("fuel: more than on the rigs", not flist(FS, 1001, 1))
+check("fuel: NaN qty", not flist(FS, 0 / 0, 1))
+check("fuel: refusals take nothing", FS.rig == 1000 and next(M.S(FS.s).esc) == nil)
+local okF, msgF = flist(FS, 500, 1.1)
+local fkey, fe = first(FS.s.pmk.esc)
+check("fuel: listed", okF and fkey and S.map[fkey] ~= nil, msgF)
+check("fuel: kind, no city", M.Kind(fkey) == "fu" and S.map[fkey].c == nil and S.map[fkey].g == "fuel" and fe.src == "rig")
+check("fuel: price = market x ask", S.map[fkey].px == 49.5, S.map[fkey].px)
+check("fuel: taken off the rigs", FS.rig == 500)
+check("fuel: one listing at a time", not flist(FS, 100, 1) and FS.rig == 500)
+local D2 = { Goods = GOODS, Cities = CITIES }
+check("fuel: on the fuel board", M.Valid("fu", S.map[fkey], D2))
+-- buy (web foOrder): at least 100, into a depot, no room check, whole-dollar total
+check("fuel buy: under 100", not obuy(FB, fkey, 99, 1))
+check("fuel buy: over the lot", not obuy(FB, fkey, 501, 1))
+check("fuel buy: no depot", not obuy(FB, fkey, 100, 2))
+check("fuel buy: own lot", not obuy(FS, fkey, 100, 1))
+FB.room = 0
+local okFB, msgFB = obuy(FB, fkey, 101, 1)
+check("fuel buy: ok", okFB, msgFB)
+check("fuel buy: paid round(q*px)", FB.s.cash == 1e6 - 5000, FB.s.cash) -- 101 x 49.5 = 4999.5 -> 5000
+check("fuel buy: in the London depot", FB.wh[1].fuel == 101)
+FB.room = 1e6
+M.Sweep(FS.s, FS.ctx(), S.st, { queue = true })
+check("fuel: seller paid in full (no fee)", FS.s.cash == 5000, FS.s.cash)
+-- a lot below 100 is off the board (nobody could buy it) until the seller cancels
+check("fuel buy: leaves 399", (obuy(FB, fkey, 299, 1)) and S.map[fkey].q == 100)
+check("fuel buy: the last 100", (obuy(FB, fkey, 100, 1)) and S.map[fkey].q == 0)
+local low = deep(S.map[fkey])
+low.q = 50
+check("fuel: under 100 hidden", not M.Valid("fu", low, D2))
+M.Sweep(FS.s, FS.ctx(), S.st, { queue = true })
+check("fuel: sold out, paid, collected", FS.s.cash == 5000 + math.floor(299 * 49.5 + 0.5) + 4950 and S.map[fkey] == nil and next(FS.s.pmk.esc) == nil, FS.s.cash)
+check("fuel: nothing created", FB.wh[1].fuel + FS.rig == 1000 and FS.rig == 500)
+-- cancel: back on the rigs
+check("fuel: relist after collection", (flist(FS, 300, 0.9)))
+local fkey2 = first(FS.s.pmk.esc)
+check("fuel: 90% ask", S.map[fkey2].px == 40.5)
+check("fuel cancel", (M.Cancel(FS.s, FS.ctx(), S.st, fkey2)) and FS.rig == 500)
+M.Sweep(FS.s, FS.ctx(), S.st)
+check("fuel cancel: collected", S.map[fkey2] == nil and next(FS.s.pmk.esc) == nil and FS.rig == 500)
+-- expired fuel lot (gone from the map): the fuel comes back to the rigs
+check("fuel: list again", (flist(FS, 200, 1.25)))
+local fkey3 = first(FS.s.pmk.esc)
+check("fuel: 125% ask", S.map[fkey3].px == 56.25)
+S.map[fkey3] = nil
+M.Sweep(FS.s, FS.ctx(), S.st, { queue = true })
+check("fuel expired: back on the rigs", FS.rig == 500 and next(FS.s.pmk.esc) == nil, FS.rig)
+
+-- fees and boards
+check("net: goods 2%, ore 5%, fuel none", M.Net(1000) == 980 and M.Net(1000, "gd") == 980 and M.Net(1000, "ore") == 950 and M.Net(1000, "fu") == 1000)
+check("valid: goods rules unchanged", M.Valid("gd", { g = "steel", c = 1 }, D2) and not M.Valid("gd", { g = "armored", c = 1 }, D2) and not M.Valid("gd", { g = "steel", c = 9 }, D2))
+check("valid: ore only ores", M.Valid("ore", { g = "he3" }, D2) and not M.Valid("ore", { g = "steel" }, D2))
+check("valid: fuel only fuel", M.Valid("fu", { g = "fuel", q = 100 }, D2) and not M.Valid("fu", { g = "steel", q = 100 }, D2))
+check("attr names", M.Attr("gd") == "PMKT" and M.Attr("ore") == "PMKT_ore" and M.Attr("fu") == "PMKT_fu")
+-- the ore/fuel boards read one page of 100 keys at most, keep the newest 80 / 30
+local OM, okeys = {}, {}
+for i = 1, 150 do
+	local k = M.NewKey("ore", { now = 1000 + i, id = function()
+		return "60-o" .. i
+	end })
+	OM[k] = { id = k, uid = 60, g = "he3", q = 5, px = 900, at = 1000 + i, st = "open", k = "ore" }
+	table.insert(okeys, k)
+end
+table.sort(okeys)
+local ocalls, asked = 0, 0
+local ob = M.Board(function(after)
+	ocalls += 1
+	local out = {}
+	for _, k in ipairs(okeys) do
+		if (after == nil or k > after) and #out < M.KB.ore.page then
+			table.insert(out, { key = k, value = OM[k] })
+		end
+	end
+	asked = #out
+	return true, out
+end, function(a)
+	return M.Valid("ore", a, D2)
+end, M.KB.ore)
+check("ore board: one read", ocalls == 1 and asked == M.KB.ore.page, ocalls)
+check("ore board: newest 80", ob and #ob == 80 and ob[1].at == 1150 and ob[80].at == 1071, ob and #ob)
+check("fuel board: cap 30, one page", M.KB.fu.board == 30 and M.KB.fu.pages == 1)
+-- worth: escrowed ore / fuel count like stock
+check("worth: ore and fuel escrow", M.Worth({ pmk = { esc = { a = { g = "fuel", q = 10, k = "fu" } }, buy = {} } }) > 0)
+-- old saves: an escrow entry with no kind counts as goods
+check("old escrow counts as goods", M.CountK({ x = { g = "steel", q = 1 } }, "gd") == 1 and M.CountK({ x = { g = "steel", q = 1 } }, "ore") == 0)
 
 print(("PMarket stub tests: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then

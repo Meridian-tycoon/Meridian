@@ -2,7 +2,7 @@
 -- colProd, colArrive, colHome; ASTCFG, AST, astFail, astLaunch, astLand). Needs a player office and the Lunar outpost research.
 -- s.col = {ms = missions, list = colonies, seq, tourists}; s.ast = {ms, log, seq, ok, fail, ore}. One web DAYMS = one real hour.
 -- Roblox has no other players' colonies, so sites are free or held by AI space agencies (same seeded clock as the web).
--- Not ported: Mars base/terraforming, the ore exchange, player-vs-player assaults, the space manager.
+-- The player ore exchange (web oxList/oxBuy, Firestore oreask/oresale) is in Shared/PMarket.lua (kind "ore"). Not ported: Mars base/terraforming, player-vs-player assaults, the space manager.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
