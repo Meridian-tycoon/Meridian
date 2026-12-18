@@ -110,7 +110,10 @@ local function tomb(st, su, rec)
 		q = type(q) == "table" and q or {}
 		local i
 		have, i = P.FindTomb(q, rec.tb, rec.e)
-		if have and not (rec.st == "sold" and have.st == "sold" and have.w ~= rec.w and (tonumber(have.hi) or 0) < (tonumber(rec.hi) or 0)) then
+		-- a "back" rec (seller, listing still has a later top bid) replaces such a stale "sold" one too
+		local stale = have and have.st == "sold" and (tonumber(have.hi) or 0) < (tonumber(rec.hi) or 0)
+			and ((rec.st == "sold" and have.w ~= rec.w) or rec.st == "back")
+		if have and not stale then
 			return nil
 		end
 		if have then
@@ -488,7 +491,20 @@ local function settleGone(s, ctx, st, A, id, m, log)
 	local t = P.FindTomb(tombs, id, m.e)
 	if t and t.st == "sold" and (tonumber(m.hi) or 0) > (tonumber(t.hi) or 0) then
 		-- a bid above the tombstone's landed after it was written (I saw it): that winner lost and the real top bidder never
-		-- claimed (their claim would have replaced it), so it was never sold
+		-- claimed (their claim would have replaced it), so it was never sold. Before the business comes back, a "back"
+		-- tombstone replaces the stale one, else that winner (claimed, untomb failed) could later finish from it and get a copy
+		local mhi = tonumber(m.hi) or 0
+		local okR = st.qupdate(ctx.uid, function(q)
+			local y, i = P.FindTomb(q, id, m.e)
+			if not y or y.st ~= "sold" or (tonumber(y.hi) or 0) >= mhi then
+				return nil
+			end
+			q[i] = { tb = id, st = "back", e = m.e, w = m.hb, hi = mhi, t = ctx.now }
+			return q
+		end)
+		if not okR then
+			return false -- try again next sweep
+		end
 		t = nil
 	end
 	if t and t.st == "sold" then
@@ -590,7 +606,7 @@ local function takeBack(s, ctx, st, A, id, m, log)
 	-- a listing with a winner: the "back" tombstone goes in first, unless the winner's "sold" one is already there
 	local tombed = false
 	if cur and cur.st == "open" and (cur.hb or 0) ~= 0 and ctx.now >= (cur.e or 0) + P.GRACE then
-		local okT, t = tomb(st, ctx.uid, { tb = id, st = "back", t = ctx.now, e = cur.e, w = cur.hb })
+		local okT, t = tomb(st, ctx.uid, { tb = id, st = "back", t = ctx.now, e = cur.e, w = cur.hb, hi = cur.hi })
 		if not okT then
 			return false, P.BUSY
 		end

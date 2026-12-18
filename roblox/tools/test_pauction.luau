@@ -789,6 +789,63 @@ do
 	P.Sweep(sel3.s, sel3.ctx(), S.st)
 	check("stale sold tombstone not booked", next(sel3.s.pauc.pay) == nil and #sel3.s.shops == 1)
 
+	-- (4b) the stale winner a claimed (its "sold" tombstone is in, under b's later bid; its untomb failed) and stays away; b
+	-- never claims and the record expires. The seller gets the business back, and the stale tombstone must become "back"
+	-- first, else a would later finish from it (a business copy, and the seller paid on top)
+	local sel6, a6, b6 = player(123, 1e6), player(124, 1e7), player(125, 1e7)
+	local q6 = addShop(sel6, "cafe", 1)
+	P.List(sel6.s, sel6.ctx(), S.st, q6.id, 1e6)
+	local id6 = "123_1"
+	local E6 = S.map[id6].e
+	P.Bid(a6.s, a6.ctx(), S.st, id6, 1e6)
+	P.Bid(b6.s, b6.ctx(), S.st, id6, 2e6)
+	local t6 = money(sel6) + money(a6) + money(b6)
+	P.Sweep(sel6.s, sel6.ctx(), S.st)
+	-- a's server clock ran ahead: a claimed (flag saved) and wrote "sold" at its bid before b's landed
+	P.S(a6.s).esc[id6] = { amt = 1e6, k = "cafe", c = 3, lv = 1, e = E6, claim = E6, tb = true }
+	S.q[123] = { { tb = id6, st = "sold", w = 124, wn = "P124", uid = 123, hi = 1e6, k = "cafe", c = 3, lv = 1, e = E6, t = E6 } }
+	S.map[id6] = nil
+	clock = E6 + P.TTL + 86400
+	S.st.qupdate = function()
+		return false
+	end
+	P.Sweep(sel6.s, sel6.ctx(), S.st)
+	S.st.qupdate = realQ
+	check("stale sold: tombstone not replaced, business not back yet", #sel6.s.shops == 0 and sel6.s.pauc.mine[id6] ~= nil and tombOf(S, 123, id6).st == "sold")
+	P.Sweep(sel6.s, sel6.ctx(), S.st)
+	check("stale sold: replaced by back, business back", #sel6.s.shops == 1 and next(sel6.s.pauc.mine) == nil and tombOf(S, 123, id6).st == "back" and tombOf(S, 123, id6).w == 125)
+	P.Sweep(a6.s, a6.ctx(), S.st)
+	P.Sweep(b6.s, b6.ctx(), S.st)
+	check("stale sold: a gets no copy and is refunded", #a6.s.shops == 0 and P.Held(a6.s) == 0 and a6.s.cash == 1e7, a6.s.cash)
+	check("stale sold: b refunded", P.Held(b6.s) == 0 and b6.s.cash == 1e7)
+	P.Sweep(sel6.s, sel6.ctx(), S.st, { queue = true })
+	check("stale sold: seller gets no payout", next(sel6.s.pauc.pay) == nil and pays(S.q[123]) == 0)
+	check("stale sold: no money created", t6 - (money(sel6) + money(a6) + money(b6)) == 0, t6 - (money(sel6) + money(a6) + money(b6)))
+
+	-- (4c) taking back after the grace: a stale "sold" tombstone (bid under the listing's top) doesn't lock the seller out
+	local sel7, a7, b7 = player(126, 1e6), player(127, 1e7), player(128, 1e7)
+	local q7 = addShop(sel7, "cafe", 1)
+	P.List(sel7.s, sel7.ctx(), S.st, q7.id, 1e6)
+	local id7 = "126_1"
+	local E7 = S.map[id7].e
+	P.Bid(a7.s, a7.ctx(), S.st, id7, 1e6)
+	P.Bid(b7.s, b7.ctx(), S.st, id7, 2e6)
+	S.q[126] = { { tb = id7, st = "sold", w = 127, wn = "P127", uid = 126, hi = 1e6, k = "cafe", c = 3, lv = 1, e = E7, t = E7 } }
+	clock = E7 + P.GRACE
+	check("take back over a stale sold tombstone", (P.Cancel(sel7.s, sel7.ctx(), S.st, id7)) and #sel7.s.shops == 1 and tombOf(S, 126, id7).st == "back")
+	P.Sweep(a7.s, a7.ctx(), S.st)
+	P.Sweep(b7.s, b7.ctx(), S.st)
+	check("take back over stale: bidders refunded, no copies", a7.s.cash == 1e7 and b7.s.cash == 1e7 and #a7.s.shops + #b7.s.shops == 0)
+	-- a "sold" tombstone at the top bid still blocks taking back
+	local sel8, b8 = player(129, 1e6), player(130, 1e7)
+	local q8 = addShop(sel8, "cafe", 1)
+	P.List(sel8.s, sel8.ctx(), S.st, q8.id, 1e6)
+	local E8 = S.map["129_1"].e
+	P.Bid(b8.s, b8.ctx(), S.st, "129_1", 2e6)
+	S.q[129] = { { tb = "129_1", st = "sold", w = 130, wn = "P130", uid = 129, hi = 2e6, k = "cafe", c = 3, lv = 1, e = E8, t = E8 } }
+	clock = E8 + P.GRACE
+	check("current sold tombstone still blocks take back", not P.Cancel(sel8.s, sel8.ctx(), S.st, "129_1") and #sel8.s.shops == 0 and tombOf(S, 129, "129_1").st == "sold")
+
 	-- (5) tombstones match the listing run: a "back" one from an earlier run doesn't block the relisted business
 	local sel4, w4 = player(119, 1e6), player(120, 1e7)
 	local v = addShop(sel4, "cafe", 1)
