@@ -10,7 +10,7 @@ return {
 	-- Roblox user ids allowed to import a web save ("Copy save for Roblox" in the web game's Dev tab).
 	-- Find yours on your Roblox profile URL: roblox.com/users/<id>/profile
 	-- Mark's UserId goes here (it is not written anywhere in the repo yet). Until it is, dev rights come from DevUsernames below.
-	DevUserIds = {},
+	DevUserIds = { 11329658657 },
 	-- true = the place's owner (game.CreatorId when a user, not a group, owns the place) is a dev at once. Off by default: anyone who
 	-- owns a copy of the place would get every dev power. Turn it on only in Mark's own place if the username lookup keeps failing.
 	PlaceOwnerIsDev = false,
