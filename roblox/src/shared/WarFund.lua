@@ -8,8 +8,8 @@
 -- s.tensX = 1|5|25|100 (click size on the tension buttons).
 -- This server is the authority (web wfAuth() with no shared world). Not ported: the online shared board (world/wfund, the wfund queue,
 -- wfPublish/wfListen), player-to-player backer offers (wfoffer/WPO), player alliances (PAG), the story layer (stOffer, stNeedle,
--- stOfferDone, feud-ending news) and buying reinforcement troops (wars here have no troop armies: the budget step only runs on a war
--- that carries w.tr/w.t0, so it starts working once living wars are ported).
+-- stOfferDone, feud-ending news). War budgets buy reinforcement troops for living wars (w.tr/w.t0 from War.WlInit): each troop is paid
+-- from the budget (C.troop), at most p*relDay/24 a day and p*maxBoost in all per side (d.g); budgets are never refunded.
 local Shared = script.Parent
 local function req(n)
 	return require(Shared:WaitForChild(n))
@@ -257,7 +257,11 @@ function WF.Break(s, a, b, quiet, log)
 	w.pin = math.max(w.pin or 0, os.time() + WF.DAY) -- web: pinned until the next day (War.Hour skips de-escalation)
 	local sd = w.a == fav and "a" or "b"
 	local od = sd == "a" and "b" or "a"
-	if w.tr and w.t0 then -- living-war troops (not on Roblox yet): head start on the front
+	-- web: wlInit(w) (fresh living-war troops), then the better-funded side gets the push and a head start on the front
+	local okI = pcall(function()
+		War().WlInit(s, w)
+	end)
+	if okI and type(w.tr) == "table" and type(w.t0) == "table" then
 		w.pu = sd
 		w.fp = math.max(0, math.min(100, (w.fp or 50) + (sd == "a" and 1 or -1) * C.headFp))
 	end

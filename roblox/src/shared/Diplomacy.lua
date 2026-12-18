@@ -4,8 +4,10 @@
 -- embargoes live in s.gov[country].emb = {[target] = time}; your country's embargoes are set by you as Leader.
 -- AI conquest and liberation (web dipConquer): s.dip.ruler[country] = conqueror, rsince, ccd. The player's own country is never taken this way.
 -- Garrisons abroad (Army.lua s.pol.mil.agar): a war on a garrisoned ally pulls your army into its defence (web agDefend).
--- Not ported: living-war troop battles for cities, the surprise invasion of the player's country, the shared online
--- world wars, cabinet votes (embargoes pass at once here), troop march animations.
+-- Living wars (War.WlDay, web wlDay): level 3+ wars have troops per side, a daily battle for the city nearest the front, captured
+-- cities (handed back below level 3 or at peace) and a moving front; shown in the GovApps Diplomacy window.
+-- Not ported: the surprise invasion of the player's country (a collapse of your own country's army does not hand it over here),
+-- the shared online world wars and wjoin players, cabinet votes (embargoes pass at once here), troop march animations and map drawing.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -293,6 +295,37 @@ function D.Day(s, log)
 					end
 				end
 			end
+		end
+	end
+	-- web wlDay: living wars (level 3+) fight a daily battle for a city, move the front, capture and hand back cities
+	do
+		local War = require(Shared:WaitForChild("War"))
+		local ok, e = type(War.WlDay) ~= "function", nil
+		if not ok then
+			ok, e = pcall(War.WlDay, s, d, {
+				say = function(t, imp)
+					say(s, t, log, imp)
+				end,
+				-- web dipRel: your country, or one where you run businesses
+				rel = function(w)
+					if me and (w.a == me or w.b == me) then
+						return true
+					end
+					for _, x in ipairs(s.shops or {}) do
+						local c = Data.Cities[x.city]
+						if c and (c.country == w.a or c.country == w.b) then
+							return true
+						end
+					end
+					return false
+				end,
+				conquer = function(w, a, b)
+					conquer(s, w, a, b, log)
+				end,
+			})
+		end
+		if not ok then
+			warn("wl", e)
 		end
 	end
 	-- AI peace deals
