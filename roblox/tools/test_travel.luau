@@ -188,8 +188,9 @@ end
 -- ---------- Air One Evacuation (web AIRCFG.tiers, evBuy, evLand, evTick, airLose) ----------
 check("evacuation API exists", type(T.Evac) == "function" and type(T.EV) == "table" and #T.EV.tiers == 3)
 if type(T.Evac) == "function" then
-	check("evacuation buying is closed by default", T.EV.open == false)
-	T.EV.open = true -- the rest of this block tests the tiers themselves
+	check("evacuation buying is open (enemies fire nukes / ICBMs back)", T.EV.open == true)
+	check("evacuates from ICBMs and nukes only", T.EV.k.icbm and T.EV.k.nuke and not T.EV.k.msl and not T.EV.k.gas)
+	check("warning per kind (web BUNKCFG.warn)", T.EV.warn.icbm == 180 and T.EV.warn.nuke == 120)
 	local function gsave(cash)
 		local s = save({ cash = cash or 20e9, pol = { r = 1, c = "USA" } })
 		T.GovSt(s)
@@ -238,6 +239,26 @@ if type(T.Evac) == "function" then
 		s.trip = nil
 		check("on cooldown: no evacuation", not T.Evac(s, "icbm", NY, clock + 3600, log, never))
 		check("after the cooldown it works again", T.Evac(s, "icbm", NY, clock + 10 * 3600, log, never))
+		s.trip = nil
+		check("a nuke on your city: Air One gets you out", T.Evac(s, "nuke", NY, clock + 20 * 3600, log, function()
+			return 0.5
+		end) and s.trip and s.trip.ev)
+		s.trip = nil
+		check("gas is not evacuated", not T.Evac(s, "gas", NY, clock + 40 * 3600, log, never))
+	end
+	do
+		-- tier 1 (90 + 45 s) against a nuke's 120 s warning: may not get airborne (short + (1 - short) x progress)
+		local s = gsave()
+		s.a1.own, s.a1.ev = true, 1
+		local log = {}
+		local okLate = T.Evac(s, "nuke", NY, clock, log, function()
+			return 0.95
+		end)
+		check("nuke, slow tier, bad roll: caught", not okLate and s.trip == nil and log[1] and log[1]:find("could not get airborne") ~= nil, log[1])
+		s.a1.cd = 0
+		check("nuke, slow tier, good roll: out", T.Evac(s, "nuke", NY, clock, {}, function()
+			return 0.5
+		end))
 	end
 	do
 		-- at war: enemy fighters may shoot Air One up; it is written off and the upgrade is lost

@@ -49,8 +49,10 @@ A.W = {
 A.WORDER = { "msl", "clu", "gas", "nuke", "hbomb", "emp", "icbm" }
 A.WC = {
 	queue = 3, free = { msl = true, clu = true, gas = true }, frontCap = 85, strFloor = 0.15, nukeCap = 98, ownHit = 0.5,
-	ret = { odds = { msl = 0.12, gas = 0.05, nuke = 0.05 }, cd = { msl = 4, gas = 12, nuke = 48 }, minPow = 0.15, nukeMin = 40,
-		hit = { msl = { city = 0.8, front = 1, appr = -1, loy = -2 }, gas = { city = 0.9, front = 3, appr = -4, loy = -6 }, nuke = { city = 1, front = 6, appr = -8, loy = -12 } } },
+	-- icbm (web WPNCFG.ret): only after you fired one at them (w.ic), only online, ~0.3%/hour x their strength left, 120 h cooldown;
+	-- aim = web BUNKCFG.aim, the chance an ICBM goes for the city you're in (Roblox applies it to ICBMs only)
+	ret = { odds = { msl = 0.12, gas = 0.05, nuke = 0.05, icbm = 0.003 }, cd = { msl = 4, gas = 12, nuke = 48, icbm = 120 }, minPow = 0.15, nukeMin = 40, icbmMin = 60, aim = 0.35,
+		hit = { msl = { city = 0.8, front = 1, appr = -1, loy = -2 }, gas = { city = 0.9, front = 3, appr = -4, loy = -6 }, nuke = { city = 1, front = 6, appr = -8, loy = -12 }, icbm = { city = 1, front = 10, appr = -15, loy = -25 } } },
 	sanc = { msl = { f = 0.05, days = 0.25 }, clu = { f = 0.08, days = 1 }, gas = { f = 0.12, days = 3 }, emp = { f = 0.18, days = 4 }, nuke = { f = 0.25, days = 5 }, hbomb = { f = 0.32, days = 7 }, icbm = { f = 0.4, days = 10 } },
 }
 local H = 3600
@@ -539,7 +541,9 @@ local function retal(s, n, w, log)
 		return
 	end
 	local k
-	if w.nk and w.enemyMax >= C.nukeMin and math.random() < C.odds.nuke * pw then
+	if w.ic and w.enemyMax >= C.icbmMin and math.random() < C.odds.icbm * pw then
+		k = "icbm"
+	elseif w.nk and w.enemyMax >= C.nukeMin and math.random() < C.odds.nuke * pw then
 		k = "nuke"
 	elseif (w.wmd or w.weariness > 50) and math.random() < C.odds.gas * pw then
 		k = "gas"
@@ -553,8 +557,14 @@ local function retal(s, n, w, log)
 	if k ~= "msl" then
 		A.Wmd(n) -- web wmdStrike -> xrpBoomGo: an AI government used a WMD
 	end
-	wpnLand(s, n, k, cs[math.random(1, #cs)], log)
+	local ci = cs[math.random(1, #cs)]
+	local here = s.loc and tonumber(s.loc.city)
+	if k == "icbm" and here and table.find(cs, here) and math.random() < C.aim then
+		ci = here -- web: here && Math.random() < BUNKCFG.aim
+	end
+	wpnLand(s, n, k, ci, log)
 end
+A.Retal = retal -- (tests)
 -- every real hour
 function A.Hour(s, log)
 	local p = s.pol
@@ -1009,6 +1019,9 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			w.wmd = true
 			if x == "nuke" or x == "hbomb" or x == "icbm" then
 				w.nk = true
+			end
+			if x == "icbm" then
+				w.ic = true -- web: they may fire an ICBM back only after you fired one at them
 			end
 			sanction(m, x)
 			A.Wmd(p.c) -- web wpnFire -> xrpBoomGo

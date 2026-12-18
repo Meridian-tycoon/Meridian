@@ -80,10 +80,14 @@ local Shared = {
 	end,
 }
 -- dice: 0.99 means no random world events (AI allies joining, AI peace, booms) get in the way
+local DICE = {} -- queued rolls for math.random() with no arguments
 local fakeMath = setmetatable({
 	random = function(a)
 		if a ~= nil then
 			return a
+		end
+		if #DICE > 0 then
+			return table.remove(DICE, 1)
 		end
 		return 0.99
 	end,
@@ -369,6 +373,63 @@ do
 	local s2 = leader(1e12)
 	A.Act(s2, "adchg", 2.5)
 	check("adchg fractional buys whole charges", s2.cash == 1e12 - 2 * A.AD.chg.cost, s2.cash)
+end
+
+-- ---------- enemy ICBM retaliation (web wpnRetal icbm: only after you fired one, odds 0.3% x strength, 120 h, aim at your city) ----------
+do
+	local function war(ic)
+		local s, m = leader()
+		s.loc = { city = nil }
+		m.wars.China = { since = clock, front = 50, enemyStr = 100, enemyMax = 100, terrain = "plains", weariness = 0, battles = {}, pcd = 0, ic = ic, nk = ic }
+		return s, m, m.wars.China
+	end
+	local function canCity()
+		for i, c in ipairs(Data.Cities) do
+			if c.country == "Canada" then
+				return i
+			end
+		end
+	end
+	local s, m, w = war(false)
+	DICE = { 0.001, 0.99, 0.99, 0.99, 0.99 }
+	A.Retal(s, "China", w, {})
+	check("no ICBM back before you fired one", #m.strikes == 0 or m.strikes[1].k ~= "icbm", m.strikes[1] and m.strikes[1].k)
+	s, m, w = war(true)
+	DICE = { 0.004 }
+	A.Retal(s, "China", w, {})
+	check("ICBM odds 0.3% x strength: 0.4% roll misses", #m.strikes == 0 or m.strikes[1].k ~= "icbm")
+	s, m, w = war(true)
+	local here = canCity()
+	s.loc.city = here
+	DICE = { 0.002, 0.1 }
+	local log = {}
+	A.Retal(s, "China", w, log)
+	check("ICBM fired back after yours", m.strikes[1] and m.strikes[1].k == "icbm" and m.strikes[1].foe == true, m.strikes[1] and m.strikes[1].k)
+	check("ICBM aimed at the city you're in (35%)", m.strikes[1] and m.strikes[1].city == here)
+	check("ICBM cooldown 120 h", w.rcd == clock + 120 * 3600, w.rcd)
+	DICE = { 0.0001 }
+	A.Retal(s, "China", w, {})
+	check("no second ICBM inside the cooldown", #m.strikes == 1)
+	s, m, w = war(true)
+	w.enemyMax, w.enemyStr = 50, 50
+	DICE = { 0.0001, 0.99, 0.99, 0.99 }
+	A.Retal(s, "China", w, {})
+	check("weak enemy (under 60) fires no ICBM", #m.strikes == 0 or m.strikes[1].k ~= "icbm")
+	s, m = leader()
+	m.units.air = 50
+	m.wpn.icbm = 1
+	s.nlc = "ok"
+	local cn
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "China" then
+			cn = i
+			break
+		end
+	end
+	m.wars.China = { since = clock, front = 50, enemyStr = 100, enemyMax = 100, terrain = "plains", weariness = 0, battles = {}, pcd = 0 }
+	A.Act(s, "fire", "icbm", cn)
+	check("firing an ICBM marks the war (w.ic)", m.wars.China and m.wars.China.ic == true)
+	DICE = {}
 end
 
 print(("army: %d passed, %d failed"):format(pass, fail))
