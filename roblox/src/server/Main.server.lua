@@ -42,8 +42,10 @@ local More = require(Shared:WaitForChild("More"))
 local Antitrust = require(Shared:WaitForChild("Antitrust"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
--- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
-local MKT = { px = {}, hist = {} }
+-- Market prices (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open). One market for all servers: MKT.sm
+-- (Shared/SharedMarket.lua). noFill: no made-up candle history (back-filled only on its local fallback).
+local MKT = { px = {}, hist = {}, noFill = true }
+MKT.sm = require(Shared:WaitForChild("SharedMarket")).Roblox(MKT)
 local MarketFolder = Instance.new("Folder")
 MarketFolder.Name = "Market"
 for _, a in ipairs(Market.ASSETS) do
@@ -54,8 +56,8 @@ for _, a in ipairs(Market.ASSETS) do
 	v:SetAttribute("Open", a.p0)
 	v.Parent = MarketFolder
 end
--- Daily candles (Market.Hist / DTick / DClose, web mkdHist 6767-6770): per server, like the prices; attributes Days (closed days,
--- set at start and when a day closes) and Day (today's open / high / low, every tick) feed the Stocks app chart.
+-- Daily candles (Market.Hist / DTick / DClose, web mkdHist 6767-6770), shared like the prices; attributes Days (closed days) and
+-- Day (today's open / high / low, every tick) feed the Stocks app chart.
 Market.DayStep(MKT, os.time())
 Market.Hist(MKT)
 local function mktCandles(all)
@@ -2656,6 +2658,9 @@ game:BindToClose(function()
 		save(p)
 	end
 end)
+game:BindToClose(function()
+	MKT.sm:Release(os.time()) -- the market runner frees the lease
+end)
 
 -- Production days -------------------------------------------------------------------
 task.spawn(function()
@@ -2818,26 +2823,16 @@ if not workspace:FindFirstChild("Baseplate") then
 	base.Parent = workspace
 end
 
--- Market ticks every 10 s for the whole server.
+-- Market ticks every 10 s: MKT.sm:Run steps the prices on the lease holder only and syncs the shared record (Shared/SharedMarket.lua).
+-- The dev crash (MKT.cf) stays per server: it only scales the shown / traded price here.
 task.spawn(function()
+	mktCandles(MKT.sm:Tick(os.time())) -- first read: follow, take the market, or fall back to a local one
 	while true do
 		task.wait(10)
-		local news = Market.Step(MKT.px, MKT.hist)
-		do -- RPL rally (web xrpBoomStep) and the daily candles (web mkdTick, mkdClose), in web mktStep order
-			local now = os.time()
-			Market.WevStep(MKT, now, More.mods.baz.WevStk(now)) -- web wevMk: world-event sector rally (same week factor on every server)
-			local cool = Market.RplStep(MKT, now)
-			local h = MKT.hist[Market.XRPB.sym]
-			if h and #h > 0 then
-				h[#h] = MKT.px[Market.XRPB.sym]
-			end
-			if cool then
-				table.insert(news, cool)
-			end
-			MarketFolder:SetAttribute("Rally", Market.RplOn(MKT, now) and MKT.xb2.t0 or 0)
-			Market.DTick(MKT)
-			mktCandles(Market.DayStep(MKT, now))
-		end
+		local now = os.time()
+		local news, all = MKT.sm:Run(now, More.mods.baz.WevStk)
+		MarketFolder:SetAttribute("Rally", Market.RplOn(MKT, now) and MKT.xb2.t0 or 0)
+		mktCandles(all)
 		do -- stock index for the banks' margin desks
 			local t, n = 0, 0
 			for _, a in ipairs(Market.ASSETS) do
@@ -2884,7 +2879,7 @@ end)
 
 -- RPL rally start (web xrpBoomGo / mkwBoom / mkwAdopt): Army.Wmd calls this when any government fires a WMD. A running rally is not
 -- restarted. The start time goes to the other servers on MessagingService "meridia_rpl" so they run the same rally (adopted only while
--- it still runs and none is running there); prices stay per server, so only the rally multiplier is shared, never a price or cash.
+-- it still runs and none is running there); only the market runner (MKT.sm) moves the price, the others copy it.
 do
 	local MS = game:GetService("MessagingService")
 	local function start(by, t0, remote)
