@@ -641,6 +641,21 @@ local function open(s, ci, log, dev)
 	ai(s, ci, fine, log)
 end
 
+-- Dev test tool: open a probe in city ci right now (no roll, no share needed). Returns ok, message.
+function AT.Force(s, ci, log)
+	local c = Data.Cities[ci]
+	if not c then
+		return false, "Unknown city"
+	end
+	local m = AT.S(s)
+	if m.pr then
+		return false, "A probe is already open"
+	end
+	m.cd[tostring(ci)] = nil
+	probe(s, ci, AT.FineFor(s, ci), "Dev test: the " .. c.country .. " government", log)
+	return true, "Probe opened"
+end
+
 -- the business type "Sell weakest business" would sell in city ci: kind, display name, how many shops.
 -- Lowest summed profit wins; ties go to the first in Data.Biz order, then brands by name.
 function AT.Weakest(s, ci)
@@ -27238,6 +27253,17 @@ function handlers.antitrust(player, s, a)
 	end
 	return ok, msg
 end
+function handlers.antitrustforce(player, s, ci)
+	if not Economy.IsDev(player) then
+		return false, "Dev only"
+	end
+	local log = {}
+	local ok, msg = Antitrust.Force(s, tonumber(ci), log)
+	for _, line in ipairs(log) do
+		logLine(s, line)
+	end
+	return ok, msg
+end
 function handlers.council(player, s, a, k, v)
 	return Council.Act(s, a, k, v)
 end
@@ -29091,7 +29117,7 @@ for _, a in ipairs(require(game:GetService("ReplicatedStorage"):WaitForChild("Sh
 	end
 end
 local APP_BY_KEY = {}
-local tvDest = nil
+local tv = { q = "" }
 local adCity = nil
 for _, a in ipairs(APPS) do
 	APP_BY_KEY[a[1]] = a
@@ -29262,6 +29288,11 @@ local function shopPage(parent, ci)
 				.. (" Above %d%% the %s government may open an antitrust case."):format(math.floor(AT.D.probe * 100 + 0.5), c.country)
 				.. (cd > os.time() and (" Cleared for %s."):format(AT.Dur(cd - os.time())) or ""), 12, T.muted, SANS, 3)
 			local pr = m.pr
+			if isDev and not pr then
+				pill(buttonRow(row(parent, 0), 1), "🧪 Dev: force antitrust probe", "chip", function()
+					act("antitrustforce", ci)
+				end)
+			end
 			if pr and tonumber(pr.city) == ci then
 				local pn = AT.Country(pr)
 				local lc = pn and Gov.LobbyCost(state, pn) or nil
@@ -32034,10 +32065,10 @@ local function renderPhone(target, appKey, plain)
 			text(body, ("📍 You're in %s, %s. You must be there in person to buy or rent somewhere."):format(Data.Cities[here].name, Data.Cities[here].country), 14, T.ink, BOLD, 1)
 		end
 		local n = 1
-		if not tr and tvDest and tvDest ~= here then
-			local km, o = Travel.Options(state, here, tvDest)
+		if not tr and tv.dest and tv.dest ~= here then
+			local km, o = Travel.Options(state, here, tv.dest)
 			n += 1
-			section(body, ("To %s · %d km"):format(Data.Cities[tvDest].name, math.floor(km)), n)
+			section(body, ("To %s · %d km"):format(Data.Cities[tv.dest].name, math.floor(km)), n)
 			if #o == 0 then
 				n += 1
 				text(body, "No connection: both cities need an airport (size 2+), or the same landmass for trains, coaches and cars.", 12, T.muted, SANS, n)
@@ -32046,7 +32077,7 @@ local function renderPhone(target, appKey, plain)
 				n += 1
 				local r = row(body, n)
 				text(r, ("%s · %s · %d min · %s"):format(x.n, money(x.price), math.ceil(x.min), x.note), 13, T.ink, SANS, 1)
-				local dest = tvDest
+				local dest = tv.dest
 				pill(buttonRow(r, 2), "Go", "solid", function()
 					act("travel", "go", dest, x.m)
 				end)
@@ -32056,15 +32087,48 @@ local function renderPhone(target, appKey, plain)
 		section(body, "Destinations", n)
 		n += 1
 		local r = row(body, n)
-		local br = buttonRow(r, 1)
+		local qbox = corner(make("TextBox", {
+			Text = tv.q,
+			PlaceholderText = "🔍 Search city or country…",
+			ClearTextOnFocus = false,
+			TextColor3 = T.ink,
+			PlaceholderColor3 = T.muted,
+			BackgroundColor3 = T.space,
+			Font = SANS,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(1, 0, 0, 34),
+			LayoutOrder = 1,
+		}, r), 8)
+		pad(qbox, 10, 0)
+		local none = text(r, "", 12, T.muted, SANS, 3)
+		local br = buttonRow(r, 2)
+		local chips = {}
 		for i, c in ipairs(Data.Cities) do
 			if i ~= here then
-				pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tvDest == i and "chipOn" or "chip", function()
-					tvDest = i
+				local b = pill(br, c.name .. (Travel.Airport(i) and "" or " · no airport"), tv.dest == i and "chipOn" or "chip", function()
+					tv.dest = i
 					render()
 				end)
+				chips[#chips + 1] = { b, (c.name .. " " .. tostring(c.country)):lower() }
 			end
 		end
+		local function filter()
+			local q = qbox.Text:lower():gsub("^%s+", ""):gsub("%s+$", "")
+			local shown = 0
+			for _, ch in ipairs(chips) do
+				local ok = q == "" or ch[2]:find(q, 1, true) ~= nil
+				ch[1].Visible = ok
+				if ok then shown += 1 end
+			end
+			none.Text = shown == 0 and ('No city or country matches "' .. q .. '".') or ""
+			none.Visible = shown == 0
+		end
+		qbox:GetPropertyChangedSignal("Text"):Connect(function()
+			tv.q = qbox.Text
+			filter()
+		end)
+		filter()
 		n += 1
 		section(body, "🚗 Cars", n)
 		for _, c in ipairs(Travel.CARS) do
