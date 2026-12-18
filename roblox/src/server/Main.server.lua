@@ -54,6 +54,25 @@ for _, a in ipairs(Market.ASSETS) do
 	v:SetAttribute("Open", a.p0)
 	v.Parent = MarketFolder
 end
+-- Daily candles (Market.Hist / DTick / DClose, web mkdHist 6767-6770): per server, like the prices; attributes Days (closed days,
+-- set at start and when a day closes) and Day (today's open / high / low, every tick) feed the Stocks app chart.
+Market.DayStep(MKT, os.time())
+Market.Hist(MKT)
+local function mktCandles(all)
+	for _, a in ipairs(Market.ASSETS) do
+		local v = MarketFolder:FindFirstChild(a.s)
+		if v then
+			if all then
+				v:SetAttribute("Days", Market.Enc(MKT.dk[a.s]))
+				v:SetAttribute("Open", MKT.open[a.s])
+			end
+			local t = MKT.dd[a.s]
+			v:SetAttribute("Day", Market.Enc({ { o = t.o, h = t.h, l = t.l, c = MKT.px[a.s] } }))
+		end
+	end
+end
+mktCandles(true)
+MarketFolder:SetAttribute("Rally", 0)
 MarketFolder.Parent = game:GetService("ReplicatedStorage")
 
 -- Remotes ---------------------------------------------------------------------
@@ -2511,6 +2530,20 @@ task.spawn(function()
 	while true do
 		task.wait(10)
 		local news = Market.Step(MKT.px, MKT.hist)
+		do -- RPL rally (web xrpBoomStep) and the daily candles (web mkdTick, mkdClose), in web mktStep order
+			local now = os.time()
+			local cool = Market.RplStep(MKT, now)
+			local h = MKT.hist[Market.XRPB.sym]
+			if h and #h > 0 then
+				h[#h] = MKT.px[Market.XRPB.sym]
+			end
+			if cool then
+				table.insert(news, cool)
+			end
+			MarketFolder:SetAttribute("Rally", Market.RplOn(MKT, now) and MKT.xb2.t0 or 0)
+			Market.DTick(MKT)
+			mktCandles(Market.DayStep(MKT, now))
+		end
 		do -- stock index for the banks' margin desks
 			local t, n = 0, 0
 			for _, a in ipairs(Market.ASSETS) do
@@ -2554,6 +2587,44 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- RPL rally start (web xrpBoomGo / mkwBoom / mkwAdopt): Army.Wmd calls this when any government fires a WMD. A running rally is not
+-- restarted. The start time goes to the other servers on MessagingService "meridia_rpl" so they run the same rally (adopted only while
+-- it still runs and none is running there); prices stay per server, so only the rally multiplier is shared, never a price or cash.
+do
+	local MS = game:GetService("MessagingService")
+	local function start(by, t0, remote)
+		local now = os.time()
+		if not Market.RplGo(MKT, now, t0) then
+			return
+		end
+		MarketFolder:SetAttribute("Rally", MKT.xb2.t0)
+		local line = ("Markets: RPL spikes as %s uses weapons of mass destruction"):format(type(by) == "string" and by ~= "" and by:sub(1, 40) or "a government")
+		for _, st in pairs(states) do
+			logLine(st, line)
+		end
+		if not remote then
+			task.spawn(function()
+				pcall(function()
+					MS:PublishAsync("meridia_rpl", { t0 = MKT.xb2.t0, by = type(by) == "string" and by:sub(1, 40) or nil })
+				end)
+			end)
+		end
+	end
+	Army.OnWmd = function(by)
+		start(by, nil, false)
+	end
+	task.spawn(function()
+		pcall(function()
+			MS:SubscribeAsync("meridia_rpl", function(m)
+				local d = type(m) == "table" and m.Data
+				if type(d) == "table" and type(d.t0) == "number" then
+					start(d.by, d.t0, true)
+				end
+			end)
+		end)
+	end)
+end
 
 -- Money transfers across servers (Shared/Online.lua; web xfSend / xfClaim with XF_MIN, XF_CAP, XF_DEV_CAP): each recipient has an inbox
 -- in DataStore "meridia_xfer_v1" (key "x<UserId>", UpdateAsync, idempotent by transfer id). The sender's save is written first (the send

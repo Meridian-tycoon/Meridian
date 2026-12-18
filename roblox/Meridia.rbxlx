@@ -811,6 +811,7 @@ return AT
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
 -- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes (so no peacetime barrage), the shared online strike feed, the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
+-- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
 -- A.Kill is web milKill for War.WlDay when the side you govern takes losses. AI missiles (Intel) and test misfires don't call it yet.
 -- Garrisons abroad: the ally pays 50% of their upkeep and relations rise each hour; Diplomacy.Day pulls your army into a war on a garrisoned ally (agDefend).
@@ -1315,6 +1316,12 @@ local function wpnLand(s, n, k, ci, log)
 	logm(m, t)
 	table.insert(log, "Government: " .. t)
 end
+-- A government used a WMD: the server sets A.OnWmd (the RPL rally, Market.RplGo); nil on the client and in tests. Never fails the strike.
+function A.Wmd(by)
+	if A.OnWmd then
+		pcall(A.OnWmd, by)
+	end
+end
 local function retal(s, n, w, log)
 	local m, p = A.M(s)
 	local C = A.WC.ret
@@ -1347,6 +1354,9 @@ local function retal(s, n, w, log)
 		return
 	end
 	w.rcd = now + C.cd[k] * H
+	if k ~= "msl" then
+		A.Wmd(n) -- web wmdStrike -> xrpBoomGo: an AI government used a WMD
+	end
 	wpnLand(s, n, k, cs[math.random(1, #cs)], log)
 end
 -- every real hour
@@ -1801,6 +1811,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 				w.nk = true
 			end
 			sanction(m, x)
+			A.Wmd(p.c) -- web wpnFire -> xrpBoomGo
 		end
 		local kl = math.max(0, math.min(w.enemyMax * W.enemy, w.enemyStr - w.enemyMax * A.WC.strFloor))
 		local f0 = w.front
@@ -1840,6 +1851,689 @@ return A
         </Properties>
       </Item>
       <Item class="ModuleScript" referent="6">
+        <Properties>
+          <string name="Name">AutoLine</string>
+          <string name="Source"><![CDATA[-- Auto-line: your own vehicles keep every city's businesses supplied (web comment block 13298-13314, AL_LOW/AL_FILL/AL_PAR/AL_CRIT/
+-- AL_MINH, alGas, alGasRate, alRates 13318, alHave, alNextH, alOnHand, alNeeds, alPlanned, alTrips, alLog, alOnce, alWorth, alMkt,
+-- alLocal, alBuyLocal 13363, alFetch 13374, alTick 13402; index.html). A More.lua module with its own phone app and Tick (every 5 s).
+-- Needs, per city you own businesses in: goods your shops draw from the city depot (Retail.USE x level, cities with a depot only)
+-- and fuel for gas stations (Retail.UseRate while staffed or self-run). A need fires under AL_LOW hours of stock (depot + station
+-- stock + cargo and hired shipments on the way + fetch trips not loaded yet); trips keep going (at most AL_PAR per city and good)
+-- while stock + inbound is under AL_FILL hours and free vehicles exist.
+-- PUSH: the nearest other depot with spare goods (it keeps AL_FILL hours of its own need) and an idle vehicle parked there sends one
+-- load (at most AL_FILL hours of need), then the vehicle drives home empty. FETCH: an idle vehicle elsewhere (one parked in the needy
+-- city first, else up to 8 nearest the source) drives empty to the nearest depot with spare stock, loads, delivers and drives home.
+-- A trip is only sent when its fuel (every leg) is worth no more than the load and costs less per unit than buying in the city.
+-- LOCAL BUY (no vehicle): when buying in the needy city itself is cheaper than any trip, or no depot can supply it, or nothing arrives
+-- before the stock runs under AL_CRIT hours: goods at the market Buy price (+15%, depot room and the HQ bulk rule as the Buy button),
+-- gas-station fuel as a manager restock (+10%, straight into the stations). Only with the cash for it; never more than AL_FILL hours.
+-- Everything is charged on the server: fuel through Fleet.Depart, purchases here; trips only move your own stock, nothing is made.
+-- s.aline (bool, off by default), s.alPause["ci:g"] = true pauses one line (no new trips; capped at 200 lines), s.alLog (last 30
+-- lines), s.alMiss (one message per problem, at most 60 kept). Vehicle state: v.al = {home, to, g} (push) or
+-- {home, to, g, fx = 1, src, q, st = "go"|"del"|"back"} (fetch). Roblox: one game day = one real hour, so web hours are real hours.
+-- Not ported: standing lines (alPlan, S.dvl) and the Deliveries dashboard with custom deliveries (dvStep, dvLines, recall v.hm), the
+-- offline catch-up (alRun, plan task 22), buying at another city's market on a fetch trip (Roblox market buy prices are the same in
+-- every city, so the web rule always picks the local buy instead), land plots and factories drawing inputs from the depot (sites),
+-- uninhabitable cities (unhOn), the alNoBuy switch and the Properties-card miss text.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+
+local AL = { KEY = "aline", APP = { "aline", "Auto-line", "0ea5e9", "🚚" } }
+AL.LOW, AL.FILL, AL.PAR, AL.CRIT, AL.MINH = 6, 12, 6, 2, 1
+AL.LOGN, AL.MISSN, AL.PAUSEN, AL.SENDN = 30, 60, 200, 24 -- caps: log lines, miss messages, paused lines, trips sent per tick
+local HOUR = 3600
+
+local function mod(n)
+	return require(Shared:WaitForChild(n))
+end
+local function ck(ci)
+	return tostring(ci)
+end
+-- read-only depot stock (never creates a depot entry)
+local function inv0(s, ci, g)
+	local t = type(s.inv) == "table" and s.inv[tostring(ci)]
+	return type(t) == "table" and tonumber(t[g]) or 0
+end
+local function gname(g)
+	local G = Data.Goods[g]
+	return string.lower(G and G.name or tostring(g))
+end
+local function cname(ci)
+	local c = Data.Cities[ci]
+	return c and c.name or ("city " .. tostring(ci))
+end
+local function vname(v)
+	local V = Fleet.ByKey[v.type]
+	return ("%s #%s"):format(V and V.name or "Vehicle", tostring(v.id))
+end
+
+-- web alLog: newest first, capped
+function AL.Log(s, m)
+	s.alLog = type(s.alLog) == "table" and s.alLog or {}
+	table.insert(s.alLog, 1, "Auto-line: " .. m)
+	while #s.alLog > AL.LOGN do
+		table.remove(s.alLog)
+	end
+end
+-- web alOnce: one message per problem until it clears; the table is capped (cleared when full)
+function AL.Once(s, k, m)
+	s.alMiss = type(s.alMiss) == "table" and s.alMiss or {}
+	if s.alMiss[k] then
+		return
+	end
+	local n = 0
+	for _ in pairs(s.alMiss) do
+		n += 1
+	end
+	if n >= AL.MISSN then
+		s.alMiss = {}
+	end
+	s.alMiss[k] = m
+	AL.Log(s, m)
+end
+local function unmiss(s, k)
+	if type(s.alMiss) == "table" then
+		s.alMiss[k] = nil
+	end
+end
+
+-- web alGasRate: kL/h a gas station pumps (staffed 1, self-run where you live SELF_RATE, else 0)
+function AL.GasRate(s, x)
+	local R = mod("Retail")
+	if x.k ~= "gasstation" or not R.SUP[x.k] then
+		return 0
+	end
+	local op = 1
+	if x.nostaff and not R.TENANT[x.k] then
+		op = (s.home and s.home.city == x.city) and R.SELF_RATE or 0
+	end
+	return op > 0 and R.UseRate(x, Data.Cities[x.city]) * op or 0
+end
+-- web alRates: units per hour each city's businesses use ({[ci] = {[g] = rate}})
+function AL.Rates(s)
+	local R, r = mod("Retail"), {}
+	for _, x in ipairs(s.shops or {}) do
+		local ci = x.city
+		if Data.Cities[ci] then
+			local need
+			local U = R.USE[x.k]
+			if U and Fleet.HasWh(s, ci) then
+				need = r[ci] or {}
+				for g, q in pairs(U) do
+					need[g] = (need[g] or 0) + q * (x.level or 1)
+				end
+			end
+			local f = AL.GasRate(s, x)
+			if f > 0 then
+				need = need or r[ci] or {}
+				need.fuel = (need.fuel or 0) + f
+			end
+			if need then
+				r[ci] = need
+			end
+		end
+	end
+	return r
+end
+-- web alOnHand: depot stock (+ the gas stations' own stock for fuel)
+function AL.OnHand(s, ci, g)
+	local have = inv0(s, ci, g)
+	if g == "fuel" then
+		for _, x in ipairs(s.shops or {}) do
+			if x.k == "gasstation" and x.city == ci then
+				have += tonumber(x.stock) or 0
+			end
+		end
+	end
+	return have
+end
+-- web lxIncoming + alPlanned: cargo on the road (own vehicles and hired carriers) and fetch trips not loaded yet
+function AL.Inbound(s, ci, g)
+	local t = 0
+	for _, v in ipairs(s.fleet or {}) do
+		if v.arr and v.cargo and v.dest == ci and v.cargo.g == g then
+			t += v.cargo.q or 0
+		end
+		local a = v.al
+		if type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g then
+			t += a.q or 0
+		end
+	end
+	for _, h in ipairs(s.hired or {}) do
+		if type(h) == "table" and h.to == ci and h.g == g then
+			t += tonumber(h.q) or 0
+		end
+	end
+	return t
+end
+function AL.Have(s, ci, g)
+	return AL.OnHand(s, ci, g) + AL.Inbound(s, ci, g)
+end
+-- web alTrips: Auto-line trips running for city ci and good g
+function AL.Trips(s, ci, g)
+	local n = 0
+	for _, v in ipairs(s.fleet or {}) do
+		local a = v.al
+		if type(a) == "table" and a.to == ci and a.g == g then
+			if a.fx then
+				n += a.st ~= "back" and 1 or 0
+			elseif v.arr and v.cargo then
+				n += 1
+			end
+		end
+	end
+	return n
+end
+-- web alNextH: hours until the first vehicle bringing g reaches ci (math.huge when none is coming)
+function AL.NextH(s, ci, g, now)
+	local t = math.huge
+	for _, v in ipairs(s.fleet or {}) do
+		local a = v.al
+		if v.arr then
+			if v.cargo and v.dest == ci and v.cargo.g == g then
+				t = math.min(t, v.arr)
+			elseif type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g and Data.Cities[a.src] then
+				t = math.min(t, v.arr + Fleet.LegSec(v, a.src, ci, s))
+			end
+		end
+	end
+	return t == math.huge and math.huge or math.max(0, (t - now) / HOUR)
+end
+local function paused(s, ci, g)
+	return type(s.alPause) == "table" and s.alPause[ck(ci) .. ":" .. g] == true
+end
+AL.Paused = paused
+-- web alNeeds
+function AL.Needs(s, R)
+	local out = {}
+	for ci, need in pairs(R) do
+		for g, rate in pairs(need) do
+			if rate > 0 and not paused(s, ci, g) then
+				local have, trips = AL.Have(s, ci, g), AL.Trips(s, ci, g)
+				local low = have < rate * AL.LOW
+				if low or (trips > 0 and have < rate * AL.FILL) then
+					table.insert(out, { ci = ci, g = g, rate = rate, want = rate * AL.FILL - have, have = have, trips = trips, low = low })
+				end
+			end
+		end
+	end
+	table.sort(out, function(a, b) -- the emptiest line first (deterministic order)
+		local ha, hb = a.have / a.rate, b.have / b.rate
+		if ha ~= hb then
+			return ha < hb
+		end
+		return a.ci == b.ci and a.g < b.g or a.ci < b.ci
+	end)
+	return out
+end
+-- web alMkt: goods Auto-line may buy (no government goods, no uranium)
+function AL.Mkt(g)
+	local G = Data.Goods[g]
+	return G ~= nil and not G.gov and g ~= "uranium"
+end
+local function gasShops(s, ci)
+	local out = {}
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "gasstation" and x.city == ci then
+			table.insert(out, x)
+		end
+	end
+	return out
+end
+-- web alLocal: unit price of buying in the needy city itself (fuel: as a manager restock, +10%; goods: the Buy button, +15%)
+function AL.Local(s, ci, g)
+	if g == "fuel" then
+		local x = gasShops(s, ci)[1]
+		local R = mod("Retail")
+		if x then
+			return R.UnitCost(x, Data.Cities[ci]) * R.AUTO_FEE
+		end
+	end
+	return mod("Economy").BuyPrice(g)
+end
+-- the market price of g in the needy city (web px), for alWorth
+local function px(ci, g)
+	local G = Data.Goods[g]
+	return G and G.price * mod("Economy").CityF(g, Data.Cities[ci]) or 0
+end
+-- web alWorth: a trip's fuel (all legs) may cost no more than the load is worth in the needy city
+function AL.Worth(fuel, q, ci, g)
+	return fuel <= q * px(ci, g)
+end
+
+-- web alBuyLocal: buy up to `want` units of g in the needy city itself (no vehicle). Returns units bought (-1: could not).
+function AL.BuyLocal(s, n, want, bridge)
+	local ci, g = n.ci, n.g
+	local mk = ck(ci) .. ":" .. g
+	if not AL.Mkt(g) then
+		return 0
+	end
+	local q = math.floor(math.min(want, n.rate * AL.FILL))
+	if not (q >= 1) then
+		return 0
+	end
+	local got, cost, short = 0, 0, false
+	if g == "fuel" then
+		local p = AL.Local(s, ci, "fuel")
+		for _, x in ipairs(gasShops(s, ci)) do
+			local r = AL.GasRate(s, x)
+			if r > 0 and got < q then
+				local qb = math.floor(math.min(q - got, r * AL.FILL - (tonumber(x.stock) or 0)))
+				if qb >= 1 then
+					if s.cash < qb * p then
+						qb = math.floor(math.max(0, s.cash) / p)
+						short = true
+					end
+					if qb < 1 then
+						break
+					end
+					s.cash -= qb * p
+					cost += qb * p
+					got += qb
+					x.stock = (tonumber(x.stock) or 0) + qb
+				end
+			end
+		end
+	else
+		if not Fleet.HasWh(s, ci) then
+			return 0
+		end
+		q = math.min(q, math.floor(Fleet.Room(s, ci) / Fleet.Tpu(g)))
+		if not mod("HQ").Has(s, Data.Cities[ci]) then
+			q = math.min(q, 10) -- bulk buying needs an HQ there (the Buy button rule)
+		end
+		if q < 1 then
+			AL.Once(s, mk .. "$r", ("no depot room in %s to buy %s"):format(cname(ci), gname(g)))
+			return -1
+		end
+		local p = mod("Economy").BuyPrice(g)
+		if s.cash < q * p then
+			short = true
+			q = math.floor(math.max(0, s.cash) / p)
+		end
+		if q >= 1 then
+			s.cash -= q * p
+			local inv = Fleet.Inv(s, ci)
+			inv[g] = (inv[g] or 0) + q
+			cost, got = q * p, q
+		end
+	end
+	if got < 1 then
+		AL.Once(s, mk .. "$b", ("not enough cash to buy %s in %s"):format(gname(g), cname(ci)))
+		return -1
+	end
+	pcall(function()
+		mod("Bazaar").Bought(s, g, cost) -- the weekly-event anti-farm ledger, as the Buy button
+	end)
+	if short then
+		AL.Once(s, mk .. "$b", ("not enough cash to buy all the %s needed in %s"):format(gname(g), cname(ci)))
+	else
+		unmiss(s, mk .. "$b")
+	end
+	unmiss(s, mk .. "$r")
+	AL.Log(s, bridge and ("bought %d %s in %s to bridge the gap until the next vehicle arrives"):format(got, gname(g), cname(ci)) or ("bought %d %s in %s itself (cheaper than a trip, or no trip possible)"):format(got, gname(g), cname(ci)))
+	return got
+end
+
+local function spareOf(s, R)
+	return function(w, g)
+		return inv0(s, w, g) - ((R[w] or {})[g] or 0) * AL.FILL
+	end
+end
+local function depots(s)
+	local out = {}
+	for k in pairs(s.wh or {}) do
+		local ci = tonumber(k)
+		if ci and Data.Cities[ci] then
+			table.insert(out, ci)
+		end
+	end
+	table.sort(out)
+	return out
+end
+local function km(a, b)
+	return Fleet.Km(Data.Cities[a], Data.Cities[b])
+end
+
+-- PUSH: nearest other depot with spare goods and an idle vehicle parked there (web alTick push loop)
+local function push(s, n, spare, lu)
+	local best
+	for _, w in ipairs(depots(s)) do
+		if w ~= n.ci and spare(w, n.g) >= 1 then
+			local d = km(w, n.ci)
+			for _, v in ipairs(s.fleet or {}) do
+				if v.city == w and Fleet.Idle(v) and Fleet.CanGo(v, w, n.ci) then
+					local q = math.max(1, math.floor(math.min(Fleet.CapU(v, n.g, s), spare(w, n.g), n.want)))
+					local f = Fleet.Fuel(v, d, q * Fleet.Tpu(n.g)) + Fleet.Fuel(v, d, 0)
+					if AL.Worth(f, q, n.ci, n.g) and f / q < lu then
+						if not best or d < best.d or (d == best.d and f / q < best.u) then
+							best = { w = w, v = v, q = q, d = d, u = f / q }
+						end
+					end
+				end
+			end
+		end
+	end
+	if not best then
+		return nil
+	end
+	local v, w = best.v, best.w
+	local ok = Fleet.Depart(s, v, n.ci, n.g, best.q)
+	if not ok then
+		return "fuel$"
+	end
+	local q = v.cargo and v.cargo.q or 0
+	v.al = { home = w, to = n.ci, g = n.g }
+	AL.Log(s, ("%s taking %d %s %s → %s"):format(vname(v), math.floor(q + 0.5), gname(n.g), cname(w), cname(n.ci)))
+	return "", q
+end
+
+-- FETCH from your own stock in another city (web alFetch, own-stock sources)
+local function fetch(s, n, spare, lu)
+	local N, g = n.ci, n.g
+	local src = {}
+	for _, w in ipairs(depots(s)) do
+		if w ~= N and spare(w, g) >= 1 then
+			table.insert(src, { w = w, km = km(w, N) })
+		end
+	end
+	if #src == 0 then
+		return "src"
+	end
+	local idle = {}
+	for _, v in ipairs(s.fleet or {}) do
+		if Fleet.Idle(v) then
+			table.insert(idle, v)
+		end
+	end
+	if #idle == 0 then
+		return "veh"
+	end
+	table.sort(src, function(a, b)
+		return a.km < b.km
+	end)
+	local poor, dear, loc = false, false, false
+	local function plan(w, v)
+		local H = v.city
+		local q = math.max(1, math.floor(math.min(Fleet.CapU(v, g, s), n.want, spare(w, g))))
+		local fuel = Fleet.Fuel(v, km(H, w), 0) + Fleet.Fuel(v, km(w, N), q * Fleet.Tpu(g)) + (H ~= N and Fleet.Fuel(v, km(N, H), 0) or 0)
+		return { w = w, v = v, H = H, q = q, fuel = fuel, u = fuel / q }
+	end
+	local function pick(w, vs)
+		local okp
+		local any = false
+		for _, v in ipairs(vs) do
+			local P = plan(w, v)
+			any = true
+			if AL.Worth(P.fuel, P.q, N, g) and (not okp or P.u < okp.u) then
+				okp = P
+			end
+		end
+		if any and not okp then
+			dear = true
+		end
+		return okp
+	end
+	for _, sx in ipairs(src) do
+		local w = sx.w
+		local here = {}
+		for _, v in ipairs(idle) do
+			if v.city == N and Fleet.CanGo(v, N, w) and Fleet.CanGo(v, w, N) then
+				table.insert(here, v)
+			end
+		end
+		local P = pick(w, here)
+		if not P then
+			local far = {}
+			for _, v in ipairs(idle) do
+				if v.city ~= N and v.city ~= w and Fleet.CanGo(v, v.city, w) and Fleet.CanGo(v, w, N) and Fleet.CanGo(v, N, v.city) then
+					table.insert(far, v)
+				end
+			end
+			table.sort(far, function(a, b)
+				return km(a.city, w) < km(b.city, w)
+			end)
+			while #far > 8 do
+				table.remove(far)
+			end
+			P = pick(w, far)
+		end
+		if P and P.u >= lu then
+			loc = true
+		elseif P then
+			if s.cash < P.fuel then
+				poor = true
+			elseif Fleet.Depart(s, P.v, w, nil) then
+				P.v.al = { home = P.H, to = N, g = g, fx = 1, src = w, q = P.q, st = "go" }
+				AL.Log(s, ("%s fetching %s from %s for %s"):format(vname(P.v), gname(g), cname(w), cname(N)))
+				return "", P.q
+			else
+				poor = true
+			end
+		end
+	end
+	return poor and "cash" or loc and "local" or dear and "dear" or "veh"
+end
+
+-- vehicles already on an Auto-line trip: load at the source, drive home, or let go (web alTick first loop)
+function AL.Step(s, spare)
+	for _, v in ipairs(s.fleet or {}) do
+		local a = v.al
+		if a ~= nil and not v.arr then
+			if type(a) ~= "table" or v.route or v.job or v.lco or v.ish or not Data.Cities[a.home] or not Data.Cities[a.to] then
+				v.al = nil -- taken over manually, or a broken entry
+			elseif v.cargo then
+				-- waiting to unload: Fleet.Run handles it
+			elseif a.fx then
+				local w, N, H = a.src, a.to, a.home
+				if not Data.Cities[w] then
+					v.al = nil
+				elseif a.st == "go" and v.city == w then
+					local q = math.floor(math.min(tonumber(a.q) or 0, Fleet.CapU(v, a.g, s), math.max(0, spare(w, a.g))))
+					local ok = q >= 1 and Fleet.Depart(s, v, N, a.g, q)
+					if ok and v.cargo then
+						a.st, a.q = "del", v.cargo.q
+						unmiss(s, ck(N) .. ":" .. a.g .. "@" .. ck(w))
+					else
+						AL.Once(s, ck(N) .. ":" .. a.g .. "@" .. ck(w), q >= 1 and ("not enough cash for fuel to bring %s from %s to %s"):format(gname(a.g), cname(w), cname(N)) or ("%s ran out of spare %s"):format(cname(w), gname(a.g)))
+						a.st = "back"
+						if v.city == H or not Fleet.Depart(s, v, H, nil) then
+							v.al = nil
+						end
+					end
+				elseif v.city == H then
+					v.al = nil
+				elseif (a.st == "del" and v.city == N) or (a.st == "back") then
+					a.st = "back"
+					if not Fleet.Depart(s, v, H, nil) then
+						v.al = nil
+					end
+				else
+					v.al = nil
+				end
+			else
+				if v.city == a.home then
+					v.al = nil
+				elseif v.city == a.to then
+					if not Fleet.Depart(s, v, a.home, nil) then
+						v.al = nil -- no cash for the drive home: it stays parked here
+					end
+				else
+					v.al = nil
+				end
+			end
+		end
+	end
+end
+
+-- web alTick: send trips for every need (at most AL_PAR per city and good, AL.SENDN in all per tick), else buy locally
+function AL.Run(s, now)
+	now = now or os.time()
+	local R = AL.Rates(s)
+	local spare = spareOf(s, R)
+	AL.Step(s, spare)
+	if not s.aline then
+		return
+	end
+	local sends = 0
+	for _, n in ipairs(AL.Needs(s, R)) do
+		local mk = ck(n.ci) .. ":" .. n.g
+		local mkt = AL.Mkt(n.g)
+		local lu = mkt and AL.Local(s, n.ci, n.g) or math.huge
+		local min = math.max(1, n.rate * AL.MINH)
+		local sent, r = 0, ""
+		while n.trips < AL.PAR and sends < AL.SENDN and n.want >= ((sent > 0 or not n.low) and min or 1) do
+			local why, q = push(s, n, spare, lu)
+			if why == nil then
+				why, q = fetch(s, n, spare, lu)
+			end
+			if why ~= "" then
+				r = why
+				break
+			end
+			n.want -= q or 0
+			n.trips += 1
+			sent += 1
+			sends += 1
+		end
+		if sent > 0 then
+			unmiss(s, mk)
+			unmiss(s, mk .. "$")
+		end
+		local done = false
+		if mkt and n.want >= 1 then
+			if r == "local" or r == "dear" or r == "src" then
+				done = AL.BuyLocal(s, n, n.want, false) ~= 0
+			elseif r ~= "cash" and r ~= "fuel$" then
+				local oh, eta = AL.OnHand(s, n.ci, n.g), AL.NextH(s, n.ci, n.g, now)
+				if oh < n.rate * AL.CRIT and oh < n.rate * eta then
+					done = AL.BuyLocal(s, n, n.rate * math.min(AL.LOW, eta + 1) - oh, true) ~= 0
+				end
+			end
+		end
+		if not done and sent == 0 and r ~= "" then
+			local gn, cn = gname(n.g), cname(n.ci)
+			if r == "fuel$" or r == "cash" then
+				AL.Once(s, mk .. "$", ("not enough cash for fuel to restock %s in %s"):format(gn, cn))
+			else
+				AL.Once(s, mk, r == "src" and ("no depot of yours holds spare %s for %s"):format(gn, cn) or r == "dear" and ("fetching %s for %s would cost more in fuel than it is worth"):format(gn, cn) or r == "local" and ("%s is cheapest to buy in %s itself; no trip sent"):format(gn, cn) or ("no free vehicle can fetch %s for %s"):format(gn, cn))
+			end
+		end
+	end
+end
+
+function AL.Tick(s, log, ctx)
+	local busy = s.aline
+	for _, v in ipairs(not busy and type(s.fleet) == "table" and s.fleet or {}) do
+		busy = busy or v.al ~= nil
+	end
+	if busy then
+		AL.Run(s, ctx and ctx.now or os.time())
+	end
+end
+
+-- actions: toggle Auto-line, pause / resume one line. The server checks the city and good; nothing else comes from the client.
+function AL.Act(s, ctx, a, ci, g)
+	if a == "toggle" then
+		s.aline = not s.aline and true or nil
+		AL.Log(s, s.aline and "turned on" or "turned off (trips on the road finish and drive home)")
+		return true, s.aline and "Auto-line on" or "Auto-line off"
+	elseif a == "pause" then
+		ci = tonumber(ci)
+		if not (ci and Data.Cities[ci]) or type(g) ~= "string" or not Data.Goods[g] then
+			return false, "Unknown line"
+		end
+		s.alPause = type(s.alPause) == "table" and s.alPause or {}
+		local k = ck(ci) .. ":" .. g
+		if s.alPause[k] then
+			s.alPause[k] = nil
+			return true, ("Line resumed: %s for %s"):format(gname(g), cname(ci))
+		end
+		local n = 0
+		for _ in pairs(s.alPause) do
+			n += 1
+		end
+		if n >= AL.PAUSEN then
+			return false, "Too many paused lines"
+		end
+		s.alPause[k] = true
+		return true, ("Line paused: %s for %s"):format(gname(g), cname(ci))
+	end
+	return false, "Unknown action"
+end
+
+-- phone app (web alHtml + the line list of the Deliveries dashboard)
+function AL.UI(body, kit)
+	local s, T = kit.state, kit.T
+	local o = 0
+	local function nx()
+		o += 1
+		return o
+	end
+	local run, fx, back = 0, 0, 0
+	for _, v in ipairs(s.fleet or {}) do
+		local a = v.al
+		if type(a) == "table" then
+			if a.fx then
+				if a.st == "back" then
+					back += 1
+				else
+					fx += 1
+				end
+			elseif v.arr and v.cargo then
+				run += 1
+			elseif v.arr then
+				back += 1
+			end
+		end
+	end
+	local r = kit.row(body, nx())
+	kit.text(r, "Auto-line " .. (s.aline and "<font color=\"#4ade80\">ON</font>" or "<font color=\"#94a3b8\">OFF</font>"), 14, T.ink, kit.BOLD, 1)
+	kit.text(r, ((s.aline or run + fx + back > 0) and ("%d deliver%s running · %d fetch trip%s%s. "):format(run, run == 1 and "y" or "ies", fx, fx == 1 and "" or "s", back > 0 and (" · %d returning"):format(back) or "") or "") .. ("Keeps depot-supplied businesses and gas stations above %d h of supply. A depot with spare goods and a free vehicle sends a load; otherwise a free vehicle (one in the city first) fetches them from your nearest stock. Several trips run at once (up to %d per city and good) until %d h is covered; when buying in the city itself is cheaper than any trip, or nothing arrives in time, it buys there instead. Normal fuel costs apply."):format(AL.LOW, AL.PAR, AL.FILL), 12, T.muted, kit.SANS, 2)
+	kit.pill(kit.buttons(r, 3), s.aline and "Turn off" or "Turn on", s.aline and "ghost" or "solid", function()
+		kit.act("more", AL.KEY, "toggle")
+	end)
+	local R = AL.Rates(s)
+	local lines = {}
+	for ci, need in pairs(R) do
+		for g, rate in pairs(need) do
+			if rate > 0 then
+				table.insert(lines, { ci = ci, g = g, rate = rate })
+			end
+		end
+	end
+	table.sort(lines, function(a, b)
+		return a.ci == b.ci and a.g < b.g or a.ci < b.ci
+	end)
+	kit.section(body, "Lines", nx())
+	if #lines == 0 then
+		kit.text(body, "No lines yet: shops that draw goods from a depot (with a depot in their city) and gas stations get one each.", 12, T.muted, kit.SANS, nx())
+	end
+	for _, l in ipairs(lines) do
+		local h = AL.Have(s, l.ci, l.g) / l.rate
+		local p = paused(s, l.ci, l.g)
+		local lr = kit.row(body, nx())
+		kit.text(lr, ("%s → %s"):format(Data.Goods[l.g] and Data.Goods[l.g].name or l.g, cname(l.ci)), 13, T.ink, kit.BOLD, 1)
+		kit.text(lr, ("%.1f/h · %s h covered · %d trip%s%s"):format(l.rate, h >= 99 and "99+" or ("%.1f"):format(h), AL.Trips(s, l.ci, l.g), AL.Trips(s, l.ci, l.g) == 1 and "" or "s", p and " · <font color=\"#f87171\">paused</font>" or ""), 12, h < AL.LOW and T.bad or T.muted, kit.SANS, 2)
+		kit.pill(kit.buttons(lr, 3), p and "Resume" or "Pause", p and "solid" or "ghost", function()
+			kit.act("more", AL.KEY, "pause", l.ci, l.g)
+		end)
+	end
+	kit.section(body, "Log", nx())
+	local log = type(s.alLog) == "table" and s.alLog or {}
+	local t = {}
+	for i = 1, math.min(12, #log) do
+		t[i] = tostring(log[i])
+	end
+	kit.text(body, #t > 0 and table.concat(t, "\n") or "Nothing yet.", 12, T.muted, kit.SANS, nx())
+end
+
+return AL
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="7">
         <Properties>
           <string name="Name">Bank</string>
           <string name="Source"><![CDATA[-- Bank: credit score, loans and the credit card. A Luau copy of index.html's bank
@@ -2210,7 +2904,7 @@ return Bank
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="7">
+      <Item class="ModuleScript" referent="8">
         <Properties>
           <string name="Name">Bazaar</string>
           <string name="Source"><![CDATA[-- Auction house (web AUCL, aucLots, aucBid, aucMult), item shop (web ISH_DEFS, ishE, ishQuote, ishBuy, ishSell),
@@ -3794,7 +4488,7 @@ return B
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="8">
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">Borders</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_borders.js: country outlines as flat {lon,lat,lon,lat,...} rings
@@ -3843,7 +4537,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">Brands</string>
           <string name="Source"><![CDATA[-- Franchising (web FRC, frStart, frSign, frBuyout, frSell, frEnd, frTick, franIncome) and custom brands (web CB_SIZE, CB_STY, cbEcon, cbFee).
@@ -4336,7 +5030,7 @@ return B
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">CityWorld</string>
           <string name="Source"><![CDATA[-- Walkable 3D cities. Each city gets its own district far from the planet, generated from a
@@ -4488,7 +5182,7 @@ return CityWorld
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">Civil</string>
           <string name="Source"><![CDATA[-- Population, pandemics, city damage, uninhabitable cities, reconstruction and the courts.
@@ -5818,7 +6512,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">Colony</string>
           <string name="Source"><![CDATA[-- Moon colonies and asteroid mining (web COLCFG, COLT, UPK, COLP.moon, colAi, colRate, colSup, colDefFull, colCost, colWhy, colSend,
@@ -6310,7 +7004,7 @@ return CO
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">Companies</string>
           <string name="Source"><![CDATA[-- Multiple named companies (index.html COCFG / coSt / coHr / coAcc / coNew / coWithdraw / coMove / coClose).
@@ -6400,7 +7094,7 @@ return Companies
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
@@ -6437,7 +7131,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Council</string>
           <string name="Source"><![CDATA[-- World Council (web WCR, wcS, wcW, wcAI, wcTally, wcPass, wcActive, wcBiz, wcUp, wcArms, wcVote, WCLCFG, wclBuy, wclSet, wcCut).
@@ -6614,7 +7308,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">Dash</string>
           <string name="Source"><![CDATA[-- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
@@ -7636,7 +8330,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">Deep</string>
           <string name="Source"><![CDATA[-- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
@@ -9110,7 +9804,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -9782,7 +10476,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -10068,7 +10762,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -10191,7 +10885,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -10238,13 +10932,14 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
 -- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk), freight systems (FXT, FXW,
 -- fuelM, fxTier, fxHire, fxCap, fxCond, fxUp, fxFee, fxWear, fxTon, fxDay, fxService). Not ported: the HQ Depot / Trucking manager
 -- auto-service (fxMgr) and the web lx shipment board (fxCap caps Roblox hired carriers instead).
+-- Auto-line (Shared/AutoLine.lua) uses Fleet.Idle and the qmax load cap of Fleet.Depart.
 -- Goods live in the city depot where they were made or bought; vehicles move them between cities.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -10686,6 +11381,10 @@ function Fleet.ShopSpd(s)
 	local v = ok and B.Spd(s) or 1
 	return math.clamp(v, 0.7, 1.4)
 end
+-- Parked and free for Auto-line (web lxIdle / dvIdle): no trip, route, contract job, center order, shop duty, line or recall.
+function Fleet.Idle(v)
+	return v ~= nil and v.city ~= nil and Data.Cities[v.city] ~= nil and Fleet.ByKey[v.type] ~= nil and not v.arr and not v.route and not v.job and not v.lco and not v.cargo and not v.al and not v.ish and v.hm == nil
+end
 -- web vSellOk: parked, empty and idle (not on the road, no route, job, line, auction or shop duty)
 function Fleet.SellOk(v)
 	return v ~= nil and not v.ish and not v.arr and not v.job and not v.lco and not v.route and not v.al and not v.cargo and v.hm == nil and v.city ~= nil
@@ -10735,8 +11434,8 @@ function Fleet.LegSec(v, from, to, s)
 	end
 	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / (V.spd * Research.VehSpd(s or {}, V.cls) * Fleet.M(v, "spd")) * 3600 * k
 end
--- Send a vehicle; g loads up to capacity from the depot. Returns ok, message.
-function Fleet.Depart(s, v, to, g)
+-- Send a vehicle; g loads up to capacity from the depot (and at most qmax units when given: Auto-line loads). Returns ok, message.
+function Fleet.Depart(s, v, to, g, qmax)
 	local from = v.city
 	if not from or v.arr then
 		return false, "That vehicle is busy"
@@ -10746,6 +11445,9 @@ function Fleet.Depart(s, v, to, g)
 	end
 	local inv = Fleet.Inv(s, from)
 	local q = g and math.min(Fleet.CapU(v, g, s), inv[g] or 0) or 0
+	if g and tonumber(qmax) then
+		q = math.max(0, math.min(q, math.floor(qmax)))
+	end
 	local km = Fleet.Km(Data.Cities[from], Data.Cities[to])
 	local fuel = Fleet.Fuel(v, km, q * (g and Fleet.Tpu(g) or 0))
 	if s.cash < fuel then
@@ -10821,7 +11523,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -11105,7 +11807,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -11151,7 +11853,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -11174,7 +11876,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="26">
+      <Item class="ModuleScript" referent="27">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -11555,7 +12257,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="27">
+      <Item class="ModuleScript" referent="28">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba, .pcw/.pw-it/.pw-b CSS).
@@ -13021,7 +13723,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -13334,7 +14036,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -14050,7 +14752,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -15431,7 +16133,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -16243,7 +16945,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -16566,11 +17268,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="33">
+      <Item class="Folder" referent="34">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="34">
+        <Item class="ModuleScript" referent="35">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -16830,7 +17532,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="35">
+        <Item class="ModuleScript" referent="36">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -16842,7 +17544,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="36">
+        <Item class="ModuleScript" referent="37">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -17198,7 +17900,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="37">
+        <Item class="ModuleScript" referent="38">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -17213,7 +17915,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="38">
+        <Item class="ModuleScript" referent="39">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -17692,7 +18394,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="39">
+        <Item class="ModuleScript" referent="40">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -17721,7 +18423,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="40">
+        <Item class="ModuleScript" referent="41">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -17751,7 +18453,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="41">
+        <Item class="ModuleScript" referent="42">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -17774,7 +18476,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="42">
+        <Item class="ModuleScript" referent="43">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -18037,7 +18739,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="43">
+        <Item class="ModuleScript" referent="44">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -18053,7 +18755,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="44">
+      <Item class="ModuleScript" referent="45">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -18237,7 +18939,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="45">
+      <Item class="ModuleScript" referent="46">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -18873,7 +19575,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="46">
+      <Item class="ModuleScript" referent="47">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -19002,7 +19704,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="47">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -19344,7 +20046,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -20890,12 +21592,18 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
 -- player on the server, like the web's shared world/mkt. Company and coin names are invented
 -- versions of the web list (same sector, start price and volatility): no real brands on Roblox.
+-- Daily candles (web mkdHist, mkdTick 6769, mkdClose 6770, mkdCandles; MKD chart): 65 closed days per asset plus today's live
+-- candle, a back-filled 60-day history at server start, a day is 24 game days (24 real hours, web 24*DAYMS). Kept per server, like
+-- the prices themselves: Roblox has no cross-server price store, so each server has its own prices and its own candles.
+-- RPL rally (web XRPB 6591, xrpBoomF, xrpBoomGo, xrpBoomStep): a 5-minute rally on Ripplet (the invented XRP), up to 1000x (~100 s
+-- up, ~55 s hold, ~140 s down), started when any government uses a WMD (Army.Wmd); a running rally is not restarted. It only moves
+-- the RPL price through the same multiplier as the web and ends back at the normal walk; holdings are worth what the price says.
 local Market = {}
 Market.FEE = 0.01
 Market.LIM = { one = 5e9, all = 20e9, day = 1e9 }
@@ -20969,6 +21677,218 @@ function Market.Step(px, hist)
 	end
 	return news
 end
+-- ===== Daily candles =====
+Market.DKEEP, Market.DFILL = 65, 60
+function Market.DayOf(t)
+	return math.floor((t or os.time()) / 86400)
+end
+-- web mkdHist: today's running candle (dd) and the closed days (dk), back-filled to 60 days from the asset's volatility
+function Market.Hist(MK, rnd)
+	rnd = rnd or math.random
+	MK.dk, MK.dd, MK.open = MK.dk or {}, MK.dd or {}, MK.open or {}
+	for _, a in ipairs(Market.ASSETS) do
+		local px = MK.px[a.s] or a.p0
+		local op = MK.open[a.s] or px
+		if not MK.dd[a.s] then
+			MK.dd[a.s] = { o = op, h = math.max(px, op), l = math.min(px, op) }
+		end
+		local d = MK.dk[a.s]
+		if not d or #d < Market.DFILL then
+			d = d or {}
+			local c = #d > 0 and d[1].o or MK.dd[a.s].o
+			while #d < Market.DFILL do
+				local o = math.max(a.p0 * 0.05, c / math.exp((rnd() - 0.5) * 2 * a.vol * 1.2))
+				local s1, s2 = math.exp(rnd() * a.vol * 0.6), math.exp(rnd() * a.vol * 0.6)
+				table.insert(d, 1, { o = o, h = math.max(o, c) * s1, l = math.min(o, c) / s2, c = c })
+				c = o
+			end
+			MK.dk[a.s] = d
+		end
+	end
+	return MK.dk
+end
+-- web mkdTick: today's high / low follow the price
+function Market.DTick(MK)
+	Market.Hist(MK)
+	for _, a in ipairs(Market.ASSETS) do
+		local t, p = MK.dd[a.s], MK.px[a.s]
+		if p then
+			t.h = math.max(t.h, p)
+			t.l = math.min(t.l, p)
+		end
+	end
+end
+-- web mkdClose: today's candle joins the history (65 kept, oldest dropped by age), a new day opens at the price
+function Market.DClose(MK)
+	local dk = Market.Hist(MK)
+	for _, a in ipairs(Market.ASSETS) do
+		local t, d, p = MK.dd[a.s], dk[a.s], MK.px[a.s] or a.p0
+		table.insert(d, { o = t.o, h = math.max(t.h, p), l = math.min(t.l, p), c = p })
+		while #d > Market.DKEEP do
+			table.remove(d, 1)
+		end
+		MK.dd[a.s] = { o = p, h = p, l = p }
+	end
+end
+-- web mktStep day roll: returns true when a day closed (the open prices moved)
+function Market.DayStep(MK, now)
+	local d = Market.DayOf(now)
+	if MK.day ~= nil and d <= MK.day then
+		return false -- same day, or the clock went back: nothing closes, the day is kept
+	end
+	local closed = MK.day ~= nil and d > MK.day
+	if closed then
+		Market.DClose(MK)
+	end
+	MK.day = d
+	MK.open = MK.open or {}
+	for _, a in ipairs(Market.ASSETS) do
+		MK.open[a.s] = MK.px[a.s] or a.p0
+	end
+	return closed
+end
+-- web mkdCandles: the last n closed days plus today's live candle
+function Market.Candles(MK, sym, n)
+	local dk = Market.Hist(MK)
+	local d, t, p = dk[sym] or {}, MK.dd[sym], MK.px[sym]
+	local out = {}
+	for i = math.max(1, #d - n + 1), #d do
+		table.insert(out, d[i])
+	end
+	if t and p then
+		table.insert(out, { o = t.o, h = math.max(t.h, p), l = math.min(t.l, p), c = p, now = true })
+	end
+	return out
+end
+-- candles as text for a replicated attribute ("o,h,l,c;...") and back
+function Market.Enc(list)
+	local parts = {}
+	for _, x in ipairs(list) do
+		table.insert(parts, ("%.6g,%.6g,%.6g,%.6g"):format(x.o, x.h, x.l, x.c))
+	end
+	return table.concat(parts, ";")
+end
+function Market.Dec(str)
+	local out = {}
+	for chunk in string.gmatch(type(str) == "string" and str or "", "[^;]+") do
+		local o, h, l, c = string.match(chunk, "^([^,]+),([^,]+),([^,]+),([^,]+)$")
+		o, h, l, c = tonumber(o), tonumber(h), tonumber(l), tonumber(c)
+		if o and h and l and c then
+			table.insert(out, { o = o, h = h, l = l, c = c })
+		end
+	end
+	return out
+end
+
+-- ===== RPL rally (web XRPB) =====
+Market.XRPB = { dur = 300, peak = 999, sym = "RPL" }
+-- web xrpBoomF: the price multiplier at now (1 outside the 5 minutes)
+function Market.RplF(b, now)
+	if type(b) ~= "table" or not tonumber(b.t0) then
+		return 1
+	end
+	local t = (now - b.t0) / Market.XRPB.dur
+	if t <= 0 or t >= 1 then
+		return 1
+	end
+	local function ease(x)
+		return x * x * (3 - 2 * x)
+	end
+	return 1 + Market.XRPB.peak * (t < 1 / 3 and ease(t * 3) or t < 0.53 and 1 or ease((1 - t) / 0.47))
+end
+function Market.RplOn(MK, now)
+	local b = MK.xb2
+	return b ~= nil and not b["end"] and now - b.t0 < Market.XRPB.dur
+end
+-- web xrpBoomGo (t0 = now) and mkwAdopt (t0 from another server, only while it still runs). A running rally is not restarted.
+function Market.RplGo(MK, now, t0)
+	t0 = tonumber(t0) or now
+	if t0 ~= t0 or t0 > now + 30 or now - t0 >= Market.XRPB.dur or Market.RplOn(MK, now) then
+		return false
+	end
+	MK.xb2 = { t0 = math.min(t0, now), lf = 1 }
+	return true
+end
+-- web xrpBoomStep: the RPL price carries f / (last f); returns a news line when the rally ends
+function Market.RplStep(MK, now)
+	local b = MK.xb2
+	if not b or b["end"] then
+		return nil
+	end
+	local a = Market.ByS[Market.XRPB.sym]
+	local f = Market.RplF(b, now)
+	MK.px[a.s] = math.max(a.p0 * 0.05, (MK.px[a.s] or a.p0) * f / (b.lf or 1))
+	b.lf = f
+	if f == 1 and now - b.t0 >= Market.XRPB.dur then
+		b["end"] = true
+		return "Markets: the RPL spike cools off as traders take profits"
+	end
+	return nil
+end
+
+-- Stocks app chart (web MKD: candle or line chart, 7/14/21/28-day filters), drawn on the client from the replicated attributes.
+-- k = {make, pill, buttons, text, T, MONO, SANS, repaint, mf}. The chosen asset, range and type live in Market.ui (client only).
+Market.ui = { sel = nil, rng = 7, ct = "candle" }
+function Market.ChartUI(body, order, k)
+	local U, T = Market.ui, k.T
+	local sel = Market.ByS[U.sel or ""] or Market.ASSETS[1]
+	local v = k.mf and k.mf:FindFirstChild(sel.s)
+	local days = Market.Dec(v and v:GetAttribute("Days"))
+	local n = math.clamp(tonumber(U.rng) or 7, 7, 28)
+	local list = {}
+	for i = math.max(1, #days - n + 1), #days do
+		table.insert(list, days[i])
+	end
+	local today = Market.Dec(v and v:GetAttribute("Day"))[1]
+	local p = v and v.Value
+	if today and p then
+		table.insert(list, { o = today.o, h = math.max(today.h, p), l = math.min(today.l, p), c = p })
+	end
+	local box = k.make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, body)
+	k.make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, box)
+	local t0 = k.mf and tonumber(k.mf:GetAttribute("Rally")) or 0
+	local f = Market.RplF({ t0 = t0 }, os.time())
+	if f > 1 then
+		k.text(box, ("🚀 RPL rally: x%.0f after a WMD strike (5 minutes, then back down)"):format(f), 13, T.good, k.BOLD or k.SANS, 0)
+	end
+	k.text(box, ("%s %s · last %d days%s"):format(sel.s, sel.n, n, #list > 0 and (" · close %s"):format(("%.4g"):format(list[#list].c)) or ""), 13, T.ink, k.MONO, 1)
+	local br = k.buttons(box, 2)
+	for _, r in ipairs({ 7, 14, 21, 28 }) do
+		k.pill(br, r .. "D", r == n and "chipOn" or "chip", function()
+			U.rng = r
+			k.repaint()
+		end)
+	end
+	k.pill(br, U.ct == "line" and "Line" or "Candles", "chip", function()
+		U.ct = U.ct == "line" and "candle" or "line"
+		k.repaint()
+	end)
+	if #list < 2 then
+		k.text(box, "No price history yet.", 12, T.muted, k.SANS, 3)
+		return
+	end
+	local lo, hi = math.huge, -math.huge
+	for _, x in ipairs(list) do
+		lo, hi = math.min(lo, x.l, x.c), math.max(hi, x.h, x.c)
+	end
+	local span = hi > lo and hi - lo or 1
+	local function y(val)
+		return 1 - (val - lo) / span
+	end
+	local chart = k.make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 120), LayoutOrder = 3 }, box)
+	local w = 1 / #list
+	for i, x in ipairs(list) do
+		local up = x.c >= x.o
+		local col = up and T.good or T.bad
+		if U.ct == "line" then
+			k.make("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new((i - 0.5) * w, 0, y(x.c), 0), Size = UDim2.new(0, 4, 0, 4) }, chart)
+		else
+			k.make("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new((i - 0.5) * w, 0, y(x.h), 0), Size = UDim2.new(0, 1, math.max(0.005, (x.h - x.l) / span), 0) }, chart)
+			k.make("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new((i - 0.5) * w, 0, y(math.max(x.o, x.c)), 0), Size = UDim2.new(w * 0.7, 0, math.max(0.01, math.abs(x.c - x.o) / span), 0) }, chart)
+		end
+	end
+end
+
 function Market.HoldVal(s, px)
 	local v = 0
 	for k, h in pairs((s.mkt and s.mkt.hold) or {}) do
@@ -21000,7 +21920,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -21287,7 +22207,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -21520,7 +22440,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -21646,7 +22566,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -21654,7 +22574,7 @@ return X
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {} }
-M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing" }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -21728,7 +22648,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -21742,7 +22662,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -22574,7 +23494,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -23140,7 +24060,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -23531,7 +24451,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -24214,7 +25134,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -25131,7 +26051,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -26851,7 +27771,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -27209,7 +28129,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -27564,7 +28484,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -28211,7 +29131,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -28526,7 +29446,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -28692,7 +29612,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -29062,7 +29982,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -29730,7 +30650,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -29952,7 +30872,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -30067,7 +30987,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -30229,7 +31149,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoSweep, cfoBrief)
@@ -30588,7 +31508,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -31211,7 +32131,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -31745,7 +32665,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -32021,7 +32941,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -32715,7 +33635,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -33542,7 +34462,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -33653,7 +34573,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -34295,7 +35215,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -34487,11 +35407,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="80">
+  <Item class="ServerScriptService" referent="81">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="81">
+    <Item class="Script" referent="82">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -34551,6 +35471,25 @@ for _, a in ipairs(Market.ASSETS) do
 	v:SetAttribute("Open", a.p0)
 	v.Parent = MarketFolder
 end
+-- Daily candles (Market.Hist / DTick / DClose, web mkdHist 6767-6770): per server, like the prices; attributes Days (closed days,
+-- set at start and when a day closes) and Day (today's open / high / low, every tick) feed the Stocks app chart.
+Market.DayStep(MKT, os.time())
+Market.Hist(MKT)
+local function mktCandles(all)
+	for _, a in ipairs(Market.ASSETS) do
+		local v = MarketFolder:FindFirstChild(a.s)
+		if v then
+			if all then
+				v:SetAttribute("Days", Market.Enc(MKT.dk[a.s]))
+				v:SetAttribute("Open", MKT.open[a.s])
+			end
+			local t = MKT.dd[a.s]
+			v:SetAttribute("Day", Market.Enc({ { o = t.o, h = t.h, l = t.l, c = MKT.px[a.s] } }))
+		end
+	end
+end
+mktCandles(true)
+MarketFolder:SetAttribute("Rally", 0)
 MarketFolder.Parent = game:GetService("ReplicatedStorage")
 
 -- Remotes ---------------------------------------------------------------------
@@ -37008,6 +37947,20 @@ task.spawn(function()
 	while true do
 		task.wait(10)
 		local news = Market.Step(MKT.px, MKT.hist)
+		do -- RPL rally (web xrpBoomStep) and the daily candles (web mkdTick, mkdClose), in web mktStep order
+			local now = os.time()
+			local cool = Market.RplStep(MKT, now)
+			local h = MKT.hist[Market.XRPB.sym]
+			if h and #h > 0 then
+				h[#h] = MKT.px[Market.XRPB.sym]
+			end
+			if cool then
+				table.insert(news, cool)
+			end
+			MarketFolder:SetAttribute("Rally", Market.RplOn(MKT, now) and MKT.xb2.t0 or 0)
+			Market.DTick(MKT)
+			mktCandles(Market.DayStep(MKT, now))
+		end
 		do -- stock index for the banks' margin desks
 			local t, n = 0, 0
 			for _, a in ipairs(Market.ASSETS) do
@@ -37051,6 +38004,44 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- RPL rally start (web xrpBoomGo / mkwBoom / mkwAdopt): Army.Wmd calls this when any government fires a WMD. A running rally is not
+-- restarted. The start time goes to the other servers on MessagingService "meridia_rpl" so they run the same rally (adopted only while
+-- it still runs and none is running there); prices stay per server, so only the rally multiplier is shared, never a price or cash.
+do
+	local MS = game:GetService("MessagingService")
+	local function start(by, t0, remote)
+		local now = os.time()
+		if not Market.RplGo(MKT, now, t0) then
+			return
+		end
+		MarketFolder:SetAttribute("Rally", MKT.xb2.t0)
+		local line = ("Markets: RPL spikes as %s uses weapons of mass destruction"):format(type(by) == "string" and by ~= "" and by:sub(1, 40) or "a government")
+		for _, st in pairs(states) do
+			logLine(st, line)
+		end
+		if not remote then
+			task.spawn(function()
+				pcall(function()
+					MS:PublishAsync("meridia_rpl", { t0 = MKT.xb2.t0, by = type(by) == "string" and by:sub(1, 40) or nil })
+				end)
+			end)
+		end
+	end
+	Army.OnWmd = function(by)
+		start(by, nil, false)
+	end
+	task.spawn(function()
+		pcall(function()
+			MS:SubscribeAsync("meridia_rpl", function(m)
+				local d = type(m) == "table" and m.Data
+				if type(d) == "table" and type(d.t0) == "number" then
+					start(d.by, d.t0, true)
+				end
+			end)
+		end)
+	end)
+end
 
 -- Money transfers across servers (Shared/Online.lua; web xfSend / xfClaim with XF_MIN, XF_CAP, XF_DEV_CAP): each recipient has an inbox
 -- in DataStore "meridia_xfer_v1" (key "x<UserId>", UpdateAsync, idempotent by transfer id). The sender's save is written first (the send
@@ -38011,7 +39002,7 @@ end
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="82">
+    <Item class="ModuleScript" referent="83">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -38469,15 +39460,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="83">
+  <Item class="StarterPlayer" referent="84">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="84">
+    <Item class="StarterPlayerScripts" referent="85">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="85">
+      <Item class="LocalScript" referent="86">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -42622,13 +43613,15 @@ local function renderPhone(target, appKey, plain)
 				act("mktdev", "end")
 			end)
 		end
+		-- web MKD daily candles / line chart (7-28 days) and the RPL rally banner: drawn by Shared/Market.lua (state in Market.ui)
+		Market.ChartUI(body, 3, { make = make, pill = pill, buttons = buttonRow, text = text, T = T, MONO = MONO, SANS = SANS, BOLD = BOLD, repaint = render, mf = mf })
 		for i, a in ipairs(Market.ASSETS) do
 			local v = mf and mf:FindFirstChild(a.s)
 			local open = v and v:GetAttribute("Open") or a.p0
 			local p = px[a.s]
 			local ch = (p / open - 1) * 100
 			local h = ((state.mkt and state.mkt.hold) or {})[a.s]
-			local r = row(body, 2 + i)
+			local r = row(body, 3 + i)
 			do
 				local hs = v and v:GetAttribute("Hist") or ""
 				local pts = {}
@@ -42665,6 +43658,10 @@ local function renderPhone(target, appKey, plain)
 					act("trade", a.s, amt)
 				end)
 			end
+			pill(br, "Chart", Market.ui.sel == a.s and "chipOn" or "chip", function()
+				Market.ui.sel = a.s
+				render()
+			end)
 			if h then
 				pill(br, "Sell all", "solid", function()
 					act("trade", a.s, -1)
@@ -45316,12 +46313,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="86">
+  <Item class="Workspace" referent="87">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="87">
+    <Item class="Part" referent="88">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -45348,7 +46345,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="88">
+    <Item class="SpawnLocation" referent="89">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

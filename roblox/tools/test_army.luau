@@ -327,6 +327,39 @@ do
 	check("Airfield L5: -20% build time", ok and q and math.abs((q.done - clock) - A.W.msl.build * 3600 * 0.8) < 1e-6, q and (q.done - clock))
 end
 
+-- ---------- WMD hook for the RPL rally (web wpnFire -> xrpBoomGo 7672; plan task 24) ----------
+do
+	check("A.Wmd exists", type(A.Wmd) == "function")
+	local s, m = leader()
+	local ci
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "Germany" then
+			ci = i
+			break
+		end
+	end
+	m.wars.Germany = { since = clock, front = 10, enemyStr = 1000, enemyMax = 1000, terrain = "plains", weariness = 0, battles = {}, pcd = 0 }
+	local calls = {}
+	A.OnWmd = function(by)
+		table.insert(calls, by)
+	end
+	m.wpn.msl, m.wpn.gas = 2, 2
+	local ok = A.Act(s, "fire", "msl", ci)
+	check("missile fire ok", ok)
+	check("a plain missile starts no rally", #calls == 0, #calls)
+	ok = A.Act(s, "fire", "gas", ci)
+	check("gas fire ok", ok)
+	check("a WMD calls OnWmd once with the firing country", #calls == 1 and calls[1] == "Canada", calls[1])
+	A.OnWmd = function()
+		error("boom")
+	end
+	ok = A.Act(s, "fire", "gas", ci)
+	check("a failing hook never fails the strike", ok and m.wpn.gas == 0)
+	A.OnWmd = nil
+	local ok2 = pcall(A.Wmd, "x")
+	check("no hook (client): no error", ok2)
+end
+
 print(("army: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_army failed")

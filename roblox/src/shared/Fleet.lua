@@ -2,6 +2,7 @@
 -- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk), freight systems (FXT, FXW,
 -- fuelM, fxTier, fxHire, fxCap, fxCond, fxUp, fxFee, fxWear, fxTon, fxDay, fxService). Not ported: the HQ Depot / Trucking manager
 -- auto-service (fxMgr) and the web lx shipment board (fxCap caps Roblox hired carriers instead).
+-- Auto-line (Shared/AutoLine.lua) uses Fleet.Idle and the qmax load cap of Fleet.Depart.
 -- Goods live in the city depot where they were made or bought; vehicles move them between cities.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -443,6 +444,10 @@ function Fleet.ShopSpd(s)
 	local v = ok and B.Spd(s) or 1
 	return math.clamp(v, 0.7, 1.4)
 end
+-- Parked and free for Auto-line (web lxIdle / dvIdle): no trip, route, contract job, center order, shop duty, line or recall.
+function Fleet.Idle(v)
+	return v ~= nil and v.city ~= nil and Data.Cities[v.city] ~= nil and Fleet.ByKey[v.type] ~= nil and not v.arr and not v.route and not v.job and not v.lco and not v.cargo and not v.al and not v.ish and v.hm == nil
+end
 -- web vSellOk: parked, empty and idle (not on the road, no route, job, line, auction or shop duty)
 function Fleet.SellOk(v)
 	return v ~= nil and not v.ish and not v.arr and not v.job and not v.lco and not v.route and not v.al and not v.cargo and v.hm == nil and v.city ~= nil
@@ -492,8 +497,8 @@ function Fleet.LegSec(v, from, to, s)
 	end
 	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / (V.spd * Research.VehSpd(s or {}, V.cls) * Fleet.M(v, "spd")) * 3600 * k
 end
--- Send a vehicle; g loads up to capacity from the depot. Returns ok, message.
-function Fleet.Depart(s, v, to, g)
+-- Send a vehicle; g loads up to capacity from the depot (and at most qmax units when given: Auto-line loads). Returns ok, message.
+function Fleet.Depart(s, v, to, g, qmax)
 	local from = v.city
 	if not from or v.arr then
 		return false, "That vehicle is busy"
@@ -503,6 +508,9 @@ function Fleet.Depart(s, v, to, g)
 	end
 	local inv = Fleet.Inv(s, from)
 	local q = g and math.min(Fleet.CapU(v, g, s), inv[g] or 0) or 0
+	if g and tonumber(qmax) then
+		q = math.max(0, math.min(q, math.floor(qmax)))
+	end
 	local km = Fleet.Km(Data.Cities[from], Data.Cities[to])
 	local fuel = Fleet.Fuel(v, km, q * (g and Fleet.Tpu(g) or 0))
 	if s.cash < fuel then
