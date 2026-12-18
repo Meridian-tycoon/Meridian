@@ -335,7 +335,7 @@ function D.rig(body, ctx)
 		pad(f, 12, 10)
 		list(f, 4)
 		lbl(f, ("%s · Level %d · %s"):format(r.n or "Rig", r.lv, Lv.n), 14, Color3.new(1, 1, 1), BOLD)
-		lbl(f, ('<font color="#22c55e">%s/day</font> · %s bbl/day · on board %s crude, %s fuel · %d%% full'):format(money(Lv.val), Rigs.Num(Lv.bbl), Rigs.Num(st.oil or 0), Rigs.Num(st.fuel or 0), math.floor(Rigs.CapU(r) * 100 + 0.5)), 12, C.mut)
+		lbl(f, ('<font color="#22c55e">%s/day</font> · %s bbl/day · on board %s crude, %s fuel · %d%% full'):format(money(Lv.val), Rigs.Num(Lv.bbl), Rigs.Num(st.oil or 0), Rigs.Num(st.fuel or 0), Rigs.Full(r)), 12, C.mut)
 		local tk, free = Rigs.Tk(r), Rigs.TkFree(r, now)
 		lbl(f, #tk > 0 and ("🛳️ Tankers %d/%d in port"):format(#free, #tk) or "No tankers yet: oil only leaves the rig by ship", 12, C.mut)
 	end

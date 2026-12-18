@@ -515,7 +515,7 @@ local function range(after)
 	calls += 1
 	local out = {}
 	for _, k in ipairs(sorted) do
-		if (after == nil or k > after) and #out < 200 then
+		if (after == nil or k > after) and #out < M.KB.gd.page then
 			table.insert(out, { key = k, value = BM[k] })
 		end
 	end
@@ -617,7 +617,7 @@ local wv = { pmk = { esc = { a = { g = "steel", q = 10 }, b = { g = "beef", q = 
 check("worth: escrow + purchases", math.abs(M.Worth(wv) - (10 * Data.Goods.steel.price * 0.9 + 100)) < 1e-6, M.Worth(wv))
 check("worth: escrow counted after listing", M.Worth(W.s) > 0)
 
--- DONEMAX: paid ids and inbox tombstones are capped, ids on a live lot always kept
+-- DONEMAX: paid ids and inbox tombstones are dropped by age only (KEEP), never by count; ids on a live lot always kept
 local dn, live = {}, {}
 for i = 1, M.DONEMAX + 500 do
 	dn["d" .. i] = clock - i
@@ -625,25 +625,37 @@ end
 dn.old = clock - M.KEEP - 1
 dn.liveOld = clock - M.KEEP - 10
 live.liveOld = true
-live.d5400 = true
-M._trim(dn, clock, M.KEEP, M.DONEMAX, live)
-check("donemax: capped", nkeys(dn) == M.DONEMAX + 2, nkeys(dn))
-check("donemax: newest kept, oldest and expired dropped", dn.d1 and not dn["d" .. (M.DONEMAX + 1)] and not dn.old)
-check("donemax: live ids kept", dn.liveOld and dn.d5400)
+M._trim(dn, clock, M.KEEP, live)
+check("donemax: no count trim", nkeys(dn) == M.DONEMAX + 501, nkeys(dn))
+check("donemax: only expired dropped", dn.d1 and dn["d" .. (M.DONEMAX + 500)] and not dn.old)
+check("donemax: live ids kept", dn.liveOld)
 local Y = player(26, 0)
 M.S(Y.s)
 for i = 1, M.DONEMAX + 100 do
 	Y.s.pmk.done["s" .. i] = clock - i
 end
+Y.s.pmk.done.gone = clock - M.KEEP - 1
 Y.s.pmk.out.z = { id = "zz", to = 99, amt = 1 } -- something to sweep
 M.Sweep(Y.s, Y.ctx(), S.st)
-check("donemax: save's paid list capped by the sweep", nkeys(Y.s.pmk.done) == M.DONEMAX, nkeys(Y.s.pmk.done))
-S.q[26] = { q = { { id = "n1", to = 26, amt = 5, q = 1, g = "steel" } }, done = {} }
+check("donemax: save's paid list keeps every id younger than KEEP", nkeys(Y.s.pmk.done) == M.DONEMAX + 100 and Y.s.pmk.done.gone == nil, nkeys(Y.s.pmk.done))
+S.q[26] = { q = { { id = "n1", to = 26, amt = 5, q = 1, g = "steel" } }, done = { gone = clock - M.KEEP - 1 } }
 for i = 1, M.DONEMAX + 100 do
 	S.q[26].done["t" .. i] = clock - i
 end
 M.Sweep(Y.s, Y.ctx(), S.st, { queue = true })
-check("donemax: inbox tombstones capped", nkeys(S.q[26].done) == M.DONEMAX and S.q[26].done.n1 ~= nil, nkeys(S.q[26].done))
+check("donemax: inbox tombstones dropped by age only", nkeys(S.q[26].done) == M.DONEMAX + 101 and S.q[26].done.n1 ~= nil and S.q[26].done.gone == nil, nkeys(S.q[26].done))
+-- the money bug this closes: a buyer whose answer was lost, while the seller makes more than DONEMAX newer sales, is not refunded
+do
+	local box = S.q[26]
+	box.done.lost = clock - 86400 -- a sale a day old, older than all DONEMAX+ newer tombstones
+	for i = 1, M.DONEMAX + 10 do
+		box.done["new" .. i] = clock
+	end
+	M._trim(box.done, clock, M.KEEP)
+	check("donemax: an older-but-young tombstone survives a flood of newer sales", box.done.lost ~= nil)
+end
+-- size is bounded by refusing new listings at DONEMAX paid sales instead
+check("donemax: listing refused at DONEMAX", select(2, M._list(Y.s, Y.ctx(), S.st, "gd", 1, "steel", 1, 10, "lc")) == M.FullMsg(), select(2, M._list(Y.s, Y.ctx(), S.st, "gd", 1, "steel", 1, 10, "lc")))
 
 -------------------------------------------------------------------------------------------------------------------------------
 -- ORE exchange (web oxList / oxBuy / oxCancel / oxClaim) and FUEL market (web foEnsure / foOrder / foFill), same map, keys ore: / fu:
@@ -841,6 +853,16 @@ end, M.KB.ore)
 check("ore board: one read", ocalls == 1 and asked == M.KB.ore.page, ocalls)
 check("ore board: newest 80", ob and #ob == 80 and ob[1].at == 1150 and ob[80].at == 1071, ob and #ob)
 check("fuel board: cap 30, one page", M.KB.fu.board == 30 and M.KB.fu.pages == 1)
+-- MemoryStore request units: worst-case board reads per server per minute stay small (was 1000 items every 15 s, and every 5 s after actions)
+do
+	local units = 0
+	for _, cfg in pairs(M.KB) do
+		units += cfg.pages * cfg.page * 60 / cfg.every
+		check("board refresh after an action waits at least 15 s", cfg.soon and cfg.soon >= 15 and cfg.soon <= cfg.every)
+	end
+	check("board reads: at most 600 items a minute per server", units <= 600, units)
+	check("goods board still reaches 200 open lots past a page of closed ones", M.KB.gd.pages * M.KB.gd.page >= M.BOARD + 300)
+end
 -- worth: escrowed ore / fuel count like stock
 check("worth: ore and fuel escrow", M.Worth({ pmk = { esc = { a = { g = "fuel", q = 10, k = "fu" } }, buy = {} } }) > 0)
 -- old saves: an escrow entry with no kind counts as goods
@@ -876,6 +898,24 @@ check("rigs back: 1.5 rooms fit on two rigs", R.Back(s2, cap1 * 1.5) < 1e-6 and 
 local s3 = { rigs = { mkRig(1, cap1, 0) }, pmk = { esc = { k = { k = "fu", q = 100 } } } }
 R.Tick(s3, nil, 30 * 3600)
 check("rigs tick: fuel on board never cut", math.abs(s3.rigs[1].st.fuel - cap1) < 1e-6)
+-- a rig over its own room only takes up its room: the other rigs' free room is not eaten by what it holds above it
+local s4 = { rigs = { mkRig(1, cap1 * 3, 0), mkRig(2, 0, 0) } }
+R.Tick(s4, nil, 30 * 3600)
+check("rigs tick: over-room rig clipped to its room", math.abs(s4.rigs[1].st.fuel - cap1) < 1e-6, s4.rigs[1].st.fuel)
+check("rigs tick: an over-room rig doesn't stop the others filling", math.abs(s4.rigs[2].st.fuel - cap1) < 1e-6, s4.rigs[2].st.fuel)
+-- the dashboard's storage gauge (web oil-rigs.js full(r)): a number, (crude + fuel) / (room for both), capped at 100%
+do
+	local r = mkRig(1, 0, 0)
+	local cp = R.CapU(r)
+	check("rigs full: empty", R.Full(r) == 0)
+	r.st = { oil = cp.oil, fuel = cp.fuel }
+	check("rigs full: full", R.Full(r) == 100)
+	r.st = { oil = 0, fuel = (cp.oil + cp.fuel) / 4 }
+	check("rigs full: quarter", R.Full(r) == 25, R.Full(r))
+	r.st = { oil = 0, fuel = cp.fuel * 9 }
+	check("rigs full: capped", R.Full(r) == 100)
+	check("rigs full: no storage yet", R.Full({ lv = 1 }) == 0)
+end
 -- no rigs: nothing fits (Main sells the rest at the rig price instead of losing it)
 check("rigs back: no rigs, all left over", R.Back({ rigs = {} }, 250) == 250)
 

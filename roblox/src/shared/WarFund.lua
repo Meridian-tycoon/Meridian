@@ -252,6 +252,7 @@ function WF.Break(s, a, b, quiet, log)
 	else
 		w.l = 4
 		w.att = fav
+		w.tr = nil -- web wfBreak: delete w.tr (a war that broke out again starts its troops afresh)
 	end
 	w.pin = math.max(w.pin or 0, os.time() + WF.DAY) -- web: pinned until the next day (War.Hour skips de-escalation)
 	local sd = w.a == fav and "a" or "b"
@@ -766,7 +767,16 @@ function WF.Act(s, ctx, a, x, y, z, v)
 				s.cash -= fn
 				return false, "Caught! Fined " .. money(fn)
 			end
-			WF.Apply(s, { k = "e", to = to, vs = vs, amt = c })
+			if not WF.Apply(s, { k = "e", to = to, vs = vs, amt = c }) then
+				-- a leftover meter for a pair now at war (or otherwise refused): no arms sold, the cost back (Roblox only: web pays anyway)
+				s.cash += c
+				if WF.AtWar(s, to, vs) then
+					return false, ("%s and %s are already at war: no arms deal"):format(to, vs)
+				elseif round(c) < C.min then
+					return false, "Minimum arms deal is " .. money(C.min)
+				end
+				return false, ("No arms deal between %s and %s"):format(to, vs)
+			end
 			s.cash += round(c * 1.6)
 			return true, ("Arms sold: +%s profit · tension up"):format(money(round(c * 0.6)))
 		end
@@ -798,6 +808,7 @@ function WF.Act(s, ctx, a, x, y, z, v)
 			return false, ("%s is already at war with %s"):format(o.to, o.vs)
 		end
 		s.cash = (s.cash or 0) + o.amt
+		s.earned = (s.earned or 0) + o.amt -- money in, like any other income
 		WF.Apply(s, o)
 		return true, ("%s received from %s"):format(money(o.amt), o.fr)
 	end

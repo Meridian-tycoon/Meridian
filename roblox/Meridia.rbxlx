@@ -5521,7 +5521,7 @@ function D.rig(body, ctx)
 		pad(f, 12, 10)
 		list(f, 4)
 		lbl(f, ("%s · Level %d · %s"):format(r.n or "Rig", r.lv, Lv.n), 14, Color3.new(1, 1, 1), BOLD)
-		lbl(f, ('<font color="#22c55e">%s/day</font> · %s bbl/day · on board %s crude, %s fuel · %d%% full'):format(money(Lv.val), Rigs.Num(Lv.bbl), Rigs.Num(st.oil or 0), Rigs.Num(st.fuel or 0), math.floor(Rigs.CapU(r) * 100 + 0.5)), 12, C.mut)
+		lbl(f, ('<font color="#22c55e">%s/day</font> · %s bbl/day · on board %s crude, %s fuel · %d%% full'):format(money(Lv.val), Rigs.Num(Lv.bbl), Rigs.Num(st.oil or 0), Rigs.Num(st.fuel or 0), Rigs.Full(r)), 12, C.mut)
 		local tk, free = Rigs.Tk(r), Rigs.TkFree(r, now)
 		lbl(f, #tk > 0 and ("🛳️ Tankers %d/%d in port"):format(#free, #tk) or "No tankers yet: oil only leaves the rig by ship", 12, C.mut)
 	end
@@ -11567,13 +11567,16 @@ return I
 --   st = { get(key) -> ok, v|nil ; update(key, fn) -> ok, v|nil (atomic UpdateAsync: fn(old) returns the new value or nil = refused) ;
 --          remove(key) -> ok }   one MemoryStore sorted map shared by every server:
 --     "ipo:<uid>-<GUID>"  a listing (kind "ipo"; one per listing, a relisting gets a new key) =
---        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt,
+--        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt, rq,
 --         h = {[holderUid] = {q, i, a, v, x, t, ot, d0, dq, dps, n}}}
 --        h is the hold docs: the listing, not the save, is the record of who holds what (q), their 24 h window (d0, dq), last trade
 --        (t, for the 1-minute rule) and last collected dividend marker (dps). i = the id of the holder's last order on this listing with
 --        its result (a = cash to the holder, negative for a buy; v = dividends paid with it; x = fill price), so an order whose answer
 --        was lost is settled exactly once. At most MAXH holder entries; entries with q = 0 untouched for HKEEP are dropped (dropping one
 --        never pays anything: an order is paid once, from the pending record in the save).
+--        rq: shares held by players when the founder published the listing again after it expired (pub - pool then). Its holder
+--        entries were lost with it, so each holder restores its own entry from its save (order "rst", once, no cash moves), at most
+--        rq shares in all: a stale save can't create shares (or the cash a sale of them would pay).
 --     "tk:<TICKER>"       the ticker reservation {u, k = listing key} (web ipotk)
 --   ctx = { uid, name, now, dev, syncing (Online.JOIN window), id() -> "<uid>-<GUID>", save() -> ok, real(tk) -> true for a real stock,
 --           all = {key = clean listing} (the server's board cache, refreshed every 30 s), full (the cache holds every listing) }
@@ -11582,7 +11585,8 @@ return I
 --       to remove once every holder has cashed out. s.ipo.key / pubd / pool / held / halt / perr / pdps: my listing online (IPO.lua).
 -- Order of writes (as Send Money / Player Market): an order that takes cash (buy, buyback, delist) holds it and writes my save first
 -- (undone if the save fails), then the listing (UpdateAsync, checked again there), then settles in memory; a lost answer stays in
--- s.ipt.p and is settled by the next sweep (the listing's h[uid].i says whether it landed). Nothing runs in the join window.
+-- s.ipt.p and is settled by the next sweep (the listing's h[uid].i says whether it landed). Dividend collections are saved as pending
+-- orders the same way before they are sent. Nothing runs in the join window.
 local I = script and require(script.Parent:WaitForChild("IPO")) or require("./IPO")
 
 local T = { KEY = "ipot" }
@@ -11594,6 +11598,8 @@ T.MAXH = 100 -- holder entries one listing can hold (Roblox only: a MemoryStore 
 T.HKEEP = 30 * 86400 -- an empty holder entry is kept this long after its last order
 T.COL = 600 -- dividends collected at most every 10 min per holding (web ipoDiv marks hold docs every 10 min)
 T.TOUCH = 86400 -- a holder refreshes a held listing's expiry once a day
+T.RSTGAP = 3600 -- a restore refused only because the listing is full (MAXH) is tried again at most once an hour
+T.NORST = "Nothing to restore" -- the one refusal of a restore that zeroes the saved holding (the listing's rq is used up)
 T.OLDCHK = 300 -- my delisted listings are checked every 5 min
 T.QMAX = 1e9
 T.BOARD, T.PAGE, T.PAGES, T.EVERY = 200, 200, 3, 30 -- web ipo .limit(200); range reads of 200 keys, at most 3; every 30 s
@@ -11677,6 +11683,7 @@ function T.Clean(v, id)
 		at = n0(v.at),
 		dps = n0(v.dps),
 		dpsAt = n0(v.dpsAt),
+		rq = math.floor(n0(v.rq)),
 		h = {},
 	}
 	if type(v.h) == "table" then
@@ -11965,6 +11972,35 @@ local function apply(l, uid, op, now)
 		end
 		l.h[uk] = { q = 0, i = op.id, a = 0, v = 0, x = 0, t = e and e.t or 0, ot = now, d0 = 0, dq = 0, dps = 0, n = "" }
 		return true
+	elseif k == "rst" then -- a holder restores its entry on a republished listing from its save (no cash moves)
+		if e then
+			return true -- already on the listing: the save mirrors it
+		end
+		local q = math.min(math.floor(n0(op.q)), l.rq, math.floor(l.N * T.C.hold))
+		if q <= 0 then
+			return false, T.NORST
+		end
+		if n >= T.MAXH then
+			return false, ("%s has the most shareholders a listing can hold (%d)"):format(l.tk, T.MAXH)
+		end
+		l.rq -= q
+		local d0 = math.min(n0(op.d0), now)
+		l.h[uk] = {
+			q = q,
+			i = op.id,
+			a = 0,
+			v = 0,
+			x = 0,
+			t = math.min(n0(op.at), now),
+			ot = now,
+			d0 = d0,
+			dq = now - d0 < 24 * DAY and n0(op.dq) or 0,
+			-- dividends start from the republished marker: the listing's record of what this holder collected is gone, and a
+			-- rolled-back save's older marker would pay a collection twice (what was uncollected before the expiry is forfeited)
+			dps = l.dps,
+			n = tostring(op.n or ""):sub(1, 20),
+		}
+		return true
 	end
 	return false, "Unknown order"
 end
@@ -12023,6 +12059,26 @@ local function finalize(s, ctx, A, fid, op, e, l, log)
 	local now, k = ctx.now, op.k
 	if l and ctx.all then
 		ctx.all[fid] = l
+	end
+	if k == "rst" then -- mirror only: never pays
+		local h = s.iph[fid]
+		if h then
+			local q0 = n0(h.q)
+			h.q, h.at, h.d0, h.dq, h.dps = e.q, e.t, e.d0, e.dq, e.dps
+			h.rt = nil
+			if l then
+				h.tk, h.n, h.px = l.tk, l.name, T.Bid(l, now)
+			end
+			local m = ("Markets: %s was published again: your %s shares were restored"):format(h.tk or op.tk or "?", sh(e.q))
+			if e.q < q0 then
+				m ..= (" (%s could not be restored)"):format(sh(q0 - e.q))
+			end
+			if log then
+				table.insert(log, m)
+			end
+			return m
+		end
+		return "Order settled"
 	end
 	if k == "buy" or k == "sell" or k == "col" then
 		s.cash += n0(op.hold) + (e.a or 0) + n0(e.v)
@@ -12100,6 +12156,22 @@ local function settle(s, ctx, st, A, fid, op, log)
 		end
 		undo(s, A, fid, op)
 		local m = r == "gone" and "Listing not found" or e
+		if op.k == "rst" then
+			local h = s.iph[fid]
+			if r == "refused" and h and e ~= T.NORST then
+				-- refused for a passing reason (the listing holds MAXH holders): keep the saved shares and try again later
+				h.rt = ctx.now
+				return false, m
+			end
+			if r == "refused" and h then -- nothing left to restore (the listing's rq is used up): the save follows the listing
+				h.q = 0
+				m = ("Markets: %s was published again, but your %s shares could not be restored (%s)"):format(op.tk or "?", sh(n0(op.q)), tostring(e))
+				if log then
+					table.insert(log, m)
+				end
+			end
+			return false, m
+		end
 		if log then
 			table.insert(log, ("Order on %s cancelled: %s"):format(op.tk or "?", m))
 		end
@@ -12265,7 +12337,7 @@ function T.Route(s, ctx, st, a, x)
 	return false
 end
 -- web ipoAct "ipoTk": a new ticker when mine is taken online (before the listing is published)
-function T.Rename(s, ctx, tk)
+function T._rename(s, ctx, tk)
 	local o = I.S(s)
 	tk = tostring(tk or ""):upper()
 	if o.st ~= "live" or o.key then
@@ -12282,6 +12354,10 @@ function T.Rename(s, ctx, tk)
 	end
 	o.tk, o.perr = tk, nil
 	return true, "Ticker changed to " .. tk
+end
+-- under the busy lock: a sweep publishing my listing (create) yields with o.tk in hand
+function T.Rename(s, ctx, tk)
+	return locked(ctx.uid, T._rename, s, ctx, tk)
 end
 -- web ipoDev: the developer halts / resumes a listing or delists it at 90% of fair value
 function T.Dev(ctx, st, fid, k)
@@ -12324,7 +12400,7 @@ end
 local function name(s, ctx)
 	return (tostring(s.name or ctx.name or "Meridian"):gsub("[<>\"]", ""):sub(1, 21)) .. " Holdings"
 end
-local function newDoc(s, ctx, o, now, pool, dps, sent)
+local function newDoc(s, ctx, o, now, pool, dps, sent, rq)
 	local E, bk = math.floor((o.E or 0) * 100 + 0.5) / 100, math.floor((o.bk or 0) + 0.5)
 	return {
 		u = ctx.uid,
@@ -12346,6 +12422,7 @@ local function newDoc(s, ctx, o, now, pool, dps, sent)
 		at = now,
 		dps = dps,
 		dpsAt = now,
+		rq = rq or 0,
 		h = {},
 	}
 end
@@ -12417,12 +12494,15 @@ local function founder(s, ctx, st, A, log)
 		end
 		d = T.Clean(raw, key)
 	end
-	if not d then -- expired (nobody touched it for 45 days) or the first write was lost: publish it again
+	if not d then -- expired (nobody touched it for 45 days) or the first write was lost: publish it again. The holder entries went
+		-- with it: the shares players held then (pub - pool) stay out of the pool as rq, and each holder restores its own entry from
+		-- its save (holdings, order "rst")
+		local pool = math.max(0, math.min(o.pool or o.pub, o.pub))
 		st.update(key, function(old)
 			if old ~= nil then
 				return nil
 			end
-			return newDoc(s, ctx, o, now, math.min(o.pool or o.pub, o.pub), o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25))
+			return newDoc(s, ctx, o, now, pool, o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25), o.pub - pool)
 		end)
 		return
 	end
@@ -12480,13 +12560,21 @@ local function holdings(s, ctx, st, A, log)
 			s.iph[fid] = { tk = x.tk, n = x.name, q = e.q, avg = e.x, px = T.Bid(x, now), at = e.t, d0 = e.d0, dq = e.dq, dv = 0, dps = e.dps, ct = 0, tt = 0 }
 		end
 	end
-	local auto
+	local auto, ops = nil, {}
 	for fid, h in pairs(s.iph) do
 		local x = all[fid]
 		if x and not A.p[fid] then
 			local e = x.h[uk]
 			h.tk, h.n, h.px = x.tk, x.name, T.Bid(x, now)
-			h.q = e and e.q or 0
+			if not e and n0(h.q) > 0 and x.rq > 0 and x.u ~= ctx.uid then
+				-- the listing was published again after it expired: restore my entry from my save (shares only, capped by rq);
+				-- after a refusal because the listing was full, wait RSTGAP before trying again
+				if now - n0(h.rt) >= T.RSTGAP then
+					ops[fid] = { k = "rst", id = ctx.id(), t = now, tk = x.tk, n = ctx.name, q = math.floor(n0(h.q)), at = h.at, d0 = h.d0, dq = h.dq }
+				end
+			else
+				h.q = e and e.q or 0
+			end
 			if e then
 				h.at, h.d0, h.dq = e.t, e.d0, e.dq
 			end
@@ -12497,9 +12585,7 @@ local function holdings(s, ctx, st, A, log)
 					end
 				elseif T.Due(e, x) > 0 and now - n0(h.ct) >= T.COL then
 					h.ct = now
-					local op = { k = "col", id = ctx.id(), t = now, tk = x.tk }
-					A.p[fid] = op
-					settle(s, ctx, st, A, fid, op, log)
+					ops[fid] = { k = "col", id = ctx.id(), t = now, tk = x.tk }
 				end
 			end
 			if h.q > 0 and now - n0(h.tt) >= T.TOUCH then
@@ -12510,6 +12596,22 @@ local function holdings(s, ctx, st, A, log)
 			end
 		elseif not x and ctx.full and n0(h.q) <= 0 and not A.p[fid] then
 			s.iph[fid] = nil
+		end
+	end
+	if next(ops) then
+		-- dividend collections are saved as pending orders first (one save for all), so a crash or leave after the listing paid
+		-- them can't lose the cash: the next sweep settles them from the listing (e.i). Restores ride along (they pay nothing).
+		for fid, op in pairs(ops) do
+			A.p[fid] = op
+		end
+		if ctx.save() then
+			for fid, op in pairs(ops) do
+				settle(s, ctx, st, A, fid, op, log)
+			end
+		else
+			for fid in pairs(ops) do
+				A.p[fid] = nil
+			end
 		end
 	end
 	if auto then -- one cash-out per sweep (web ipoAuto)
@@ -12580,8 +12682,9 @@ function T.Sweep(s, ctx, st)
 	return locked(ctx.uid, T._sweep, s, ctx, st)
 end
 
--- the board mirrored to ReplicatedStorage (web ipo .limit(200), sorted by market cap): listing fields without the holder entries
-function T.Board(all, now)
+-- the board mirrored to ReplicatedStorage (web ipo .limit(200), sorted by market cap): listing fields without the holder entries.
+-- keep = {key = true}: listings held (or founded) by players in this server, kept past the top 200 so they can still be opened
+function T.Board(all, now, keep)
 	local out = {}
 	for id, x in pairs(all or {}) do
 		local nh = 0
@@ -12593,8 +12696,14 @@ function T.Board(all, now)
 	table.sort(out, function(a, b)
 		return a.cap > b.cap
 	end)
-	while #out > T.BOARD do
-		table.remove(out)
+	if #out > T.BOARD then
+		local top = {}
+		for i, x in ipairs(out) do
+			if i <= T.BOARD or (keep and keep[x.id]) then
+				table.insert(top, x)
+			end
+		end
+		out = top
 	end
 	return out
 end
@@ -21702,7 +21811,8 @@ return P
 --   buy  = {sid = {key, k, c, g, q, px, amt, to, sn, v, d, t}} my purchases whose cash is taken but not settled yet (d: depot for ore/fuel)
 --   out  = {sid = sale}                                payouts I owe a seller, until their inbox has them
 --   done = {sid = t} }                                 sales I was paid for (from the lot or my inbox), so none is paid twice
---                                                      (ids still on a live lot are always kept; the rest at most DONEMAX)
+--                                                      (kept KEEP days, never trimmed by count: dropping a newer-than-KEEP
+--                                                      id could pay a sale twice; listing stops at DONEMAX instead)
 -- Saves: an action saves first (undone if it fails); a sweep saves only where a shared write needs it first (before claiming the
 -- inbox, before tombstoning and removing a closed lot) and once at the end if anything else changed. Payouts delivered to an inbox
 -- (Online.Deliver, idempotent by id) are not saved on their own: an unsaved delivery is simply delivered again.
@@ -21728,9 +21838,13 @@ M.SOLDMAX = 250 -- sales one lot can record (a full lot refuses buys; relist to 
 M.KEEP = 60 * 86400 -- paid ids and inbox tombstones are kept this long (longer than a lot can live untouched)
 M.MAXOPEN = 10 -- lots one seller can have at a time (open, listing, or closed and waiting to be collected); Roblox only
 M.READMAX = 10 -- lots and pending purchases read per sweep each (lots in turn when there are more)
-M.DONEMAX = 5000 -- paid sale ids kept in a save / tombstones kept in an inbox (newest; ids on a live lot are always kept)
+-- Paid sale ids (save) and inbox tombstones are only ever dropped by age (KEEP): a count trim could forget a sale younger than KEEP,
+-- so a buyer whose answer was lost would be refunded although the seller was paid (or a sale paid twice). Their size is bounded
+-- instead by refusing new listings while a seller has DONEMAX paid sales younger than KEEP (at most DONEMAX + the sales open lots
+-- can still record, CAP x SOLDMAX: ~1.2 MB of ids, well inside a 4 MB DataStore value)
+M.DONEMAX = 15000
 M.BOARD = 200 -- newest open lots on the board (web gdask orderBy("at","desc").limit(200))
-M.PAGES = 5 -- key-range pages of 200 read per board refresh, so closed lots waiting to be collected can't crowd out open ones
+M.PAGES = 5 -- key-range pages of 100 read per goods board refresh, so closed lots waiting to be collected can't crowd out open ones
 M.TMAX = 9999999999 -- lot keys start with TMAX - listing time (10 digits): key order = newest first
 M.SYNC = "The player market is syncing your save, try again in a few seconds"
 M.KINDS = { gd = true, ore = true, fu = true }
@@ -21744,12 +21858,16 @@ M.ISORE = {}
 for _, g in ipairs(M.ORE) do
 	M.ISORE[g] = true
 end
--- boards: gd newest 200 (gdask limit 200, up to PAGES reads); ore newest 80 (oreask limit 80), fuel newest 30 (fuelsell limit 30),
--- one read of 100 keys each, refreshed every `every` s (or 5 s after an action of that kind)
+-- boards: gd newest 200 (gdask limit 200, up to PAGES reads of 100); ore newest 80 (oreask limit 80), fuel newest 30 (fuelsell
+-- limit 30), one read of 100 keys each; refreshed every `every` s, or `soon` s after an action of that kind in this server.
+-- MemoryStore cost: a range read costs one request unit per item returned, and the whole experience gets 1000 + 100 x players
+-- units a minute (every server together). Worst case per server (when 300+ closed lots wait to be collected): gd 500 items a
+-- minute (an action can bring a refresh forward, at most every `soon` s), ore and fuel 50 each; it was 4000+ (1000 every 15 s,
+-- and every 5 s after actions). A read returns (and costs) only the lots that exist, so a quiet market costs far less.
 M.KB = {
-	gd = { board = M.BOARD, pages = M.PAGES, page = 200, every = 15 },
-	ore = { board = 80, pages = 1, page = 100, every = 60 },
-	fu = { board = 30, pages = 1, page = 100, every = 60 },
+	gd = { board = M.BOARD, pages = M.PAGES, page = 100, every = 60, soon = 15 },
+	ore = { board = 80, pages = 1, page = 100, every = 120, soon = 15 },
+	fu = { board = 30, pages = 1, page = 100, every = 120, soon = 15 },
 }
 M.ICON = { gd = "🛒", ore = "🪐", fu = "🛢" }
 M.ORDER = { "gd", "fu", "ore" }
@@ -21914,6 +22032,9 @@ local function capMsg(kind)
 	return ("Up to %d player listings at a time: cancel one or wait for one to sell"):format(M.CAP.gd)
 end
 M.CapMsg = capMsg
+function M.FullMsg()
+	return ("You've had %d player-market sales in the last %d days: you can list again once older ones age out"):format(M.DONEMAX, math.floor(M.KEEP / 86400))
+end
 
 -- save now; a successful save clears ctx.dirty (changes waiting for the end-of-sweep save)
 local function save(ctx)
@@ -21923,24 +22044,11 @@ local function save(ctx)
 	end
 	return ok
 end
--- keep at most `max` ids in a {id = t} list: drop those older than `keep`, then the oldest; ids in `live` are always kept
-local function trim(done, now, keep, max, live)
-	local all = {}
+-- drop the ids of a {id = t} list older than `keep` (by age only, see DONEMAX); ids in `live` are always kept
+local function trim(done, now, keep, live)
 	for id, t in pairs(done) do
-		if not (live and live[id]) then
-			if now - (tonumber(t) or 0) > keep then
-				done[id] = nil
-			else
-				table.insert(all, { id, tonumber(t) or 0 })
-			end
-		end
-	end
-	if #all > max then
-		table.sort(all, function(x, y)
-			return x[2] > y[2]
-		end)
-		for i = max + 1, #all do
-			done[all[i][1]] = nil
+		if not (live and live[id]) and now - (tonumber(t) or 0) > keep then
+			done[id] = nil
 		end
 	end
 end
@@ -22116,6 +22224,9 @@ function M._list(s, ctx, st, kind, c, g, q, px, src)
 	local A = M.S(s)
 	if countK(A.esc, kind) >= M.CAP[kind] then
 		return false, capMsg(kind)
+	end
+	if count(A.done) >= M.DONEMAX then
+		return false, M.FullMsg()
 	end
 	if not holds(ctx, src, c, g, q) then
 		return false, "You no longer have that much"
@@ -22585,7 +22696,7 @@ function M._drain(s, ctx, st, A, log)
 			end
 		end
 		b.q = keep
-		trim(b.done, ctx.now, M.KEEP, M.DONEMAX)
+		trim(b.done, ctx.now, M.KEEP)
 		return b
 	end)
 	return true
@@ -22645,7 +22756,7 @@ function M._settle(s, ctx, st, A, key, a, log, gone)
 				for sid in pairs(ids) do
 					b.done[sid] = b.done[sid] or ctx.now
 				end
-				trim(b.done, ctx.now, M.KEEP, M.DONEMAX, ids)
+				trim(b.done, ctx.now, M.KEEP, ids)
 				return b
 			end)
 		end
@@ -22718,7 +22829,7 @@ function M._sweep(s, ctx, st, A, log, opts)
 	end
 	if allRead then
 		local n0 = count(A.done)
-		trim(A.done, ctx.now, M.KEEP, math.max(0, M.DONEMAX - count(live)), live)
+		trim(A.done, ctx.now, M.KEEP, live)
 		if count(A.done) ~= n0 then
 			ctx.dirty = true
 		end
@@ -25627,6 +25738,14 @@ function R.CapU(r)
 	local d = R.Day(r)
 	return { oil = d.oil * R.C.store, fuel = (d.fuel + d.oil * R.Px("oil") / R.Px("fuel") * R.C.fuelX) * R.C.store }
 end
+-- web oil-rigs.js full(r): how full the rig's storage is, in whole percent
+function R.Full(r)
+	local cp, st = R.CapU(r), type(r.st) == "table" and r.st or nil
+	if not st then
+		return 0
+	end
+	return math.floor(math.min(1, ((tonumber(st.oil) or 0) + (tonumber(st.fuel) or 0)) / math.max(1, cp.oil + cp.fuel)) * 100 + 0.5)
+end
 function R.Tk(r)
 	if type(r.tk) ~= "table" then
 		r.tk = {}
@@ -25707,7 +25826,9 @@ function R.Tick(s, log, now)
 	now = now or os.time()
 	local free = R.Room(s) - R.Esc(s)
 	for _, r in ipairs(R.List(s)) do
-		free -= math.max(0, r.st and r.st.fuel or 0)
+		-- a rig over its room (its level's room shrank, or the fuel price moved) only takes up its room: what it holds above that
+		-- is clipped to the room below, so it must not count against the other rigs' room
+		free -= math.max(0, math.min(r.st and r.st.fuel or 0, R.CapU(r).fuel))
 	end
 	for _, r in ipairs(R.List(s)) do
 		r.st = r.st or { oil = 0, fuel = 0 }
@@ -28491,6 +28612,7 @@ function WF.Break(s, a, b, quiet, log)
 	else
 		w.l = 4
 		w.att = fav
+		w.tr = nil -- web wfBreak: delete w.tr (a war that broke out again starts its troops afresh)
 	end
 	w.pin = math.max(w.pin or 0, os.time() + WF.DAY) -- web: pinned until the next day (War.Hour skips de-escalation)
 	local sd = w.a == fav and "a" or "b"
@@ -29005,7 +29127,16 @@ function WF.Act(s, ctx, a, x, y, z, v)
 				s.cash -= fn
 				return false, "Caught! Fined " .. money(fn)
 			end
-			WF.Apply(s, { k = "e", to = to, vs = vs, amt = c })
+			if not WF.Apply(s, { k = "e", to = to, vs = vs, amt = c }) then
+				-- a leftover meter for a pair now at war (or otherwise refused): no arms sold, the cost back (Roblox only: web pays anyway)
+				s.cash += c
+				if WF.AtWar(s, to, vs) then
+					return false, ("%s and %s are already at war: no arms deal"):format(to, vs)
+				elseif round(c) < C.min then
+					return false, "Minimum arms deal is " .. money(C.min)
+				end
+				return false, ("No arms deal between %s and %s"):format(to, vs)
+			end
 			s.cash += round(c * 1.6)
 			return true, ("Arms sold: +%s profit · tension up"):format(money(round(c * 0.6)))
 		end
@@ -29037,6 +29168,7 @@ function WF.Act(s, ctx, a, x, y, z, v)
 			return false, ("%s is already at war with %s"):format(o.to, o.vs)
 		end
 		s.cash = (s.cash or 0) + o.amt
+		s.earned = (s.earned or 0) + o.amt -- money in, like any other income
 		WF.Apply(s, o)
 		return true, ("%s received from %s"):format(money(o.amt), o.fr)
 	end
@@ -32587,9 +32719,10 @@ end
 -- oxBuy / oxCancel / oxClaim, oreask / oresale) and fuel (foEnsure / foOrder, fuelsell / fuelord). Lots live in the MemoryStore
 -- sorted map "meridia_pmkt_v1" keyed "<kind>:<TMAX - listed at>-<uid>-<GUID>" (kind gd, ore or fu; key order = newest first), so
 -- UpdateAsync makes a buy atomic (no double sale); seller payouts go to a per-seller inbox in DataStore "meridia_pmkt_v1" (key
--- "p<UserId>", same format and Deliver as Send Money). Each kind's board (PM.KB: gd newest 200 in at most 5 range reads every 15 s;
--- ore newest 80 / fuel newest 30 in one read of 100 every 60 s) is mirrored to ReplicatedStorage.PMKT / PMKT_ore / PMKT_fu (JSON),
--- or at the next 5 s tick after an action on that kind (debounced, never more than once per 5 s per kind); no board reads while
+-- "p<UserId>", same format and Deliver as Send Money). Each kind's board (PM.KB: gd newest 200 in at most 5 range reads of 100
+-- every 60 s; ore newest 80 / fuel newest 30 in one read of 100 every 120 s; see PM.KB for the request-unit budget) is mirrored to
+-- ReplicatedStorage.PMKT / PMKT_ore / PMKT_fu (JSON), or sooner after an action on that kind (never more than once per PM.KB.soon
+-- s per kind); no board reads while
 -- the server has no players; availability to PMktOk. Every player with lots, purchases or payouts is swept every
 -- 30 s (their inbox every 5 min otherwise). Like Send Money, nothing runs in a player's first Online.JOIN seconds (joinSyncing).
 -- Studio without API services: every call is pcall'd and the app says the market is unavailable here.
@@ -32644,6 +32777,15 @@ do
 			local inv = Fleet.Inv(s, c)
 			inv[g] = (inv[g] or 0) + q
 		end
+		-- web rigTick, with its log: tanker arrivals in this tick are told like in the hourly tick
+		local function rigTick()
+			local lg = {}
+			Rigs.Tick(s, lg, os.time())
+			for _, line in ipairs(lg) do
+				logLine(s, line)
+				notice(player, line)
+			end
+		end
 		return {
 			uid = player.UserId,
 			name = string.sub(player.Name, 1, 20),
@@ -32684,7 +32826,7 @@ do
 			-- (no rigs left) is the rest sold at the rigs' market price (web rigSell), never written above a rig's room or lost
 			back = function(c, g, q, src)
 				if src == "rig" then
-					Rigs.Tick(s, nil, os.time()) -- produce up to now with the escrow still reserved, then hand it back
+					rigTick() -- produce up to now with the escrow still reserved, then hand it back
 					local left = q > 0 and Rigs.Back(s, q) or 0
 					if left > 1e-9 then
 						local v = math.floor(left * Rigs.Px("fuel") * Rigs.C.sell + 0.5)
@@ -32757,7 +32899,7 @@ do
 			end,
 			-- web rigTick before reading the rigs' fuel
 			rigFuel = function()
-				Rigs.Tick(s, nil, os.time())
+				rigTick()
 				return Rigs.Fuel(s)
 			end,
 			rigTake = function(q)
@@ -32859,7 +33001,7 @@ do
 			if next(states) then
 				for _, kind in ipairs(PM.ORDER) do
 					local last = PX.at[kind] or -math.huge
-					if t - last >= PM.KB[kind].every or (PX.dirty[kind] and t - last >= 5) then
+					if t - last >= PM.KB[kind].every or (PX.dirty[kind] and t - last >= PM.KB[kind].soon) then
 						PX.at[kind], PX.dirty[kind] = t, nil
 						pcall(refresh, kind)
 					end
@@ -32978,7 +33120,18 @@ do
 		end
 		IX.all = all -- a new table: a sweep still walking the old one is not disturbed
 		IX.full = n < IT.PAGE
-		RS:SetAttribute(IT.ATTR, HttpService:JSONEncode(IT.Board(IX.all, os.time())))
+		local keep = {} -- listings held or founded by players here stay on the board past the top 200
+		for _, s in pairs(states) do
+			for k, h in pairs(type(s.iph) == "table" and s.iph or {}) do
+				if type(h) == "table" and (tonumber(h.q) or 0) > 0 then
+					keep[k] = true
+				end
+			end
+			if type(s.ipo) == "table" and type(s.ipo.key) == "string" then
+				keep[s.ipo.key] = true
+			end
+		end
+		RS:SetAttribute(IT.ATTR, HttpService:JSONEncode(IT.Board(IX.all, os.time(), keep)))
 	end
 	local function report(player, s, log)
 		if #log > 0 and states[player] == s then
@@ -32994,23 +33147,29 @@ do
 			return false, IT.DOWN
 		end
 		local ctx = IX.ctx(player, s)
+		local ok, msg
 		if a == "tr" then
-			IX.dirty = true
-			return IT.Trade(s, ctx, IX.st, x, y)
+			ok, msg = IT.Trade(s, ctx, IX.st, x, y)
 		elseif a == "tk" then
 			return IT.Rename(s, ctx, x)
 		elseif a == "dev" then
-			IX.dirty = true
-			return IT.Dev(ctx, IX.st, x, y)
+			ok, msg = IT.Dev(ctx, IX.st, x, y)
+		else
+			return false, "Unknown action"
 		end
-		return false, "Unknown action"
+		if ok then -- refresh the board soon only when a listing changed
+			IX.dirty = true
+		end
+		return ok, msg
 	end
 	local more = handlers.more
 	function handlers.more(player, s, key, a, x, ...)
 		if key == "ipo" then
 			local handled, ok, msg = IT.Route(s, IX.ctx(player, s), (IX.ok and store) and IX.st or nil, a, x)
 			if handled then
-				IX.dirty = true
+				if ok then
+					IX.dirty = true
+				end
 				return ok, msg
 			end
 		end
