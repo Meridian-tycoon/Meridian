@@ -1771,7 +1771,11 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			return false, "Only a Leader can order interceptors"
 		end
 		local am = A.ADSt(s)
-		local q = math.min(tonumber(x) or 1, A.AD.chg.max - am.adc, math.floor(s.cash / A.AD.chg.cost))
+		local qx = math.floor(tonumber(x) or 1)
+		if qx ~= qx then
+			qx = 1
+		end
+		local q = math.min(qx, A.AD.chg.max - am.adc, math.floor(s.cash / A.AD.chg.cost))
 		if A.AD.chg.max - am.adc <= 0 then
 			return false, "Interceptor stock is full (" .. A.AD.chg.max .. ")"
 		end
@@ -24618,7 +24622,11 @@ function OB.Act(s, a, x, y, nw, cityName)
 		o.capital = OB.Equity(o)
 		return true, "Repaid " .. money(v) .. " to the central bank"
 	elseif a == "inject" then
-		local v = math.min(tonumber(x) or 0, math.max(0, s.cash))
+		local v = tonumber(x) or 0
+		if v ~= v then
+			v = 0
+		end
+		v = math.min(v, math.max(0, s.cash))
 		if v <= 0 then
 			return false, "No cash"
 		end
@@ -38929,6 +38937,24 @@ Action.OnServerInvoke = function(player, kind, ...)
 	local h = handlers[kind]
 	if not (s and h) then
 		return false, "Not ready"
+	end
+	-- NaN and infinite numbers survive Remote transport and slip past `<` checks (NaN < 1 is false): refuse them for every action
+	local function bad(v, d)
+		if type(v) == "number" then
+			return v ~= v or v == math.huge or v == -math.huge
+		elseif type(v) == "table" and d < 3 then
+			for _, x in pairs(v) do
+				if bad(x, d + 1) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	for i = 1, select("#", ...) do
+		if bad((select(i, ...)), 0) then
+			return false, "Bad number"
+		end
 	end
 	local ok, success, msg = pcall(h, player, s, ...)
 	if not ok then

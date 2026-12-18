@@ -2072,6 +2072,24 @@ Action.OnServerInvoke = function(player, kind, ...)
 	if not (s and h) then
 		return false, "Not ready"
 	end
+	-- NaN and infinite numbers survive Remote transport and slip past `<` checks (NaN < 1 is false): refuse them for every action
+	local function bad(v, d)
+		if type(v) == "number" then
+			return v ~= v or v == math.huge or v == -math.huge
+		elseif type(v) == "table" and d < 3 then
+			for _, x in pairs(v) do
+				if bad(x, d + 1) then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	for i = 1, select("#", ...) do
+		if bad((select(i, ...)), 0) then
+			return false, "Bad number"
+		end
+	end
 	local ok, success, msg = pcall(h, player, s, ...)
 	if not ok then
 		warn("Meridia action error:", success)

@@ -757,7 +757,11 @@ function OB.Act(s, a, x, y, nw, cityName)
 		o.capital = OB.Equity(o)
 		return true, "Repaid " .. money(v) .. " to the central bank"
 	elseif a == "inject" then
-		local v = math.min(tonumber(x) or 0, math.max(0, s.cash))
+		local v = tonumber(x) or 0
+		if v ~= v then
+			v = 0
+		end
+		v = math.min(v, math.max(0, s.cash))
 		if v <= 0 then
 			return false, "No cash"
 		end
