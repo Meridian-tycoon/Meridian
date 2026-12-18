@@ -3343,3 +3343,106 @@ task.spawn(function()
 		end
 	end
 end)
+
+-- Dev grant cash (web gcSend / gcTick, the "☠ Revive or 💰 grant cash" dev row): Shared/Online.lua O.Grant. Writes an entry marked g = 1
+-- into the recipient's Send Money inbox (DataStore "meridia_xfer_v1", same key, UpdateAsync, idempotent id); only a server-verified dev
+-- (Economy.IsDev) can send one, and the recipient's server pays it on its normal sweep (join after the Online.JOIN window / 60 s / ping),
+-- capped at Online.DEVCAP because the entry's sender is the dev UserId. An undelivered grant stays in the dev's s.xfo and the Send Money
+-- 60 s flush retries it (no refund: nothing was taken). Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
+-- cash, Shared/Deep.lua), so there is nobody to bring back.
+do
+	local GO = require(Shared:WaitForChild("Online"))
+	local gds
+	pcall(function()
+		gds = DataStoreService:GetDataStore("meridia_xfer_v1")
+	end)
+	local gst = {
+		qget = function(uid)
+			return pcall(function()
+				return (gds:GetAsync("x" .. uid))
+			end)
+		end,
+		qupdate = function(uid, fn)
+			return (pcall(function()
+				gds:UpdateAsync("x" .. uid, function(old)
+					return fn(old)
+				end)
+			end))
+		end,
+	}
+	local xfer = handlers.xfer
+	function handlers.xfer(player, s, a, x, y, z)
+		if a ~= "grant" then
+			return xfer(player, s, a, x, y, z)
+		end
+		if not Economy.IsDev(player) then
+			return false, "Developer only"
+		end
+		if not (gds and store) then
+			return false, "The bank is unavailable here (no DataStores)"
+		end
+		if joinSyncing and joinSyncing(player) then
+			return false, GO.SYNC
+		end
+		local to
+		if type(x) == "number" and x == x then
+			to = math.floor(x)
+		elseif type(x) == "string" then
+			local nm = x:gsub("^%s*@?", ""):gsub("%s+$", "")
+			if not nm:match("^[%w_]+$") or #nm < 3 or #nm > 20 then
+				return false, "Type a Roblox username"
+			end
+			local ok, id = pcall(function()
+				return Players:GetUserIdFromNameAsync(nm)
+			end)
+			if not (ok and tonumber(id)) then
+				return false, "No Roblox player called " .. nm
+			end
+			to = tonumber(id)
+		else
+			return false, "Pick who to grant to"
+		end
+		local p = Players:GetPlayerByUserId(to)
+		local tn = p and p.Name
+		if not tn then
+			local ok, nm = pcall(function()
+				return Players:GetNameFromUserIdAsync(to)
+			end)
+			tn = ok and nm or nil
+		end
+		if not tn then
+			return false, "Couldn't find that player. Try again"
+		end
+		local ctx = {
+			uid = player.UserId,
+			name = string.sub(player.Name, 1, 20),
+			dev = true,
+			now = os.time(),
+			syncing = false,
+			id = function()
+				return player.UserId .. "-g-" .. HttpService:GenerateGUID(false)
+			end,
+			devUid = function(uid)
+				return Economy.IsDev({ UserId = uid })
+			end,
+			save = function()
+				if not store or states[player] ~= s then
+					return false
+				end
+				return (pcall(function()
+					store:SetAsync("u" .. player.UserId, s)
+				end))
+			end,
+		}
+		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, y, type(z) == "string" and z or "")
+		if ok and r == "ok" then
+			-- the recipient's server sweeps at once on this ping (this server included); every 60 s anyway
+			task.spawn(function()
+				pcall(function()
+					game:GetService("MessagingService"):PublishAsync("meridia_xf", to)
+				end)
+			end)
+		end
+		return ok, msg
+	end
+end
