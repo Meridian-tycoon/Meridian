@@ -8,6 +8,9 @@
 -- RPL rally (web XRPB 6591, xrpBoomF, xrpBoomGo, xrpBoomStep): a 5-minute rally on Ripplet (the invented XRP), up to 1000x (~100 s
 -- up, ~55 s hold, ~140 s down), started when any government uses a WMD (Army.Wmd); a running rally is not restarted. It only moves
 -- the RPL price through the same multiplier as the web and ends back at the normal walk; holdings are worth what the price says.
+-- Deliberate Roblox difference (Mark 2026-12-18): Market.Step pulls each price back toward its start price p0 (Market.REV) instead
+-- of the web mktStep's +0.0002 log drift per step (~x5.6 a day). The web game's drift is unchanged: the web market only ticks while
+-- the master save is open, while the shared Roblox market runs 24/7 and is never reset, so the drift would run away there.
 local Market = {}
 Market.FEE = 0.01
 Market.LIM = { one = 5e9, all = 20e9, day = 1e9 }
@@ -56,23 +59,45 @@ for _, a in ipairs(A) do
 	Market.ByS[x.s] = x
 end
 
--- One market step (every 10 s on the web): small drift, noise, and rare ±4×vol shocks with news.
-function Market.Step(px, hist)
+-- One market step (every 10 s, web mktStep): noise and rare ±4×vol shocks with news, like the web, but with a pull back to the start
+-- price instead of the web's +0.0002 drift (Roblox only, Mark 2026-12-18). The web drift (about x5.6 a day) is harmless there, since
+-- the web market only ticks while the master save is open; the shared Roblox market (Shared/SharedMarket.lua) runs 24/7 and never
+-- resets, so the drift would run away. Each step adds k * ln(p0 / price) to the log price (Market.REV: k = max(k0, kv × vol), a
+-- half-life of about an hour for stocks, ~20-30 min for the wildest coins): at 1.3x p0 the pull is -0.0005 or more a step, well past
+-- the old +0.0002. News shocks keep their size (4 x vol) but lean against the gap (up with chance 0.5 + sk·ln(p0 / price), kept
+-- within 10-90%), so runs of same-way shocks can't carry a coin past ~3x. The long-run average sits a few % above p0.
+-- MK (optional): the world-event factor (evx.lf, WevStep) and the RPL rally factor (xb2.lf, RplStep) already in the price are left
+-- out of the pull, so a rally isn't pulled down while it runs.
+-- hist (optional): the 60-step sparkline lists.
+Market.REV = { k0 = 0.002, kv = 0.07, sk = 1 }
+function Market.Step(px, hist, MK)
 	local news = {}
+	local ev, rb = MK and MK.evx, MK and MK.xb2
 	for _, a in ipairs(Market.ASSETS) do
 		local p = px[a.s] or a.p0
+		local base = a.p0
+		if type(ev) == "table" and a.t == "s" and ev.sec == a.sec and type(ev.lf) == "number" and ev.lf > 0 then
+			base *= ev.lf
+		end
+		if a.s == Market.XRPB.sym and type(rb) == "table" and not rb["end"] and type(rb.lf) == "number" and rb.lf > 0 then
+			base *= rb.lf
+		end
+		local d = math.log(base / p) -- > 0 below the start price
 		local shock = 0
 		if math.random() < 0.004 then
-			shock = (math.random() < 0.5 and -1 or 1) * a.vol * 4
+			shock = (math.random() < math.clamp(0.5 + d * Market.REV.sk, 0.1, 0.9) and 1 or -1) * a.vol * 4
 		end
-		p = math.max(a.p0 * 0.05, p * math.exp(0.0002 + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
+		local k = math.max(Market.REV.k0, Market.REV.kv * a.vol)
+		p = math.max(a.p0 * 0.05, p * math.exp(k * d + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
 		px[a.s] = p
-		local h = hist[a.s] or {}
-		table.insert(h, p)
-		while #h > 60 do
-			table.remove(h, 1)
+		if hist then
+			local h = hist[a.s] or {}
+			table.insert(h, p)
+			while #h > 60 do
+				table.remove(h, 1)
+			end
+			hist[a.s] = h
 		end
-		hist[a.s] = h
 		if shock ~= 0 then
 			local good = { "strong earnings", "takeover rumours", "a big contract" }
 			local bad = { "a profit warning", "a lawsuit", "a data breach" }

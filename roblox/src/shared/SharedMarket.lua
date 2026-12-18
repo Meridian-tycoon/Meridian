@@ -498,7 +498,7 @@ function SM:Run(now, wev)
 		return news, false
 	end
 	if self:Steps() then
-		news = Market.Step(MK.px, MK.hist)
+		news = Market.Step(MK.px, MK.hist, MK) -- MK: the pull to p0 leaves the event / rally factor out
 		Market.WevStep(MK, now, wev and wev(now)) -- web wevMk, before the RPL step like web mktStep
 		local cool = Market.RplStep(MK, now)
 		local h = MK.hist[Market.XRPB.sym]
