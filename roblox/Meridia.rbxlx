@@ -155,7 +155,8 @@ function A.Est(s, k, r, dir)
 	local pax = math.floor(P.seats * lf + 0.5)
 	local tons = P.cargo > 0 and math.floor(P.cargo * math.min(0.95, lf + 0.05) + 0.5) or 0
 	local rev = pax * fare + tons * 0.5 * km * r.p
-	local fuel = P.burn * km * (1 - 0.06 * lv(s, "hedge"))
+	-- web airEst 12234: an Airline head cuts fuel 20% (Staff.AirK, grows with level, never below 10%)
+	local fuel = P.burn * km * (1 - 0.06 * lv(s, "hedge")) * require(script.Parent:WaitForChild("Staff")).AirK(s)
 	local fees = (A.OwnAp(s, to) and 0 or P.fee) + (A.OwnAp(s, from) and 0 or P.fee) * 0.5
 	local sec = km / P.spd * DAY / 24 + A.C.turn * (1 - 0.15 * hb.crew)
 	return { km = km, lf = lf, pax = pax, tons = tons, fare = fare, rev = rev, cost = fuel + fees, fuel = fuel, fees = fees, net = rev - fuel - fees, sec = sec }
@@ -2643,6 +2644,14 @@ function Bank.DebtRateMul(s, isDev)
 	end
 	return math.clamp(m, 0.75, 1.6)
 end
+-- the lowest rate any loan is ever offered at (score 800+, mortgage, best debt history): a CFO's cut never goes below it
+Bank.MINRATE = 0.0008 * 0.6 * 0.75
+-- web ofCfoCut: interest this hour on a loan, CFO cut included, never under Bank.MINRATE (or the loan's own rate if lower)
+function Bank.RateNow(s, l)
+	local r = tonumber(l.rate) or 0
+	local cut = require(script.Parent:WaitForChild("Staff")).CfoCut(s)
+	return math.min(r, math.max(r * cut, Bank.MINRATE))
+end
 function Bank.LoanRate(s, sc, typ, isDev)
 	local r = sc >= 800 and 0.0008 or sc >= 740 and 0.0012 or sc >= 670 and 0.002 or sc >= 580 and 0.0035 or 0.006
 	return r * (typ == "business" and 0.8 or 1) * Bank.DebtRateMul(s, isDev) * (typ == "mortgage" and 0.6 or 1)
@@ -2820,14 +2829,15 @@ end
 -- Returns a list of log lines.
 function Bank.Hour(s)
 	local b, log = Bank.State(s), {}
+	local cred = require(script.Parent:WaitForChild("Staff")).CredK(s) -- web cfoCredK
 	for _, l in ipairs(b.loans) do
-		l.bal *= 1 + l.rate
+		l.bal *= 1 + Bank.RateNow(s, l)
 		local due = math.min(l.pay, l.bal)
 		if s.cash >= due then
 			s.cash -= due
 			l.bal -= due
 			l.miss = 0
-			b.ontime += 1
+			b.ontime += cred
 			l.left -= 1
 		else
 			l.miss += 1
@@ -2867,7 +2877,7 @@ function Bank.Hour(s)
 				if s.cash >= min then
 					s.cash -= min
 					c.bal -= min
-					b.ontime += 1
+					b.ontime += cred
 				else
 					c.bal += 35
 					table.insert(b.lates, now())
@@ -11269,8 +11279,10 @@ return Economy
 -- the owner's Roblox user id is kept in the server DataStore (key "nyse") and shown to everyone (ReplicatedStorage attribute NyseOwner).
 -- Income: base fees scale with how much the market moves today (Act), plus AI funds trading through it (0.1% commission).
 -- A manager adds 25%. Income lands in the exchange account (s.exch.cap); deposit or withdraw any time.
--- Not ported: player trades routed through another player's exchange, selling the exchange to another player, Office exchange head.
--- s.exch = {name, at, mgr, cap, tot, t}
+-- The manager is the head office Exchange head (web OFD exch, exBoost, exMgrSal): only the exchange owner can hire it; its boost grows
+-- with level (Staff.Lv from s.exch.mat: +25% at level 1 up to +50% at level 5) and its salary is the head's pay (web ofPay("exch")).
+-- Not ported: player trades routed through another player's exchange, selling the exchange to another player.
+-- s.exch = {name, at, mgr, mat (manager hired at), cap, tot, t}
 local X = {}
 X.C = { city = "New York", cost = 2e9, base = 15e6, com = 0.001, mgrHire = 100e6, mgrSal = 750e3, mgrBoost = 1.25, ai = 15e9 }
 function X.Own(s)
@@ -11288,8 +11300,30 @@ function X.Act(assets, px, open)
 	end
 	return math.clamp(0.7 + (n > 0 and sum / n or 0) * 40, 0.7, 1.6)
 end
+local function staff()
+	return require(script.Parent:WaitForChild("Staff"))
+end
+-- web exBoost: 1 + (mgrBoost - 1) x max(1, ofP("exch")); ofP = 1 + 0.25 x (level - 1), level 1..5 from the hire time
+function X.MgrLv(s)
+	if not (X.Own(s) and s.exch.mgr == 1) then
+		return 0
+	end
+	return staff().Lv({ at = tonumber(s.exch.mat) or os.time() })
+end
 function X.Boost(s)
-	return (X.Own(s) and s.exch.mgr == 1) and X.C.mgrBoost or 1
+	local lv = X.MgrLv(s)
+	if lv <= 0 then
+		return 1
+	end
+	return 1 + (X.C.mgrBoost - 1) * math.max(1, 1 + 0.25 * (lv - 1))
+end
+-- web exMgrSal = ofPay("exch"): WAGECUT x 750k x (1 + 0.1 x (level - 1)), 15% less with an HR head
+function X.MgrSal(s)
+	local lv = X.MgrLv(s)
+	if lv <= 0 then
+		return 0
+	end
+	return math.floor(0.95 * X.C.mgrSal * (1 + 0.1 * (lv - 1)) * (staff().Has(s, "hr") and 0.85 or 1) + 0.5)
 end
 function X.Gross(s, act)
 	if not X.Own(s) then
@@ -11302,11 +11336,14 @@ function X.Hr(s, act)
 	if not X.Own(s) then
 		return 0
 	end
-	return X.Gross(s, act) - (s.exch.mgr == 1 and X.C.mgrSal or 0)
+	return X.Gross(s, act) - X.MgrSal(s)
 end
 function X.Tick(s, hours, act)
 	if not X.Own(s) then
 		return
+	end
+	if s.exch.mgr == 1 and not tonumber(s.exch.mat) then
+		s.exch.mat = os.time() -- old saves: the manager's levels count from now
 	end
 	local v = X.Hr(s, act) * hours
 	s.exch.cap = (s.exch.cap or 0) + v
@@ -11356,9 +11393,11 @@ function X.Act2(s, a, v, owner, uid, cityName)
 		end
 		s.cash -= X.C.mgrHire
 		x.mgr = 1
+		x.mat = os.time()
 		return true, "Exchange manager hired: +25% fees"
 	elseif a == "fire" then
 		x.mgr = 0
+		x.mat = nil
 		return true, "Manager let go"
 	elseif a == "in" or a == "out" then
 		local amt = math.floor(tonumber(v) or 0)
@@ -20084,6 +20123,7 @@ return X
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
 -- s.lc[ci] = {lv, inv, rx (deliveries come here first), ax (auto-expand when a delivery doesn't fit), upg{rack,cold,sec},
 --   rep (today's report, web lcRep: {d, sp spoiled $, th stolen $, sold $, job, jn, ship}), prev (yesterday's), hist (last 14)}.
+-- Warehouse Manager head (web lcDay wk = 1 / (1 + ofP("wh"))): spoilage and the night-theft odds are halved, more with level.
 -- Sales (web lcSell): goods leave the center and the cash lands in one step, at the server's own sell price (never a client number).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -20218,6 +20258,7 @@ end
 -- The day that starts is (s.days + 1): Main.server runs this just before it counts the new day.
 function LC.Day(s, log, day)
 	day = day or (s.days or 0) + 1
+	local wk = require(Shared:WaitForChild("Staff")).WhK(s)
 	for ci, L in pairs(s.lc or {}) do
 		local c = Data.Cities[tonumber(ci)]
 		-- web lcDay: yesterday's report moves to prev / hist (14 kept), a new one starts
@@ -20235,7 +20276,7 @@ function LC.Day(s, log, day)
 			local lost = 0
 			for g, r in pairs(LC.SPOIL) do
 				if (L.inv[g] or 0) > 0 then
-					local q = L.inv[g] * r
+					local q = L.inv[g] * r * wk
 					lost += q * Economy.SellPrice(g, c)
 					sub(L, g, q)
 				end
@@ -20246,7 +20287,7 @@ function LC.Day(s, log, day)
 			end
 		end
 		local sec = L.upg.sec or 0
-		if math.random() < (sec >= 2 and 0 or sec == 1 and 0.01 or 0.02) then
+		if math.random() < (sec >= 2 and 0 or sec == 1 and 0.01 or 0.02) * wk then
 			local gs = {}
 			for g in pairs(L.inv) do
 				table.insert(gs, g)
@@ -22894,7 +22935,13 @@ return MK
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
 -- Needs the "marsciv" tech and an office. A crew ship (4 orbital launches, 2,000 fuel, $2B) lands after 7 game days (7 real hours);
 -- then you build domes, factories and solar arrays. Colonists pay tax every game day (1 real hour), scaled by power.
--- s.mb = {ship={eta,from}, crew={at}, b={{k,lv}}, earned, tf}
+-- s.mb = {ship={eta,from}, crew={at}, b={{k,lv,at}}, earned, tf}
+-- Solar dust (web MBDUST, mbDust, mbDustAvg): a solar array loses up to 25% power over 5 game days; any rover garage keeps it under 20%.
+-- Demolish (web mbDemolish): refunds 50% of what the building cost incl. upgrades (mbSpent); the Command Station can never be demolished.
+-- AI Mars governments (web MBAICFG, MBAI, mbAiTop, mbAiObs, mbAiTick): s.mbai = {g={{c,at}}, t}, up to 4 top-quartile-GDP countries
+-- (never yours), one every 2 game days, each base grows by one building every 2 game days up to 40. Display only: no cash or goods.
+-- Not ported: the Mars globe and shared online Mars list (AI bases are listed in the Space phone instead), picking a building by id
+-- (Roblox demolishes/upgrades the lowest-level one of a kind) and the life-support warning before a demolish.
 local Data = require(script.Parent:WaitForChild("GameData"))
 local M = {}
 local H = 3600
@@ -22913,6 +22960,9 @@ M.K = {
 	food = { "Food factory", "🥫", 2.5e11, "Feeds 2 habitats" },
 	rover = { "Rover garage", "🛞", 1.8e11, "+$200M a day each (needs power)" },
 }
+M.DUST = { loss = 0.25, full = 5, clean = 0.2 } -- web MBDUST 15341
+M.AI = { max = 4, every = 2, grow = 2, b0 = 3, bMax = 40 } -- web MBAICFG 16024
+M.KS = { "hab", "lander", "green", "solar", "ice", "lab", "mast", "oxy", "food", "rover" } -- web Object.keys(MBK) without "ics"
 M.TF = { goal = 5e14, min = 1e10, ms = { 25, 50, 75, 100 } }
 local function money(n)
 	n = math.floor(n or 0)
@@ -22968,11 +23018,53 @@ function M.Life(s)
 	local ok = math.min(hab, cap.air, cap.food, cap.water)
 	return { hab = hab, cap = cap, ok = ok, pop = ok * M.C.pop }
 end
+-- web mbSpent: base cost plus every upgrade paid
+function M.Spent(b)
+	local base = M.K[b.k][3]
+	local t = base
+	for l = 1, math.clamp(math.floor(tonumber(b.lv) or 1), 1, M.UP.max) - 1 do
+		t += base * M.UP.mul ^ l
+	end
+	return math.floor(t + 0.5)
+end
+-- web mbDust: 0..1 dust on a building (only solar arrays use it). Old buildings with no build time stay clean.
+function M.Dust(s, b, now)
+	local at = b and tonumber(b.at)
+	if not at or at <= 0 or at ~= at then
+		return 0
+	end
+	now = now or os.time()
+	local t = math.max(0, now - at)
+	local rov = false
+	for _, x in ipairs(M.S(s).b) do
+		if x.k == "rover" then
+			rov = true
+			break
+		end
+	end
+	return rov and (t % H) / H * M.DUST.clean or math.min(1, t / (M.DUST.full * H))
+end
+function M.DustAvg(s, now)
+	local n, v = 0, 0
+	for _, b in ipairs(M.S(s).b) do
+		if b.k == "solar" then
+			n += 1
+			v += M.Dust(s, b, now)
+		end
+	end
+	return n > 0 and v / n or 0
+end
 function M.Eco(s)
 	local c = M.Cnt(s)
 	local L = M.Life(s)
 	local need = (c.oxy or 0) + (c.food or 0) + (c.ice or 0) + (c.green or 0) + (c.lab or 0) + (c.rover or 0)
-	local pw = (c.solar or 0) * M.C.sun
+	local pw, now = 0, os.time()
+	for _, b in ipairs(M.S(s).b) do
+		if b.k == "solar" then
+			pw += M.C.sun * M.W(b) * (1 - M.DUST.loss * M.Dust(s, b, now))
+		end
+	end
+	pw = math.floor(pw * 10 + 0.5) / 10
 	local pr = need > 0 and math.min(1, pw / need) or 1
 	local bonus = c.landerC * M.C.lander + c.mastC * M.C.mast
 	local tax = L.pop * M.C.tax
@@ -23028,9 +23120,12 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 			return false, K[1] .. " costs " .. money(K[3])
 		end
 		s.cash -= K[3]
-		table.insert(m.b, { k = x, lv = 1 })
+		table.insert(m.b, { k = x, lv = 1, at = os.time() })
 		return true, K[2] .. " " .. K[1] .. " built on Mars"
 	elseif a == "up" or a == "demo" then
+		if x == "ics" then
+			return false, "The Command Station can't be demolished"
+		end
 		local b
 		for i = #m.b, 1, -1 do
 			if m.b[i].k == x and (not b or (m.b[i].lv or 1) < (b.lv or 1)) then
@@ -23041,9 +23136,11 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 			return false, "You have none of those"
 		end
 		if a == "demo" then
+			-- web mbDemolish 15289: refund MBCFG.refund of mbSpent (base + upgrades), rounded
+			local back = math.floor(M.Spent(b) * M.C.refund + 0.5)
 			table.remove(m.b, table.find(m.b, b))
-			s.cash += M.K[x][3] * M.C.refund
-			return true, ("%s demolished · %s refunded"):format(M.K[x][1], money(M.K[x][3] * M.C.refund))
+			s.cash += back
+			return true, ("%s %s demolished · %s refunded"):format(M.K[x][2], M.K[x][1], money(back))
 		end
 		local c = M.UpCost(b)
 		if c <= 0 then
@@ -23077,8 +23174,107 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 	end
 	return false, "Unknown action"
 end
--- every 5 s: land the crew ship, pay colony income
+-- FNV-1a 32-bit (web spH 14320)
+local function spH(u)
+	local h = 2166136261
+	for i = 1, #u do
+		h = bit32.bxor(h, string.byte(u, i))
+		h = (h * 16777619) % 4294967296
+	end
+	return h
+end
+local function countries()
+	return require(script.Parent:WaitForChild("Diplomacy")).COUNTRIES
+end
+-- web MBAI: sanitize s.mbai (old saves have none)
+function M.AiS(s)
+	local a = s.mbai
+	if type(a) ~= "table" then
+		a = {}
+		s.mbai = a
+	end
+	local ok, g = {}, {}
+	for _, c in ipairs(countries()) do
+		ok[c] = true
+	end
+	for _, x in ipairs(type(a.g) == "table" and a.g or {}) do
+		if type(x) == "table" and type(x.c) == "string" and ok[x.c] and #g < M.AI.max then
+			x.at = tonumber(x.at) or 0
+			table.insert(g, x)
+		end
+	end
+	a.g = g
+	a.t = tonumber(a.t) or 0
+	if not (a.t >= 0) then
+		a.t = 0
+	end
+	return a
+end
+-- web mbAiTop: the top quarter of countries by GDP (this save's s.dip), richest first
+function M.AiTop(s)
+	local D = require(script.Parent:WaitForChild("Diplomacy"))
+	local gdp = D.S(s).gdp
+	local l = table.clone(D.COUNTRIES)
+	table.sort(l, function(x, y)
+		local gx, gy = tonumber(gdp[x]) or 0, tonumber(gdp[y]) or 0
+		if gx ~= gy then
+			return gx > gy
+		end
+		return x < y
+	end)
+	local out = {}
+	for i = 1, math.ceil(#l / 4) do
+		out[i] = l[i]
+	end
+	return out
+end
+-- web mbAiTick: one new AI government base every 2 game days, up to 4, never your own country
+function M.AiTick(s, now, log)
+	local a = M.AiS(s)
+	if #a.g >= M.AI.max or now - a.t < M.AI.every * H then
+		return
+	end
+	local me = s.pol and (s.pol.r or -1) >= 0 and s.pol.c or nil
+	local have = {}
+	for _, x in ipairs(a.g) do
+		have[x.c] = true
+	end
+	for _, c in ipairs(M.AiTop(s)) do
+		if c ~= me and not have[c] then
+			table.insert(a.g, { c = c, at = now })
+			a.t = now
+			table.insert(log, ("🔴 %s lands a government crew on Mars and starts building a base"):format(c))
+			return
+		end
+	end
+end
+-- web mbAiObs: each AI base's buildings, from the country name and its age (display only)
+function M.AiObs(s, now)
+	now = now or os.time()
+	local out = {}
+	if type(s.mbai) ~= "table" or type(s.mbai.g) ~= "table" then
+		return out
+	end
+	for i, x in ipairs(s.mbai.g) do
+		if i > M.AI.max then
+			break
+		end
+		if type(x) == "table" and type(x.c) == "string" then
+			local at = tonumber(x.at) or now
+			local n = math.clamp(M.AI.b0 + math.floor(math.max(0, now - at) / (M.AI.grow * H)), M.AI.b0, M.AI.bMax)
+			local cnt = {}
+			for j = 0, n - 1 do
+				local k = j < 2 and (j == 1 and "lander" or "hab") or M.KS[spH(x.c .. ":" .. j) % #M.KS + 1]
+				cnt[k] = (cnt[k] or 0) + 1
+			end
+			table.insert(out, { c = x.c, at = at, n = n, cnt = cnt })
+		end
+	end
+	return out
+end
+-- every 5 s: AI Mars governments, land the crew ship, pay colony income
 function M.Tick(s, log)
+	pcall(M.AiTick, s, os.time(), log)
 	local m = s.mb
 	if type(m) ~= "table" then
 		return
@@ -30567,7 +30763,8 @@ function Retail.Step(s, h)
 			end
 			if x.auto and x.stock < rate * 2 then
 				local q = math.ceil(rate * 12 - x.stock)
-				local cost = q * Retail.UnitCost(x, c) * Retail.AUTO_FEE
+				-- web ofFee: +10% surcharge, +5% with a Logistics head (Staff.Fee, never below cost)
+				local cost = q * Retail.UnitCost(x, c) * require(Shared:WaitForChild("Staff")).Fee(s)
 				if s.cash >= cost then
 					s.cash -= cost
 					spent += cost
@@ -30836,17 +31033,25 @@ function R.Val(r)
 	return R.Lv(r).val * R.C.fuelX
 end
 -- units made per game day (1 real hour)
-function R.Day(r)
-	local L = R.Lv(r)
-	return { oil = L.val * (1 - L.ref) / R.Px("oil"), fuel = L.val * L.ref / R.Px("fuel") * R.C.fuelX }
+-- web rigDay 8108: an Energy head pumps 10% more (Staff.NrgK, at most +20%); s is optional (no head without it)
+local function nrgK(s)
+	if not (s and Shared) then
+		return 1
+	end
+	return require(Shared:WaitForChild("Staff")).NrgK(s)
 end
-function R.CapU(r)
-	local d = R.Day(r)
+function R.Day(r, s)
+	local L = R.Lv(r)
+	local m = nrgK(s)
+	return { oil = m * L.val * (1 - L.ref) / R.Px("oil"), fuel = m * L.val * L.ref / R.Px("fuel") * R.C.fuelX }
+end
+function R.CapU(r, s)
+	local d = R.Day(r, s)
 	return { oil = d.oil * R.C.store, fuel = (d.fuel + d.oil * R.Px("oil") / R.Px("fuel") * R.C.fuelX) * R.C.store }
 end
 -- web oil-rigs.js full(r): how full the rig's storage is, in whole percent
-function R.Full(r)
-	local cp, st = R.CapU(r), type(r.st) == "table" and r.st or nil
+function R.Full(r, s)
+	local cp, st = R.CapU(r, s), type(r.st) == "table" and r.st or nil
 	if not st then
 		return 0
 	end
@@ -30907,7 +31112,7 @@ end
 function R.Room(s)
 	local t = 0
 	for _, r in ipairs(R.List(s)) do
-		t += R.CapU(r).fuel
+		t += R.CapU(r, s).fuel
 	end
 	return t
 end
@@ -30919,7 +31124,7 @@ function R.Back(s, q)
 			break
 		end
 		r.st = r.st or { oil = 0, fuel = 0 }
-		local add = math.max(0, math.min(left, R.CapU(r).fuel - (r.st.fuel or 0)))
+		local add = math.max(0, math.min(left, R.CapU(r, s).fuel - (r.st.fuel or 0)))
 		r.st.fuel = (r.st.fuel or 0) + add
 		left -= add
 	end
@@ -30934,7 +31139,7 @@ function R.Tick(s, log, now)
 	for _, r in ipairs(R.List(s)) do
 		-- a rig over its room (its level's room shrank, or the fuel price moved) only takes up its room: what it holds above that
 		-- is clipped to the room below, so it must not count against the other rigs' room
-		free -= math.max(0, math.min(r.st and r.st.fuel or 0, R.CapU(r).fuel))
+		free -= math.max(0, math.min(r.st and r.st.fuel or 0, R.CapU(r, s).fuel))
 	end
 	for _, r in ipairs(R.List(s)) do
 		r.st = r.st or { oil = 0, fuel = 0 }
@@ -30943,7 +31148,7 @@ function R.Tick(s, log, now)
 		end
 		local dt = math.max(0, now - r.at) / DAY
 		r.at = now
-		local d, cp = R.Day(r), R.CapU(r)
+		local d, cp = R.Day(r, s), R.CapU(r, s)
 		local cv = R.Px("oil") / R.Px("fuel") * R.C.fuelX
 		local rate = math.max(d.oil, d.fuel / R.C.fuelX * R.Px("fuel") / R.Px("oil"))
 		local n = dt > 0 and math.min(2000, math.ceil(dt * 48)) or 0
@@ -31016,7 +31221,7 @@ end
 function R.FuelDay(s)
 	local f = 0
 	for _, r in ipairs(R.List(s)) do
-		local d = R.Day(r)
+		local d = R.Day(r, s)
 		f += d.fuel + d.oil * R.Px("oil") / R.Px("fuel") * R.C.fuelX
 	end
 	return f
@@ -31025,7 +31230,7 @@ end
 function R.StoreHr(s)
 	local v = 0
 	for _, r in ipairs(R.List(s)) do
-		local d, cp, st = R.Day(r), R.CapU(r), r.st or {}
+		local d, cp, st = R.Day(r, s), R.CapU(r, s), r.st or {}
 		if not ((st.fuel or 0) >= cp.fuel - 1e-6 and (st.oil or 0) >= cp.oil - 1e-6) then
 			v += d.oil * R.Px("oil") + d.fuel * R.Px("fuel") * R.C.sell
 		end
@@ -31848,27 +32053,37 @@ return SP
       <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Staff</string>
-          <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoSweep, cfoBrief)
--- and HR schedules and pay (web HRCFG, hrOut, hrPay, hrDay, hrAct).
--- s.off = {d = {key = {nm, at}}, camp = until, sw = keep-in-cash level, swT, le, rp}; shops carry x.sch (0 Day, 1 Extended, 2 24h) and x.wadj (-3..3).
--- Heads on Roblox: Marketing, HR, Finance, R&D, Security, Real Estate, Legal, Trucking, Space. Each one's perk is wired into the game
--- (Space: S.SpFee, read by the Space manager in Shared/Colony.lua).
--- Not ported: Logistics, Airline, Energy, Depot, Campaign, Warehouse and Exchange heads (their systems have no matching hook here),
--- loan interest and credit perks of the CFO, the stock tip, desks and people in the 3D office, raises and poaching.
+          <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
+-- cfoTip, cfoBrief) and HR schedules and pay (web HRCFG, hrOut, hrPay, hrDay, hrAct).
+-- s.off = {d = {key = {nm, at}}, camp = until, sw = keep-in-cash level, swT, le, rp, depH}; shops carry x.sch (0 Day, 1 Extended, 2 24h) and x.wadj (-3..3).
+-- Heads on Roblox: Logistics, Marketing, HR, Finance, R&D, Security, Real Estate, Legal, Trucking, Space, Airline, Energy, Depot,
+-- Warehouse. Each one's perk is wired into the game and bounded (perk strength S.P is 1..2):
+--   Logistics S.Fee (Retail auto-restock +10% -> +5%, never below cost), Airline S.AirK (Airline.Est fuel), Energy S.NrgK (Rigs.Day),
+--   Warehouse S.WhK (LogiCenter.Day spoilage and theft odds), Depot (S.Tick services parked vehicles at the normal Fleet.Fee),
+--   Space S.SpFee (Colony.lua), CFO S.CfoCut (Bank.Hour loan interest, floored at Bank.MINRATE) and S.CredK (on-time credit).
+-- The Exchange head is the exchange manager in Shared/Exchange.lua (hired there, only by the exchange owner; perk grows with level).
+-- Not ported: the Campaign head (Roblox has no runs in other countries' elections, web bidWhy), the Warehouse morale and
+-- keep-stock targets (Roblox logistics centers have no crew or Stock app), head events and deals (ofEv, h.deal), the Trucking
+-- head's servicing of worn trucks, desks and people in the 3D office, raises and poaching.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local S = { KEY = "staff" }
 local DAY = 3600
 S.OFD = {
+	{ "log", "📦", "Logistics", 1000, "Auto-restock costs +5% instead of +10%." },
 	{ "mkt", "📣", "Marketing", 3000, "All businesses earn 6% more, and can run 3-day ad campaigns for +10%." },
 	{ "hr", "🧑‍💼", "HR", 2500, "Other heads cost 15% less in salary and their signing bonuses are 25% lower." },
-	{ "cfo", "💼", "Finance (CFO)", 6000, "Business taxes 10% lower, plus a daily brief and a profit sweep into your bunker vault." },
+	{ "cfo", "💼", "Finance (CFO)", 6000, "Loan interest 20% lower, business taxes 10% lower, credit builds twice as fast, plus a daily brief, stock tip and profit sweep." },
 	{ "rnd", "🔬", "R&D", 4000, "You earn 15% more research points." },
 	{ "sec", "🛡️", "Security", 5000, "Strike damage cuts your business income 30% less." },
 	{ "re", "🏘️", "Real Estate", 3000, "Property rent pays 8% more." },
 	{ "law", "⚖️", "Legal", 4000, "Lawsuits from rivals are 25% less likely." },
 	{ "truck", "🚚", "Trucking", 3000, "Delivered trucking contracts pay 8% more." },
 	{ "space", "🚀", "Space", 8000, "Space manager buys cargo at +5% (space freight +15%) instead of +10% / +25%." },
+	{ "air", "✈️", "Airline", 5000, "Airline fuel costs 20% less on every flight." },
+	{ "nrg", "🛢️", "Energy", 6000, "Oil rigs pump 10% more oil and fuel." },
+	{ "depot", "🔧", "Depot", 4000, "Every truck, ship and plane in your fleet is serviced back to 100% condition automatically (normal service fee), so nothing breaks down." },
+	{ "wh", "🏭", "Warehouse Manager", 6000, "Every logistics center: food spoilage and night thefts halved (grows with level)." },
 }
 S.BY = {}
 for _, d in ipairs(S.OFD) do
@@ -31944,6 +32159,60 @@ function S.SpFee(s, f)
 	local p = S.P(s, "space")
 	return p > 0 and math.max(0, f - (f / 2 - (f > 0.2 and 0.025 or 0)) * p) or f
 end
+-- web ofFee: the auto-restock surcharge (1.1 -> 1.05 with a Logistics head, grows with level, never below cost)
+function S.Fee(s)
+	return math.max(1, 1.1 - 0.05 * S.P(s, "log"))
+end
+-- web airEst: fuel x (1 - 0.2 x ofP("air")), never below 10%
+function S.AirK(s)
+	return math.max(0.1, 1 - 0.2 * S.P(s, "air"))
+end
+-- web rigDay: rigs pump 1 + 0.1 x ofP("nrg") (at most +20% at level 5)
+function S.NrgK(s)
+	return 1 + 0.1 * math.min(2, S.P(s, "nrg"))
+end
+-- web lcDay wk = 1 / (1 + ofP("wh")): spoilage and theft odds
+function S.WhK(s)
+	return 1 / (1 + S.P(s, "wh"))
+end
+-- web ofCfoCut: loan interest x max(0.1, 1 - 0.2 x ofP("cfo"))
+function S.CfoCut(s)
+	return math.max(0.1, 1 - 0.2 * S.P(s, "cfo"))
+end
+-- web cfoCredK: on-time payments count 1 + ofP("cfo") times
+function S.CredK(s)
+	return S.Has(s, "cfo") and 1 + S.P(s, "cfo") or 1
+end
+-- web cfoTip: the stock furthest below its recent average. list = {{s, n, px, h = {prices}}}; needs 5+ prices
+function S.Tip(list)
+	local best
+	for _, a in ipairs(list) do
+		local h, px = a.h, tonumber(a.px)
+		if type(h) == "table" and #h >= 5 and px and px > 0 then
+			local sum = 0
+			for _, v in ipairs(h) do
+				sum += v
+			end
+			local avg = sum / #h
+			if avg > 0 then
+				local r = px / avg
+				if not best or r < best.r then
+					best = { s = a.s, n = a.n, r = r }
+				end
+			end
+		end
+	end
+	return best and { s = best.s, n = best.n, off = math.floor((1 - best.r) * 1000 + 0.5) / 10 } or nil
+end
+-- web ofLive: the Energy desk needs a rig, the Warehouse desk a logistics center
+function S.Live(s, k)
+	if k == "nrg" then
+		return type(s.rigs) == "table" and next(s.rigs) ~= nil
+	elseif k == "wh" then
+		return type(s.lc) == "table" and next(s.lc) ~= nil
+	end
+	return true
+end
 function S.TaxK(s)
 	return S.Has(s, "cfo") and math.max(0.5, 1 - 0.1 * S.P(s, "cfo")) or 1
 end
@@ -32000,6 +32269,30 @@ function S.Tick(s, log, ctx)
 		s.cash += (le - o.le) * 0.08 * S.P(s, "truck")
 	end
 	o.le = le
+	-- web fxMgr: the Depot head services every parked vehicle below 99.5% back to 100% at the normal fee, once a game day
+	if S.Has(s, "depot") and type(s.fleet) == "table" then
+		local h = math.floor(now / DAY)
+		if o.depH ~= h then
+			o.depH = h
+			local Fleet = require(Shared:WaitForChild("Fleet"))
+			local n, paid = 0, 0
+			for _, v in ipairs(s.fleet) do
+				if type(v) == "table" and not v.arr and Fleet.ByKey[v.type] and Fleet.Cond(v) < 99.5 then
+					local fee = Fleet.Fee(s, v)
+					if fee > 0 and s.cash >= fee then
+						s.cash -= fee
+						Fleet.FX(s).svc += fee
+						v.cond = 100
+						n += 1
+						paid += fee
+					end
+				end
+			end
+			if n > 0 then
+				table.insert(log, ("🔧 Depot manager serviced %d vehicle%s (%s)"):format(n, n > 1 and "s" or "", money(paid)))
+			end
+		end
+	end
 	-- CFO profit sweep into the bunker vault, once an hour
 	if S.Has(s, "cfo") and (o.sw or 0) > 0 and type(s.bunk) == "table" and (s.bunk.lv or 0) > 0 then
 		local h = math.floor(now / DAY)
@@ -32055,6 +32348,9 @@ function S.Act(s, ctx, a, x, y)
 		end
 		if next(s.hq or {}) == nil then
 			return false, "Open an HQ first: the office lives in your HQ"
+		end
+		if not S.Live(s, x) then
+			return false, x == "nrg" and "Own an oil rig first" or "Own a logistics center first"
 		end
 		local sign = S.Sign(s, x, ctx.dev)
 		if s.cash < sign then
@@ -32126,6 +32422,9 @@ local function officeUI(body, kit)
 		end
 		for _, D in ipairs(S.OFD) do
 			local h = d[D[1]]
+			if not h and not S.Live(s, D[1]) then
+				continue
+			end
 			n += 1
 			local r = kit.row(body, n)
 			kit.text(r, ("%s %s%s"):format(D[2], D[3], h and (" · " .. h.nm .. " · Lv " .. S.Lv(h, now)) or ""), 13, T.ink, kit.BOLD, 1)
@@ -32194,7 +32493,25 @@ local function officeUI(body, kit)
 	debt += s.bank and s.bank.card and s.bank.card.bal or 0
 	txt(("💼 %s · CFO · Lv %d"):format(d.cfo.nm, S.Lv(d.cfo, now)), T.ink, 15, kit.BOLD)
 	txt(("Daily brief: cash flow %s/day · debt %s · head office salaries %s/day"):format(kit.money(inc), kit.money(debt), kit.money(S.Upkeep(s))), T.good, 12, kit.MONO)
-	txt(("Business taxes ×%.2f"):format(S.TaxK(s)))
+	txt(("Business taxes ×%.2f · loan interest ×%.2f · on-time payments build credit %.1f× as fast"):format(S.TaxK(s), S.CfoCut(s), S.CredK(s)))
+	do
+		-- web cfoTip: from the replicated market (daily closes)
+		local mf = game:GetService("ReplicatedStorage"):FindFirstChild("Market")
+		local Market = require(Shared:WaitForChild("Market"))
+		local list = {}
+		for _, a in ipairs(Market.ASSETS) do
+			local v = mf and mf:FindFirstChild(a.s)
+			if a.t == "s" and v then
+				local h = {}
+				for _, c in ipairs(Market.Dec(v:GetAttribute("Days"))) do
+					table.insert(h, c.c)
+				end
+				table.insert(list, { s = a.s, n = a.n, px = v.Value, h = h })
+			end
+		end
+		local tp = S.Tip(list)
+		txt(tp and tp.off > 0 and ("📈 Stock tip: %s (%s) trades %.1f%% below its recent average"):format(tp.n or tp.s, tp.s, tp.off) or "📈 Stock tip: nothing looks cheap today", T.ink)
+	end
 	n += 1
 	local r = kit.row(body, n)
 	kit.text(r, (o.sw or 0) > 0 and ("Profit sweep: keep %s in cash, the rest goes to the bunker vault each hour (swept so far %s)"):format(kit.money(o.sw), kit.money(o.swT or 0)) or "Profit sweep is off", 12, T.ink, kit.SANS, 1)
@@ -43904,6 +44221,10 @@ local function renderPhone(target, appKey, plain)
 					for _, b in ipairs(mb.b) do
 						cnt[b.k] = (cnt[b.k] or 0) + 1
 					end
+					if (cnt.solar or 0) > 0 then
+						n += 1
+						text(body, ("🌫️ Solar dust %d%% · arrays lose up to %d%% power after %d sols · %s"):format(math.floor(Mars.DustAvg(state) * 100 + 0.5), math.floor(Mars.DUST.loss * 100), Mars.DUST.full, (cnt.rover or 0) > 0 and "your rover garage cleans them every sol" or "build a Rover garage to clean them"), 12, T.muted, SANS, n)
+					end
 					for _, k in ipairs(Mars.ORDER) do
 						local K = Mars.K[k]
 						n += 1
@@ -43923,6 +44244,11 @@ local function renderPhone(target, appKey, plain)
 					for _, v in ipairs({ 1e10, 1e11, 1e12, 1e13 }) do
 						pill(bt, "Fund " .. money(v), "solid", function() act("mars", "tf", v) end)
 					end
+				end
+				-- web mbAiObs: AI government bases on Mars (display only)
+				for _, o in ipairs(Mars.AiObs(state)) do
+					n += 1
+					text(body, ("🏳️ %s · AI government · %d buildings (%d hab, %d solar) · landed %dd ago"):format(o.c, o.n, o.cnt.hab or 0, o.cnt.solar or 0, math.max(0, os.time() - o.at) // 3600), 12, T.muted, SANS, n)
 				end
 			end
 		end
