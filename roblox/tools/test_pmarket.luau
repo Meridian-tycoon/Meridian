@@ -77,14 +77,20 @@ end
 local GOODS = { steel = { name = "Steel" }, beef = { name = "Beef" }, armored = { name = "Armored vehicles", gov = true } }
 local CITIES = { [1] = { name = "London" }, [2] = { name = "Paris" } }
 local clock = 1e6
+local guid = 0 -- stands in for HttpService:GenerateGUID (not stored in any save)
 -- a player: cash, a logistics center (inv) in city 1 with an HQ, a warehouse in city 1 with room, one idle truck
 local function player(uid, cash)
-	local P = { s = { cash = cash, fleet = { { id = 7, type = "truck", city = 2 } } }, lc = { [1] = { steel = 500, armored = 5 } }, wh = { [1] = {} }, room = 1e6, saveOk = true, saves = 0 }
+	local P = { s = { cash = cash, fleet = { { id = 7, type = "truck", city = 2 } } }, lc = { [1] = { steel = 500, armored = 5 } }, wh = { [1] = {} }, room = 1e6, saveOk = true, saves = 0, syncing = false }
 	P.ctx = function()
 		return {
 			uid = uid,
 			name = "P" .. uid,
 			now = clock,
+			syncing = P.syncing,
+			id = function()
+				guid += 1
+				return ("%d-%08X-0000-4000-8000-%012X"):format(uid, guid, guid)
+			end,
 			save = function()
 				if P.saveOk then
 					P.saves += 1
@@ -373,8 +379,242 @@ check("bad inbox entries dropped", A.s.cash == cash0, A.s.cash)
 local old = { cash = 5 }
 check("old save sweep ok", #M.Sweep(old, A.ctx(), S.st) == 0 and M.Worth(old) == 0)
 M.S(old)
-check("defaults", type(old.pmk.esc) == "table" and old.pmk.n == 0)
+check("defaults", type(old.pmk.esc) == "table" and old.pmk.n == nil)
 check("gq", M.gq(12345) == "12.3K" and M.gq(1234) == "1,234" and M.gq(5) == "5.0")
+
+-------------------------------------------------------------------------------------------------------------------------------
+-- review fixes
+local Data = require("../src/shared/GameData")
+local function nkeys(t)
+	local n = 0
+	for _ in pairs(t) do
+		n += 1
+	end
+	return n
+end
+
+-- 1a. open-lot cap per seller (closed lots waiting to be collected count too)
+S = newStore()
+local Q = player(20, 0)
+Q.lc[1].steel = 1e6
+for i = 1, M.MAXOPEN do
+	clock += 1
+	check("cap: lot " .. i, (M.List(Q.s, Q.ctx(), S.st, "gd", 1, "steel", 10, 1)))
+end
+local lc1 = Q.lc[1].steel
+local okX, msgX = M.List(Q.s, Q.ctx(), S.st, "gd", 1, "steel", 10, 1)
+check("cap: 11th refused", not okX and tostring(msgX):find(tostring(M.MAXOPEN)) ~= nil, msgX)
+check("cap: refusal takes nothing", Q.lc[1].steel == lc1 and nkeys(Q.s.pmk.esc) == M.MAXOPEN and nkeys(S.map) == M.MAXOPEN)
+-- a sold-out lot still counts until the seller collects it
+local soldKey = M._keys(Q.s.pmk.esc)[1]
+local R = player(21, 1e6)
+R.s.fleet[1] = { id = 7, type = "truck", city = 1 }
+check("cap: buy out one lot", (M.Buy(R.s, R.ctx(), S.st, soldKey, 10, 7)) and S.map[soldKey].q == 0)
+check("cap: uncollected lot still counts", not M.List(Q.s, Q.ctx(), S.st, "gd", 1, "steel", 10, 1))
+M.Sweep(Q.s, Q.ctx(), S.st)
+check("cap: collected lot frees a slot", Q.s.pmk.esc[soldKey] == nil and (M.List(Q.s, Q.ctx(), S.st, "gd", 1, "steel", 10, 1)))
+
+-- 1b. lots and pending purchases read per sweep are capped (READMAX), the rest in turn
+local gets = 0
+local get0 = S.st.get
+S.st.get = function(k)
+	gets += 1
+	return get0(k)
+end
+local big = player(22, 0)
+big.lc[1].steel = 1e6
+M.S(big.s)
+for i = 1, M.READMAX + 5 do -- an old save over the cap: still read, READMAX per sweep
+	local k = "gd:" .. ("%010d"):format(i) .. "-22-x" .. i
+	big.s.pmk.esc[k] = { k = "gd", c = 1, g = "steel", q = 1, px = 1, at = clock, src = "lc" }
+	S.map[k] = { id = k, k = "gd", uid = 22, name = "P22", c = 1, g = "steel", q = 1, px = 1, at = clock, st = "open", sold = {} }
+end
+gets = 0
+M.Sweep(big.s, big.ctx(), S.st)
+check("sweep reads at most READMAX lots", gets == M.READMAX, gets)
+local seen1 = {}
+gets = 0
+local getL = S.st.get
+S.st.get = function(k)
+	seen1[k] = true
+	return getL(k)
+end
+M.Sweep(big.s, big.ctx(), S.st)
+M.Sweep(big.s, big.ctx(), S.st)
+check("lots read in turn: all covered", nkeys(seen1) == M.READMAX + 5, nkeys(seen1))
+S.st.get = get0
+local pend = player(23, 0)
+M.S(pend.s)
+for i = 1, M.READMAX + 3 do
+	pend.s.pmk.buy["b" .. i] = { key = "gd:none-" .. i, k = "gd", c = 1, g = "steel", q = 1, px = 1, amt = 1, to = 99, sn = "x", v = 7, t = clock }
+end
+S.st.get = function(k)
+	gets += 1
+	return get0(k)
+end
+gets = 0
+M.Sweep(pend.s, pend.ctx(), S.st)
+S.st.get = get0
+check("sweep resolves at most READMAX purchases", gets == M.READMAX and nkeys(pend.s.pmk.buy) == 3 and pend.s.cash == M.READMAX, gets)
+
+-- 1c. the board: newest BOARD open lots; closed lots waiting to be collected don't crowd them out; at most PAGES reads
+check("keys sort newest first", M.NewKey("gd", { now = 2000, id = function()
+	return "1-a"
+end }) < M.NewKey("gd", { now = 1000, id = function()
+	return "1-a"
+end }))
+local BM = {}
+for i = 1, 300 do -- 300 closed (sold out / cancelled) lots, the newest of all
+	local k = M.NewKey("gd", { now = 5000 + i, id = function()
+		return "30-c" .. i
+	end })
+	BM[k] = { id = k, uid = 30, c = 1, g = "steel", q = 0, px = 1, at = 5000 + i, st = i % 2 == 0 and "x" or "open" }
+end
+for i = 1, 250 do -- 250 open lots, older
+	local k = M.NewKey("gd", { now = 1000 + i, id = function()
+		return "31-o" .. i
+	end })
+	BM[k] = { id = k, uid = 31, c = 1, g = "steel", q = 5, px = 1, at = 1000 + i, st = "open" }
+end
+local sorted = {}
+for k in pairs(BM) do
+	table.insert(sorted, k)
+end
+table.sort(sorted)
+local calls = 0
+local function range(after)
+	calls += 1
+	local out = {}
+	for _, k in ipairs(sorted) do
+		if (after == nil or k > after) and #out < 200 then
+			table.insert(out, { key = k, value = BM[k] })
+		end
+	end
+	return true, out
+end
+local bd = M.Board(range)
+check("board: 200 open lots", bd and #bd == M.BOARD, bd and #bd)
+check("board: newest first, oldest open ones dropped", bd[1].at == 1250 and bd[#bd].at == 1051, bd[#bd] and bd[#bd].at)
+check("board: no closed lots", (function()
+	for _, a in ipairs(bd) do
+		if a.st ~= "open" or a.q < 1 then
+			return false
+		end
+	end
+	return true
+end)())
+check("board: page cap", calls <= M.PAGES, calls)
+calls = 0
+for i = 1, 2000 do -- a flood of closed lots: still at most PAGES reads
+	local k = M.NewKey("gd", { now = 9000 + i, id = function()
+		return "32-z" .. i
+	end })
+	BM[k] = { id = k, uid = 32, c = 1, g = "steel", q = 0, px = 1, at = 9000 + i, st = "x" }
+	table.insert(sorted, k)
+end
+table.sort(sorted)
+bd = M.Board(range)
+check("board: flood stays within page cap", calls == M.PAGES and bd and #bd == 0, calls)
+check("board: read failure keeps the old board", M.Board(function()
+	return false
+end) == nil)
+
+-- 2. lot keys and sale ids are GUIDs: a stale save loaded again can't reuse one
+S = newStore()
+local W = player(24, 1e6)
+local stale = deep(W.s)
+check("gid: list 1", (M.List(W.s, W.ctx(), S.st, "gd", 1, "steel", 10, 1)))
+local k1 = M._keys(W.s.pmk.esc)[1]
+W.s = deep(stale) -- the old save comes back (a server hop that lost the last save)
+W.lc[1].steel += 10
+check("gid: list 2 from the stale save", (M.List(W.s, W.ctx(), S.st, "gd", 1, "steel", 10, 1)))
+local k2 = M._keys(W.s.pmk.esc)[1]
+check("gid: new key", k1 ~= k2 and S.map[k1] and S.map[k2] and S.map[k1].uid == 24)
+check("gid: seller from key", M.Seller(k1) == 24 and M.Seller("gd:1-2") == nil)
+local X = player(25, 1e6)
+X.s.fleet[1] = { id = 7, type = "truck", city = 1 }
+local staleB = deep(X.s)
+check("gid: buy 1", (M.Buy(X.s, X.ctx(), S.st, k1, 1, 7)))
+X.s = deep(staleB)
+X.s.fleet[1] = { id = 7, type = "truck", city = 1 }
+check("gid: buy 2 from the stale save lands too", (M.Buy(X.s, X.ctx(), S.st, k1, 1, 7)) and nkeys(S.map[k1].sold) == 2 and S.map[k1].q == 8)
+check("gid: two payouts in the inbox", S.q[24] and #S.q[24].q == 2)
+
+-- 3. join window: actions refused, sweeps skipped
+W.syncing, X.syncing = true, true
+local okS, msgS = M.List(W.s, W.ctx(), S.st, "gd", 1, "steel", 1, 1)
+check("sync: list refused", not okS and msgS == M.SYNC)
+X.s.fleet[1] = { id = 7, type = "truck", city = 1 }
+local cx = X.s.cash
+check("sync: buy refused", not M.Buy(X.s, X.ctx(), S.st, k2, 1, 7) and X.s.cash == cx and S.map[k2].q == 10)
+check("sync: cancel refused", not M.Cancel(W.s, W.ctx(), S.st, k2) and S.map[k2].st == "open")
+local sv, cw = W.saves, W.s.cash
+check("sync: sweep skipped", #M.Sweep(W.s, W.ctx(), S.st, { queue = true }) == 0 and W.saves == sv and W.s.cash == cw and #S.q[24].q == 2)
+W.syncing, X.syncing = false, false
+M.Sweep(W.s, W.ctx(), S.st, { queue = true })
+check("sync: swept after the window", W.s.cash == cw + 2 * M.Net(1) and #S.q[24].q == 0, W.s.cash)
+
+-- 4. a buy saves twice (before the lot, then the goods); the delivered payout isn't saved again
+X.s.fleet[1] = { id = 7, type = "truck", city = 1 }
+local sv0 = X.saves
+check("saves: buy", (M.Buy(X.s, X.ctx(), S.st, k2, 2, 7)))
+check("saves: two per buy", X.saves - sv0 == 2, X.saves - sv0)
+check("saves: payout delivered", next(X.s.pmk.out) == nil and #S.q[24].q == 1)
+-- a lost answer settled by a sweep: one save for the whole sweep
+X.s.fleet[1] = { id = 7, type = "truck", city = 1 }
+S.lose = true
+check("saves: lost buy", (M.Buy(X.s, X.ctx(), S.st, k2, 1, 7)))
+S.lose = false
+sv0 = X.saves
+M.Sweep(X.s, X.ctx(), S.st)
+check("saves: one per sweep", X.saves - sv0 == 1 and next(X.s.pmk.buy) == nil and next(X.s.pmk.out) == nil, X.saves - sv0)
+-- a delivery that failed stays owed and is retried (and saved) by the next sweep
+X.s.fleet[1] = { id = 7, type = "truck", city = 1 }
+S.qdown = true
+check("saves: buy with inbox down", (M.Buy(X.s, X.ctx(), S.st, k2, 1, 7)) and next(X.s.pmk.out) ~= nil)
+S.qdown = false
+M.Sweep(X.s, X.ctx(), S.st)
+check("saves: owed payout delivered later", next(X.s.pmk.out) == nil and #S.q[24].q == 3, #S.q[24].q)
+-- the seller is paid each sale once, though the deliveries were never saved as delivered
+local cw0 = W.s.cash
+M.Sweep(W.s, W.ctx(), S.st, { queue = true })
+X.s.pmk.out = deep({ resend = { id = next(S.q[24].done), to = 24, amt = 1, q = 1, g = "steel" } })
+M.Sweep(X.s, X.ctx(), S.st) -- an unsaved delivery delivered again (its id is a tombstone now): ignored
+M.Sweep(W.s, W.ctx(), S.st, { queue = true })
+check("saves: redelivery not paid twice", W.s.cash == cw0 + M.Net(2) + M.Net(1) + M.Net(1), W.s.cash - cw0)
+
+-- 6. net worth counts escrowed goods (like logistics center stock) and purchases being settled
+local wv = { pmk = { esc = { a = { g = "steel", q = 10 }, b = { g = "beef", q = 0 }, c = { g = "nope", q = 5 } }, buy = { x = { amt = 100 }, y = { amt = 0 / 0 } } } }
+check("worth: escrow + purchases", math.abs(M.Worth(wv) - (10 * Data.Goods.steel.price * 0.9 + 100)) < 1e-6, M.Worth(wv))
+check("worth: escrow counted after listing", M.Worth(W.s) > 0)
+
+-- DONEMAX: paid ids and inbox tombstones are capped, ids on a live lot always kept
+local dn, live = {}, {}
+for i = 1, M.DONEMAX + 500 do
+	dn["d" .. i] = clock - i
+end
+dn.old = clock - M.KEEP - 1
+dn.liveOld = clock - M.KEEP - 10
+live.liveOld = true
+live.d5400 = true
+M._trim(dn, clock, M.KEEP, M.DONEMAX, live)
+check("donemax: capped", nkeys(dn) == M.DONEMAX + 2, nkeys(dn))
+check("donemax: newest kept, oldest and expired dropped", dn.d1 and not dn["d" .. (M.DONEMAX + 1)] and not dn.old)
+check("donemax: live ids kept", dn.liveOld and dn.d5400)
+local Y = player(26, 0)
+M.S(Y.s)
+for i = 1, M.DONEMAX + 100 do
+	Y.s.pmk.done["s" .. i] = clock - i
+end
+Y.s.pmk.out.z = { id = "zz", to = 99, amt = 1 } -- something to sweep
+M.Sweep(Y.s, Y.ctx(), S.st)
+check("donemax: save's paid list capped by the sweep", nkeys(Y.s.pmk.done) == M.DONEMAX, nkeys(Y.s.pmk.done))
+S.q[26] = { q = { { id = "n1", to = 26, amt = 5, q = 1, g = "steel" } }, done = {} }
+for i = 1, M.DONEMAX + 100 do
+	S.q[26].done["t" .. i] = clock - i
+end
+M.Sweep(Y.s, Y.ctx(), S.st, { queue = true })
+check("donemax: inbox tombstones capped", nkeys(S.q[26].done) == M.DONEMAX and S.q[26].done.n1 ~= nil, nkeys(S.q[26].done))
 
 print(("PMarket stub tests: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then

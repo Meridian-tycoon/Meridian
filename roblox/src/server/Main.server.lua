@@ -2482,6 +2482,7 @@ end)
 -- Join window: a player's first Online.JOIN (20) seconds are not swept and can't send, because a quick server hop lets the old
 -- server's PlayerRemoving save land after this server's transfer save and overwrite it. This only narrows that race for transfers;
 -- a real session lock on the player save is a separate, game-wide save issue.
+local joinSyncing -- (player) -> true in the join window; the player goods exchange below uses it too
 do
 	local XO = require(Shared:WaitForChild("Online"))
 	local XF = { ok = false, joinT = {} }
@@ -2502,6 +2503,7 @@ do
 		local t0 = XF.joinT[player.UserId]
 		return t0 ~= nil and os.clock() - t0 < XO.JOIN
 	end
+	joinSyncing = syncing
 	XF.st = {
 		qget = function(uid)
 			return pcall(function()
@@ -2703,14 +2705,16 @@ do
 end
 
 -- Player goods exchange (Shared/PMarket.lua; web gxList / gxBuy / gxCancel / gxClaim, Firestore gdask / gdsale): lots live in the
--- MemoryStore sorted map "meridia_pmkt_v1" keyed "<kind>:<uid>-<n>" (gd now; fuel and ore lots reuse it later), so UpdateAsync makes
--- a buy atomic (no double sale); seller payouts go to a per-seller inbox in DataStore "meridia_pmkt_v1" (key "p<UserId>", same format
--- and Deliver as Send Money). The open gd lots are mirrored to ReplicatedStorage.PMKT (JSON, every 15 s and after each action),
--- availability to PMktOk. Every player with lots, purchases or payouts is swept every 30 s (their inbox every 5 min otherwise).
+-- MemoryStore sorted map "meridia_pmkt_v1" keyed "<kind>:<TMAX - listed at>-<uid>-<GUID>" (gd now; fuel and ore lots reuse it
+-- later; key order = newest first), so UpdateAsync makes a buy atomic (no double sale); seller payouts go to a per-seller inbox in
+-- DataStore "meridia_pmkt_v1" (key "p<UserId>", same format and Deliver as Send Money). The newest 200 open gd lots (PM.Board, at
+-- most PM.PAGES range reads) are mirrored to ReplicatedStorage.PMKT (JSON) every 15 s, or at the next 5 s tick after an action
+-- (debounced, never more than once per 5 s); availability to PMktOk. Every player with lots, purchases or payouts is swept every
+-- 30 s (their inbox every 5 min otherwise). Like Send Money, nothing runs in a player's first Online.JOIN seconds (joinSyncing).
 -- Studio without API services: every call is pcall'd and the app says the market is unavailable here.
 do
 	local PM = More.mods.pmkt
-	local PX = { ok = false, qAt = {} }
+	local PX = { ok = false, qAt = {}, dirty = false }
 	pcall(function()
 		PX.map = game:GetService("MemoryStoreService"):GetSortedMap("meridia_pmkt_v1")
 	end)
@@ -2763,6 +2767,10 @@ do
 			uid = player.UserId,
 			name = string.sub(player.Name, 1, 20),
 			now = os.time(),
+			syncing = joinSyncing ~= nil and joinSyncing(player) or false,
+			id = function()
+				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
+			end,
 			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
 			save = function()
 				if not store or states[player] ~= s then
@@ -2835,16 +2843,18 @@ do
 		}
 	end
 	local function refresh()
-		local okR, items = pcall(function()
-			return PX.map:GetRangeAsync(Enum.SortDirection.Ascending, 200, { key = "gd:" }, { key = "gd;" })
+		local lots = PM.Board(function(after)
+			return pcall(function()
+				return PX.map:GetRangeAsync(Enum.SortDirection.Ascending, 200, { key = after or "gd:" }, { key = "gd;" })
+			end)
+		end, function(a)
+			return Data.Goods[a.g] ~= nil and not Data.Goods[a.g].gov and Data.Cities[tonumber(a.c)] ~= nil
 		end)
-		if not okR then
+		if not lots then
 			return
 		end
 		local out = {}
-		for _, a in ipairs(PM.Browse(items, function(a)
-			return Data.Goods[a.g] ~= nil and not Data.Goods[a.g].gov and Data.Cities[tonumber(a.c)] ~= nil
-		end)) do
+		for _, a in ipairs(lots) do
 			table.insert(out, { id = a.id, uid = a.uid, name = a.name, c = tonumber(a.c), g = a.g, q = math.floor(a.q), px = a.px, at = a.at })
 		end
 		RS:SetAttribute("PMKT", HttpService:JSONEncode(out))
@@ -2871,11 +2881,11 @@ do
 			ok, msg = PM.Cancel(s, ctx, PX.st, x)
 		end
 		if ok then
-			task.spawn(refresh)
-			-- a seller in this server is paid now, not at their next sweep
-			local lot = type(x) == "string" and x:match("^%a+:(%d+)%-")
-			local p = a == "buy" and lot and Players:GetPlayerByUserId(tonumber(lot))
-			if p and states[p] then
+			PX.dirty = true -- the board is refreshed at the loop's next tick
+			-- a seller in this server is paid now, not at their next sweep (skipped in their join window, like every sweep)
+			local lot = PM.Seller(x)
+			local p = a == "buy" and lot and Players:GetPlayerByUserId(lot)
+			if p and states[p] and not (joinSyncing and joinSyncing(p)) then
 				task.spawn(function()
 					local sp = states[p]
 					local okS, log = pcall(PM.Sweep, sp, PX.ctx(p, sp), PX.st, { queue = true })
@@ -2909,8 +2919,8 @@ do
 		local last, sweepAt = -15, -30
 		while true do
 			local t = os.clock()
-			if t - last >= 15 then
-				last = t
+			if t - last >= 15 or (PX.dirty and t - last >= 5) then
+				last, PX.dirty = t, false
 				pcall(refresh)
 			end
 			if t - sweepAt >= 30 then
@@ -2918,6 +2928,9 @@ do
 				for player, s in pairs(states) do
 					task.spawn(function()
 						local uid = player.UserId
+						if joinSyncing and joinSyncing(player) then
+							return -- join window: the first sweep after it also claims the inbox
+						end
 						local q = not PX.qAt[uid] or t - PX.qAt[uid] >= 300
 						if q then
 							PX.qAt[uid] = t

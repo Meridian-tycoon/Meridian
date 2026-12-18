@@ -5,26 +5,40 @@
 -- PRs and reuse this module: listings are keyed generically by kind ("<kind>:<id>").
 --
 -- Rules and flow only: no Roblox services are touched at load, storage is injected (roblox/tools/test_pmarket.luau). On Roblox:
---   st = { get(key) -> ok, lot|nil        lots live in a MemoryStore sorted map shared by every server ("gd:<uid>-<n>")
+--   st = { get(key) -> ok, lot|nil        lots live in a MemoryStore sorted map shared by every server, keyed
+--                                        "<kind>:<TMAX - listed at, 10 digits>-<uid>-<GUID>" so a key-order read is newest first
 --          update(key, fn) -> ok, lot|nil atomic (UpdateAsync): fn(old) returns the new lot, or nil to leave it (= refused)
 --          remove(key) -> ok
 --          qget(uid) -> ok, box|nil        each seller's payout inbox, in a DataStore: {q = {sale}, done = {id = t}}
 --          qupdate(uid, fn) -> ok }        same inbox format and Deliver as Send Money (Shared/Online.lua)
---   ctx = { uid, name, now, save() -> ok, city(ci) -> {name}|nil, good(g) -> {name, gov}|nil, hasHQ(ci), lcInv(ci) -> inv|nil,
+--   ctx = { uid, name, now, syncing (in the Online.JOIN window), id() -> "<uid>-<GUID>", save() -> ok, city(ci) -> {name}|nil, good(g) -> {name, gov}|nil, hasHQ(ci), lcInv(ci) -> inv|nil,
 --           lcSub(ci, g, q), back(ci, g, q, src) -> "logistics center"|"warehouse", hasWh(ci), room(ci) -> tonnes, tpu(g),
 --           idle() -> {vehicle}, capU(v, g), vname(v), fetch(v, ci, g, q) -> seconds, toWh(ci, g, q) }
 -- Lot {id, k, uid, name, c, g, q, px, at, st = "open"|"x", rq, sold = {saleId = {q, a, b, n, t}}}: q is what is still for sale;
 --   a cancel sets st "x" and moves q to rq (handed back to the seller). Every buy that lands is recorded in sold (kept until the lot
 --   is removed), so a buy whose answer was lost is settled exactly once.
--- Save: s.pmk = { n = counter,
+-- Lot keys and sale ids come from ctx.id() (a GUID), never from a counter in the save: a stale save loaded again can't reuse one.
+-- Save: s.pmk = {
 --   esc  = {key = {k, c, g, q, px, at, src, pend, x}}  my lots: goods held here until sold or handed back (pend: lot not confirmed yet)
 --   buy  = {sid = {key, k, c, g, q, px, amt, to, sn, v, t}} my purchases whose cash is taken but not settled yet
 --   out  = {sid = sale}                                payouts I owe a seller, until their inbox has them
 --   done = {sid = t} }                                 sales I was paid for (from the lot or my inbox), so none is paid twice
+--                                                      (ids still on a live lot are always kept; the rest at most DONEMAX)
+-- Saves: an action saves first (undone if it fails); a sweep saves only where a shared write needs it first (before claiming the
+-- inbox, before tombstoning and removing a closed lot) and once at the end if anything else changed. Payouts delivered to an inbox
+-- (Online.Deliver, idempotent by id) are not saved on their own: an unsaved delivery is simply delivered again.
+-- Nothing runs in a player's Online.JOIN window (ctx.syncing): actions are refused and sweeps skipped, as for Send Money.
 -- Order of writes (as Send Money / Biz Auctions): my save first (undone if it fails), then the shared lot, then the inbox. The seller
 -- removes a lot only once it is closed (sold out or cancelled), every sale on it is paid and every sale id is a tombstone in their
 -- inbox, so a buyer who lost the answer can still tell whether their buy landed.
 local O = script and require(script.Parent:WaitForChild("Online")) or require("./Online")
+local Data -- GameData, loaded on first use (M.Worth)
+local function data()
+	if not Data then
+		Data = script and require(script.Parent:WaitForChild("GameData")) or require("./GameData")
+	end
+	return Data
+end
 
 local M = { KEY = "pmkt" }
 M.FEE = 0.02 -- web FEE (market fee taken from the seller in gxClaim)
@@ -33,6 +47,13 @@ M.AMTMAX = 1e13 -- gxClaim pays a sale only up to this (so a lot can't be worth 
 M.TTL = 45 * 86400 -- MemoryStore's longest expiry; reset on every write. An untouched lot expires and its goods go back
 M.SOLDMAX = 250 -- sales one lot can record (a full lot refuses buys; relist to sell more)
 M.KEEP = 60 * 86400 -- paid ids and inbox tombstones are kept this long (longer than a lot can live untouched)
+M.MAXOPEN = 10 -- lots one seller can have at a time (open, listing, or closed and waiting to be collected); Roblox only
+M.READMAX = 10 -- lots and pending purchases read per sweep each (lots in turn when there are more)
+M.DONEMAX = 5000 -- paid sale ids kept in a save / tombstones kept in an inbox (newest; ids on a live lot are always kept)
+M.BOARD = 200 -- newest open lots on the board (web gdask orderBy("at","desc").limit(200))
+M.PAGES = 5 -- key-range pages of 200 read per board refresh, so closed lots waiting to be collected can't crowd out open ones
+M.TMAX = 9999999999 -- lot keys start with TMAX - listing time (10 digits): key order = newest first
+M.SYNC = "The player market is syncing your save, try again in a few seconds"
 M.KINDS = { gd = true } -- fu (fuel) and ore come in later PRs
 M.DOWN = "The player market is unavailable here (it needs a live Roblox server with API services on)"
 M.BUSY = "The market didn't answer. Nothing is lost: it's settled within a minute"
@@ -88,7 +109,6 @@ function M.S(s)
 			a[k] = {}
 		end
 	end
-	a.n = tonumber(a.n) or 0
 	s.pmk = a
 	return a
 end
@@ -97,6 +117,14 @@ function M.Key(kind, id)
 end
 function M.Kind(key)
 	return type(key) == "string" and key:match("^(%a+):") or nil
+end
+-- a new lot's key: newest first in key order, unique by GUID
+function M.NewKey(kind, ctx)
+	return M.Key(kind, ("%010d-%s"):format(math.clamp(M.TMAX - math.floor(tonumber(ctx.now) or 0), 0, M.TMAX), ctx.id()))
+end
+-- the seller's UserId in a lot key
+function M.Seller(key)
+	return type(key) == "string" and tonumber(key:match("^%a+:%d+%-(%d+)%-")) or nil
 end
 -- web Math.round(amt*(1-FEE))
 function M.Net(amt)
@@ -116,6 +144,35 @@ function M.Browse(items, valid)
 	end)
 	return out
 end
+-- the board: the newest M.BOARD open lots of one kind. range(after) -> ok, items reads up to 200 items in key order (newest first)
+-- after the key `after` (nil = from the start); at most M.PAGES pages, so closed lots can't crowd out open ones
+function M.Board(range, valid)
+	local out, after = {}, nil
+	for _ = 1, M.PAGES do
+		local ok, items = range(after)
+		if not ok then
+			return nil
+		end
+		if type(items) ~= "table" or #items == 0 then
+			break
+		end
+		for _, a in ipairs(M.Browse(items, valid)) do
+			table.insert(out, a)
+		end
+		local last = items[#items]
+		after = type(last) == "table" and last.key or nil
+		if #out >= M.BOARD or #items < 200 or not after then
+			break
+		end
+	end
+	table.sort(out, function(x, y)
+		return (x.at or 0) > (y.at or 0)
+	end)
+	while #out > M.BOARD do
+		table.remove(out)
+	end
+	return out
+end
 local function count(t)
 	local n = 0
 	for _ in pairs(type(t) == "table" and t or {}) do
@@ -124,8 +181,40 @@ local function count(t)
 	return n
 end
 
+-- save now; a successful save clears ctx.dirty (changes waiting for the end-of-sweep save)
+local function save(ctx)
+	local ok = ctx.save()
+	if ok then
+		ctx.dirty = false
+	end
+	return ok
+end
+-- keep at most `max` ids in a {id = t} list: drop those older than `keep`, then the oldest; ids in `live` are always kept
+local function trim(done, now, keep, max, live)
+	local all = {}
+	for id, t in pairs(done) do
+		if not (live and live[id]) then
+			if now - (tonumber(t) or 0) > keep then
+				done[id] = nil
+			else
+				table.insert(all, { id, tonumber(t) or 0 })
+			end
+		end
+	end
+	if #all > max then
+		table.sort(all, function(x, y)
+			return x[2] > y[2]
+		end)
+		for i = max + 1, #all do
+			done[all[i][1]] = nil
+		end
+	end
+end
+M._trim = trim
+
 -- one action or sweep per player at a time (the services yield)
 local busy = {}
+local rot = {} -- where each player's next lot read starts (READMAX per sweep, in turn)
 local function locked(uid, f, ...)
 	if busy[uid] then
 		return false, "One moment…"
@@ -140,12 +229,19 @@ local function locked(uid, f, ...)
 end
 function M.Forget(uid)
 	busy[uid] = nil
+	rot[uid] = nil
 end
 
 -- web gxList (and the city tab's "List for other players" form)
 function M.List(s, ctx, st, kind, c, g, q, px)
 	if not M.KINDS[kind] then
 		return false, "That market isn't open on Roblox yet"
+	end
+	if ctx.syncing then
+		return false, M.SYNC
+	end
+	if count(M.S(s).esc) >= M.MAXOPEN then
+		return false, ("Up to %d player listings at a time: cancel one or wait for one to sell"):format(M.MAXOPEN)
 	end
 	c = num(c)
 	if not (c and ctx.city(c)) then
@@ -183,8 +279,13 @@ function M.List(s, ctx, st, kind, c, g, q, px)
 end
 function M._list(s, ctx, st, kind, c, g, q, px)
 	local A = M.S(s)
-	A.n += 1
-	local key = M.Key(kind, ctx.uid .. "-" .. A.n)
+	if count(A.esc) >= M.MAXOPEN then
+		return false, ("Up to %d player listings at a time: cancel one or wait for one to sell"):format(M.MAXOPEN)
+	end
+	local key = M.NewKey(kind, ctx)
+	if A.esc[key] then
+		return false, M.BUSY
+	end
 	-- 1. the goods leave the logistics center into escrow in my save; stop and undo if the save fails
 	ctx.lcSub(c, g, q)
 	A.esc[key] = { k = kind, c = c, g = g, q = q, px = px, at = ctx.now, src = "lc", pend = true }
@@ -216,6 +317,9 @@ end
 
 -- web gxCancel: whatever is still for sale comes back now; units already bought are paid out as usual
 function M.Cancel(s, ctx, st, key)
+	if ctx.syncing then
+		return false, M.SYNC
+	end
 	local A = M.S(s)
 	if type(key) ~= "string" or not A.esc[key] then
 		return false, "That listing was already sold or cancelled"
@@ -295,6 +399,9 @@ function M.Buy(s, ctx, st, key, q, vid)
 	if not (kind and M.KINDS[kind]) then
 		return false, "That listing is gone"
 	end
+	if ctx.syncing then
+		return false, M.SYNC
+	end
 	local okG, a = st.get(key)
 	if not okG then
 		return false, M.BUSY
@@ -348,8 +455,10 @@ function M._buy(s, ctx, st, key, a, q, px, amt, veh)
 	if not ((s.cash or 0) >= amt) then
 		return false, "That costs " .. money(amt)
 	end
-	A.n += 1
-	local sid = ctx.uid .. "-" .. A.n
+	local sid = ctx.id()
+	if A.buy[sid] or A.out[sid] or A.done[sid] then
+		return false, M.BUSY
+	end
 	-- 1. the cash leaves my save with the purchase on record; stop and undo if the save fails
 	s.cash -= amt
 	A.buy[sid] = { key = key, k = a.k, c = tonumber(a.c), g = a.g, q = q, px = px, amt = amt, to = a.uid, sn = string.sub(tostring(a.name or "?"), 1, 20), v = veh.id, t = ctx.now }
@@ -396,7 +505,12 @@ function M._buy(s, ctx, st, key, a, q, px, amt, veh)
 		return cur
 	end)
 	if okU and (v or seen) then
-		return true, M._got(s, ctx, st, A, sid)
+		-- 3. goods and the payout owed saved, then the payout goes to the seller's inbox (not saved again: Deliver is idempotent)
+		local msg = M._got(s, ctx, st, A, sid)
+		if save(ctx) then
+			M._deliver(s, ctx, st, A)
+		end
+		return true, msg
 	elseif okU then
 		A.buy[sid] = nil
 		s.cash += amt
@@ -428,25 +542,20 @@ function M._got(s, ctx, st, A, sid)
 		msg = ("🛒 Bought %s %s for %s: in your %s warehouse"):format(gq(b.q), lower(ctx, b.g), money(b.amt), cname(ctx, b.c))
 	end
 	A.out[sid] = { id = sid, k = b.k, key = b.key, to = b.to, f = ctx.uid, fn = string.sub(tostring(ctx.name or "Tycoon"), 1, 20), c = b.c, g = b.g, q = b.q, px = b.px, amt = b.amt, t = ctx.now }
-	if ctx.save() then
-		M._deliver(s, ctx, st, A)
-	end
+	ctx.dirty = true
 	return msg
 end
--- payouts I owe go to the sellers' inboxes (Shared/Online.lua Deliver: idempotent by id); kept and retried until they land
+-- payouts I owe go to the sellers' inboxes (Shared/Online.lua Deliver: idempotent by id); kept and retried until they land.
+-- Not saved here: a delivery whose removal from A.out wasn't saved is delivered again, which Deliver ignores.
 function M._deliver(s, ctx, st, A)
-	local any = false
 	for sid, e in pairs(A.out) do
 		if type(e) ~= "table" or not tonumber(e.to) then
 			A.out[sid] = nil
-			any = true
+			ctx.dirty = true
 		elseif O.Deliver(st, e) == "ok" then
 			A.out[sid] = nil
-			any = true
+			ctx.dirty = true
 		end
-	end
-	if any then
-		ctx.save()
 	end
 end
 
@@ -480,7 +589,7 @@ local function resolveBuy(s, ctx, st, A, sid, b, log)
 		if finite(amt) and amt > 0 then
 			s.cash += amt
 		end
-		ctx.save()
+		ctx.dirty = true
 		table.insert(log, ("🛒 Your purchase of %s %s didn't go through: %s refunded"):format(gq(b.q), lower(ctx, b.g), money(amt)))
 	end
 end
@@ -491,6 +600,7 @@ local function paySale(s, ctx, A, sid, key, q, amt, who, c, g, log)
 		return false
 	end
 	A.done[sid] = ctx.now
+	ctx.dirty = true
 	q, amt = math.floor(tonumber(q) or 0), tonumber(amt) or 0
 	if not (q > 0 and finite(amt) and amt > 0 and amt <= M.AMTMAX) then
 		return true -- a bad sale is dropped without paying
@@ -528,7 +638,7 @@ function M._drain(s, ctx, st, A, log)
 	if not any then
 		return true
 	end
-	if not ctx.save() then
+	if not save(ctx) then
 		return false
 	end
 	st.qupdate(ctx.uid, function(old)
@@ -543,11 +653,7 @@ function M._drain(s, ctx, st, A, log)
 			end
 		end
 		b.q = keep
-		for id, t in pairs(b.done) do
-			if ctx.now - (tonumber(t) or 0) > M.KEEP then
-				b.done[id] = nil
-			end
-		end
+		trim(b.done, ctx.now, M.KEEP, M.DONEMAX)
 		return b
 	end)
 	return true
@@ -570,6 +676,7 @@ function M._settle(s, ctx, st, A, key, a, log, gone)
 		end
 		local left = math.max(0, tonumber(e.q) or 0)
 		A.esc[key] = nil
+		ctx.dirty = true
 		if left > 0 then
 			local w = ctx.back(e.c, e.g, left, e.src)
 			table.insert(log, e.pend and ("🛒 Your player listing of %s %s didn't go up: back in the %s"):format(gq(left), lower(ctx, e.g), w) or ("🛒 Your player listing of %s %s has closed: %s back in the %s"):format(gq(e.q), lower(ctx, e.g), gq(left), w))
@@ -585,12 +692,12 @@ function M._settle(s, ctx, st, A, key, a, log, gone)
 			paySale(s, ctx, A, sid, key, x.q, x.a, x.n, e.c, e.g, log)
 		end
 	end
-	if a.st == "x" then
-		handBack(s, ctx, A, key, e, a.rq)
+	if a.st == "x" and handBack(s, ctx, A, key, e, a.rq) then
+		ctx.dirty = true
 	end
 	if a.st == "x" or math.floor(tonumber(a.q) or 0) < 1 then
 		-- closed: once the payments are saved, tombstone every sale id in my inbox, then the lot can go
-		if not ctx.save() then
+		if not save(ctx) then
 			return
 		end
 		local ids = {}
@@ -606,12 +713,14 @@ function M._settle(s, ctx, st, A, key, a, log, gone)
 				for sid in pairs(ids) do
 					b.done[sid] = b.done[sid] or ctx.now
 				end
+				trim(b.done, ctx.now, M.KEEP, M.DONEMAX, ids)
 				return b
 			end)
 		end
 		if okT and st.remove(key) then
 			local left = math.max(0, tonumber(e.q) or 0)
 			A.esc[key] = nil
+			ctx.dirty = true
 			if left >= 0.01 then
 				ctx.back(e.c, e.g, left, e.src)
 			end
@@ -623,7 +732,7 @@ end
 function M.Sweep(s, ctx, st, opts)
 	local log = {}
 	local A = M.S(s)
-	if busy[ctx.uid] then
+	if busy[ctx.uid] or ctx.syncing then
 		return log
 	end
 	if not (next(A.buy) or next(A.out) or next(A.esc) or (opts and opts.queue)) then
@@ -633,12 +742,18 @@ function M.Sweep(s, ctx, st, opts)
 	return log
 end
 function M._sweep(s, ctx, st, A, log, opts)
+	-- purchases whose answer was lost, at most READMAX per sweep (the rest next sweep)
+	local nb = 0
 	for _, sid in ipairs(M._keys(A.buy)) do
 		local b = A.buy[sid]
 		if type(b) == "table" and type(b.key) == "string" then
-			resolveBuy(s, ctx, st, A, sid, b, log)
+			if nb < M.READMAX then
+				nb += 1
+				resolveBuy(s, ctx, st, A, sid, b, log)
+			end
 		else
 			A.buy[sid] = nil
+			ctx.dirty = true
 		end
 	end
 	if next(A.out) then
@@ -647,9 +762,14 @@ function M._sweep(s, ctx, st, A, log, opts)
 	if next(A.esc) or (opts and opts.queue) then
 		M._drain(s, ctx, st, A, log)
 	end
-	-- sale ids still recorded on my lots must stay in A.done
-	local live, allRead = {}, true
-	for _, key in ipairs(M._keys(A.esc)) do
+	-- my lots, at most READMAX per sweep in turn; sale ids still recorded on my lots must stay in A.done
+	local live, keys = {}, M._keys(A.esc)
+	local n = #keys
+	local allRead = n <= M.READMAX
+	local from = n > 0 and (rot[ctx.uid] or 0) % n or 0
+	rot[ctx.uid] = from + math.min(n, M.READMAX)
+	for j = 1, math.min(n, M.READMAX) do
+		local key = keys[(from + j - 1) % n + 1]
 		local okG, a = st.get(key)
 		if not okG then
 			allRead = false
@@ -665,14 +785,14 @@ function M._sweep(s, ctx, st, A, log, opts)
 		end
 	end
 	if allRead then
-		for sid, t in pairs(A.done) do
-			if not live[sid] and ctx.now - (tonumber(t) or 0) > M.KEEP then
-				A.done[sid] = nil
-			end
+		local n0 = count(A.done)
+		trim(A.done, ctx.now, M.KEEP, math.max(0, M.DONEMAX - count(live)), live)
+		if count(A.done) ~= n0 then
+			ctx.dirty = true
 		end
 	end
-	if #log > 0 then
-		ctx.save()
+	if ctx.dirty then
+		save(ctx)
 	end
 end
 function M._keys(t)
@@ -686,14 +806,26 @@ function M._keys(t)
 	return out
 end
 
--- goods held in my lots are still mine; purchases being settled are still my cash
+-- goods held in my lots are still mine (valued like logistics center stock, LogiCenter.Value); purchases being settled are still my cash
 function M.Worth(s)
 	if type(s.pmk) ~= "table" then
 		return 0
 	end
 	local t = 0
 	for _, b in pairs(type(s.pmk.buy) == "table" and s.pmk.buy or {}) do
-		t += tonumber(b.amt) or 0
+		local a = type(b) == "table" and tonumber(b.amt) or 0
+		if finite(a) and a > 0 then
+			t += a
+		end
+	end
+	local G = nil
+	for _, e in pairs(type(s.pmk.esc) == "table" and s.pmk.esc or {}) do
+		local q = type(e) == "table" and tonumber(e.q) or 0
+		if finite(q) and q > 0 then
+			G = G or data().Goods
+			local g = G[e.g]
+			t += q * (g and g.price or 0) * 0.9
+		end
 	end
 	return t
 end
@@ -809,7 +941,7 @@ local function mineUI(body, kit, n, s, D)
 		return n
 	end
 	n += 1
-	kit.section(body, "Your player market", n)
+	kit.section(body, ("Your player market (%d/%d listings)"):format(count(A.esc), M.MAXOPEN), n)
 	for _, x in ipairs(rows) do
 		local e = x[2]
 		local G, C = D.Goods[e.g], D.Cities[e.c]
