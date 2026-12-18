@@ -34,7 +34,8 @@
 -- (undone if the save fails), then one UpdateAsync on "inv" (checks the owner, the stock, the trade id). Landed -> give (shares or
 -- cash), the owner's fill goes to the outbox s.exo and is delivered to the owner's inbox (idempotent by id). Refused -> undo. Unknown
 -- (DataStore error) -> stays in s.exq and every sweep retries the same id; a new trade waits until it is settled (one open trade a
--- player, so the last two ids always cover it). The owner's sweep credits each fill once (s.exfd), saves, then tombstones the inbox.
+-- player, so the last two ids always cover it). The owner's sweep credits each fill once (s.exfd), saves, then tombstones the inbox
+-- and drops the ids from s.exfd. A trade's first send skips the cut check (it can't have landed yet); only retries can expire.
 local O = script and require(script.Parent:WaitForChild("Online")) or require("./Online")
 local Market = script and require(script.Parent:WaitForChild("Market")) or require("./Market")
 local Exchange = script and require(script.Parent:WaitForChild("Exchange")) or require("./Exchange")
@@ -44,17 +45,22 @@ E.EXFEE, E.PUBFEE = 0.004, 0.01 -- web EXFEE / PUBFEE
 E.EXSBB = 0.5 -- web EXSBB (Mark 2026-11-04: 50% of each sale back)
 E.AMTMAX = 1e15 -- web fill amounts are clamped to 1e15
 E.COMMAX = 5e7 -- web exOnTrade: a commission is at most $50M
-E.KEEP = 30 * 86400 -- landed trade ids per player and collected fill ids are kept this long
-E.PMAX = 3000 -- players kept in the stock doc's trade-id ledger (oldest dropped first; see cut)
+E.KEEP = 30 * 86400 -- landed trade ids per player are kept this long (inbox tombstones twice as long, up to DONEMAX)
+E.PMAX = 300 -- players kept in the stock doc's trade-id ledger (oldest dropped first; see cut). Only retries need it: a trade's
+-- first send can't be a duplicate, so it skips the cut check (a busy ledger never expires fresh trades); a retry comes at the
+-- next 30 s sweep, so 300 other traders landing in between is far outside the realistic retry window
 E.QMAX = 1000 -- fills waiting in an owner's inbox before new ones wait in the senders' outboxes
 E.OUTMAX = 50 -- fills a player may have waiting to be delivered before new exchange trades wait
-E.ACCTMAX = 2000 -- accounts kept in the published account list (oldest dropped)
-E.DONEMAX = 5000 -- inbox tombstones kept
+E.ACCTMAX = 1000 -- accounts kept in the published account list (oldest dropped)
+E.DONEMAX = 500 -- inbox tombstones kept (they stop a fill whose delivery answer was lost being queued again by the sender's next
+-- 30 s sweep; 500 newer fills in between is far outside that window)
+E.FDMAX = 2 * E.QMAX -- owner's credited-but-not-yet-tombstoned fill ids (s.exfd); never more than the inbox holds
 E.SYNC = "Your exchange account is syncing, try again in a few seconds"
 E.busy = {}
 E.ui = { sel = nil, amt = "", pamt = "", sm = nil, smT = 0 }
 
 local money = O.money
+E.money = money
 local function finite(n)
 	return type(n) == "number" and n == n and n > -math.huge and n < math.huge
 end
@@ -109,6 +115,22 @@ local function snap(a, q)
 	return math.max(0, math.floor(q + 0.5))
 end
 
+-- keep at most FDMAX ids in s.exfd (newest kept). The collect step already keeps only ids still in the inbox (at most QMAX);
+-- this only trims old saves that kept every id for 30 days.
+function E.FdCap(fd)
+	local all = {}
+	for id, t in pairs(fd) do
+		table.insert(all, { id, num(t) })
+	end
+	if #all > E.FDMAX then
+		table.sort(all, function(x, y)
+			return x[2] > y[2]
+		end)
+		for i = E.FDMAX + 1, #all do
+			fd[all[i][1]] = nil
+		end
+	end
+end
 -- save defaults (old saves have none of these)
 function E.S(s)
 	s.exb = type(s.exb) == "table" and s.exb or {} -- web S.exb: shares bought from the exchange, still sellable back
@@ -121,7 +143,8 @@ function E.S(s)
 	s.exbn = finite(s.exbn) and s.exbn or 0 -- web S.exbn: sell-back bonuses so far
 	s.exq = type(s.exq) == "table" and s.exq or {} -- my exchange trades not settled yet (id -> op)
 	s.exo = type(s.exo) == "table" and s.exo or {} -- fills / commissions not delivered to the owner's inbox yet (id -> entry)
-	s.exfd = type(s.exfd) == "table" and s.exfd or {} -- owner: collected fill ids -> time
+	s.exfd = type(s.exfd) == "table" and s.exfd or {} -- owner: credited fill ids still in the inbox -> time
+	E.FdCap(s.exfd)
 	if s.exVia ~= "me" and s.exVia ~= "ny" then
 		s.exVia = ""
 	end
@@ -263,14 +286,15 @@ function E.Inv(doc, owner)
 	return d.inv
 end
 -- one trade against the stock doc (web exiTx): returns newDoc|nil, res ("ok" | "dup" | "no" | "exp"), why
-function E.Apply(old, op, now)
+-- first = this is the trade's first send (it can't have landed yet, so the ledger's cut doesn't matter)
+function E.Apply(old, op, now, first)
 	local d = norm(old)
 	local by = tostring(op.by)
 	local pe = d.p[by]
 	if pe and (pe.a[1] == op.id or pe.a[2] == op.id) then
 		return nil, "dup"
 	end
-	if num(op.t) <= d.cut + 300 then
+	if not first and num(op.t) <= d.cut + 300 then
 		-- older than the ledger remembers: it may have landed, and its id may have been dropped
 		return nil, "exp"
 	end
@@ -311,10 +335,10 @@ function E.Apply(old, op, now)
 	end
 	return d, "ok"
 end
-local function send(st, op, now)
+local function send(st, op, now, first)
 	local res, why = "err", nil
 	local ok = st.update("inv", function(old)
-		local nd, r, w = E.Apply(old, op, now)
+		local nd, r, w = E.Apply(old, op, now, first)
 		res, why = r, w
 		return nd
 	end)
@@ -421,8 +445,8 @@ function E.Expire(s, op)
 end
 
 -- settle one open trade (send its id again); returns "ok" | "no" | "err", message
-local function settle(s, ctx, st, op)
-	local res, why = send(st, op, ctx.now)
+local function settle(s, ctx, st, op, first)
+	local res, why = send(st, op, ctx.now, first)
 	if res == "ok" or res == "dup" then
 		s.exq[op.id] = nil
 		give(s, op)
@@ -665,8 +689,8 @@ function E._trade(s, ctx, st, kind, sym, amt)
 		untake(s, op)
 		return false, "The exchange trade didn't go through (your game couldn't be saved). Try again in a moment"
 	end
-	-- 2. the stock doc
-	local r, msg = settle(s, ctx, st, op)
+	-- 2. the stock doc (first send; every later settle of this id is a retry)
+	local r, msg = settle(s, ctx, st, op, true)
 	if r == "err" then
 		return true, note .. "Your exchange trade is on its way (the exchange is slow right now)"
 	end
@@ -713,7 +737,38 @@ function E.Pool(s, ctx, kind, amt)
 	return false, "Unknown action"
 end
 
--- owner: credit the fills and commissions in my inbox once (web exiCollect / exCollect), save, then tombstone them
+-- world_nyse UpdateAsync transforms (Main.server.lua NYSE.claim / NYSE.release; web exClaim). Claim: only while no one owns it
+-- (0 / missing) or uid already does -> uid; otherwise nil (no write) and the current owner. Release: back to 0 only if uid holds it.
+function E.NyseClaim(old, uid)
+	local o = math.floor(num(old))
+	if o > 0 and o ~= uid then
+		return nil, o
+	end
+	return uid, nil
+end
+function E.NyseRelease(old, uid)
+	if math.floor(num(old)) == uid then
+		return 0
+	end
+	return nil
+end
+
+-- the owner lost the exchange (another player owns world_nyse): the account pool goes back to their cash once, like the exchange
+-- account (s.exch.cap). Only what the pool held comes back (a negative pool is written off, never charged); the pool is closed
+-- (0). Returns the amount refunded. Buyers keep their s.exb: they can sell those shares back to the new owner's exchange (paid by
+-- the game, as every sell-back) or sell them on the game market.
+function E.Lost(s)
+	E.S(s)
+	local v = math.max(0, math.floor(s.expool))
+	s.expool = 0
+	s.cash = num(s.cash) + v
+	return v
+end
+
+-- owner: credit the fills and commissions in my inbox once (web exiCollect / exCollect), save, then tombstone them.
+-- s.exfd only guards ids still in the inbox queue (credited, tombstone not written yet); once an id has left the queue the
+-- inbox tombstone (box.done) stops it being queued again, so s.exfd drops it. The inbox is read uncached (st.qget): a stale
+-- read could miss an id that is still queued.
 local function collect(s, ctx, st, log)
 	local okQ, box = st.qget(ctx.uid)
 	if not okQ then
@@ -795,11 +850,12 @@ local function collect(s, ctx, st, log)
 			inq = left
 		end
 	end
-	for id, t in pairs(s.exfd) do
-		if ctx.now - num(t) > E.KEEP and not inq[id] then
+	for id in pairs(s.exfd) do
+		if not inq[id] then
 			s.exfd[id] = nil
 		end
 	end
+	E.FdCap(s.exfd)
 end
 
 -- every 30 s (and on join after the join window): settle my open trade, send waiting fills, publish my account, and as owner

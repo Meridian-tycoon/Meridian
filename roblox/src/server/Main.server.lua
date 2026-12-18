@@ -99,24 +99,69 @@ if not okStore then
 end
 
 -- One stock exchange per server (web world/nyse): owner's user id in the DataStore, mirrored to ReplicatedStorage.NyseOwner.
-local NYSE = { owner = nil }
-local function nyseSet(uid)
-	NYSE.owner = uid
-	RS:SetAttribute("NyseOwner", uid or 0)
-	if store then
-		task.spawn(pcall, function()
-			store:SetAsync("world_nyse", uid or 0)
+-- known = this server has read (or atomically written) world_nyse at least once; until then it never claims or takes the exchange
+-- from anyone on its local view. Every write is an atomic UpdateAsync (web exClaim), never a plain SetAsync.
+local NYSE = { owner = nil, known = store == nil, XS = require(Shared:WaitForChild("ExStock")) }
+local function nyseShow(uid)
+	if NYSE.owner ~= uid then
+		NYSE.owner = uid
+		RS:SetAttribute("NyseOwner", uid or 0)
+	end
+end
+-- read world_nyse (startup and every minute); a 0 / missing owner clears the local one. Returns true if the read worked.
+function NYSE.read()
+	if not store then
+		return false
+	end
+	local ok, v = pcall(store.GetAsync, store, "world_nyse")
+	if not ok then
+		return false
+	end
+	v = tonumber(v)
+	NYSE.known = true
+	nyseShow(v and v > 0 and v or nil)
+	return true
+end
+-- claim world_nyse for uid in one atomic write, only while no one owns it or uid already does.
+-- Returns "ok", "other" (another player owns it; the local owner follows the store) or "err" (DataStore not reachable).
+function NYSE.claim(uid)
+	if not store then
+		if NYSE.owner and NYSE.owner ~= uid then
+			return "other"
+		end
+		nyseShow(uid)
+		return "ok"
+	end
+	local other
+	local ok = pcall(function()
+		store:UpdateAsync("world_nyse", function(old)
+			local v, o = NYSE.XS.NyseClaim(old, uid)
+			other = o
+			return v
 		end)
+	end)
+	if not ok then
+		return "err"
+	end
+	NYSE.known = true
+	nyseShow(other or uid)
+	return other and "other" or "ok"
+end
+-- give a claim back (only if uid still holds it)
+function NYSE.release(uid)
+	if store then
+		pcall(function()
+			store:UpdateAsync("world_nyse", function(old)
+				return NYSE.XS.NyseRelease(old, uid)
+			end)
+		end)
+	end
+	if NYSE.owner == uid then
+		nyseShow(nil)
 	end
 end
 if store then
-	task.spawn(function()
-		local ok, v = pcall(store.GetAsync, store, "world_nyse")
-		if ok and tonumber(v) and tonumber(v) > 0 then
-			NYSE.owner = tonumber(v)
-			RS:SetAttribute("NyseOwner", NYSE.owner)
-		end
-	end)
+	task.spawn(NYSE.read)
 end
 local function exAct()
 	local px, open = {}, {}
@@ -1638,13 +1683,21 @@ task.spawn(function()
 				Galaxy.Tick(s)
 				if Exchange.Own(s) then
 					if NYSE.owner and NYSE.owner ~= player.UserId then
-						table.insert(cl, "🏛 " .. s.exch.name .. " now belongs to another player")
-						s.cash += math.max(0, s.exch.cap or 0)
+						-- lost it: the exchange account (cap) and the account pool (s.expool, ExStock.Lost) come back once
+						local back = math.max(0, s.exch.cap or 0)
+						s.cash += back
+						back += NYSE.XS.Lost(s)
+						table.insert(cl, ("🏛 %s now belongs to another player%s"):format(s.exch.name, back > 0 and (": %s from its accounts returned to you"):format(NYSE.XS.money(back)) or ""))
 						s.exch = nil
 					else
 						Exchange.Tick(s, hours, exAct())
-						if not NYSE.owner then
-							nyseSet(player.UserId)
+						-- unowned in the store's last answer: claim it atomically (never on a server that hasn't read world_nyse yet)
+						if not NYSE.owner and NYSE.known and not NYSE.claiming and os.clock() - (NYSE.claimAt or -math.huge) >= 30 then
+							NYSE.claiming, NYSE.claimAt = true, os.clock()
+							task.spawn(function()
+								NYSE.claim(player.UserId)
+								NYSE.claiming = nil
+							end)
 						end
 					end
 				end
@@ -1870,6 +1923,8 @@ function handlers.devstart(player, s)
 	if not Economy.IsDev(player) then
 		return false, "Developer only"
 	end
+	-- the exchange only if no one else owns it (atomic claim; never taken from a different current owner)
+	local nyse = NYSE.claim(player.UserId)
 	for k in pairs(s) do
 		s[k] = nil
 	end
@@ -1882,11 +1937,13 @@ function handlers.devstart(player, s)
 	local g = Gov.G(s, "Canada")
 	g.ctrl, g.polCtrl = true, true
 	s.wcl = { at = os.time() }
-	s.exch = { name = "Meridia Stock Exchange", at = os.time(), mgr = 1, cap = 0, tot = 0 }
-	nyseSet(player.UserId)
+	if nyse == "ok" then
+		s.exch = { name = "Meridia Stock Exchange", at = os.time(), mgr = 1, cap = 0, tot = 0 }
+	end
 	s.devp = true -- web dev powers: government immunity, 100% approval
 	task.spawn(save, player)
-	return true, "Fresh start: $500B, Leader of Canada, World Council Leader, stock exchange owner"
+	return true, "Fresh start: $500B, Leader of Canada, World Council Leader"
+		.. (nyse == "ok" and ", stock exchange owner" or nyse == "other" and " (the stock exchange belongs to another player)" or " (the stock exchange couldn't be reached: buy it in its city later)")
 end
 -- answer an antitrust probe from the city Business tab: "sell" | "fine" | "lobby"
 function handlers.antitrust(player, s, a)
@@ -1917,33 +1974,19 @@ function handlers.exch(player, s, a, v)
 	local claimed = false
 	if a == "buy" and store and not Exchange.Own(s) and city == Exchange.C.city and s.cash >= Exchange.C.cost and not (NYSE.owner and NYSE.owner ~= player.UserId) then
 		-- web exClaim: one exchange for every server, so claim world_nyse in one atomic write (a stale server can't sell it twice)
-		local other
-		local okC = pcall(function()
-			store:UpdateAsync("world_nyse", function(old)
-				local o = tonumber(old) or 0
-				if o > 0 and o ~= player.UserId then
-					other = o
-					return nil
-				end
-				other = nil
-				return player.UserId
-			end)
-		end)
-		if not okC then
+		local r = NYSE.claim(player.UserId)
+		if r == "err" then
 			return false, "Couldn't reach the exchange, try again in a moment"
-		end
-		if other then
-			NYSE.owner = other
-			RS:SetAttribute("NyseOwner", other)
+		elseif r == "other" then
 			return false, "Another player owns the exchange"
 		end
 		claimed = true
 	end
 	local ok, msg = Exchange.Act2(s, a, v, NYSE.owner, player.UserId, city)
 	if ok and a == "buy" then
-		nyseSet(player.UserId)
+		nyseShow(player.UserId)
 	elseif claimed then
-		nyseSet(NYSE.owner) -- not bought after all: give the claim back
+		NYSE.release(player.UserId) -- not bought after all: give the claim back
 	end
 	return ok, msg
 end
@@ -3757,10 +3800,11 @@ do
 		EXS.ds = DataStoreService:GetDataStore("meridia_exch_v1")
 	end)
 	EXS.st = {
-		get = function(k)
+		-- cached = a read for the board / account mirror only (up to a few seconds old is fine); trades always go through UpdateAsync
+		get = function(k, cached)
 			return pcall(function()
 				local o = Instance.new("DataStoreGetOptions")
-				o.UseCache = false
+				o.UseCache = cached == true
 				return (EXS.ds:GetAsync(k, o))
 			end)
 		end,
@@ -3841,15 +3885,8 @@ do
 		end
 	end
 	local function refresh()
-		if store then
-			local okN, v = pcall(store.GetAsync, store, "world_nyse")
-			v = okN and tonumber(v) or nil
-			if v and v > 0 and v ~= NYSE.owner then
-				NYSE.owner = v
-				RS:SetAttribute("NyseOwner", v)
-			end
-		end
-		local okI, doc = EXS.st.get("inv")
+		NYSE.read() -- follows world_nyse, including back to no owner
+		local okI, doc = EXS.st.get("inv", true)
 		if okI then
 			local d = XS.Norm(doc)
 			EXS.inv = XS.Inv(doc, NYSE.owner)
@@ -3860,7 +3897,7 @@ do
 		end
 		local op = NYSE.owner and Players:GetPlayerByUserId(NYSE.owner)
 		if op then
-			local okA, acct = EXS.st.get("acct")
+			local okA, acct = EXS.st.get("acct", true)
 			if okA then
 				pcall(function()
 					RS:SetAttribute("ExAcct", HttpService:JSONEncode(XS.Accts(acct, NYSE.owner)))
@@ -3900,20 +3937,26 @@ do
 			return
 		end
 		for try = 1, 3 do
-			EXS.ok = (EXS.st.get("inv")) and true or false
+			EXS.ok = (EXS.st.get("inv", true)) and true or false
 			if EXS.ok then
 				break
 			end
 			task.wait(5 * try)
 		end
 		if not EXS.ok then
-			warn("Meridia: exchange stock unavailable (DataStore not reachable)")
-			return
+			warn("Meridia: exchange stock unavailable (DataStore not reachable); retrying every minute")
 		end
-		local sweepAt = -30
+		local sweepAt, tryAt = -30, os.clock()
 		while true do
 			local t = os.clock()
-			if next(states) and (t - EXS.at >= 60 or (EXS.dirty and t - EXS.at >= 5)) then
+			if not EXS.ok then
+				-- startup probe failed: retry on the 60 s refresh beat (and keep world_nyse fresh meanwhile)
+				if t - tryAt >= 60 then
+					tryAt = t
+					NYSE.read()
+					EXS.ok = (EXS.st.get("inv", true)) and true or false
+				end
+			elseif next(states) and (t - EXS.at >= 60 or (EXS.dirty and t - EXS.at >= 5)) then
 				EXS.at, EXS.dirty = t, false
 				pcall(refresh)
 			end

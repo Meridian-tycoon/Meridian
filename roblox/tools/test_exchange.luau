@@ -465,6 +465,144 @@ do
 	check("owed back", E.Owed({ { n = "a", h = { LUMN = 2 } } }, { LUMN = 10 }) == 20)
 end
 
+-- ---------- 10. review fixes: s.exfd bounded, pool refund on loss, atomic world_nyse, DataStore budget ----------
+local function cnt(t)
+	local n = 0
+	for _ in pairs(t or {}) do
+		n += 1
+	end
+	return n
+end
+-- A. collected fill ids leave s.exfd once the inbox tombstone is written
+do
+	local S = newStore()
+	local o = owner(1e10)
+	E.S(o.s)
+	for i = 1, 50 do
+		E.Deliver(S.st, { id = "fa-" .. i, to = OWNER, by = 6, bn = "P6", s = "LUMN", q = 1, amt = 1, pr = 230, t = clock })
+	end
+	local c0 = o.s.cash
+	E.Sweep(o.s, o.ctx(), S.st)
+	check("A: 50 fills credited once", o.s.cash == c0 + 50 and qlen(S, OWNER) == 0, o.s.cash - c0)
+	check("A: exfd empty after the tombstone write", next(o.s.exfd) == nil, cnt(o.s.exfd))
+	check("A: tombstones kept in the inbox", cnt(S.box[OWNER].done) == 50)
+	E.Deliver(S.st, { id = "fa-7", to = OWNER, by = 6, bn = "P6", s = "LUMN", q = 1, amt = 1, pr = 230, t = clock })
+	E.Sweep(o.s, o.ctx(), S.st)
+	check("A: redelivery after exfd dropped it still blocked by the tombstone", o.s.cash == c0 + 50 and qlen(S, OWNER) == 0)
+	-- the tombstone write lands but its answer is lost: ids kept until the inbox shows they're gone
+	for i = 1, 3 do
+		E.Deliver(S.st, { id = "fl-" .. i, to = OWNER, by = 6, bn = "P6", s = "LUMN", q = 1, amt = 1, pr = 230, t = clock })
+	end
+	S.lose = true
+	E.Sweep(o.s, o.ctx(), S.st)
+	S.lose = false
+	check("A: lost tombstone answer keeps the ids", cnt(o.s.exfd) == 3 and o.s.cash == c0 + 53)
+	E.Sweep(o.s, o.ctx(), S.st)
+	check("A: next sweep sees them gone and drops them, no double credit", next(o.s.exfd) == nil and o.s.cash == c0 + 53)
+	-- the owner's save fails: credited in memory, ids kept while still queued, then tombstoned once
+	E.Deliver(S.st, { id = "fs-1", to = OWNER, by = 6, bn = "P6", s = "LUMN", q = 1, amt = 1, pr = 230, t = clock })
+	o.failSave = true
+	E.Sweep(o.s, o.ctx(), S.st)
+	o.failSave = false
+	check("A: failed save keeps the queued id", o.s.exfd["fs-1"] ~= nil and qlen(S, OWNER) == 1)
+	E.Sweep(o.s, o.ctx(), S.st)
+	check("A: then tombstoned once, not paid twice", o.s.cash == c0 + 54 and qlen(S, OWNER) == 0 and next(o.s.exfd) == nil)
+	-- an old save that kept 30 days of ids is trimmed
+	local big = {}
+	for i = 1, 5000 do
+		big["old-" .. i] = clock - i
+	end
+	local s2 = { cash = 0, exfd = big }
+	E.S(s2)
+	check("A: old exfd capped", cnt(s2.exfd) == E.FDMAX and s2.exfd["old-1"] ~= nil and s2.exfd["old-5000"] == nil)
+end
+-- B. the owner loses the exchange: the pool comes back once, never more than it held
+do
+	local s = { cash = 100, expool = 1234.6 }
+	local v = E.Lost(s)
+	check("B: pool refunded", v == 1234 and s.cash == 1334 and s.expool == 0)
+	check("B: only once", E.Lost(s) == 0 and s.cash == 1334)
+	local n = { cash = 100, expool = -5000 }
+	check("B: negative pool written off, never charged", E.Lost(n) == 0 and n.cash == 100 and n.expool == 0)
+	local z = { cash = 7, expool = 0 / 0 }
+	check("B: NaN pool refunds nothing", E.Lost(z) == 0 and z.cash == 7 and z.expool == 0)
+	-- a buyer of the old owner sells back to the new owner's exchange: paid by the game, stock and fill go to the new owner
+	local S = newStore()
+	world.owner = OWNER
+	local o = owner(1e10)
+	T(o, S, "stock", "LUMN", 100)
+	local b = player(11, 1e8)
+	T(b, S, "buy", "LUMN", 10)
+	local nw = player(12, 1e10)
+	nw.s.exch = { name = "New", at = 9000, mgr = 0, cap = 0, tot = 0 }
+	world.owner = 12
+	T(nw, S, "stock", "MCRS", 1)
+	local c0 = b.s.cash
+	local ok, msg = T(b, S, "sell", "LUMN", 4)
+	check("B: old exchange shares sell back to the new owner", ok and near(b.s.cash, c0 + PX.LUMN * 4 * 0.996) and b.s.exb.LUMN == 6, msg)
+	check("B: stock and fill go to the new owner", S.kv.inv.uid == 12 and inv(S, "LUMN") == 4 and qlen(S, 12) == 1)
+	world.owner = nil
+	ok, msg = T(b, S, "sell", "LUMN", 1)
+	check("B: no owner -> refused, nothing taken (shares still held to sell on the game market)", not ok and b.s.exb.LUMN == 6 and b.s.mkt.hold.LUMN.q == 6, msg)
+	world.owner = OWNER
+end
+-- C. world_nyse claims: atomic transform, never taken from a different current owner
+do
+	local v, o = E.NyseClaim(nil, 5)
+	check("C: unowned (nil) -> claimed", v == 5 and o == nil)
+	v, o = E.NyseClaim(0, 5)
+	check("C: unowned (0) -> claimed", v == 5 and o == nil)
+	v, o = E.NyseClaim(5, 5)
+	check("C: already mine -> kept", v == 5 and o == nil)
+	v, o = E.NyseClaim(7, 5)
+	check("C: another owner -> no write, owner reported", v == nil and o == 7)
+	v, o = E.NyseClaim("garbage", 5)
+	check("C: bad stored value counts as unowned", v == 5)
+	check("C: release only my own claim", E.NyseRelease(5, 5) == 0 and E.NyseRelease(7, 5) == nil and E.NyseRelease(nil, 5) == nil)
+end
+-- D. DataStore budget: small ledger, account list and tombstones; a busy ledger never expires a fresh trade
+do
+	check("D: caps", E.PMAX == 300 and E.ACCTMAX == 1000 and E.DONEMAX == 500)
+	local S = newStore()
+	world.owner = OWNER
+	local o = owner(1e12)
+	T(o, S, "stock", "LUMN", 10000)
+	local d = E.Norm(S.kv.inv)
+	for i = 1, 400 do
+		d.p[tostring(1000 + i)] = { t = clock - 100 + i * 0.01, a = { "x-" .. i } }
+	end
+	S.kv.inv = d
+	local acct = { a = {} }
+	for i = 1, 1200 do
+		acct.a[tostring(5000 + i)] = { n = "P", h = { LUMN = 1 }, t = clock - 1000 + i * 0.1 }
+	end
+	S.kv.acct = acct
+	local b = player(20, 1e9)
+	local ok, msg = T(b, S, "buy", "LUMN", 1)
+	check("D: buy ok with a full ledger", ok, msg)
+	check("D: ledger capped at PMAX, newest kept", cnt(S.kv.inv.p) == E.PMAX and S.kv.inv.p["20"] ~= nil and S.kv.inv.p["1001"] == nil)
+	check("D: cut is recent (oldest dropped 100 s ago)", S.kv.inv.cut > clock - 300)
+	check("D: account list capped, mine kept", cnt(S.kv.acct.a) == E.ACCTMAX and S.kv.acct.a["20"] ~= nil)
+	local c = player(21, 1e9)
+	ok, msg = T(c, S, "buy", "LUMN", 1)
+	check("D: a fresh trade isn't expired by a recent cut", ok and c.s.mkt ~= nil and c.s.mkt.hold.LUMN.q == 1 and msg:find("Bought") ~= nil, msg)
+	-- a retry whose id the ledger dropped is settled by Expire (buy refunded), the stock untouched
+	local x = player(22, 1e6)
+	E.S(x.s)
+	local op = { id = "22-old", k = "buy", s = "LUMN", q = 1, p = PX.LUMN, c = PX.LUMN * 1.004, o = OWNER, by = 22, t = clock - 50 }
+	x.s.cash -= op.c
+	x.s.exq[op.id] = op
+	local before = inv(S, "LUMN")
+	E.Sweep(x.s, x.ctx(), S.st)
+	check("D: retry older than the cut expires safely", near(x.s.cash, 1e6) and inv(S, "LUMN") == before and next(x.s.exq) == nil)
+	-- inbox tombstones capped
+	for i = 1, 600 do
+		E.Deliver(S.st, { id = "td-" .. i, to = OWNER, by = 6, bn = "P6", s = "LUMN", q = 1, amt = 0, pr = 1, t = clock })
+	end
+	E.Sweep(o.s, o.ctx(), S.st)
+	check("D: tombstones capped", cnt(S.box[OWNER].done) <= E.DONEMAX and qlen(S, OWNER) == 0, cnt(S.box[OWNER].done))
+end
+
 print(("test_exchange: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_exchange failed")
