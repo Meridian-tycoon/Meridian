@@ -1007,8 +1007,8 @@ function handlers.lcflag(player, s, ci, f)
 	end
 	return true, "Updated"
 end
--- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell from the center
-function handlers.lcmove(player, s, ci, g, dir)
+-- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell a share f (web: 25% or all) from the center
+function handlers.lcmove(player, s, ci, g, dir, f)
 	local L = LC.Get(s, ci)
 	if not L or not Data.Goods[g] then
 		return false, "No logistics center here"
@@ -1034,11 +1034,15 @@ function handlers.lcmove(player, s, ci, g, dir)
 		inv[g] = (inv[g] or 0) + q
 		return true, ("Moved %d to the depot"):format(q)
 	elseif dir == "sell" then
-		local q = L.inv[g] or 0
-		local v = Economy.SellPrice(g, Data.Cities[ci]) * q
-		L.inv[g] = nil
-		s.cash += v
-		return true, ("Sold for $%d"):format(math.floor(v))
+		-- web lcSell (data-f .25 / 1): the server picks the share and the price; goods out and cash in happen together in LC.Sell
+		if f ~= nil and f ~= 0.25 and f ~= 1 then
+			return false, "Bad amount"
+		end
+		local v, msg = LC.Sell(s, ci, g, (L.inv[g] or 0) * (f or 1))
+		if v > 0 then
+			More.mods.baz.Sale(s, g, v)
+		end
+		return v > 0, msg
 	end
 	return false, "Bad move"
 end
@@ -1059,6 +1063,10 @@ function handlers.contract(player, s, id)
 end
 function handlers.air(player, s, a, x, y)
 	return Airline.Act(s, a, x, y)
+end
+-- web TPOL / data-txp: a hub's auto-dispatch policy (Logistics.SetPol checks the hub, Dispatch software and the policy name)
+function handlers.hubpol(player, s, ci, p)
+	return Logistics.SetPol(s, ci, p)
 end
 function handlers.logiauto(player, s)
 	local l = Logistics.LG(s)

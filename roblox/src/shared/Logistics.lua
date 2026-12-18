@@ -2,6 +2,8 @@
 -- Hired carriers: rival companies move goods between your depots (even overseas) for a fee; lost loads are refunded. The fee follows
 -- the freight fuel index and your freight reputation (Fleet.HireM, web fxHire); shipments in flight are capped (Fleet.SlotCap, web fxCap).
 -- Contracts: with a Trucking company in a city (a hub), rivals post haulage jobs; your contract trucks deliver them for pay.
+-- Dispatch policy (web TPOL, hubPol, trPick): with Dispatch software each hub auto-takes offers by its own policy (Manual only /
+-- Best pay / Best pay per hour / Nearest cargo / Quickest trip). The policy only picks WHICH offer; it never changes any pay.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -29,6 +31,12 @@ L.HU = {
 	{ k = "dock", n = "Loading docks", d = "+15% cargo (and pay) on new contracts from this hub.", base = 90000, g = 1.9, max = 4 },
 	{ k = "fuel", n = "Fuel station", d = "+5% pay on contracts from this hub (cheaper fuel).", base = 70000, g = 1.8, max = 4 },
 }
+-- web TPOL 6387: hub auto-dispatch policies, in web order
+L.TPOL = { { "off", "Manual only" }, { "pay", "Best pay" }, { "rate", "Best pay per hour" }, { "near", "Nearest cargo" }, { "fast", "Quickest trip" } }
+L.TPOLK = {}
+for _, p in ipairs(L.TPOL) do
+	L.TPOLK[p[1]] = p[2]
+end
 L.LUK = {}
 for _, u in ipairs(L.LU) do
 	L.LUK[u.k] = u
@@ -322,15 +330,81 @@ function L.Run(s)
 			end
 		end
 	end
-	if lvl(s, "dispatch") > 0 and l.auto then
-		table.sort(l.offers, function(a, b)
-			return a.pay > b.pay
-		end)
-		while #l.jobs < l.trucks and l.offers[1] do
-			L.Accept(s, l.offers[1].id)
+	-- web runLogi: each hub takes offers by its own policy (trPick) while trucks are free; "off" hubs are left to manual
+	if lvl(s, "dispatch") > 0 and l.auto ~= false then
+		for _, ci in ipairs(hubs) do
+			local pol = L.HubPol(s, ci)
+			if pol ~= "off" then
+				local guard = 0
+				while #l.jobs < l.trucks and guard < 100 do
+					guard += 1
+					local o = L.Pick(s, ci, pol)
+					if not (o and L.Accept(s, o.id)) then
+						break
+					end
+				end
+			end
 		end
 	end
 	return log
+end
+
+-- web hubPol: the hub's own policy; unset (or unknown, web hubFix) falls back to Best pay with Dispatch software, else Manual only
+function L.HubPol(s, ci)
+	local hub = ((L.LG(s).hub or {})[tostring(ci)]) or {}
+	local p = hub.pol
+	if type(p) == "string" and p ~= "" and L.TPOLK[p] then
+		return p
+	end
+	return lvl(s, "dispatch") > 0 and "pay" or "off"
+end
+-- web trPick 6445: which offer of hub ci the policy takes first (nil for "off" or no offers). Ties keep board order (stable).
+function L.Pick(s, ci, pol)
+	local key
+	if pol == "pay" then
+		key = function(o)
+			return -o.pay
+		end
+	elseif pol == "rate" then
+		key = function(o)
+			return -o.pay / L.JobSec(s, o)
+		end
+	elseif pol == "near" then
+		key = function(o)
+			return o.km
+		end
+	elseif pol == "fast" then
+		key = function(o)
+			return L.JobSec(s, o)
+		end
+	else
+		return nil
+	end
+	local best, bk = nil, nil
+	for _, o in ipairs(L.LG(s).offers or {}) do
+		if o.from == ci then
+			local k = key(o)
+			if best == nil or k < bk then
+				best, bk = o, k
+			end
+		end
+	end
+	return best
+end
+-- web data-txp change handler 12193: only for a hub you own, only with Dispatch software, only a known policy
+function L.SetPol(s, ci, p)
+	ci = tonumber(ci)
+	if type(p) ~= "string" or not L.TPOLK[p] then
+		return false, "Unknown policy"
+	end
+	if not (ci and table.find(L.Hubs(s), ci)) then
+		return false, "Own a Trucking company here first"
+	end
+	if lvl(s, "dispatch") <= 0 then
+		return false, "Buy Dispatch software first"
+	end
+	L.HB(s, ci).pol = p
+	return true, ("Dispatch policy: %s"):format(L.TPOLK[p])
 end
 
 return L

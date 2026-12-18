@@ -1,0 +1,213 @@
+-- Stub tests for Carriers dispatch policy and logistics-center sales (plan task 16; web TPOL 6387, hubPol 6430, trPick 6445,
+-- runLogi 6447, lcRep 15453, lcDay 15454, lcSell 15465, lcMkt 15470) in Logistics.lua and LogiCenter.lua.
+-- The modules read `script.Parent` at load and the luau CLI sandboxes required modules, so their sources are passed in as arguments
+-- and loaded with loadstring + setfenv into a stub environment.
+-- Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_logistics.luau -a "$(cat roblox/src/shared/Logistics.lua)" "$(cat roblox/src/shared/LogiCenter.lua)" "$(cat roblox/src/server/Main.server.lua)"
+local logiSrc, lcSrc, serverSrc = ...
+assert(type(logiSrc) == "string" and #logiSrc > 1000 and type(lcSrc) == "string" and #lcSrc > 500, "pass Logistics.lua and LogiCenter.lua sources (see header)")
+
+local Data = require("../src/shared/GameData")
+
+local pass, fail = 0, 0
+local function check(name, cond, extra)
+	if cond then
+		pass += 1
+	else
+		fail += 1
+		print("FAIL " .. name .. (extra ~= nil and (" :: " .. tostring(extra)) or ""))
+	end
+end
+local function near(a, b, e)
+	return math.abs(a - b) < (e or 1e-6)
+end
+
+local clock = 1.8e9
+local fakeOs = setmetatable({
+	time = function(t)
+		return t and os.time(t) or clock
+	end,
+}, { __index = os })
+local fakeMath = setmetatable({
+	random = function(a, b)
+		if a == nil then
+			return 0.99 -- never late, never stolen
+		end
+		return b or a
+	end,
+}, { __index = math })
+local Research = { VehSpd = function() return 1 end }
+local Retail = { RIVALS = { { n = "Carrier One" }, { n = "Carrier Two" } } }
+local Fleet = {
+	Tpu = function() return 1 end,
+	Km = function() return 1000 end,
+	Landmass = function() return 1 end,
+	HireM = function() return 1 end,
+	SlotCap = function() return 5 end,
+	ShopTrucks = function() return 0 end,
+	ShopSpd = function() return 1 end,
+}
+local Economy = {
+	PRICE = { 0.6, 0.8, 1, 1.35, 1.8 },
+	SellPrice = function(g, c)
+		return Data.Goods[g].price * 0.9
+	end,
+}
+local Shared = { WaitForChild = function(_, n) return n end }
+local function load(src, name, mods)
+	local env = setmetatable({ script = { Parent = Shared }, os = fakeOs, math = fakeMath }, { __index = getfenv(1) })
+	env.require = function(n)
+		local m = mods[n]
+		assert(m ~= nil, "unstubbed module " .. tostring(n))
+		return m
+	end
+	local f = assert(loadstring(src, name))
+	setfenv(f, env)
+	return f()
+end
+local L = load(logiSrc, "Logistics", { GameData = Data, Research = Research, Retail = Retail, Fleet = Fleet })
+local LC = load(lcSrc, "LogiCenter", { GameData = Data, Fleet = Fleet, Economy = Economy })
+
+for _, n in ipairs({ "HubPol", "Pick", "SetPol" }) do
+	check("Logistics." .. n .. " exists", type(L[n]) == "function")
+end
+for _, n in ipairs({ "Rep", "Sell", "Mkt" }) do
+	check("LogiCenter." .. n .. " exists", type(LC[n]) == "function")
+end
+check("TPOL has the 5 web policies in order", type(L.TPOL) == "table" and #L.TPOL == 5 and L.TPOL[1][1] == "off" and L.TPOL[2][1] == "pay" and L.TPOL[3][1] == "rate" and L.TPOL[4][1] == "near" and L.TPOL[5][1] == "fast")
+if fail > 0 then
+	print(("logistics: %d passed, %d failed"):format(pass, fail))
+	error("logistics API missing")
+end
+
+-- ---------- dispatch policy ----------
+local HUB, OTHER = 1, 2
+local function mkState(dispatch)
+	local s = { cash = 0, shops = { { k = "trucking", city = HUB, level = 1 } } }
+	local l = L.LG(s)
+	l.up.dispatch = dispatch and 1 or nil
+	l.trucks = 2
+	l.last = { [tostring(HUB)] = clock } -- no new offers this tick
+	-- a: best pay, long; b: nearest and quickest, low pay; c: best pay per hour
+	l.offers = {
+		{ id = 1, ri = 1, from = HUB, to = OTHER, km = 3000, tons = 30, g = "steel", pay = 90000, exp = clock + 600 },
+		{ id = 2, ri = 1, from = HUB, to = OTHER, km = 200, tons = 30, g = "steel", pay = 4000, exp = clock + 600 },
+		{ id = 3, ri = 2, from = HUB, to = OTHER, km = 900, tons = 30, g = "steel", pay = 60000, exp = clock + 600 },
+	}
+	return s
+end
+do
+	local s = mkState(true)
+	check("pay picks the best pay", L.Pick(s, HUB, "pay").id == 1)
+	check("near picks the nearest", L.Pick(s, HUB, "near").id == 2)
+	check("fast picks the quickest", L.Pick(s, HUB, "fast").id == 2)
+	check("rate picks the best pay per hour", L.Pick(s, HUB, "rate").id == 3, L.Pick(s, HUB, "rate").id)
+	check("off picks nothing", L.Pick(s, HUB, "off") == nil)
+	check("other city has nothing to pick", L.Pick(s, OTHER, "pay") == nil)
+	check("default with dispatch is Best pay", L.HubPol(s, HUB) == "pay")
+	L.HB(s, HUB).pol = "bogus"
+	check("unknown policy falls back to default", L.HubPol(s, HUB) == "pay")
+	check("default without dispatch is Manual", L.HubPol(mkState(false), HUB) == "off")
+end
+do -- SetPol validation
+	local s = mkState(false)
+	local ok = L.SetPol(s, HUB, "near")
+	check("SetPol refused without Dispatch software", not ok)
+	s = mkState(true)
+	check("SetPol refused for a city that is not a hub", not (L.SetPol(s, OTHER, "near")))
+	check("SetPol refused for an unknown policy", not (L.SetPol(s, HUB, "steal")))
+	check("SetPol refused for a non-string policy", not (L.SetPol(s, HUB, 5)))
+	check("SetPol accepts a known policy", (L.SetPol(s, HUB, "near")) and L.HubPol(s, HUB) == "near")
+end
+do -- Run: the policy only chooses which job; pay is untouched
+	local s = mkState(true)
+	L.SetPol(s, HUB, "near")
+	s.logi.trucks = 1
+	L.Run(s)
+	local j = s.logi.jobs[1]
+	check("near policy took the nearest job", #s.logi.jobs == 1 and j.id == 2, j and j.id)
+	check("pay unchanged by policy", j and j.pay == 4000)
+	check("cash unchanged at dispatch", s.cash == 0)
+	s = mkState(true)
+	L.SetPol(s, HUB, "off")
+	L.Run(s)
+	check("manual hub takes nothing", #s.logi.jobs == 0 and #s.logi.offers == 3)
+	s = mkState(true)
+	L.Run(s)
+	check("default pay policy fills both trucks by pay", #s.logi.jobs == 2 and s.logi.jobs[1].id == 1 and s.logi.jobs[2].id == 3)
+	s = mkState(true)
+	s.logi.auto = false
+	L.Run(s)
+	check("master switch off takes nothing", #s.logi.jobs == 0)
+	s = mkState(false)
+	L.Run(s)
+	check("no dispatch software takes nothing", #s.logi.jobs == 0)
+end
+
+-- ---------- logistics-center sales ----------
+local CI = 1
+local function lcState()
+	return { cash = 100, days = 7, lc = { [tostring(CI)] = { lv = 1, inv = { steel = 100, launches = 2 }, rx = true, upg = {} } } }
+end
+do
+	local s = lcState()
+	local px = Economy.SellPrice("steel")
+	local v = LC.Sell(s, CI, "steel", 25)
+	check("sell pays the server price x q", near(v, px * 25) and near(s.cash, 100 + px * 25), v)
+	check("sell removes the goods", near(s.lc["1"].inv.steel, 75))
+	check("report counts the sale", near(s.lc["1"].rep.sold, px * 25) and s.lc["1"].rep.d == 7)
+	local v2 = LC.Sell(s, CI, "steel", 1e9)
+	check("sell clamps to what is stored", near(v2, px * 75) and s.lc["1"].inv.steel == nil, v2)
+	local c0 = s.cash
+	check("selling again pays nothing", LC.Sell(s, CI, "steel", 10) == 0 and s.cash == c0)
+	check("gov goods have no buyer here", LC.Sell(s, CI, "launches", 1) == 0 and s.lc["1"].inv.launches == 2 and s.cash == c0)
+	check("NaN refused", LC.Sell(s, CI, "launches", 0 / 0) == 0)
+	s.lc["1"].inv.steel = 10
+	check("negative refused", LC.Sell(s, CI, "steel", -5) == 0 and s.lc["1"].inv.steel == 10 and s.cash == c0)
+	check("zero refused", LC.Sell(s, CI, "steel", 0) == 0)
+	check("unknown good refused", LC.Sell(s, CI, "gold_bars", 1) == 0)
+	check("no center refused", LC.Sell(s, 2, "steel", 1) == 0 and s.cash == c0)
+end
+do -- day report rotation
+	local s = lcState()
+	local L0 = s.lc["1"]
+	L0.inv.beef = 100
+	LC.Sell(s, CI, "steel", 10)
+	local sold = L0.rep.sold
+	LC.Day(s, {})
+	check("yesterday's report moved to prev", L0.prev and near(L0.prev.sold, sold) and L0.prev.d == 7)
+	check("new report keyed to the new day", L0.rep and L0.rep.d == 8 and L0.rep.sold == 0)
+	check("spoilage recorded", L0.rep.sp > 0, L0.rep.sp)
+	s.days = 8
+	LC.Sell(s, CI, "steel", 1)
+	check("sale on the new day adds to the same report", L0.rep.d == 8 and L0.rep.sold > 0)
+	for d = 9, 40 do
+		s.days = d - 1
+		LC.Day(s, {})
+	end
+	check("history keeps 14 days", #L0.hist == 14)
+	local old = { lv = 1, inv = { steel = 5 }, upg = {} } -- an old save: no rep/prev/hist
+	s.lc["2"] = old
+	LC.Day(s, {})
+	check("old save gets a report and no prev", old.rep and old.prev == nil)
+end
+do -- player-market listings from this center
+	local s = lcState()
+	s.pmk = { esc = { a = { k = "gd", c = CI, g = "steel", q = 5, px = 700, src = "lc" }, b = { k = "gd", c = 2, g = "steel", q = 5, px = 700, src = "lc" }, d = { k = "ore", c = CI, g = "he3", q = 1, px = 9, src = "wh" } } }
+	local mk = LC.Mkt(s, CI)
+	check("lists only this center's lc lots", #mk == 1 and mk[1].g == "steel" and mk[1].q == 5 and mk[1].p == 700)
+	check("empty when nothing listed", #LC.Mkt(lcState(), CI) == 0)
+end
+
+-- ---------- server wiring ----------
+if type(serverSrc) == "string" and #serverSrc > 1000 then
+	check("server sells from the center through LC.Sell", serverSrc:find("LC.Sell(s, ci, g,", 1, true) ~= nil)
+	check("server only accepts the web shares", serverSrc:find('f ~= nil and f ~= 0.25 and f ~= 1', 1, true) ~= nil)
+	check("server has the hubpol handler", serverSrc:find("function handlers.hubpol", 1, true) ~= nil and serverSrc:find("Logistics.SetPol(s, ci, p)", 1, true) ~= nil)
+	check("old inline full-stack sale is gone", serverSrc:find("L.inv[g] = nil\n\t\ts.cash += v", 1, true) == nil)
+end
+
+print(("logistics: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then
+	error("logistics tests failed")
+end
