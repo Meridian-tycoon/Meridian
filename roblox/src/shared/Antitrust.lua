@@ -255,6 +255,21 @@ local function open(s, ci, log, dev)
 	ai(s, ci, fine, log)
 end
 
+-- Dev test tool: open a probe in city ci right now (no roll, no share needed). Returns ok, message.
+function AT.Force(s, ci, log)
+	local c = Data.Cities[ci]
+	if not c then
+		return false, "Unknown city"
+	end
+	local m = AT.S(s)
+	if m.pr then
+		return false, "A probe is already open"
+	end
+	m.cd[tostring(ci)] = nil
+	probe(s, ci, AT.FineFor(s, ci), "Dev test: the " .. c.country .. " government", log)
+	return true, "Probe opened"
+end
+
 -- the business type "Sell weakest business" would sell in city ci: kind, display name, how many shops.
 -- Lowest summed profit wins; ties go to the first in Data.Biz order, then brands by name.
 function AT.Weakest(s, ci)

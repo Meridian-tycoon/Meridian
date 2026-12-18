@@ -1773,6 +1773,17 @@ function handlers.antitrust(player, s, a)
 	end
 	return ok, msg
 end
+function handlers.antitrustforce(player, s, ci)
+	if not Economy.IsDev(player) then
+		return false, "Dev only"
+	end
+	local log = {}
+	local ok, msg = Antitrust.Force(s, tonumber(ci), log)
+	for _, line in ipairs(log) do
+		logLine(s, line)
+	end
+	return ok, msg
+end
 function handlers.council(player, s, a, k, v)
 	return Council.Act(s, a, k, v)
 end

@@ -969,6 +969,11 @@ local function shopPage(parent, ci)
 				.. (" Above %d%% the %s government may open an antitrust case."):format(math.floor(AT.D.probe * 100 + 0.5), c.country)
 				.. (cd > os.time() and (" Cleared for %s."):format(AT.Dur(cd - os.time())) or ""), 12, T.muted, SANS, 3)
 			local pr = m.pr
+			if isDev and not pr then
+				pill(buttonRow(row(parent, 0), 1), "🧪 Dev: force antitrust probe", "chip", function()
+					act("antitrustforce", ci)
+				end)
+			end
 			if pr and tonumber(pr.city) == ci then
 				local pn = AT.Country(pr)
 				local lc = pn and Gov.LobbyCost(state, pn) or nil
