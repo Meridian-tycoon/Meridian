@@ -400,6 +400,16 @@ do
 	P.Sweep(b.s, b.ctx(), S.st)
 	check("claimed escrow, record missing too soon: refund", b.s.cash == 3e5 and P.Held(b.s) == 0, b.s.cash)
 	b.s.cash = 0
+	-- ... but an old-code "sold" record (expiry LEN + GRACE + 7 d after the write) can be gone before e + RTTL - SKEW: a claimed
+	-- escrow past max(e, claim) + OLD_TTL is spent (the seller may already have been paid from that record)
+	b.s.pauc.esc["9_5"] = { amt = 4e5, k = "cafe", c = 3, e = clock - 20 * 86400, claim = clock - P.OLD_TTL - 60 }
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("claimed escrow, old-code record expired: spent, no refund", b.s.cash == 0 and P.Held(b.s) == 0, b.s.cash)
+	-- ... and one just inside the old expiry is still refunded
+	b.s.pauc.esc["9_4"] = { amt = 2e5, k = "cafe", c = 3, e = clock - P.OLD_TTL, claim = clock - P.OLD_TTL + 3600 }
+	P.Sweep(b.s, b.ctx(), S.st)
+	check("claimed escrow, inside old expiry: refund", b.s.cash == 2e5 and P.Held(b.s) == 0, b.s.cash)
+	b.s.cash = 0
 	-- ... an unclaimed one is refunded however long ago it ended
 	b.s.pauc.esc["9_7"] = { amt = 5e5, k = "cafe", c = 3, e = clock - P.TTL - 1 }
 	P.Sweep(b.s, b.ctx(), S.st)

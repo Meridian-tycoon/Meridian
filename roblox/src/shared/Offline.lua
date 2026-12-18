@@ -20,6 +20,7 @@ local O = {}
 
 O.CAP = 720 * 3600 -- web OFFCAP (game hours) in real seconds
 O.NOTE = 5 * 60 -- web catchUp: the summary only after 5+ minutes away
+O.YIELD = 48 -- simulated hours between ctx.yield() calls (the server passes task.wait so a 30-day catch-up doesn't hold the thread)
 
 -- Seconds to catch up and whether the cap cut it. from = the save's stamp, led = the ledger's last catch-up end (nil if none).
 function O.Span(s, now, led)
@@ -57,7 +58,8 @@ end
 O.Fmt = fmtMoney
 
 -- d seconds away (from O.Span). ctx: inc(s) personal cash per hour (may be negative); shops(s, h); bal(s) company balances;
--- space(s, h); upk(s) HQ upkeep per hour; tax(s, h); hour(s) -> log lines (Bank.Hour). Missing callbacks are skipped.
+-- space(s, h); upk(s) HQ upkeep per hour; tax(s, h); hour(s) -> log lines (Bank.Hour); yield() called every O.YIELD simulated
+-- hours (task.wait on the server; tests leave it out). Missing callbacks are skipped.
 -- Returns { got, cost, hrs, stopped, log }: got = income (cash + company accounts), cost = upkeep and bank charges.
 function O.Run(s, d, ctx)
 	ctx = ctx or {}
@@ -71,7 +73,7 @@ function O.Run(s, d, ctx)
 	local bal = ctx.bal or function()
 		return 0
 	end
-	local done = 0
+	local done, steps = 0, 0
 	while done < total - 1e-9 do
 		local h = math.min(1, total - done)
 		local c0, b0 = s.cash, bal(s)
@@ -119,6 +121,10 @@ function O.Run(s, d, ctx)
 		r.hrs = done
 		if r.stopped then
 			break
+		end
+		steps += 1
+		if ctx.yield and steps % O.YIELD == 0 and done < total - 1e-9 then
+			ctx.yield()
 		end
 	end
 	return r

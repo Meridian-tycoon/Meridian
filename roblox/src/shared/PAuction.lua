@@ -45,6 +45,9 @@ P.SKEW = 86400 -- margin on every time rule that reads a missing record (far abo
 function P.Late(e, now)
 	return now >= (tonumber(e) or 0) + P.RTTL - P.SKEW
 end
+-- expiry of a "sold" record written by the old code (before RTTL): LEN + GRACE + 7 days from the write. Such a record can expire
+-- before e + RTTL - SKEW, so a claimed escrow whose record is gone past max(e, claim) + OLD_TTL is spent too (transitional rule)
+P.OLD_TTL = P.LEN + P.GRACE + 7 * 86400
 P.KEEP = 60 * 86400 -- collected payout ids are remembered at least this long, and until the payout queue no longer holds them (so one can't be collected twice)
 P.ESCMAX = 10 -- escrowed bids checked per sweep (the rest wait for the next sweeps, in turn)
 P.DOWN = "Business auctions are unavailable here (they need a live Roblox server with API services on)"
@@ -690,9 +693,10 @@ function P.Sweep(s, ctx, st, opts)
 				local top = a and a.hb == ctx.uid
 				local bn, cn = nm(ctx, e.k, e.c)
 				local sold = a and a.st == "sold" and top
-				if (not a and e.claim and P.Late(e.e, ctx.now)) or (sold and ctx.now >= (tonumber(a.rt) or tonumber(a.e) or 0) + P.RTTL - P.SKEW) then
+				local gone = not a and e.claim and (P.Late(e.e, ctx.now) or ctx.now >= math.max(tonumber(e.e) or 0, tonumber(e.claim) or 0) + P.OLD_TTL)
+				if gone or (sold and ctx.now >= (tonumber(a.rt) or tonumber(a.e) or 0) + P.RTTL - P.SKEW) then
 					-- I tried to claim it (the flag is saved before "sold" can be written) and the record is gone past the margin,
-					-- or my "sold" record is about to expire: it may have been sold to me and the seller paid from the record or
+					-- (or past an old-code record's shorter expiry, P.OLD_TTL after the claim), or my "sold" record is about to expire: it may have been sold to me and the seller paid from the record or
 					-- given the business back. Refunding could pay twice, so the escrow is settled as spent. A missing record I
 					-- never claimed, or one gone before e + RTTL - SKEW, was never sold: refunded below.
 					A.esc[id] = nil

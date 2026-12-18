@@ -160,6 +160,21 @@ do
 	end })
 	check("matches inc x hours", near(s.cash, 123 * 37.3), s.cash)
 end
+do
+	-- yield callback every O.YIELD simulated hours (not after the last hour); same result as without it
+	local s, n = { cash = 0 }, 0
+	local r = O.Run(s, 100 * H, { inc = function()
+		return 2
+	end, yield = function()
+		n += 1
+	end })
+	check("yields every 48 h", n == 2 and near(r.hrs, 100) and near(s.cash, 200), n)
+	n = 0
+	O.Run({ cash = 0 }, 96 * H, { yield = function()
+		n += 1
+	end })
+	check("no yield after the last hour", n == 1, n)
+end
 
 -- ---------- line ----------
 check("no line under 5 min", O.Line(4 * 60, { got = 100, cost = 0 }) == nil)

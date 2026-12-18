@@ -2151,7 +2151,19 @@ Players.PlayerAdded:Connect(function(player)
 			d, capped = O.Span(s, now, prev)
 		end
 		if d > 0 then
-			local r = O.Run(s, d, {
+			-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
+			local function copy(v)
+				if type(v) ~= "table" then
+					return v
+				end
+				local o = {}
+				for k, x in pairs(v) do
+					o[copy(k)] = copy(x)
+				end
+				return o
+			end
+			local before = copy(s)
+			local okR, r = pcall(O.Run, s, d, {
 				inc = function(x)
 					return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
 				end,
@@ -2175,14 +2187,32 @@ Players.PlayerAdded:Connect(function(player)
 					t.unreg += un * h
 				end,
 				hour = Bank.Hour,
+				yield = task.wait, -- every O.YIELD simulated hours
 			})
-			Bank.CardCover(s)
-			local line = O.Line(d, r, capped)
-			if line then
-				logLine(s, line)
+			if okR then
+				local okC, err = pcall(function()
+					Bank.CardCover(s)
+					local line = O.Line(d, r, capped)
+					if line then
+						logLine(s, line)
+					end
+				end)
+				if not okC then
+					warn("Meridia: offline catch-up summary failed for", player.Name, err)
+				end
+			else
+				warn("Meridia: offline catch-up failed for", player.Name, "- no pay for the time away:", r)
+				s = before
 			end
 		end
 		s.offT = now
+		if not player.Parent then
+			-- left during the catch-up (it yields): PlayerRemoving found no state, so save this one here and drop it
+			states[player] = s
+			save(player)
+			states[player] = nil
+			return
+		end
 		states[player] = s
 	end
 	push(player)

@@ -311,12 +311,17 @@ function MapTiles.LandmarkPos(city, lm)
 	return x, z, false, nil
 end
 -- tile offsets (dx, dy from the centre tile) added to the 3x3 for landmarks in the next ring, and those landmarks' positions
+-- (each tile once, even when two landmarks stand on the same ring-2 tile; every landmark's position is kept)
 function MapTiles.Extra(city)
-	local tiles, near = {}, {}
+	local tiles, near, seen = {}, {}, {}
 	for _, lm in ipairs(MapTiles.LANDMARKS) do
 		local x, z, on, tile = MapTiles.LandmarkPos(city, lm)
 		if on and tile then
-			table.insert(tiles, tile)
+			local key = tile[1] .. "/" .. tile[2]
+			if not seen[key] then
+				seen[key] = true
+				table.insert(tiles, tile)
+			end
 			table.insert(near, { x, z })
 		end
 	end

@@ -122,6 +122,11 @@ do
 	check("Eiffel Tower is built on an extra tile next to the 3x3", onP and tileP and tileP[1] == -2 and tileP[2] == 0, tileP and (tileP[1] .. "," .. tileP[2]))
 	local xt, xn = M.Extra(Paris)
 	check("Paris map gets exactly one extra tile", #xt == 1 and #xn == 1 and xn[1][1] == ex)
+	-- two landmarks on the same ring-2 tile: the tile is added once, both positions kept
+	table.insert(M.LANDMARKS, { n = "eiffel2", lat = M.LANDMARKS[1].lat + 0.0005, lon = M.LANDMARKS[1].lon + 0.0005 })
+	local dt, dn = M.Extra(Paris)
+	table.remove(M.LANDMARKS)
+	check("shared extra tile added once", #dt == 1 and #dn == 2 and dt[1][1] == -2 and dt[1][2] == 0, #dt .. "/" .. #dn)
 	check("Toronto and Dubai need no extra tile", #M.Extra(Toronto) == 0 and #M.Extra(Dubai) == 0)
 	-- a landmark three tiles out stays unbuilt (the map grows by one ring at most)
 	local far = { name = "Far", lat = 48.85837, lon = 2.29448 + 0.09 }
