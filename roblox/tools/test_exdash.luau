@@ -448,6 +448,108 @@ do
 	check("dashboard futures volume old save", v0 == 0)
 end
 
+-- 10. Candle chart: Meridian 30 daily candles, an asset's candles, mkdStats; AI funds list; the feed keeps past trades
+do
+	local function series(a, days, f)
+		local l = {}
+		for d = 1, days do
+			local o, c = a.p0 * f(d - 1), a.p0 * f(d)
+			table.insert(l, { o = o, h = math.max(o, c) * 1.01, l = math.min(o, c) * 0.99, c = c })
+		end
+		l[#l].now = true
+		return l
+	end
+	local cs = {}
+	for _, a in ipairs(Market.ASSETS) do
+		cs[a.s] = series(a, 40, function()
+			return 1
+		end)
+	end
+	local K = D.IdxCandles(cs, 14)
+	check("index candles n + today", #K == 15 and K[15].now == true)
+	check("flat market index = 1000", near(K[1].o, 1000) and near(K[15].c, 1000) and near(K[3].h, 1010) and near(K[3].l, 990))
+	local K2 = D.IdxCandles(cs, 14)
+	local same = #K2 == #K
+	for i, k in ipairs(K) do
+		same = same and k.o == K2[i].o and k.c == K2[i].c and k.h == K2[i].h and k.l == K2[i].l
+	end
+	check("index candles deterministic", same)
+	-- everything up 1% a day: the index closes 1000 x 1.01^40
+	for _, a in ipairs(Market.ASSETS) do
+		cs[a.s] = series(a, 40, function(d)
+			return 1.01 ^ d
+		end)
+	end
+	K = D.IdxCandles(cs, 7)
+	check("index follows the stocks", near(K[#K].c, 1000 * 1.01 ^ 40) and K[#K].c > K[1].c)
+	-- a stock with a shorter history lines the days up from the newest; bad candles dropped; coins ignored
+	local short = Market.ASSETS[1]
+	cs[short.s] = { { o = 0 / 0, h = 1, l = 1, c = 1 }, { o = short.p0, h = short.p0, l = short.p0, c = short.p0 }, { o = short.p0, h = 0, l = -5, c = short.p0 * 2 } }
+	for _, a in ipairs(Market.ASSETS) do
+		if a.t == "c" then
+			cs[a.s] = { { o = 1 / 0, h = 0 / 0, l = 0, c = -1 } }
+		end
+	end
+	K = D.IdxCandles(cs, 28)
+	check("index candles: shortest history wins", #K == 2)
+	check("index candles finite", allFinite(K, "idx"))
+	check("bad high/low repaired", K[2].h >= K[2].c and K[2].l <= K[2].o and K[2].l > 0)
+	check("no history -> no candles", #D.IdxCandles({}, 14) == 0 and #D.IdxCandles(nil, 14) == 0)
+	local A = D.AssetCandles({ { o = 1, h = 2, l = 0.5, c = 1.5 }, "junk", { o = 1.5, h = 1.6, l = 1.4, c = 1.4 }, { o = 1.4, h = 1.5, l = 1, c = 1.2, now = true } }, 1)
+	check("asset candles: last n + today", #A == 2 and A[2].now == true and A[1].c == 1.4)
+	-- mkdStats
+	local st = D.CandleStats({ { o = 10, h = 11, l = 9, c = 10 }, { o = 10, h = 13, l = 10, c = 12 }, { o = 12, h = 12, l = 8, c = 9, now = true } })
+	check("stats change", st.start == 10 and st.last == 9 and st.ch == -1 and near(st.chp, -10))
+	check("stats high/low and when", st.hi == 13 and st.hiAgo == 1 and st.lo == 8 and st.loAgo == 0 and st.range == 5 and near(st.rangeP, 62.5))
+	check("stats up days best worst", st.up == 1 and st.days == 2 and near(st.best, 20) and st.bestAgo == 1 and near(st.worst, -25) and st.worstAgo == 0)
+	check("stats avg and swing", near(st.avg, 31 / 3) and near(st.vol, math.sqrt((0.04 + 0.0625) / 2) * 100))
+	check("stats one candle / none", D.CandleStats({ { o = 1, h = 1, l = 1, c = 1 } }).days == 0 and D.CandleStats({}) == nil and allFinite(D.CandleStats({ { o = 1, h = 1, l = 1, c = 1 } }), "st1"))
+	-- AI funds: every fund with its volume today and commission; past trades kept when activity changes
+	local s = owner()
+	local c = { now = day0 + 1800, act = act, px = px, open = open, ipo = { "ACME" }, fut = { "Crude oil" }, rivals = { "Bramble Mart" } }
+	D.Forget()
+	local f = D.Feed(s, c)
+	check("funds: all 8 web EXAIF funds", #f.funds == 8)
+	local sum, sorted, comOk = 0, true, true
+	for i, r in ipairs(f.funds) do
+		sum += r.v
+		comOk = comOk and near(r.c, r.v * 0.001)
+		if i > 1 then
+			sorted = sorted and f.funds[i - 1].v >= r.v
+		end
+	end
+	check("funds sorted, commission 0.1%", sorted and comOk)
+	check("funds + rivals = AI volume", sum <= f.vol + 1e-6 and sum > 0.5 * f.vol)
+	check("funds finite", allFinite(f.funds, "funds"))
+	local old = {}
+	for i, e in ipairs(f.list) do
+		old[i] = { t = e.t, v = e.v, f = e.f }
+	end
+	c.act = act * 1.4
+	c.now = day0 + 1810
+	local g = D.Feed(s, c)
+	-- every trade shown for an old slot is one of the trades shown before (same fund, amount, time)
+	local kept, oldT = true, old[1] and old[1].t or 0
+	for _, e in ipairs(g.list) do
+		if e.t <= oldT then
+			local found = false
+			for _, o in ipairs(old) do
+				found = found or (o.t == e.t and o.f == e.f and o.v == e.v)
+			end
+			kept = kept and found
+		end
+	end
+	check("past trades unchanged when activity moves", kept and g.tn > f.tn)
+	check("new day starts over", D.Feed(s, { now = day0 + 3600 + 25, act = act, px = px, open = open }).tn <= 8)
+	D.Forget()
+	local nf = D.Feed({ cash = 0 }, c)
+	check("non-owner: no funds", #nf.funds == 0)
+	local oldSave = { cash = 0, exch = { name = "Old" } } -- no at / mgr / d fields
+	D.Forget()
+	check("old save feed", allFinite(D.Feed(oldSave, { now = day0 + 600, act = act, px = px, open = open }), "old"))
+	D.Forget()
+end
+
 print(("test_exdash: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

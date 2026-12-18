@@ -234,13 +234,62 @@ end
 
 -- web exAiTrades, worked out per 10 s slot of today (see the header). c = {now, act, px, open, ipo = {tickers}, fut = {names},
 -- exps = {3, 7, 14}, rivals = {names}}. Returns {list (newest first, at most 12), tn (AI trades today), tr (top traders
--- {{f, v}}), ipo (AI volume in player stocks today), vol (AI volume in the feed today)}.
-local memo = { key = nil, res = nil }
+-- {{f, v}}, at most 3: web "Top traders today"), funds (every AI fund {f, v, c}: its volume today and the commission it paid you,
+-- busiest first), ipo (AI volume in player stocks today), vol (AI volume in the feed today)}.
+-- Each slot is worked out once and kept for the rest of the day (memo), with the activity and holdings of the moment it is first
+-- seen, so trades already shown never change; a new day, or a different exchange, starts over.
+local memo = nil
 function D.Forget()
-	memo.key = nil
+	memo = nil
+end
+local function slotTrades(m, k, n, slotV, ctx)
+	local function H(i, tag)
+		return D.Hash("exai:" .. k .. ":" .. i .. ":" .. tag)
+	end
+	local function pick(list, i, tag)
+		return list[math.min(#list, 1 + math.floor(H(i, tag) * #list))]
+	end
+	local w, ws = {}, 0
+	for i = 1, n do
+		w[i] = 0.3 + H(i, "w")
+		ws += w[i]
+	end
+	for i = 1, n do
+		local v = slotV * w[i] / ws
+		local e
+		if #ctx.ipo > 0 and H(i, "i") < 0.2 then
+			e = { f = pick(D.EXAIF, i, "f"), r = 0, me = 0, ipo = 1, s = pick(ctx.ipo, i, "t"), sell = H(i, "s") < 0.4 and 1 or 0 }
+			m.ipo += v
+		elseif #ctx.fut > 0 and H(i, "u") < 0.2 then
+			e = { f = pick(D.EXAIF, i, "f"), r = 0, me = 0, s = pick(ctx.fut, i, "k") .. " " .. tostring(pick(ctx.exps, i, "d")) .. "d futures", sell = H(i, "s") < 0.5 and 1 or 0 }
+		elseif #ctx.st > 0 then
+			local own = #ctx.mine > 0 and H(i, "o") < 0.6
+			local a = own and pick(ctx.mine, i, "a") or pick(ctx.st, i, "a")
+			local rv = #ctx.riv > 0 and H(i, "r") < 0.35
+			local p, o = pxOf(ctx.px, a), openOf(ctx.open, ctx.px, a)
+			local drift = o > 0 and p / o - 1 or 0
+			-- web: on your stocks they mostly buy until it is ~10% up on the day; elsewhere they lean against big moves
+			local sell = own and H(i, "s") < math.min(0.65, 0.25 + math.max(0, drift) * 4) or (not own and H(i, "s") < 0.5 + math.clamp(drift * 3, -0.2, 0.2))
+			e = { f = rv and pick(ctx.riv, i, "n") or pick(D.EXAIF, i, "f"), r = rv and 1 or 0, me = own and 1 or 0, s = a.s, sell = sell and 1 or 0 }
+		end
+		if e then
+			m.tn += 1
+			m.vol += v
+			m.tr[e.f] = (m.tr[e.f] or 0) + v
+			if v >= D.MINV then
+				e.t = k * D.SLOT
+				e.v = math.floor(v + 0.5)
+				e.c = math.floor(v * X.C.com + 0.5) -- you earned (web EXC.com, 0.1%)
+				table.insert(m.all, e)
+				if #m.all > D.FEED then
+					table.remove(m.all, 1)
+				end
+			end
+		end
+	end
 end
 function D.Feed(s, c)
-	local res = { list = {}, tn = 0, tr = {}, ipo = 0, vol = 0 }
+	local res = { list = {}, tn = 0, tr = {}, funds = {}, ipo = 0, vol = 0 }
 	if not X.Own(s) then
 		return res
 	end
@@ -253,90 +302,171 @@ function D.Feed(s, c)
 	if not (slotV > 0) then
 		return res
 	end
-	local st, mine = {}, {}
+	local ctx = { st = {}, mine = {}, ipo = c.ipo or {}, fut = c.fut or {}, exps = c.exps or { 3, 7, 14 }, riv = c.rivals or {}, px = c.px, open = c.open }
 	local hold = (type(s.mkt) == "table" and type(s.mkt.hold) == "table") and s.mkt.hold or {}
 	for _, a in ipairs(Market.ASSETS) do
 		if a.t == "s" then
-			table.insert(st, a)
+			table.insert(ctx.st, a)
 			if type(hold[a.s]) == "table" and num(hold[a.s].q) > 0 then
-				table.insert(mine, a)
+				table.insert(ctx.mine, a)
 			end
 		end
 	end
-	local ipo, fut, exps, riv = c.ipo or {}, c.fut or {}, c.exps or { 3, 7, 14 }, c.rivals or {}
 	local k0 = math.floor(now / X.DAY) * X.DAY // D.SLOT
 	k0 = math.max(k0, math.floor(num(s.exch.at) / D.SLOT)) -- nothing before the exchange opened
 	local k1 = now // D.SLOT - 1 -- the last finished slot
-	local mk = {}
-	for _, a in ipairs(mine) do
-		table.insert(mk, a.s)
-	end
-	local key = table.concat({ k0, k1, ("%.4f"):format(slotV), table.concat(ipo, ","), table.concat(fut, ","), table.concat(mk, ","), #riv }, "|")
-	if memo.key == key then -- recomputed every 10 s slot (prices' drift is read then)
-		return memo.res
-	end
-	local all, tr = {}, {}
-	local function H(k, i, tag)
-		return D.Hash("exai:" .. k .. ":" .. i .. ":" .. tag)
-	end
-	local function pick(list, k, i, tag)
-		return list[math.min(#list, 1 + math.floor(H(k, i, tag) * #list))]
+	local key0 = k0 .. "|" .. tostring(s.exch.at) .. "|" .. tostring(s.exch.name)
+	if not memo or memo.key0 ~= key0 or k1 < memo.upto then
+		memo = { key0 = key0, upto = k0 - 1, all = {}, tr = {}, tn = 0, ipo = 0, vol = 0 }
 	end
 	local n = math.clamp(math.floor(slotV / D.SPLIT + 0.5), 1, 4)
-	for k = k0, k1 do
-		local w, ws = {}, 0
-		for i = 1, n do
-			w[i] = 0.3 + H(k, i, "w")
-			ws += w[i]
-		end
-		for i = 1, n do
-			local v = slotV * w[i] / ws
-			local e
-			if #ipo > 0 and H(k, i, "i") < 0.2 then
-				e = { f = pick(D.EXAIF, k, i, "f"), r = 0, me = 0, ipo = 1, s = pick(ipo, k, i, "t"), sell = H(k, i, "s") < 0.4 and 1 or 0 }
-				res.ipo += v
-			elseif #fut > 0 and H(k, i, "u") < 0.2 then
-				e = { f = pick(D.EXAIF, k, i, "f"), r = 0, me = 0, s = pick(fut, k, i, "k") .. " " .. tostring(pick(exps, k, i, "d")) .. "d futures", sell = H(k, i, "s") < 0.5 and 1 or 0 }
-			elseif #st > 0 then
-				local own = #mine > 0 and H(k, i, "o") < 0.6
-				local a = own and pick(mine, k, i, "a") or pick(st, k, i, "a")
-				local rv = #riv > 0 and H(k, i, "r") < 0.35
-				local p, o = pxOf(c.px, a), openOf(c.open, c.px, a)
-				local drift = o > 0 and p / o - 1 or 0
-				-- web: on your stocks they mostly buy until it is ~10% up on the day; elsewhere they lean against big moves
-				local sell = own and H(k, i, "s") < math.min(0.65, 0.25 + math.max(0, drift) * 4) or (not own and H(k, i, "s") < 0.5 + math.clamp(drift * 3, -0.2, 0.2))
-				e = { f = rv and pick(riv, k, i, "n") or pick(D.EXAIF, k, i, "f"), r = rv and 1 or 0, me = own and 1 or 0, s = a.s, sell = sell and 1 or 0 }
-			end
-			if e then
-				res.tn += 1
-				res.vol += v
-				tr[e.f] = (tr[e.f] or 0) + v
-				if v >= D.MINV then
-					e.t = k * D.SLOT
-					e.v = math.floor(v + 0.5)
-					e.c = math.floor(v * X.C.com + 0.5) -- you earned (web EXC.com, 0.1%)
-					table.insert(all, e)
-				end
-			end
-		end
+	for k = memo.upto + 1, k1 do
+		slotTrades(memo, k, n, slotV, ctx)
 	end
-	for i = #all, math.max(1, #all - D.FEED + 1), -1 do
-		table.insert(res.list, all[i])
+	memo.upto = math.max(memo.upto, k1)
+	res.tn, res.ipo, res.vol = memo.tn, memo.ipo, memo.vol
+	for i = #memo.all, 1, -1 do
+		table.insert(res.list, memo.all[i])
 	end
-	for f, v in pairs(tr) do
+	for f, v in pairs(memo.tr) do
 		table.insert(res.tr, { f = f, v = v })
 	end
-	table.sort(res.tr, function(a, b)
+	local function byV(a, b)
 		if a.v ~= b.v then
 			return a.v > b.v
 		end
 		return a.f < b.f
-	end)
+	end
+	table.sort(res.tr, byV)
 	while #res.tr > 3 do
 		table.remove(res.tr)
 	end
-	memo.key, memo.res = key, res
+	-- every AI fund (web EXAIF) with its volume today, the busiest first
+	for _, f in ipairs(D.EXAIF) do
+		local v = memo.tr[f] or 0
+		table.insert(res.funds, { f = f, v = v, c = v * X.C.com })
+	end
+	table.sort(res.funds, byV)
 	return res
+end
+
+-- ===== Candle chart (web MKD daily candles: mkdCandles / mkdChart / mkdStats) for the Meridian 30 index and each asset =====
+D.RANGES = { 7, 14, 21, 28 }
+D.ui = { sel = "M30", rng = 14, ct = "candle" } -- the dashboard chart's pick (client only): "M30" or a ticker
+local function candle(x)
+	if type(x) ~= "table" then
+		return nil
+	end
+	local o, h, l, c = num(x.o), num(x.h), num(x.l), num(x.c)
+	if not (o > 0 and c > 0) then
+		return nil
+	end
+	h = math.max(h > 0 and h or 0, o, c)
+	l = l > 0 and math.min(l, o, c) or math.min(o, c)
+	return { o = o, h = h, l = l, c = c, now = x.now and true or nil }
+end
+-- an asset's last n closed days plus today (the list given oldest first; bad candles dropped)
+function D.AssetCandles(list, n)
+	local ok = {}
+	for _, x in ipairs(type(list) == "table" and list or {}) do
+		local k = candle(x)
+		if k then
+			table.insert(ok, k)
+		end
+	end
+	local out = {}
+	for i = math.max(1, #ok - math.max(1, math.floor(num(n))) ), #ok do
+		table.insert(out, ok[i])
+	end
+	return out
+end
+-- web exIndex on daily candles: the Meridian 30 for each day = every stock's open / high / low / close against its start price, x1000
+-- (the same formula as the live index). cs = sym -> candles (oldest first, today's live candle last). Days are lined up from the
+-- newest; a day only counts when every stock has it. High / low are the average of the stocks' highs / lows (a little wider than
+-- the index's own intraday range, which isn't kept).
+function D.IdxCandles(cs, n)
+	local st = {}
+	local m = math.huge
+	for _, a in ipairs(Market.ASSETS) do
+		if a.t == "s" then
+			local l = D.AssetCandles(cs and cs[a.s], n)
+			table.insert(st, { a = a, l = l })
+			m = math.min(m, #l)
+		end
+	end
+	if #st == 0 or m == math.huge or m == 0 then
+		return {}
+	end
+	local out = {}
+	for j = 1, m do
+		local o, h, l, c, now = 0, 0, 0, 0, false
+		for _, x in ipairs(st) do
+			local k = x.l[#x.l - m + j]
+			o += k.o / x.a.p0
+			h += k.h / x.a.p0
+			l += k.l / x.a.p0
+			c += k.c / x.a.p0
+			now = now or k.now == true
+		end
+		local q = 1000 / #st
+		table.insert(out, { o = o * q, h = h * q, l = l * q, c = c * q, now = now or nil })
+	end
+	return out
+end
+-- web mkdStats: start / last / change, average close, high and low (with how many days ago; 0 = today), range, daily swing,
+-- up days, best and worst day
+function D.CandleStats(K)
+	if type(K) ~= "table" or #K < 1 then
+		return nil
+	end
+	local N = #K
+	local o, c = K[1].c, K[N].c
+	local sum, hi, lo = 0, 1, 1
+	for i, k in ipairs(K) do
+		sum += k.c
+		if k.h > K[hi].h then
+			hi = i
+		end
+		if k.l < K[lo].l then
+			lo = i
+		end
+	end
+	local rets, sq, up = {}, 0, 0
+	local bd, wd = { x = -1e9, i = 1 }, { x = 1e9, i = 1 }
+	for i = 2, N do
+		local r = K[i - 1].c > 0 and K[i].c / K[i - 1].c - 1 or 0
+		table.insert(rets, r)
+		sq += r * r
+		if r > 0 then
+			up += 1
+		end
+		if r > bd.x then
+			bd = { x = r, i = i }
+		end
+		if r < wd.x then
+			wd = { x = r, i = i }
+		end
+	end
+	return {
+		start = o,
+		last = c,
+		ch = c - o,
+		chp = o > 0 and (c / o - 1) * 100 or 0,
+		avg = sum / N,
+		hi = K[hi].h,
+		hiAgo = N - hi,
+		lo = K[lo].l,
+		loAgo = N - lo,
+		range = K[hi].h - K[lo].l,
+		rangeP = K[lo].l > 0 and (K[hi].h / K[lo].l - 1) * 100 or 0,
+		vol = math.sqrt(sq / math.max(1, #rets)) * 100,
+		up = up,
+		days = #rets,
+		best = #rets > 0 and bd.x * 100 or 0,
+		bestAgo = N - bd.i,
+		worst = #rets > 0 and wd.x * 100 or 0,
+		worstAgo = N - wd.i,
+	}
 end
 
 return D

@@ -577,7 +577,7 @@ local function go(ctx, where)
 end
 local function exMovers(L, ctx, px, op, hist)
 	local XS = require(Shared:WaitForChild("ExStock"))
-	local c = card(L, "Top movers", "today · last 30 ticks")
+	local c = card(L, "Top movers", "today · last 30 ticks · tap a name for its chart")
 	local hd = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = nx() }, c)
 	for _, h in ipairs({ { "Asset", 0, 0.34, false }, { "Price", 0.34, 0.14, true }, { "Today", 0.48, 0.12, true }, { "30 ticks", 0.63, 0.2, false } }) do
 		lbl(hd, h[1], 11, C.mut, BOLD, { Position = UDim2.new(h[2], 0, 0, 0), Size = UDim2.new(h[3], 0, 1, 0), TextXAlignment = h[4] and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left })
@@ -585,6 +585,12 @@ local function exMovers(L, ctx, px, op, hist)
 	for _, r in ipairs((ExDash.Movers(px, op, hist))) do
 		local row = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), LayoutOrder = nx() }, c)
 		lbl(row, ('<b>%s</b>  <font color="#9aa8bd">%s</font>'):format(r.s, esc(r.a.n)), 13, Color3.new(1, 1, 1), SANS, { Size = UDim2.new(0.34, 0, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false })
+		local pickSym = r.s
+		mk("TextButton", { Text = "", BackgroundTransparency = 1, Size = UDim2.new(0.34, 0, 1, 0), ZIndex = 2 }, row).Activated:Connect(function()
+			-- tap an asset: show its daily candles in the chart card
+			ExDash.ui.sel = pickSym
+			ctx.repaint()
+		end)
 		lbl(row, fmtPx(r.p), 13, Color3.new(1, 1, 1), MONO, { Position = UDim2.new(0.34, 0, 0, 0), Size = UDim2.new(0.14, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
 		lbl(row, pct(r.c), 12, r.c >= 0 and C.good or C.redl, MONO, { Position = UDim2.new(0.48, 0, 0, 0), Size = UDim2.new(0.12, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
 		local sp = spark(row, r.h, 26)
@@ -599,6 +605,100 @@ local function exMovers(L, ctx, px, op, hist)
 		end)
 		mk("Frame", { BackgroundColor3 = H("22304a"), BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 1) }, row)
 	end
+end
+-- candle chart on the exchange dashboard (web MKD daily candles mkdChart / mkdStats): the Meridian 30 index (ExDash.IdxCandles) or
+-- the asset picked in Top movers, from the market's daily candles (ReplicatedStorage.Market <SYM> attributes Days / Day, the price)
+local function exChart(body, ctx)
+	local U = ExDash.ui
+	local mf = RS:FindFirstChild("Market")
+	local n = math.clamp(tonumber(U.rng) or 14, 7, 28)
+	local function cs(sym)
+		local v = mf and mf:FindFirstChild(sym)
+		local l = Market.Dec(v and v:GetAttribute("Days"))
+		local t, p = Market.Dec(v and v:GetAttribute("Day"))[1], v and v.Value
+		if t and p then
+			table.insert(l, { o = t.o, h = math.max(t.h, p), l = math.min(t.l, p), c = p, now = true })
+		end
+		return l
+	end
+	local a = U.sel ~= "M30" and Market.ByS[U.sel or ""] or nil
+	local K
+	if a then
+		K = ExDash.AssetCandles(cs(a.s), n)
+	else
+		local all = {}
+		for _, x in ipairs(Market.ASSETS) do
+			if x.t == "s" then
+				all[x.s] = cs(x.s)
+			end
+		end
+		K = ExDash.IdxCandles(all, n)
+	end
+	local S = ExDash.CandleStats(K)
+	local nm = a and (a.n .. " · " .. a.s) or "Meridian 30 index"
+	local c = card(body, S and ('%s <font color="#%s">%s over %d days</font>'):format(esc(nm), S.chp >= 0 and "16a34a" or "dc2626", pct(S.chp), n) or esc(nm), "daily candles")
+	lbl(c, "Each candle is one day: open, high, low and close" .. (a and "" or " · the index averages every listed stock against its start price, ×1000"), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+	local opts = { { "M30", "Meridian 30" } }
+	if a then
+		table.insert(opts, { a.s, a.s })
+	end
+	pills(c, opts, a and a.s or "M30", function(k)
+		U.sel = k
+		ctx.repaint()
+	end)
+	local ro = {}
+	for _, r in ipairs(ExDash.RANGES) do
+		table.insert(ro, { r, r .. "D" })
+	end
+	table.insert(ro, { "ct", U.ct == "line" and "Line" or "Candles" })
+	pills(c, ro, n, function(k)
+		if k == "ct" then
+			U.ct = U.ct == "line" and "candle" or "line"
+		else
+			U.rng = k
+		end
+		ctx.repaint()
+	end)
+	if #K < 2 or not S then
+		empty(c, "No price history yet.")
+		return
+	end
+	local lo, hi = math.huge, -math.huge
+	for _, x in ipairs(K) do
+		lo, hi = math.min(lo, x.l), math.max(hi, x.h)
+	end
+	local span = hi > lo and hi - lo or 1
+	local function y(v)
+		return 1 - (v - lo) / span
+	end
+	local ch = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 160), LayoutOrder = nx() }, c)
+	local w = 1 / #K
+	for i, x in ipairs(K) do
+		local col = x.c >= x.o and C.good or C.redl
+		if U.ct == "line" then
+			mk("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new((i - 0.5) * w, 0, y(x.c), 0), Size = UDim2.new(0, 5, 0, 5) }, ch)
+		else
+			mk("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new((i - 0.5) * w, 0, y(x.h), 0), Size = UDim2.new(0, 1, math.max(0.005, (x.h - x.l) / span), 0) }, ch)
+			mk("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new((i - 0.5) * w, 0, y(math.max(x.o, x.c)), 0), Size = UDim2.new(w * 0.7, 0, math.max(0.01, math.abs(x.c - x.o) / span), 0) }, ch)
+		end
+	end
+	local function ago(d)
+		return d == 0 and "today" or d == 1 and "yesterday" or d .. " days ago"
+	end
+	local f = a and fmtPx or function(v)
+		return Rigs.Num(math.floor(v * 100 + 0.5) / 100)
+	end
+	kv(c, ("Start (%s close)"):format(ago(#K - 1)), f(S.start))
+	kv(c, "Last", f(S.last))
+	kv(c, "Change", ('<font color="#%s">%s%s (%s)</font>'):format(S.ch >= 0 and "16a34a" or "dc2626", S.ch >= 0 and "+" or "−", f(math.abs(S.ch)), pct(S.chp)))
+	kv(c, "Average close", f(S.avg))
+	kv(c, ("High (%s)"):format(ago(S.hiAgo)), f(S.hi))
+	kv(c, ("Low (%s)"):format(ago(S.loAgo)), f(S.lo))
+	kv(c, "Range", ("%s (%.1f%%)"):format(f(S.range), S.rangeP))
+	kv(c, "Daily swing (volatility)", ("%.2f%%"):format(S.vol))
+	kv(c, "Up days", ("%d of %d"):format(S.up, S.days))
+	kv(c, ("Best day (%s)"):format(ago(S.bestAgo)), pct(S.best))
+	kv(c, ("Worst day (%s)"):format(ago(S.worstAgo)), pct(S.worst))
 end
 local function exIpos(s, now)
 	local IT = require(Shared:WaitForChild("IPOTrade"))
@@ -660,6 +760,7 @@ function D.exch(body, ctx)
 		end
 		kpis(body, { { "📊", "3a321e", "Meridian 30 index", Rigs.Num(st.ix), ("%s today · activity ×%.2f"):format(pct(st.ich), st.act), st.ich >= 0 and C.good or C.redl } })
 	end
+	exChart(body, ctx)
 	-- Your holdings
 	do
 		local rows, tv, tc = ExDash.Holdings(s, px)
@@ -714,6 +815,14 @@ function D.exch(body, ctx)
 				end
 				lbl(c, "Top traders today: " .. table.concat(t, " · "), 12, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 			end
+		end
+		-- the AI funds (web EXAIF) trading on your exchange: each fund's volume today and the 0.1% commission it paid you
+		if feed.tn > 0 then
+			local fc = card(body, "🤖 AI funds", ("%d funds · %s/hr of volume at today's activity"):format(#feed.funds, money(st.aiVol)))
+			for _, r in ipairs(feed.funds) do
+				kv(fc, ('%s <font color="#9aa8bd">· you earned %s</font>'):format(esc(r.f), money(r.c)), money(r.v))
+			end
+			lbl(fc, "AI investors trade through your exchange all day and pay the 0.1% commission on every trade. Rival companies trade here too (Top traders today).", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 		end
 	end
 	local L, R = cols(body, 0.62)
