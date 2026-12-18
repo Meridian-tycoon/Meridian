@@ -7819,7 +7819,8 @@ return C
           <string name="Name">Dash</string>
           <string name="Source"><![CDATA[-- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
 -- lxRender logistics overview, redOpen developments dashboard, parts/exchange.js). Client only.
--- Dash.Render(body, key, ctx) fills a scrolling window body; ctx = {state, act(kind, ...), repaint(), open(key), isDev, exAct()}.
+-- Dash.Render(body, key, ctx) fills a scrolling window body; ctx = {state, act(kind, ...), repaint(), open(key), isDev, exAct(),
+-- go("desk:<page>" | "app:<phone app>")}.
 local Shared = script.Parent
 local GA = require(Shared:WaitForChild("GovApps"))
 local Data = require(Shared:WaitForChild("GameData"))
@@ -8375,49 +8376,230 @@ function D.props(body, ctx)
 	lbl(body, "Rent includes occupancy, upgrades, local rent laws and demand. Selling an open building gets 90% of its build cost plus 60% of upgrades; an unfinished site sells for 60% of what you paid.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 end
 
--- EXCHANGE (web parts/exchange.js) ---------------------------------------------------
+-- EXCHANGE (web parts/exchange.js exDraw): stat cards, holdings, futures, live trades, account, top movers, player companies,
+-- fee history, manager, listing fees and player commissions. Data from Shared/ExDash.lua (stub-tested); this only draws.
+-- ctx.go(where): "desk:<page>" or "app:<phone app>" (Main.client.lua openBizDash).
+local ExDash = require(Shared:WaitForChild("ExDash"))
+local function pct(v)
+	return ("%s%.2f%%"):format(v >= 0 and "+" or "", v)
+end
+local function pl(v)
+	return ('<font color="#%s">%s%s</font>'):format(v >= 0 and "16a34a" or "dc2626", v >= 0 and "+" or "−", money(math.abs(v)))
+end
+local function esc(t)
+	return (tostring(t):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+local function go(ctx, where)
+	if ctx.go then
+		ctx.go(where)
+	end
+end
+local function exMovers(L, ctx, px, op, hist)
+	local XS = require(Shared:WaitForChild("ExStock"))
+	local c = card(L, "Top movers", "today · last 30 ticks")
+	local hd = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), LayoutOrder = nx() }, c)
+	for _, h in ipairs({ { "Asset", 0, 0.34, false }, { "Price", 0.34, 0.14, true }, { "Today", 0.48, 0.12, true }, { "30 ticks", 0.63, 0.2, false } }) do
+		lbl(hd, h[1], 11, C.mut, BOLD, { Position = UDim2.new(h[2], 0, 0, 0), Size = UDim2.new(h[3], 0, 1, 0), TextXAlignment = h[4] and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left })
+	end
+	for _, r in ipairs((ExDash.Movers(px, op, hist))) do
+		local row = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), LayoutOrder = nx() }, c)
+		lbl(row, ('<b>%s</b>  <font color="#9aa8bd">%s</font>'):format(r.s, esc(r.a.n)), 13, Color3.new(1, 1, 1), SANS, { Size = UDim2.new(0.34, 0, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd, TextWrapped = false })
+		lbl(row, fmtPx(r.p), 13, Color3.new(1, 1, 1), MONO, { Position = UDim2.new(0.34, 0, 0, 0), Size = UDim2.new(0.14, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+		lbl(row, pct(r.c), 12, r.c >= 0 and C.good or C.redl, MONO, { Position = UDim2.new(0.48, 0, 0, 0), Size = UDim2.new(0.12, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+		local sp = spark(row, r.h, 26)
+		sp.Position = UDim2.new(0.63, 0, 0, 9)
+		sp.Size = UDim2.new(0.2, 0, 0, 26)
+		local sym = r.s
+		local b = rnd(mk("TextButton", { Text = "Trade", TextSize = 12, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("475569"), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.14, 0, 0, 28) }, row), 999)
+		b.Activated:Connect(function()
+			-- the Exchange app's trade card (Shared/ExStock.lua), with this asset picked
+			XS.ui.sel, XS.ui.amt, XS.ui.sm = sym, "", nil
+			go(ctx, "app:exch")
+		end)
+		mk("Frame", { BackgroundColor3 = H("22304a"), BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 1) }, row)
+	end
+end
+local function exIpos(s, now)
+	local IT = require(Shared:WaitForChild("IPOTrade"))
+	local ok, raw = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(RS:GetAttribute(IT.ATTR) or "[]")
+	end)
+	local list = {}
+	for _, v in ipairs(ok and type(raw) == "table" and raw or {}) do
+		local x = type(v) == "table" and IT.Clean(v, v.id)
+		if x then
+			table.insert(list, x)
+		end
+	end
+	return ExDash.Listed(list, IT.Px, now), ExDash.IpoLive(s, list, IT.Stat, now), RS:GetAttribute(IT.OKATTR)
+end
 function D.exch(body, ctx)
 	local s = ctx.state
 	local x = s.exch
+	local now = os.time()
+	local px, op, hist = prices()
 	local a = ctx.exAct and ctx.exAct() or 0
-	if not Exchange.Own(s) then
-		title(body, "Stock exchange 🏛", "One per server · New York")
-		local c = card(body, "Open the exchange")
-		lbl(c, ("Costs %s and earns fees from every trade on the market. You must be in New York to open it."):format(money(Exchange.C.cost)), 13, C.mut, SANS, { AutomaticSize = Enum.AutomaticSize.Y })
-		item(c, "🏛 Meridia Stock Exchange", "Sole owner", "Open · " .. money(Exchange.C.cost), function()
-			ctx.act("exch", "buy", "Meridia Stock Exchange")
-		end, "go", s.cash < Exchange.C.cost)
-		return
-	end
-	title(body, x.name .. " 🏛", "Trading floor open")
-	kpis(body, {
-		{ "📈", "1e3a34", "Market activity", math.floor(a * 100) .. "%", "moves today" },
-		{ "💵", "3a321e", "Fees per hour", money(Exchange.Hr(s, a)), x.mgr == 1 and "manager +25%" or "no manager" },
-		{ "🏦", "1e2a4a", "Exchange account", money(x.cap or 0), "withdraw any time" },
-		{ "🏆", "1e2a4a", "Earned so far", money(x.tot or 0), "" },
-	})
-	local L, R = cols(body, 0.6)
-	local ac = card(L, "Account")
-	item(ac, "Withdraw everything", "Moves the account to your cash", "Withdraw all", function()
-		ctx.act("exch", "out", math.floor(x.cap or 0))
-	end, "go", (x.cap or 0) <= 0)
-	item(ac, "Deposit", "Top up the exchange account", "Deposit $1B", function()
-		ctx.act("exch", "in", 1e9)
-	end, nil, s.cash < 1e9)
-	local st = card(R, "Staff")
-	if x.mgr == 1 then
-		item(st, "👔 Exchange manager", ("On duty · %s/hr salary"):format(money(Exchange.C.mgrSal)), "Let go", function()
-			ctx.act("exch", "fire")
-		end, "warn")
+	local own = Exchange.Own(s)
+	local st = ExDash.Stats(s, { now = now, act = a, px = px, open = op })
+	local bd = require(Shared:WaitForChild("ExStock")).Board()
+	local owner = RS:GetAttribute("NyseOwner") or 0
+	title(body, (own and esc(x.name) or type(bd.nm) == "string" and owner ~= 0 and esc(bd.nm) or "Stock exchange") .. " 🏛", "Wall Street, " .. Exchange.C.city .. " · market open")
+	local ipos, live, ipoOk = exIpos(s, now)
+	if own then
+		kpis(body, {
+			{ "📈", "1e2a4a", "Volume today", money(st.vol), ("%d player trade%s"):format(st.n, st.n == 1 and "" or "s") },
+			{ "💵", "1e3a34", "Fee income today", money(st.fee), ("%s/hr now · %s all time"):format(money(st.hr), money(st.tot)) },
+			{ "📊", "3a321e", "Meridian 30 index", Rigs.Num(st.ix), ("%s today · activity ×%.2f"):format(pct(st.ich), st.act), st.ich >= 0 and C.good or C.redl },
+			{ "🏦", "3a361e", "Account", money(st.acct), "capital held by the exchange" },
+		})
+		kpis(body, {
+			{ "🤝", "1e293b", "Commissions", money(st.com), "paid into the exchange account today" },
+			{ "🤖", "2e1e4a", "AI investors", money(st.ai), ("volume today · %s/hr in fees"):format(money(st.aiHr)) },
+		})
 	else
-		item(st, "👔 Exchange manager", "+25% fee income", "Hire · " .. money(Exchange.C.mgrHire), function()
-			ctx.act("exch", "mgr")
+		local c = card(body, "🏛 The exchange")
+		if owner ~= 0 then
+			lbl(c, ("%s is owned by <b>%s</b>. There is only one stock exchange on the server: buy from its stock and sell back in the Exchange app, or route your Stocks app trades through it (0.4%% fee per trade, paid to its owner)."):format(esc(type(bd.nm) == "string" and bd.nm or "The exchange"), esc(type(bd.on) == "string" and bd.on or "another player")), 13, C.mut, SANS, { AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nx() })
+		else
+			lbl(c, ("Own the trading floor: open your own exchange in %s (only one on the server, %s). It earns fees from every trade on it, and other players can route their trades through it."):format(Exchange.C.city, money(Exchange.C.cost)), 13, C.mut, SANS, { AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nx() })
+			item(c, "🏛 Meridia Stock Exchange", "Sole owner · you must be in New York", "Open · " .. money(Exchange.C.cost), function()
+				ctx.act("exch", "buy", "Meridia Stock Exchange")
+			end, "go", s.cash < Exchange.C.cost)
+		end
+		item(c, "Exchange app", "Buy, sell back, where your trades go", "Open", function()
+			go(ctx, "app:exch")
+		end)
+		kpis(body, { { "📊", "3a321e", "Meridian 30 index", Rigs.Num(st.ix), ("%s today · activity ×%.2f"):format(pct(st.ich), st.act), st.ich >= 0 and C.good or C.redl } })
+	end
+	-- Your holdings
+	do
+		local rows, tv, tc = ExDash.Holdings(s, px)
+		local c = card(body, "Your holdings · " .. money(tv), "P/L " .. pl(tv - tc))
+		if #rows == 0 then
+			kv(c, "No holdings yet. Buy shares in the Exchange app.", "")
+		end
+		for _, r in ipairs(rows) do
+			kv(c, ('<b>%s</b> <font color="#9aa8bd">%s · %s</font>'):format(esc(r.n), esc(r.d), r.q >= 1e3 and Rigs.Num(r.q) or (("%.4f"):format(r.q):gsub("0+$", ""):gsub("%.$", ""))), money(r.v) .. "  " .. pl(r.v - r.c))
+		end
+	end
+	-- Commodity futures (web futExCard; trading is the Futures phone app)
+	do
+		local F = require(Shared:WaitForChild("Futures"))
+		local rows, oi, np = ExDash.Fut(s, F, now)
+		local c = card(body, "Commodity futures", table.concat(F.C.exp, " / ") .. "-day contracts · cash-settled")
+		local function fpx(v)
+			return v >= 100 and money(v) or ("$%.2f"):format(v)
+		end
+		for _, r in ipairs(rows) do
+			kv(c, r.ico .. " " .. r.n, ("spot %s · 14d %s"):format(fpx(r.spot), fpx(r.p14)))
+		end
+		kv(c, ("Your open interest · %d position%s"):format(np, np == 1 and "" or "s"), money(oi))
+		item(c, "Trade futures", "Long or short in the Futures app (20% margin, 0.1% fee)", "Open", function()
+			go(ctx, "app:fut")
+		end)
+	end
+	-- Live trades (AI funds and rival companies; web exAiTrades)
+	local feed = { list = {}, tn = 0, tr = {}, ipo = 0 }
+	if own then
+		local F = require(Shared:WaitForChild("Futures"))
+		local fut = {}
+		for _, k in ipairs(F.ORDER) do
+			table.insert(fut, F.K[k].n)
+		end
+		local riv = {}
+		for _, r in ipairs(require(Shared:WaitForChild("Retail")).RIVALS) do
+			table.insert(riv, r.n)
+		end
+		feed = ExDash.Feed(s, { now = now, act = a, px = px, open = op, ipo = live, fut = fut, exps = F.C.exp, rivals = riv })
+		if #feed.list > 0 then
+			local c = card(body, "Live trades", ("%d AI trades today · %s volume · %s commission"):format(feed.tn, money(st.ai), money(st.ai * Exchange.C.com)))
+			lbl(c, "⭐ = a stock you own · 🆕 = a player company (IPO)", 11, C.mut, SANS, { LayoutOrder = nx() })
+			for _, e in ipairs(feed.list) do
+				item(c, ('%s %s %s %s%s%s   <font color="#%s">%s</font>'):format(e.r == 1 and "🏢" or "🤖", esc(e.f), e.sell == 1 and "sold" or "bought", esc(e.s), e.me == 1 and " ⭐" or "", e.ipo == 1 and " 🆕" or "", e.sell == 1 and "dc2626" or "16a34a", money(e.v)), "you earned " .. money(e.c))
+			end
+			if #feed.tr > 0 then
+				local t = {}
+				for _, r in ipairs(feed.tr) do
+					table.insert(t, esc(r.f) .. " " .. money(r.v))
+				end
+				lbl(c, "Top traders today: " .. table.concat(t, " · "), 12, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+			end
+		end
+	end
+	local L, R = cols(body, 0.62)
+	if own then
+		local ac = card(L, "🏦 Exchange account")
+		kv(ac, "Balance", money(st.acct))
+		kv(ac, "Flowing in", money(st.hr) .. "/hr")
+		item(ac, "Withdraw everything", "Moves the account to your cash", "Withdraw all", function()
+			ctx.act("exch", "out", math.floor(x.cap or 0))
+		end, "go", st.acct <= 0)
+		item(ac, "Deposit", "Top up the exchange account", "Deposit $1B", function()
+			ctx.act("exch", "in", 1e9)
+		end, nil, s.cash < 1e9)
+		local tc = card(L, "Trade on " .. esc(x.name))
+		lbl(tc, "Stock up the exchange, and see what players buy and sell back, in the Exchange app. Tap Trade on any mover to open its trade card.", 12, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		item(tc, "Exchange app", "Stock up · Move my shares in · Unstock · accounts", "Open", function()
+			go(ctx, "app:exch")
 		end, "go")
 	end
-	local op = card(R, "Operations")
-	kv(op, "City", Exchange.C.city)
-	kv(op, "AI fund commission", ("%.1f%%"):format(Exchange.C.com * 100))
-	kv(op, "Cash", money(s.cash))
+	exMovers(L, ctx, px, op, hist)
+	do
+		local c = card(L, "Listed player companies")
+		if #ipos == 0 then
+			empty(c, ipoOk == false and "The player stock market is unavailable here." or "No player company is listed yet.")
+		end
+		for _, y in ipairs(ipos) do
+			item(c, ("<b>%s</b>  %s"):format(esc(y.tk), esc(y.name)), ("%s · market cap %s"):format(fmtPx(y.px), money(y.cap)), "Trade", function()
+				go(ctx, "app:pstk")
+			end)
+		end
+	end
+	if own then
+		local fc = card(R, "Fee income · 14 days")
+		if #st.hist > 1 then
+			spark(fc, st.hist, 60)
+		else
+			empty(fc, "History builds up day by day.")
+		end
+		lbl(fc, ("Base fees: %s/hr × market activity (busier on big-move days)."):format(money(Exchange.C.base)), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		local mc = card(R, "Manager")
+		if st.mgr then
+			item(mc, "👔 On duty", ("+25%% fee income · salary %s/hr"):format(money(st.mgrSal)), "Let go", function()
+				ctx.act("exch", "fire")
+			end, "red")
+		else
+			item(mc, "No manager", ("+25%% fee income · salary %s/hr"):format(money(Exchange.C.mgrSal)), "Hire " .. money(Exchange.C.mgrHire), function()
+				ctx.act("exch", "mgr")
+			end, "go", s.cash < Exchange.C.mgrHire)
+		end
+		local lc = card(R, "Listed companies")
+		kv(lc, 'Player companies listed <font color="#9aa8bd">· AI funds trade them here</font>', tostring(#live))
+		kv(lc, "Listing fees earned · 1% of every IPO", money(st.lfee))
+		kv(lc, "AI volume in player stocks today", money(feed.ipo))
+		for i, l in ipairs(st.lst) do
+			if i > 5 then
+				break
+			end
+			kv(lc, ("🆕 %s listed · by %s"):format(esc(l.tk or "IPO"), esc(l.by or "a player")), money(tonumber(l.v) or 0))
+		end
+		if #live > 0 then
+			local t = {}
+			for i = 1, math.min(12, #live) do
+				table.insert(t, esc(live[i]))
+			end
+			lbl(lc, table.concat(t, " · "), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		end
+		lbl(lc, "When a player takes their company public (IPO), 1% of the money they raise is paid to you as a listing fee. It comes out of their underwriting fee and lands in the exchange account.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+		local pc = card(R, "Player commissions")
+		if #st.cl == 0 then
+			kv(pc, "No commissions yet.", "")
+		end
+		for _, o in ipairs(st.cl) do
+			kv(pc, ('%s <font color="#9aa8bd">on %s traded</font>'):format(esc(o.bn or "Trader"), money(tonumber(o.vol) or 0)), money(tonumber(o.amt) or 0))
+		end
+		lbl(pc, "Other players pick your exchange in their Exchange app (Where your trades go). The 0.4% fee on every trade they make lands in the exchange account automatically; withdraw it any time.", 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
+	end
 end
 
 -- TRUCKING (web txRender: KPIs, hubs, contract board, active jobs, fleet, history) ---------------
@@ -11291,6 +11473,352 @@ return Economy
       </Item>
       <Item class="ModuleScript" referent="21">
         <Properties>
+          <string name="Name">ExDash</string>
+          <string name="Source"><![CDATA[-- Stock exchange dashboard data (web parts/exchange.js exDraw, exIndex / exIndexOpen, exAct, exAiVol, exGross, exIncome, exCap,
+-- exAiTrades (the "Live trades" feed), exIpoLive, futExCard, EXAIF). Pure builders: no Roblox services, so the rules are
+-- stub-tested in roblox/tools/test_exdash.luau. Shared/Dash.lua D.exch draws them (client only).
+-- Real Roblox data where it exists: Exchange.Gross / Hr / AiVol / Act / Boost, s.exch.d (today's stats, Exchange.Day / Tick),
+-- s.exch.h (14 days), the exchange account s.exch.cap, lfee / lst (listing fees), cl (player commissions), the market prices,
+-- opens and 30-tick history (ReplicatedStorage.Market), s.mkt.hold, s.iph, the IPOTrade board and Futures.
+-- Live trades: the web draws them with Math.random on every 10 s exTick and keeps the last 12. Here they are worked out from the
+-- clock instead (deterministic per 10 s slot of the current exchange day, same split, picks and odds as web exAiTrades), so every
+-- client shows the same feed and nothing extra is saved. The AI trades' price nudge (web m.px *= 1 +/- imp) is not ported: Roblox
+-- prices are the server's shared market.
+local X = script and require(script.Parent:WaitForChild("Exchange")) or require("./Exchange")
+local Market = script and require(script.Parent:WaitForChild("Market")) or require("./Market")
+
+local D = {}
+D.SLOT = 10 -- web every(10000, exTick)
+D.FEED = 12 -- web x.tf keeps 12
+D.MINV = 5e5 -- web: only trades of $500K+ show in the feed
+D.SPLIT = 2e7 -- web: n = round(ai / 2e7) trades a tick, 1 to 4
+-- web EXAIF: the AI funds trading on your exchange
+D.EXAIF = { "Atlas Capital", "Northwind Fund", "Blue Harbor", "Kestrel Partners", "Meridian Pension", "Orion Quant", "Silverline AM", "Granite Ridge" }
+
+local function num(v)
+	v = tonumber(v)
+	return (v and v == v and v > -math.huge and v < math.huge) and v or 0
+end
+D.num = num
+
+-- web ipoHash: FNV-1a, 0..0.99999
+function D.Hash(str)
+	local h = 2166136261
+	for i = 1, #str do
+		h = bit32.bxor(h, string.byte(str, i))
+		local lo, hi = h % 65536, h // 65536
+		h = (lo * 16777619 + ((hi * 16777619) % 65536) * 65536) % 4294967296
+	end
+	return (h % 100000) / 100000
+end
+
+local function pxOf(px, a)
+	local p = num(px and px[a.s])
+	return p > 0 and p or a.p0
+end
+local function openOf(open, px, a)
+	local o = num(open and open[a.s])
+	return o > 0 and o or pxOf(px, a)
+end
+
+-- web exIndex / exIndexOpen: the Meridian 30 (every listed stock against its start price, x1000)
+function D.Index(px, open)
+	local s, so, n = 0, 0, 0
+	for _, a in ipairs(Market.ASSETS) do
+		if a.t == "s" then
+			s += pxOf(px, a) / a.p0
+			so += openOf(open, px, a) / a.p0
+			n += 1
+		end
+	end
+	if n == 0 then
+		return 1000, 1000, 0
+	end
+	local ix, io = s / n * 1000, so / n * 1000
+	return ix, io, io > 0 and (ix / io - 1) * 100 or 0
+end
+
+-- today's stats as saved (zeros when the saved day is not today; never writes)
+function D.Today(s, now)
+	local x = X.Own(s) and s.exch or nil
+	local d = x and type(x.d) == "table" and x.d or nil
+	local day = math.floor(num(now) / X.DAY)
+	if not d or num(d.day) ~= day then
+		return { day = day, vol = 0, fee = 0, com = 0, n = 0, ai = 0 }
+	end
+	return { day = day, vol = num(d.vol), fee = num(d.fee), com = num(d.com), n = math.floor(num(d.n)), ai = num(d.ai) }
+end
+
+-- the stat cards (web exDraw kp(...) row): c = {now, act, px, open}
+function D.Stats(s, c)
+	local own = X.Own(s)
+	local x = own and s.exch or {}
+	local act = num(c.act)
+	if act <= 0 then
+		act = X.Act(Market.ASSETS, c.px or {}, c.open or {})
+	end
+	local t = D.Today(s, c.now)
+	local ix, io, ich = D.Index(c.px, c.open)
+	local hist = {}
+	for _, h in ipairs(type(x.h) == "table" and x.h or {}) do
+		if type(h) == "table" then
+			table.insert(hist, num(h.fee))
+		end
+	end
+	table.insert(hist, t.fee + t.com)
+	local ai = X.AiVol(s, act)
+	return {
+		own = own,
+		name = own and tostring(x.name) or "",
+		vol = t.vol, -- Volume today
+		n = t.n, -- player trades today
+		fee = t.fee + t.com, -- Fee income today
+		hr = X.Hr(s, act), -- $/hr now (web exIncome)
+		gross = X.Gross(s, act),
+		tot = num(x.tot), -- all time
+		ix = ix,
+		io = io,
+		ich = ich, -- Meridian 30 today %
+		act = act, -- activity x
+		acct = math.max(0, num(x.cap)), -- web exCap
+		com = t.com, -- Commissions (today, paid into the exchange account)
+		ai = t.ai, -- AI investors volume today
+		aiVol = ai,
+		aiHr = ai * X.C.com, -- AI fees an hour
+		mgr = own and x.mgr == 1,
+		mgrSal = X.MgrSal(s),
+		hist = hist, -- Fee income · 14 days (+ today)
+		lfee = num(x.lfee),
+		lst = type(x.lst) == "table" and x.lst or {},
+		cl = type(x.cl) == "table" and x.cl or {},
+	}
+end
+
+-- web "Your holdings": game market stocks and coins (s.mkt.hold) plus player companies (s.iph), biggest first, with P/L
+function D.Holdings(s, px)
+	local out = {}
+	for sym, h in pairs((type(s.mkt) == "table" and type(s.mkt.hold) == "table") and s.mkt.hold or {}) do
+		local a = Market.ByS[sym]
+		local q = type(h) == "table" and num(h.q) or 0
+		if a and q > 0 then
+			table.insert(out, { n = sym, d = a.n, q = q, v = q * pxOf(px, a), c = q * num(h.avg) })
+		end
+	end
+	for _, h in pairs(type(s.iph) == "table" and s.iph or {}) do
+		local q = type(h) == "table" and num(h.q) or 0
+		if q > 0 then
+			table.insert(out, { n = tostring(h.tk or "Player co."), d = tostring(h.n or "Player company"), q = q, v = q * num(h.px), c = q * num(h.avg), ipo = true })
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.v ~= b.v then
+			return a.v > b.v
+		end
+		return a.n < b.n
+	end)
+	local tv, tc = 0, 0
+	for _, r in ipairs(out) do
+		tv += r.v
+		tc += r.c
+	end
+	return out, tv, tc
+end
+
+-- web Top movers: every asset by today's change; the 5 best, then the 5 worst from the very worst up (web mv.slice(-5).reverse()), each with its last 30 ticks
+function D.Movers(px, open, hist)
+	local mv = {}
+	for _, a in ipairs(Market.ASSETS) do
+		local p, o = pxOf(px, a), openOf(open, px, a)
+		local h, src = {}, hist and hist[a.s] or {}
+		for i = math.max(1, #src - 29), #src do
+			table.insert(h, num(src[i]))
+		end
+		table.insert(mv, { a = a, s = a.s, p = p, c = (p / o - 1) * 100, h = h })
+	end
+	table.sort(mv, function(p, q)
+		if p.c ~= q.c then
+			return p.c > q.c
+		end
+		return p.s < q.s
+	end)
+	local out = {}
+	for i = 1, math.min(5, #mv) do
+		table.insert(out, mv[i])
+	end
+	for i = #mv, math.max(6, #mv - 4), -1 do
+		table.insert(out, mv[i])
+	end
+	return out, mv
+end
+
+-- web exIpoLive: player companies AI funds can trade (listed, not delisted or halted), plus my own live listing
+-- list = IPOTrade board entries; stat(x, now) -> status
+function D.IpoLive(s, list, stat, now)
+	local a, seen = {}, {}
+	for _, x in ipairs(list or {}) do
+		local st = stat and stat(x, now) or x.st
+		if type(x) == "table" and type(x.tk) == "string" and st ~= "delisted" and st ~= "halt" and not seen[x.tk] then
+			seen[x.tk] = true
+			table.insert(a, x.tk)
+		end
+	end
+	local o = type(s.ipo) == "table" and s.ipo or nil
+	if o and o.st == "live" and type(o.tk) == "string" and not seen[o.tk] then
+		table.insert(a, o.tk)
+	end
+	return a
+end
+-- web "Listed player companies": not delisted, biggest market cap first, top 12. pxf(x, now) -> price
+function D.Listed(list, pxf, now)
+	local out = {}
+	for _, x in ipairs(list or {}) do
+		if type(x) == "table" and x.st ~= "delisted" and type(x.tk) == "string" then
+			local p = num(pxf and pxf(x, now) or 0)
+			table.insert(out, { id = x.id, tk = x.tk, name = tostring(x.name or ""), px = p, cap = p * num(x.N) })
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.cap ~= b.cap then
+			return a.cap > b.cap
+		end
+		return a.tk < b.tk
+	end)
+	while #out > 12 do
+		table.remove(out)
+	end
+	return out
+end
+
+-- web futExCard: spot and 14-day price per commodity, my open interest. F = Shared/Futures (injected: it needs GameData)
+function D.Fut(s, F, now)
+	local rows, ex = {}, F.Exps(now)
+	for _, k in ipairs(F.ORDER) do
+		local C = F.K[k]
+		table.insert(rows, { k = k, ico = C.ico, n = C.n, spot = num(F.Spot(s, k)), p14 = num(F.Px(s, k, ex[#ex], now)) })
+	end
+	local oi, np = 0, 0
+	for _, p in ipairs((type(s.fut) == "table" and type(s.fut.pos) == "table") and s.fut.pos or {}) do
+		if type(p) == "table" and F.K[p.k] then
+			oi += math.abs(num(F.Px(s, p.k, num(p.e), now)) * F.K[p.k].sz * num(p.n))
+			np += 1
+		end
+	end
+	return rows, oi, np
+end
+
+-- web exAiTrades, worked out per 10 s slot of today (see the header). c = {now, act, px, open, ipo = {tickers}, fut = {names},
+-- exps = {3, 7, 14}, rivals = {names}}. Returns {list (newest first, at most 12), tn (AI trades today), tr (top traders
+-- {{f, v}}), ipo (AI volume in player stocks today), vol (AI volume in the feed today)}.
+local memo = { key = nil, res = nil }
+function D.Forget()
+	memo.key = nil
+end
+function D.Feed(s, c)
+	local res = { list = {}, tn = 0, tr = {}, ipo = 0, vol = 0 }
+	if not X.Own(s) then
+		return res
+	end
+	local now = math.floor(num(c.now))
+	local act = num(c.act)
+	if act <= 0 then
+		act = X.Act(Market.ASSETS, c.px or {}, c.open or {})
+	end
+	local slotV = X.AiVol(s, act) * D.SLOT / X.DAY
+	if not (slotV > 0) then
+		return res
+	end
+	local st, mine = {}, {}
+	local hold = (type(s.mkt) == "table" and type(s.mkt.hold) == "table") and s.mkt.hold or {}
+	for _, a in ipairs(Market.ASSETS) do
+		if a.t == "s" then
+			table.insert(st, a)
+			if type(hold[a.s]) == "table" and num(hold[a.s].q) > 0 then
+				table.insert(mine, a)
+			end
+		end
+	end
+	local ipo, fut, exps, riv = c.ipo or {}, c.fut or {}, c.exps or { 3, 7, 14 }, c.rivals or {}
+	local k0 = math.floor(now / X.DAY) * X.DAY // D.SLOT
+	k0 = math.max(k0, math.floor(num(s.exch.at) / D.SLOT)) -- nothing before the exchange opened
+	local k1 = now // D.SLOT - 1 -- the last finished slot
+	local mk = {}
+	for _, a in ipairs(mine) do
+		table.insert(mk, a.s)
+	end
+	local key = table.concat({ k0, k1, ("%.4f"):format(slotV), table.concat(ipo, ","), table.concat(fut, ","), table.concat(mk, ","), #riv }, "|")
+	if memo.key == key then -- recomputed every 10 s slot (prices' drift is read then)
+		return memo.res
+	end
+	local all, tr = {}, {}
+	local function H(k, i, tag)
+		return D.Hash("exai:" .. k .. ":" .. i .. ":" .. tag)
+	end
+	local function pick(list, k, i, tag)
+		return list[math.min(#list, 1 + math.floor(H(k, i, tag) * #list))]
+	end
+	local n = math.clamp(math.floor(slotV / D.SPLIT + 0.5), 1, 4)
+	for k = k0, k1 do
+		local w, ws = {}, 0
+		for i = 1, n do
+			w[i] = 0.3 + H(k, i, "w")
+			ws += w[i]
+		end
+		for i = 1, n do
+			local v = slotV * w[i] / ws
+			local e
+			if #ipo > 0 and H(k, i, "i") < 0.2 then
+				e = { f = pick(D.EXAIF, k, i, "f"), r = 0, me = 0, ipo = 1, s = pick(ipo, k, i, "t"), sell = H(k, i, "s") < 0.4 and 1 or 0 }
+				res.ipo += v
+			elseif #fut > 0 and H(k, i, "u") < 0.2 then
+				e = { f = pick(D.EXAIF, k, i, "f"), r = 0, me = 0, s = pick(fut, k, i, "k") .. " " .. tostring(pick(exps, k, i, "d")) .. "d futures", sell = H(k, i, "s") < 0.5 and 1 or 0 }
+			elseif #st > 0 then
+				local own = #mine > 0 and H(k, i, "o") < 0.6
+				local a = own and pick(mine, k, i, "a") or pick(st, k, i, "a")
+				local rv = #riv > 0 and H(k, i, "r") < 0.35
+				local p, o = pxOf(c.px, a), openOf(c.open, c.px, a)
+				local drift = o > 0 and p / o - 1 or 0
+				-- web: on your stocks they mostly buy until it is ~10% up on the day; elsewhere they lean against big moves
+				local sell = own and H(k, i, "s") < math.min(0.65, 0.25 + math.max(0, drift) * 4) or (not own and H(k, i, "s") < 0.5 + math.clamp(drift * 3, -0.2, 0.2))
+				e = { f = rv and pick(riv, k, i, "n") or pick(D.EXAIF, k, i, "f"), r = rv and 1 or 0, me = own and 1 or 0, s = a.s, sell = sell and 1 or 0 }
+			end
+			if e then
+				res.tn += 1
+				res.vol += v
+				tr[e.f] = (tr[e.f] or 0) + v
+				if v >= D.MINV then
+					e.t = k * D.SLOT
+					e.v = math.floor(v + 0.5)
+					e.c = math.floor(v * X.C.com + 0.5) -- you earned (web EXC.com, 0.1%)
+					table.insert(all, e)
+				end
+			end
+		end
+	end
+	for i = #all, math.max(1, #all - D.FEED + 1), -1 do
+		table.insert(res.list, all[i])
+	end
+	for f, v in pairs(tr) do
+		table.insert(res.tr, { f = f, v = v })
+	end
+	table.sort(res.tr, function(a, b)
+		if a.v ~= b.v then
+			return a.v > b.v
+		end
+		return a.f < b.f
+	end)
+	while #res.tr > 3 do
+		table.remove(res.tr)
+	end
+	memo.key, memo.res = key, res
+	return res
+end
+
+return D
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="22">
+        <Properties>
           <string name="Name">ExStock</string>
           <string name="Source"><![CDATA[-- Exchange stock: players trading shares through the stock exchange owner's stock (web index.html "Exchange stock" 6867-6968:
 -- EXFEE / PUBFEE / fee 6702, MKT_LIM / mktBuyRoom / mktBuyFit / mktBuyLog / mktCapErr 6708-6716, prodBlock 6572, EXSBB, exiOwner,
@@ -11509,6 +12037,7 @@ function E.OnTrade(s, ctx, v)
 		local x = s.exch
 		x.cap = num(x.cap) + c
 		x.tot = num(x.tot) + c
+		Exchange.Rec(s, ctx.now, v, c) -- dashboard: today's volume, trades and commissions
 		return
 	end
 	local amt = math.floor(c)
@@ -11517,6 +12046,56 @@ function E.OnTrade(s, ctx, v)
 	end
 	local id = ctx.id()
 	s.exo[id] = { id = id, to = ctx.owner, k = "c", by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, amt), vol = math.min(E.AMTMAX, math.max(amt * 250, math.floor(v))), t = ctx.now, u = 1 }
+end
+
+-- web exListFee: when a player lists their company (IPO.lua list), 1% of the money raised goes to the exchange owner. It comes out of
+-- the 4% underwriting fee (the lister pays nothing extra). IPO.lua queues {tk, g = gross, t} in s.exlf; the sweep (which knows the
+-- owner) pays it: to my own exchange account if I own the exchange, else as a commission entry (k "c", ipo 1) in my outbox for the
+-- owner's inbox. With no owner known the entry waits up to LFWAIT, then lapses (web: no owner, no fee).
+E.LFWAIT = 600
+function E.LfeeAdd(s, now, tk, v, by)
+	local x = Exchange.Day(s, now)
+	if not x then
+		return
+	end
+	x.d.com += v
+	x.lfee = num(x.lfee) + v
+	x.lst = type(x.lst) == "table" and x.lst or {}
+	table.insert(x.lst, 1, { tk = tk, t = now, v = v, by = by })
+	while #x.lst > 8 do
+		table.remove(x.lst)
+	end
+end
+function E.ListFee(s, ctx)
+	local q = s.exlf
+	s.exlf = nil
+	if type(q) ~= "table" then
+		return
+	end
+	local keep = {}
+	for _, l in ipairs(q) do
+		if type(l) == "table" then
+			local g = math.clamp(num(l.g), 0, E.AMTMAX)
+			local fee = math.floor(g * Exchange.C.lfee)
+			local tk = string.sub(tostring(l.tk or "IPO"), 1, 5)
+			if fee >= 1 then
+				if E.IsOwner(s, ctx.owner, ctx.uid) then
+					local x = s.exch
+					x.cap = num(x.cap) + fee
+					x.tot = num(x.tot) + fee
+					E.LfeeAdd(s, ctx.now, tk, fee, "you")
+				elseif ctx.owner and ctx.owner ~= 0 and ctx.owner ~= ctx.uid then
+					local id = ctx.id()
+					s.exo[id] = { id = id, to = ctx.owner, k = "c", ipo = 1, tk = tk, by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, fee), vol = math.min(E.AMTMAX, math.floor(g)), t = ctx.now, u = 1 }
+				elseif ctx.now - num(l.t) < E.LFWAIT then
+					table.insert(keep, l)
+				end
+			end
+		end
+	end
+	if #keep > 0 then
+		s.exlf = keep
+	end
 end
 
 -------------------------------------------------------------------------------------------------------------------------------
@@ -12081,8 +12660,23 @@ local function collect(s, ctx, st, log)
 						local v = math.clamp(math.floor(num(e.amt)), 0, E.COMMAX)
 						x.cap = num(x.cap) + v
 						x.tot = num(x.tot) + v
-						if v > 0 then
-							table.insert(log, ("🏛 %s commission added to the exchange account from %s"):format(money(v), who))
+						local vol = math.clamp(math.floor(num(e.vol)), 0, E.AMTMAX)
+						if e.ipo == 1 then
+							-- web exCollect k "ipo": a listing fee (1% of an IPO) from another player
+							E.LfeeAdd(s, ctx.now, string.sub(tostring(e.tk or "IPO"), 1, 5), v, who)
+							if v > 0 then
+								table.insert(log, ("🏛 %s listing fee added to the exchange account: %s listed %s"):format(money(v), who, string.sub(tostring(e.tk or "IPO"), 1, 5)))
+							end
+						else
+							Exchange.Rec(s, ctx.now, vol, v)
+							x.cl = type(x.cl) == "table" and x.cl or {}
+							table.insert(x.cl, 1, { bn = who, amt = v, vol = vol, t = ctx.now })
+							while #x.cl > 8 do
+								table.remove(x.cl)
+							end
+							if v > 0 then
+								table.insert(log, ("🏛 %s commission added to the exchange account from %s"):format(money(v), who))
+							end
 						end
 					else
 						local pr = math.clamp(math.floor(num(e.pr) + 0.5), -E.AMTMAX, E.AMTMAX)
@@ -12180,6 +12774,7 @@ function E.Sweep(s, ctx, st)
 		if any then
 			ctx.save()
 		end
+		E.ListFee(s, ctx)
 		flush(s, ctx, st)
 		pubAcct(s, ctx, st)
 		if E.IsOwner(s, ctx.owner, ctx.uid) then
@@ -12190,7 +12785,7 @@ function E.Sweep(s, ctx, st)
 end
 -- does this player need a sweep (open trade, waiting fills, unpublished account, or they own the exchange)?
 function E.Due(s, owner, uid)
-	return type(s) == "table" and ((type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or E.IsOwner(s, owner, uid))
+	return type(s) == "table" and ((type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or (type(s.exlf) == "table" and #s.exlf > 0) or E.IsOwner(s, owner, uid))
 end
 
 -- web exiOwed: every account's shares at today's prices
@@ -12473,7 +13068,7 @@ return E
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -12485,9 +13080,18 @@ return E
 -- Players trading through the exchange (owner's stock, Buy/Sell with the 0.4% fee, exchange accounts and pool, "Where your trades go"
 -- routing and commissions): Shared/ExStock.lua. Buying the exchange claims world_nyse atomically (web exClaim, Main.server.lua).
 -- Not ported: selling the exchange to another player (web exOffer / exAccept / exPaid).
--- s.exch = {name, at, mgr, mat (manager hired at), cap, tot, t}
+-- Dashboard day stats (web exDay / exTick): s.exch.d = {day, vol, fee, com, n, ai} for the current exchange day (web DAYMS = one real
+-- hour, X.DAY) and s.exch.h = the last 14 days {vol, fee}; lfee / lst = listing fees (web exListFee, 1% of every IPO), cl = the last
+-- player commissions. Shown by the exchange dashboard (Shared/ExDash.lua, Shared/Dash.lua D.exch).
+-- s.exch = {name, at, mgr, mat (manager hired at), cap, tot, t, d, h, lfee, lst, cl}
 local X = {}
-X.C = { city = "New York", cost = 2e9, base = 15e6, com = 0.001, mgrHire = 100e6, mgrSal = 750e3, mgrBoost = 1.25, ai = 15e9 }
+X.C = { city = "New York", cost = 2e9, base = 15e6, take = 0.0005, com = 0.001, mgrHire = 100e6, mgrSal = 750e3, mgrBoost = 1.25, ai = 15e9, lfee = 0.01 }
+X.DAY = 3600 -- web DAYMS: one exchange day
+X.HIST = 14
+local function num(v)
+	v = tonumber(v)
+	return (v and v == v and v > -math.huge and v < math.huge) and v or 0
+end
 function X.Own(s)
 	return type(s.exch) == "table" and s.exch.name ~= nil
 end
@@ -12528,12 +13132,49 @@ function X.MgrSal(s)
 	end
 	return math.floor(0.95 * X.C.mgrSal * (1 + 0.1 * (lv - 1)) * (staff().Has(s, "hr") and 0.85 or 1) + 0.5)
 end
+-- web exAiVol: AI funds' volume an hour through your exchange (the web's hourly x0.85-1.15 wobble is not ported: Gross stays as before)
+function X.AiVol(s, act)
+	if not X.Own(s) then
+		return 0
+	end
+	return X.C.ai * act * X.Boost(s)
+end
 function X.Gross(s, act)
 	if not X.Own(s) then
 		return 0
 	end
-	local b = X.Boost(s)
-	return X.C.base * act * b + X.C.ai * act * b * X.C.com
+	return X.C.base * act * X.Boost(s) + X.AiVol(s, act) * X.C.com
+end
+-- web exDay: today's stats; a new day moves yesterday into the 14-day history. Old saves get the fields here.
+function X.Day(s, now)
+	if not X.Own(s) then
+		return nil
+	end
+	local x = s.exch
+	local day = math.floor(num(now or os.time()) / X.DAY)
+	local h = {}
+	for _, e in ipairs(type(x.h) == "table" and x.h or {}) do
+		if type(e) == "table" then
+			table.insert(h, { vol = num(e.vol), fee = num(e.fee) })
+		end
+	end
+	x.h = h
+	local d = type(x.d) == "table" and x.d or {}
+	if num(d.day) ~= day then
+		if num(d.day) > 0 then
+			table.insert(x.h, { vol = math.floor(num(d.vol) + 0.5), fee = math.floor(num(d.fee) + num(d.com) + 0.5) })
+		end
+		d = { day = day, vol = 0, fee = 0, com = 0, n = 0, ai = 0 }
+	else
+		for _, f in ipairs({ "vol", "fee", "com", "n", "ai" }) do
+			d[f] = num(d[f])
+		end
+	end
+	while #x.h > X.HIST do
+		table.remove(x.h, 1)
+	end
+	x.d = d
+	return x
 end
 function X.Hr(s, act)
 	if not X.Own(s) then
@@ -12541,7 +13182,7 @@ function X.Hr(s, act)
 	end
 	return X.Gross(s, act) - X.MgrSal(s)
 end
-function X.Tick(s, hours, act)
+function X.Tick(s, hours, act, now)
 	if not X.Own(s) then
 		return
 	end
@@ -12549,8 +13190,25 @@ function X.Tick(s, hours, act)
 		s.exch.mat = os.time() -- old saves: the manager's levels count from now
 	end
 	local v = X.Hr(s, act) * hours
-	s.exch.cap = (s.exch.cap or 0) + v
-	s.exch.tot = (s.exch.tot or 0) + math.max(0, v)
+	s.exch.cap = num(s.exch.cap) + v
+	s.exch.tot = num(s.exch.tot) + math.max(0, v)
+	-- web exTick: fee income, volume (base fees / EXC.take + AI volume) and AI volume of the period go to today's stats
+	local x = X.Day(s, now)
+	local hr = math.max(0, num(hours))
+	local g, ai = X.Gross(s, act) * hr, X.AiVol(s, act) * hr
+	x.d.fee += g
+	x.d.vol += (g - ai * X.C.com) / X.C.take + ai
+	x.d.ai += ai
+end
+-- add a player trade / commission / listing fee to today's stats (web exOnTrade "me", exCollect)
+function X.Rec(s, now, vol, com)
+	local x = X.Day(s, now)
+	if not x then
+		return
+	end
+	x.d.vol += math.max(0, num(vol))
+	x.d.com += math.max(0, num(com))
+	x.d.n += 1
 end
 local function money(n)
 	n = math.floor(n + 0.5)
@@ -12627,7 +13285,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -12674,7 +13332,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
@@ -13268,7 +13926,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -13552,7 +14210,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="26">
+      <Item class="ModuleScript" referent="27">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -13598,7 +14256,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="27">
+      <Item class="ModuleScript" referent="28">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -13621,7 +14279,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -14002,7 +14660,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
@@ -15785,7 +16443,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -16098,7 +16756,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -16460,6 +17118,11 @@ local function list(s, ctx, log)
 	o.st, o.E, o.E72, o.bk, o.pub = "live", m.E, m.E72, m.bk, pub
 	o.sent, o.sentAt, o.at, o.ipx, o.sg, o.sq, o.raised = 1 + math.random() * 0.15, now, now, px, gross, pub, net
 	o.fees = (o.fees or 0) + uw
+	-- web exListFee: 1% of the money raised goes to the stock exchange owner, out of the underwriting fee (paid by ExStock.ListFee)
+	s.exlf = type(s.exlf) == "table" and s.exlf or {}
+	if #s.exlf < 8 then
+		table.insert(s.exlf, { tk = o.tk, g = gross, t = now })
+	end
 	o.paid, o.skips, o.sk, o.rep, o.hist, o.bb0, o.bbq, o.soAt = 0, 0, false, { t = now, E = m.E }, { px }, 0, 0, 0
 	o.pool, o.dps, o.key, o.pubd, o.perr, o.halt, o.held = pub, 0, nil, nil, nil, nil, nil
 	news(s, o, ("%s lists at %s: you raised %s for %s of your company"):format(o.tk, fp(px), big(net), pct(pub / o.N)), log)
@@ -16814,7 +17477,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -18195,7 +18858,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -19007,7 +19670,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -19330,11 +19993,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="35">
+      <Item class="Folder" referent="36">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="36">
+        <Item class="ModuleScript" referent="37">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -19594,7 +20257,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="37">
+        <Item class="ModuleScript" referent="38">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -19606,7 +20269,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="38">
+        <Item class="ModuleScript" referent="39">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -19962,7 +20625,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="39">
+        <Item class="ModuleScript" referent="40">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -19977,7 +20640,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="40">
+        <Item class="ModuleScript" referent="41">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -20456,7 +21119,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="41">
+        <Item class="ModuleScript" referent="42">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -20485,7 +21148,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="42">
+        <Item class="ModuleScript" referent="43">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -20515,7 +21178,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="43">
+        <Item class="ModuleScript" referent="44">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -20538,7 +21201,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="44">
+        <Item class="ModuleScript" referent="45">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -20801,7 +21464,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="45">
+        <Item class="ModuleScript" referent="46">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -20817,7 +21480,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="46">
+      <Item class="ModuleScript" referent="47">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -21001,7 +21664,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="47">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -21637,7 +22300,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -21837,7 +22500,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -22253,7 +22916,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -23799,7 +24462,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -24162,7 +24825,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -24449,7 +25112,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -24837,7 +25500,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -24963,7 +25626,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -25045,7 +25708,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -25059,7 +25722,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -25895,7 +26558,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -26461,7 +27124,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -26852,7 +27515,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -27015,7 +27678,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -27698,7 +28361,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -28659,7 +29322,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -30379,7 +31042,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -30737,7 +31400,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -31092,7 +31755,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -31754,7 +32417,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -32069,7 +32732,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -32235,7 +32898,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -32606,7 +33269,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -33282,7 +33945,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -33504,7 +34167,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -33619,7 +34282,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -33885,7 +34548,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -34363,7 +35026,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -34986,7 +35649,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -35521,7 +36184,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -35797,7 +36460,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -36491,7 +37154,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -37318,7 +37981,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -37429,7 +38092,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -38071,7 +38734,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -38263,11 +38926,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="83">
+  <Item class="ServerScriptService" referent="84">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="84">
+    <Item class="Script" referent="85">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -42248,7 +42911,7 @@ end
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="85">
+    <Item class="ModuleScript" referent="86">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -42791,15 +43454,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="86">
+  <Item class="StarterPlayer" referent="87">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="87">
+    <Item class="StarterPlayerScripts" referent="88">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="88">
+      <Item class="LocalScript" referent="89">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -43187,7 +43850,7 @@ Remotes:WaitForChild("Notice").OnClientEvent:Connect(function(str)
 end)
 
 local render -- forward
-local openBizDash, openPresPC -- forward: Desk business dashboard for a city (set in the Desk block)
+local openBizDash, openPresPC -- forward: Desk business dashboard for a city, or "desk:<page>" / "app:<phone app>" (set in the Desk block)
 local cityIncome = {}
 local devWipeArm
 local function act(kind, ...)
@@ -43842,6 +44505,18 @@ local function shopPage(parent, ci)
 		end)
 		db.BackgroundColor3 = Color3.fromHex("7c3aed")
 		db.TextColor3 = Color3.new(1, 1, 1)
+		-- web exRow (New York only): the stock exchange, its owner and its dashboard (web ex-dash button)
+		if c.name == Exchange.C.city then
+			local own = Exchange.Own(state)
+			local ow = RS:GetAttribute("NyseOwner") or 0
+			local nm = require(Shared:WaitForChild("ExStock")).Board().nm
+			local er = row(parent, 0)
+			text(er, own and ("🏛 %s <font color=\"#4ade80\">Yours</font>"):format(state.exch.name) or ("🏛 %s"):format(ow ~= 0 and type(nm) == "string" and nm or "Stock trading office"), 14, T.ink, BOLD, 1)
+			text(er, own and ("Earns about %s/hr in trading fees."):format(money(Exchange.Hr(state, exActC()))) or ow ~= 0 and "Owned by another player. There is only one stock exchange on the server. You can still trade through it from the Exchange app." or ("Open your own exchange on Wall Street for %s: about %s/hr in trading fees (more on busy market days)."):format(money(Exchange.C.cost), money(Exchange.C.base)), 12, T.muted, SANS, 2)
+			pill(buttonRow(er, 3), "📊 Open exchange dashboard", "solid", function()
+				openBizDash("desk:exch")
+			end)
+		end
 	end
 	local nShops = shopRows(parent, ci, 1)
 	local t = Supermarket.Lv(state, ci) > 0 and state.smkt and state.smkt[tostring(ci)]
@@ -45460,6 +46135,9 @@ local function renderPhone(target, appKey, plain)
 			act = act,
 			isDev = isDev,
 			exAct = exActC,
+			go = function(w)
+				openBizDash(w) -- "desk:<page>" / "app:<phone app>"
+			end,
 			repaint = function()
 				render()
 			end,
@@ -46635,6 +47313,12 @@ local function renderPhone(target, appKey, plain)
 	elseif app == "exch" then
 		local x = state.exch
 		local ow = RS:GetAttribute("NyseOwner") or 0
+		-- web exApp "📊 Open exchange dashboard" (exOpen): the full dashboard on the Desk (Shared/Dash.lua D.exch)
+		local dbb = pill(buttonRow(body, 0), "📊 Open exchange dashboard", "solid", function()
+			openBizDash("desk:exch")
+		end)
+		dbb.BackgroundColor3 = Color3.fromHex("1e3a8a")
+		dbb.TextColor3 = Color3.new(1, 1, 1)
 		if not Exchange.Own(state) then
 			text(body, ow ~= 0 and ow ~= player.UserId and "🏛 The stock exchange already belongs to another player on this server." or ("🏛 One stock exchange per server, in New York. It costs %s and earns fees from every trade on the market."):format(money(Exchange.C.cost)), 13, T.ink, SANS, 1)
 			if ow == 0 or ow == player.UserId then
@@ -48273,8 +48957,28 @@ function renderDesk()
 	deskBody.CanvasPosition = y
 end
 openBizDash = function(ci)
-	BD.city = ci
-	deskGroup, deskPage = 1, "bdash"
+	if type(ci) == "string" and ci:sub(1, 4) == "app:" then
+		-- a phone app (dashboards' Trade / Open buttons)
+		desk.Visible = false
+		phone.Visible = true
+		phoneApp = ci:sub(5)
+		render()
+		return
+	end
+	if type(ci) == "string" and ci:sub(1, 5) == "desk:" then
+		-- a Desk page, e.g. "desk:exch" = the stock exchange dashboard (web exOpen)
+		local pg = ci:sub(6)
+		for gi, g in ipairs(DESK) do
+			for _, p in ipairs(g[3]) do
+				if p[1] == pg then
+					deskGroup, deskPage = gi, pg
+				end
+			end
+		end
+	else
+		BD.city = ci
+		deskGroup, deskPage = 1, "bdash"
+	end
 	if phone then
 		phone.Visible = false
 	end
@@ -49829,12 +50533,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="89">
+  <Item class="Workspace" referent="90">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="90">
+    <Item class="Part" referent="91">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -49861,7 +50565,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="91">
+    <Item class="SpawnLocation" referent="92">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
