@@ -2,8 +2,9 @@
 -- player on the server, like the web's shared world/mkt. Company and coin names are invented
 -- versions of the web list (same sector, start price and volatility): no real brands on Roblox.
 -- Daily candles (web mkdHist, mkdTick 6769, mkdClose 6770, mkdCandles; MKD chart): 65 closed days per asset plus today's live
--- candle, a back-filled 60-day history at server start, a day is 24 game days (24 real hours, web 24*DAYMS). Kept per server, like
--- the prices themselves: Roblox has no cross-server price store, so each server has its own prices and its own candles.
+-- candle, a day is 24 game days (24 real hours, web 24*DAYMS). Prices and candles are one market for every server through
+-- Shared/SharedMarket.lua (DataStore lease, like the web's world/mkt + world/mkh); the history is real days only. Only when the
+-- DataStore can't be reached does a server run its own market with a back-filled 60-day history, as before.
 -- RPL rally (web XRPB 6591, xrpBoomF, xrpBoomGo, xrpBoomStep): a 5-minute rally on Ripplet (the invented XRP), up to 1000x (~100 s
 -- up, ~55 s hold, ~140 s down), started when any government uses a WMD (Army.Wmd); a running rally is not restarted. It only moves
 -- the RPL price through the same multiplier as the web and ends back at the normal walk; holdings are worth what the price says.
@@ -85,7 +86,9 @@ Market.DKEEP, Market.DFILL = 65, 60
 function Market.DayOf(t)
 	return math.floor((t or os.time()) / 86400)
 end
--- web mkdHist: today's running candle (dd) and the closed days (dk), back-filled to 60 days from the asset's volatility
+-- web mkdHist: today's running candle (dd) and the closed days (dk), back-filled to 60 days from the asset's volatility.
+-- MK.noFill (the shared market, Shared/SharedMarket.lua): no back-fill, the closed days are only real ones (an empty list at first).
+-- The back-fill is only the fallback when the shared market can't be reached; SharedMarket never stores it.
 function Market.Hist(MK, rnd)
 	rnd = rnd or math.random
 	MK.dk, MK.dd, MK.open = MK.dk or {}, MK.dd or {}, MK.open or {}
@@ -96,10 +99,10 @@ function Market.Hist(MK, rnd)
 			MK.dd[a.s] = { o = op, h = math.max(px, op), l = math.min(px, op) }
 		end
 		local d = MK.dk[a.s]
-		if not d or #d < Market.DFILL then
+		if not d or (#d < Market.DFILL and not MK.noFill) then
 			d = d or {}
 			local c = #d > 0 and d[1].o or MK.dd[a.s].o
-			while #d < Market.DFILL do
+			while #d < Market.DFILL and not MK.noFill do
 				local o = math.max(a.p0 * 0.05, c / math.exp((rnd() - 0.5) * 2 * a.vol * 1.2))
 				local s1, s2 = math.exp(rnd() * a.vol * 0.6), math.exp(rnd() * a.vol * 0.6)
 				table.insert(d, 1, { o = o, h = math.max(o, c) * s1, l = math.min(o, c) / s2, c = c })
@@ -301,9 +304,12 @@ function Market.ChartUI(body, order, k)
 		U.ct = U.ct == "line" and "candle" or "line"
 		k.repaint()
 	end)
-	if #list < 2 then
+	if #list < 1 then
 		k.text(box, "No price history yet.", 12, T.muted, k.SANS, 3)
 		return
+	end
+	if #list <= n then -- the shared market keeps real days only, so a young market has fewer than n closed days
+		k.text(box, ("%d day%s of history so far: a new candle is added each day at 00:00 UTC."):format(#list, #list == 1 and "" or "s"), 11, T.muted, k.SANS, 4)
 	end
 	local lo, hi = math.huge, -math.huge
 	for _, x in ipairs(list) do

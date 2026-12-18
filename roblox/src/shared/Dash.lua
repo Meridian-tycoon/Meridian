@@ -659,9 +659,12 @@ local function exChart(body, ctx)
 		end
 		ctx.repaint()
 	end)
-	if #K < 2 or not S then
+	if #K < 1 or not S then
 		empty(c, "No price history yet.")
 		return
+	end
+	if #K <= n then -- the shared market keeps real days only: a young market shows the days it has (just today on day one)
+		lbl(c, ("%d day%s of history so far: a new candle is added each day at 00:00 UTC."):format(#K, #K == 1 and "" or "s"), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 	end
 	local lo, hi = math.huge, -math.huge
 	for _, x in ipairs(K) do
