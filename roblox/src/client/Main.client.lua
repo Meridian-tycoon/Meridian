@@ -4012,6 +4012,17 @@ local function renderPhone(target, appKey, plain)
 		elseif aN then
 			pill(buttonRow(ra, 2), "Upgrade: " .. aN.n .. " " .. money(aN.cost), "solid", function() act("travel", "a1up") end)
 		end
+		do -- web Air One Evacuation tiers (evBuy), bought on top of Air One
+			n += 1
+			local re = row(body, n)
+			local ev, eT = gs.a1.ev or 0, Travel.EV.tiers
+			local cur, nx = eT[ev], eT[ev + 1]
+			local cd = (gs.a1.cd or 0) - os.time()
+			text(re, cur and ("🛫 %s · tier %d/%d · out in %ds · %d escort jets%s"):format(cur.n, ev, #eT, cur.prep + Travel.EV.clr, cur.jets, cd > 0 and (" · cooldown " .. math.ceil(cd / 3600) .. "h") or " · ready") or ("🛫 Air One Evacuation · " .. eT[1].d), 12, cur and T.good or T.ink, SANS, 1)
+			if gs.a1.own and nx then
+				pill(buttonRow(re, 2), (ev == 0 and "Buy: " or "Upgrade: ") .. nx.n .. " " .. money(nx.cost), "solid", function() act("travel", "evbuy") end)
+			end
+		end
 		for _, g in ipairs({ { "g1", Travel.G1, "🚙 Ground One" }, { "s1", Travel.S1, "🛥 Sea One" } }) do
 			n += 1
 			local rg = row(body, n)

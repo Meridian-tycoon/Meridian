@@ -2,7 +2,11 @@
 -- colProd, colArrive, colHome; ASTCFG, AST, astFail, astLaunch, astLand). Needs a player office and the Lunar outpost research.
 -- s.col = {ms = missions, list = colonies, seq, tourists}; s.ast = {ms, log, seq, ok, fail, ore}. One web DAYMS = one real hour.
 -- Roblox has no other players' colonies, so sites are free or held by AI space agencies (same seeded clock as the web).
--- The player ore exchange (web oxList/oxBuy, Firestore oreask/oresale) is in Shared/PMarket.lua (kind "ore"). Not ported: Mars base/terraforming, player-vs-player assaults, the space manager.
+-- The player ore exchange (web oxList/oxBuy, Firestore oreask/oresale) is in Shared/PMarket.lua (kind "ore").
+-- Mars colony sites (web COLP.mars, TFCFG.site, tfOpen, tfCheck): CO.MARS lists the 16 sites and their ores; sites 13-16 open with the
+-- Mars terraforming meter (Shared/Mars.lua) and CO.TfCheck writes a news line for each milestone. Like the web (colWhy), colonies are not
+-- founded on Mars: Mars runs from the Mars base, so there are no Mars colonies to move (colMarsMove) and no Mars ore from colonies.
+-- Not ported: player-vs-player assaults, the space manager.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -21,6 +25,16 @@ CO.TORDER = { "found", "supply", "expand", "garrison", "build", "crew", "tour", 
 CO.UP = { dome = { "Habitat dome", "🫧", "−30% supply use per level" }, driver = { "Mass driver", "🧲", "+50% ore per return ship per level" }, lab = { "Research lab", "🔬", "+100% research per level" }, turret = { "Defence turret", "🗼", "+20 defence per level" } }
 CO.UORDER = { "dome", "driver", "lab", "turret" }
 CO.SITES = { { "Shackleton Crater", "lice" }, { "Mare Tranquillitatis", "ilm" }, { "Oceanus Procellarum", "kreep" }, { "Tycho", "anor" }, { "Copernicus", "rglass" }, { "Mare Imbrium", "kreep" }, { "Aristarchus", "he3" }, { "South Pole–Aitken", "lice" }, { "Mare Serenitatis", "he3" }, { "Mare Crisium", "ilm" }, { "Grimaldi", "rglass" }, { "Clavius", "anor" } }
+-- web COLP.mars: Mars colony sites {name, ore}. Sites 13-16 (web 12-15) open with terraforming (web TFCFG.site, 0-based there).
+-- The web refuses colony missions to Mars (colWhy: "Mars now runs from the Mars base tab"), so on Roblox too these sites only open and
+-- make the news; Mars itself runs from Shared/Mars.lua.
+CO.MARS = {
+	n = "Mars", days = 45, win = { every = 15, open = 3 },
+	sites = { { "Olympus Mons", "mbas" }, { "Valles Marineris", "hem" }, { "Hellas Basin", "dice" }, { "Jezero Crater", "oliv" }, { "Gale Crater", "jar" }, { "Utopia Planitia", "dice" },
+		{ "Elysium", "mbas" }, { "Arcadia Planitia", "perc" }, { "Tharsis", "hem" }, { "Syrtis Major", "oliv" }, { "Argyre", "jar" }, { "Noctis Labyrinthus", "perc" },
+		{ "Acidalia Planitia", "dice" }, { "Chryse Planitia", "hem" }, { "Isidis Planitia", "oliv" }, { "Amazonis Planitia", "mbas" } },
+}
+CO.TF = { site = { [13] = 25, [14] = 50, [15] = 75, [16] = 100 }, ms = { 25, 50, 75, 100 } } -- web TFCFG.site / TFCFG.ms (1-based sites here)
 CO.AGENCIES = { "NASA", "CNSA", "Roscosmos", "ESA", "ISRO", "JAXA", "CSA", "Orbitron AI" }
 CO.AI0 = 1761609600 -- 2026-10-28 UTC
 CO.AST = {
@@ -307,9 +321,56 @@ local function arrive(s, m, now, log)
 	table.insert(c0.ms, { id = c0.seq, site = m.site, t = m.t, at = now, eta = now + CO.C.days * H, from = m.from, c = m.c, ret = true, ore = ore })
 	table.insert(log, msg .. (ore and (" · ship returning with %d %s"):format(ore.q, string.lower(gname(ore.g))) or ""))
 end
--- every 5 s: production, research, arrivals, ships home, asteroid missions
+-- web tfPct / tfMs: Mars terraforming (Shared/Mars.lua s.mb.tf, this save's own meter); read only, no s.mb is created here
+function CO.TfPct(s)
+	local tf = type(s.mb) == "table" and tonumber(s.mb.tf) or 0
+	if not (tf > 0) then
+		return 0
+	end
+	return math.min(100, tf / require(Shared:WaitForChild("Mars")).TF.goal * 100)
+end
+function CO.TfMs(s)
+	local p, n = CO.TfPct(s), 0
+	for _, m in ipairs(CO.TF.ms) do
+		if p >= m then
+			n += 1
+		end
+	end
+	return n
+end
+-- web tfOpen("mars", i): is Mars site i open (no terraforming need, or the meter has reached it)
+function CO.MarsOpen(s, i)
+	local need = CO.TF.site[i]
+	return CO.MARS.sites[i] ~= nil and (not need or CO.TfPct(s) >= need)
+end
+-- web tfCheck: one news line for each milestone reached since the last check; s.col.tfs = milestones already announced (web S.tf.seen)
+function CO.TfCheck(s, log)
+	local m = CO.TfMs(s)
+	local c0 = type(s.col) == "table" and s.col or nil
+	local seen = c0 and math.clamp(math.floor(tonumber(c0.tfs) or 0), 0, #CO.TF.ms) or 0
+	if seen ~= seen then
+		seen = 0
+	end
+	if m <= seen then
+		return 0
+	end
+	c0 = CO.S(s)
+	for i = seen + 1, m do
+		local site
+		for si, v in pairs(CO.TF.site) do
+			if v == CO.TF.ms[i] then
+				site = si
+			end
+		end
+		table.insert(log, ("🌱 Mars terraforming hit %d%%: %s is open for colonies"):format(CO.TF.ms[i], CO.MARS.sites[site][1]))
+	end
+	c0.tfs = m
+	return m - seen
+end
+-- every 5 s: production, research, arrivals, ships home, asteroid missions, terraforming milestones
 function CO.Tick(s, log, invOf)
 	local now = os.time()
+	CO.TfCheck(s, log)
 	if s.col then
 		local c0 = s.col
 		for _, x in ipairs(c0.list) do

@@ -4,6 +4,10 @@
 -- Air One, Ground One, Sea One, private jets (free, faster) and boats are ported (T.GovAct, T.LUX). startTrip rules in T.Go: owner discounts
 -- (T.Disc: any airline -50% on flights, your airport at either end a further -25%, railway -50% on trains, bus line -50% on coaches),
 -- no travel into an uninhabitable city (Civil.Unh), and you leave your bunker when a trip starts (web bunkExit).
+-- Air One Evacuation (T.EV, web AIRCFG.tiers, evBuy, evTier, evSafe, evStart/evLand/evClear, evTick, airLose): tiers bought from the
+-- Travel phone ("evbuy"); when an ICBM lands on the city you're in, T.Evac (asked by Deep.Tick's strike-on-player path) flies you to the
+-- nearest safe city and the strike's cash loss is skipped; cooldown per tier in game days; lost with your office or Air One.
+-- Roblox strikes have no flight time, so there is no launch alert, city picker or live evac feed (web evAlert, evPub).
 -- Not ported: rides inside a city (walk/bus/taxi/helicopter, so the taxi company discount has nothing to apply to).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -96,11 +100,31 @@ T.LK = {}
 for _, x in ipairs(T.LUX) do
 	T.LK[x.k] = x
 end
+-- Air One Evacuation (web AIRCFG.tiers/clr/short/atk/jetP/maxP/flyS/kmS): tiers bought on top of Air One; each costs its own price.
+-- k = the strikes it gets you out of: web evLand only acts on an ICBM. warn = web BUNKCFG.warn.icbm, the seconds between launch and impact.
+T.EV = {
+	tiers = {
+		{ n = "Air One Evacuation", cost = 1.5e9, prep = 90, jets = 2, cd = 10, d = "When an ICBM is launched at the city you're in, your security detail rushes you aboard Air One and flies you out of the blast zone." },
+		{ n = "Rapid scramble", cost = 2.5e9, prep = 60, jets = 4, cd = 6, d = "Engines kept hot and a crew on standby: faster takeoff, more escort jets, shorter cooldown." },
+		{ n = "Continuity of government", cost = 5e9, prep = 35, jets = 6, cd = 3, d = "A second crew and a dedicated runway: the fastest takeoff and a full escort wing." },
+	},
+	clr = 45, short = 0.3, atk = 0.25, jetP = 0.15, maxP = 0.9, flyS = { 60, 600 }, kmS = 12, k = { icbm = true }, warn = 180,
+	-- Buying is off until something launches an ICBM at the player (Army retaliation is msl/gas/nuke, Intel aim is msl): a tier bought now would never trigger.
+	open = false,
+}
+local GDAY = 3600 -- one web game day (DAYMS) = one real hour
 function T.Gov(s)
 	return s.pol ~= nil and (s.pol.r or -1) >= 0
 end
 function T.GovSt(s)
 	s.a1 = s.a1 or { own = false, tl = 1 }
+	local a = s.a1
+	a.ev = math.clamp(math.floor(tonumber(a.ev) or 0), 0, #T.EV.tiers) -- web air1(): old saves have no tier
+	if a.ev ~= a.ev then
+		a.ev = 0
+	end
+	a.cd = (tonumber(a.cd) or 0) > 0 and a.cd or 0
+	a.n = tonumber(a.n) or 0
 	s.g1 = s.g1 or { lv = 0 }
 	s.s1 = s.s1 or { lv = 0 }
 	s.luxv = s.luxv or {}
@@ -270,7 +294,93 @@ function T.Go(s, to, m, jailed, warLvl)
 	end
 	return true, ("%s to %s · %dm · %s%s%s"):format(opt.n, dc.name, math.ceil(opt.min), money(price), f < 1 and (" · %d%% off with %s"):format(math.floor((1 - f) * 100 + 0.5), why) or "", amb)
 end
+-- web evTier: the evacuation tier you can use now (office, Air One and a bought tier)
+function T.EvTier(s)
+	T.GovSt(s)
+	return T.Gov(s) and s.a1.own and T.EV.tiers[s.a1.ev] or nil
+end
+-- web airLose: the upgrade is wiped (no refund) when you leave office or lose Air One
+local function airLose(s, why, log)
+	if (s.a1.ev or 0) <= 0 then
+		return
+	end
+	s.a1.ev = 0
+	table.insert(log, ("Government: ✈ You lost the Air One Evacuation upgrade (%s). Buy it again once you qualify."):format(why))
+end
+-- web evTick (the loss part): checked every tick
+function T.EvTick(s, log)
+	T.GovSt(s)
+	if s.a1.ev > 0 and not T.Gov(s) then
+		airLose(s, "you lost your office", log)
+	elseif s.a1.ev > 0 and not s.a1.own then
+		airLose(s, "you lost Air One", log)
+	end
+end
+-- web evSafe: the nearest habitable city that isn't the target
+function T.EvSafe(s, from, now)
+	local Civil = require(Shared:WaitForChild("Civil"))
+	local best, bd = nil, math.huge
+	for i in ipairs(Data.Cities) do
+		if i ~= from and not Civil.Unh(s, i, now) then
+			local d = T.Km(from, i)
+			if d < bd then
+				best, bd = i, d
+			end
+		end
+	end
+	return best, bd
+end
+-- web evStart + evLand + evClear in one step (Roblox strikes land at once, so your detail reacts the moment it is launched):
+-- k lands on city ci while you are there. Returns true if Air One got you out, so the strike's losses are skipped (web bunkPlayer).
+function T.Evac(s, k, ci, now, log, rnd)
+	rnd = rnd or math.random
+	now = now or os.time()
+	local E = T.EV
+	local Tr = E.k[k] and T.EvTier(s)
+	local c = Data.Cities[ci]
+	if not Tr or not c or s.trip or T.Loc(s) ~= ci then
+		return false
+	end
+	local a = s.a1
+	if (a.cd or 0) > now then
+		table.insert(log, ("Government: ✈ Air One is on cooldown for %dh: it could not get you out of %s"):format(math.ceil((a.cd - now) / 3600), c.name))
+		return false
+	end
+	local to, km = T.EvSafe(s, ci, now)
+	if not to then
+		return false
+	end
+	a.cd = now + Tr.cd * GDAY
+	a.n += 1
+	if type(s.bunk) == "table" then
+		s.bunk.inb = false -- web bunkExit
+	end
+	-- web evLand: clear of the blast zone in prep + clr seconds; with too short a warning survival falls to short..1 by progress
+	local tt = Tr.prep + E.clr
+	local prog = math.min(1, E.warn / math.max(1, tt))
+	if prog < 1 and rnd() >= E.short + (1 - E.short) * prog then
+		table.insert(log, ("Government: ✈ Air One could not get airborne before the blast over %s"):format(c.name))
+		return false
+	end
+	local d = Data.Cities[to]
+	local dur = math.max(E.flyS[1], math.min(E.flyS[2], km / E.kmS))
+	s.trip = { mode = "plane", n = "Air One", from = ci, to = to, dep = now, arr = now + dur, a1 = true, ev = true }
+	table.insert(log, ("Government: ✈ Your security detail got you aboard Air One in %s: clear of the blast zone in %ds, bound for %s"):format(c.name, tt, d.name))
+	-- web evClear: while you are at war, enemy fighters may go after Air One; each escort jet may drive them off
+	local m = s.pol and s.pol.mil
+	if type(m) == "table" and type(m.wars) == "table" and next(m.wars) ~= nil and rnd() < E.atk then
+		if rnd() < math.min(E.maxP, Tr.jets * E.jetP) then
+			table.insert(log, ("Government: ✈ Enemy fighters went after Air One: your %d escort jets drove them off"):format(Tr.jets))
+		else
+			a.own = false
+			airLose(s, "Air One was shot up by enemy fighters", log)
+			table.insert(log, ("Government: ✈ Enemy fighters hit Air One: it limps on to %s and is written off. You survived."):format(d.name))
+		end
+	end
+	return true
+end
 function T.Tick(s, log)
+	T.EvTick(s, log)
 	local t = s.trip
 	if not t or os.time() < t.arr then
 		return
@@ -360,6 +470,23 @@ function T.GovAct(s, a, k)
 		end
 		s.a1.tl += 1
 		return true, "✈ Air One upgraded: " .. L.n
+	elseif a == "evbuy" then
+		-- web evBuy: the next tier, paid on top of the one before, from cash on the server
+		local nx = (s.a1.ev or 0) + 1
+		local L = T.EV.tiers[nx]
+		if not T.EV.open then
+			return false, "Evacuation is not available yet: nothing launches ICBMs at you in this game."
+		elseif not s.a1.own then
+			return false, "Requires Air One"
+		elseif not L then
+			return false, "Evacuation is at max tier"
+		end
+		local ok, e = pay(L.cost, L.n)
+		if not ok then
+			return false, e
+		end
+		s.a1.ev = nx
+		return true, "✈ " .. L.n .. " ready"
 	elseif a == "g1" or a == "s1" then
 		local C, st = a == "g1" and T.G1 or T.S1, s[a]
 		local L = C.lv[st.lv + 1]

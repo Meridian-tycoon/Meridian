@@ -7,6 +7,8 @@
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
 -- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes (so no peacetime barrage), the shared online strike feed, the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
+-- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
+-- A.Kill is web milKill for War.WlDay when the side you govern takes losses. AI missiles (Intel) and test misfires don't call it yet.
 -- Garrisons abroad: the ally pays 50% of their upkeep and relations rise each hour; Diplomacy.Day pulls your army into a war on a garrisoned ally (agDefend).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -305,6 +307,21 @@ local function kill(s, m, share)
 		end
 	end
 end
+-- web milKill(mil(), share): used by living wars (War.WlDay) when the side you govern takes losses
+function A.Kill(s, share)
+	share = tonumber(share) or 0
+	if not (share > 0) then
+		return
+	end
+	local m = A.M(s)
+	kill(s, m, math.min(1, share))
+end
+-- web wlStrike hook (called from dmgStrike): a strike landing on a city thins the living-war troops of its country
+local function wlStrike(s, k, ci)
+	pcall(function()
+		require(Shared:WaitForChild("War")).WlStrike(s, k, ci)
+	end)
+end
 function A.Pace(s, w)
 	local mine = A.Str(s, w.terrain)
 	local low = (w.enemyMax > 0 and w.enemyStr <= w.enemyMax * A.PACE.low) or ((w.myMax or 0) > 0 and mine <= w.myMax * A.PACE.low)
@@ -480,6 +497,7 @@ local function wpnLand(s, n, k, ci, log)
 		end
 	end
 	table.insert(m.strikes, { city = ci, k = k, t = now, till = now + W.days * H, dmg = W.city * E.city, from = n, foe = true })
+	wlStrike(s, k, ci)
 	if w then
 		w.front = math.max(0, w.front - E.front)
 	end
@@ -1000,6 +1018,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			end
 		end
 		table.insert(m.strikes, { city = ci, k = x, t = now, till = now + W.days * H, dmg = W.city * A.WC.ownHit, from = p.c })
+		wlStrike(s, x, ci)
 		local t = ("%s %s hit %s, %s: enemy −%d, front +%s%s"):format(W.i, W.n, c.name, c.country, math.floor(kl + 0.5), tostring(push), (W.appr ~= 0 and not isDev) and (", approval " .. W.appr) or "")
 		logm(m, t)
 		if w.front >= 100 then

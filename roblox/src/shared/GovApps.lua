@@ -457,10 +457,75 @@ function W.elect(body, ctx)
 	B.m(it, "Support is spent when you run the race and resets if you switch to a different race.")
 end
 
+-- web wlHtml: living wars (level 3+) with troops, the front, the battle under way and captured cities
+local WLCOL = { a = "4aa3ff", b = "ff7a59" }
+local function wlCards(body, s)
+	local K = War.WlK
+	local any = false
+	for _, w in ipairs(s.wars or {}) do
+		if (w.l or 0) >= 3 and type(w.tr) == "table" then
+			if not any then
+				any = true
+				B.txt(body, "⚔ Living wars", 13, C.ink, BOLD)
+			end
+			local it = B.it(body)
+			local A, Bv = War.WlSide(s, w, "a"), War.WlSide(s, w, "b")
+			local T = math.max(1, A + Bv)
+			local fp = math.floor((w.fp or 50) + 0.5)
+			local lead = fp >= 52 and "a" or fp <= 48 and "b" or nil
+			for _, sd in ipairs({ "a", "b" }) do
+				local v = sd == "a" and A or Bv
+				B.txt(it, ('<font color="#%s">■</font> <b>%s</b> side · %s troops<font color="#fca5a5">%s</font> · %d%%'):format(WLCOL[sd], w[sd], K(v), War.WlLost(w, sd), math.floor(v / T * 100 + 0.5)), 12, C.ink)
+			end
+			B.bar(it, fp / 100, H(WLCOL.a))
+			B.txt(it, ("%s, %s pushing%s."):format(lead and ("<b>" .. w[lead] .. " is winning</b>") or "Stalemate", w[w.pu or "a"] or w.a, w.inv and " (invasion front)" or ""), 12, C.mut)
+			local bt = type(w.bt) == "table" and Data.Cities[w.bt.c]
+			if bt then
+				B.txt(it, ("⚔ Battle for <b>%s</b>: %s %d%% · %s %d%%"):format(bt.name, w.a, math.floor((w.bt.ha or 0) * 100 + 0.5), w.b, math.floor((w.bt.hb or 0) * 100 + 0.5)), 12, C.mut)
+			end
+			for _, sd in ipairs({ "a", "b" }) do
+				local held = {}
+				for id, o in pairs(type(w.cc) == "table" and w.cc or {}) do
+					local c = Data.Cities[tonumber(id) or 0]
+					if o == sd and c then
+						table.insert(held, c.name)
+					end
+				end
+				table.sort(held)
+				if #held > 0 then
+					B.txt(it, ("%s holds: %s"):format(w[sd], table.concat(held, ", ")), 12, C.mut)
+				end
+			end
+			local ev = {}
+			for i, e in ipairs(type(w.ev) == "table" and w.ev or {}) do
+				local c = Data.Cities[tonumber(e.c) or 0]
+				if i <= 4 and c and w[e.s] then
+					table.insert(ev, ("%s → %s (day %s)"):format(c.name, w[e.s], tostring(e.d)))
+				end
+			end
+			if #ev > 0 then
+				B.txt(it, "Changed hands: " .. table.concat(ev, " · "), 12, C.mut)
+			end
+			for _, sd in ipairs({ "a", "b" }) do
+				local j = {}
+				for n, o in pairs(w.al or {}) do
+					if o == sd then
+						table.insert(j, ("%s%s %s"):format(n, n == myC(s) and " (you)" or "", K((w.at or {})[n])))
+					end
+				end
+				table.sort(j)
+				if #j > 0 then
+					B.txt(it, ("With %s: %s"):format(w[sd], table.concat(j, ", ")), 12, C.mut)
+				end
+			end
+		end
+	end
+end
 function W.dip(body, ctx)
 	local s = ctx.state
 	local x = s.pres or {}
 	local c = myC(s)
+	wlCards(body, s)
 	local it = B.it(body)
 	B.txt(it, "🛡 Player alliances", 13, C.ink, BOLD)
 	B.txt(it, "Roblox has no shared online world yet, so alliances are with AI governments below.", 12, C.mut)

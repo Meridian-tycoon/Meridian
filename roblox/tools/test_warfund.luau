@@ -1,4 +1,4 @@
--- Stub tests for Shared/WarFund.lua (anonymous war funding, solo world) and its War.lua hooks.
+-- Stub tests for Shared/WarFund.lua (anonymous war funding, solo world) and its War.lua hooks, plus War.lua living wars (WlInit/WlDay/WlStrike).
 -- WarFund.lua and War.lua read `script.Parent` at load, and the luau CLI sandboxes required modules, so their sources are passed in
 -- as arguments and loaded with loadstring + setfenv into a stub environment (fake script/require, controllable os.time and math.random).
 -- Run from the repo root:
@@ -57,6 +57,8 @@ local RIV = {}
 for i = 1, 8 do
 	RIV[i] = { n = "Rival" .. i, cap = 100 * i }
 end
+POW = {}
+ARMY = { str = 0, killed = 0 }
 local Stubs = {
 	GameData = Data,
 	Gov = {
@@ -65,8 +67,23 @@ local Stubs = {
 			return govs[n]
 		end,
 	},
-	Diplomacy = { Day = function() end },
-	Army = {},
+	Diplomacy = {
+		Day = function() end,
+		Power = function(_, n)
+			return POW[n] or 100
+		end,
+		SidePower = function(_, w, sd)
+			return POW[w[sd]] or 100
+		end,
+	},
+	Army = {
+		Str = function()
+			return ARMY.str
+		end,
+		Kill = function(_, share)
+			ARMY.killed += share
+		end,
+	},
 	Retail = { RIVALS = RIV, RIVAL_START = { { 7 }, { 2 }, { 39 }, { 13 }, { 4 }, { 19 }, { 3 }, { 14 } } },
 	Civil = {
 		Claim = function(_, o)
@@ -235,7 +252,22 @@ do
 	local ok = wf(s, "send", "e", "USA", "Mexico", big)
 	local w = s.wars[1]
 	check("old war breaks out again", ok and #s.wars == 1 and w.l == 4 and w.att == "USA")
-	check("old war's troops cleared (web delete w.tr)", w.tr == nil)
+	-- web wfBreak: delete w.tr, then wlInit: fresh troops, and the better-funded side gets the head start on the front
+	check("old war's troops re-raised fresh (web delete w.tr + wlInit)", type(w.tr) == "table" and w.tr.a == War.WlTroops(s, "USA") and w.tr.b == War.WlTroops(s, "Mexico") and w.t0.a == w.tr.a, w.tr and w.tr.a)
+	check("better-funded side pushes with a head start", w.pu == "a" and w.fp == 50 + C.headFp, w.fp)
+	-- the war budget then buys troops: paid from the budget, capped per day and in all (no troops from nothing, no refunds)
+	local id = tostring(w.id)
+	local q0, t0 = s.wf.q[id].a, w.tr.a
+	force(0.99, 0.99, 0.99, 0.99, 0.99, 0.99)
+	WF.Hour(s, true, {})
+	local n = s.wf.g[id] and s.wf.g[id].a or 0
+	check("budget buys troops after a break", n > 0 and n == math.floor(math.min(q0 / C.troop, w.t0.a * C.relDay / 24, w.t0.a * C.maxBoost)) and w.tr.a == t0 + n and s.wf.q[id].a == q0 - n * C.troop, n)
+	local qb = s.wf.q[id].b
+	s.wf.q[id].b = 0
+	local tb = w.tr.b
+	force(0.99, 0.99, 0.99, 0.99, 0.99, 0.99)
+	WF.Hour(s, true, {})
+	check("empty budget buys nothing", w.tr.b == tb and s.wf.q[id].b == 0, qb)
 end
 
 -- ---------- daily step ----------
@@ -355,6 +387,134 @@ do
 	WF.Tick(s, {}, { now = clock + 3600 })
 	check("one step after an hour", s.wf.tens["Poland|Russia"].v == 49 and s.wf.t == clock + 3600, v)
 	check("unknown action", not wf(s, "nope"))
+end
+
+-- ---------- living wars (War.WlInit / WlDay / WlStrike, web wlInit, wlDay, wlStrike) ----------
+local function wlH()
+	local L = { said = {}, conq = {} }
+	L.H = {
+		say = function(x, imp)
+			table.insert(L.said, x)
+		end,
+		rel = function()
+			return true
+		end,
+		conquer = function(w, a, b)
+			table.insert(L.conq, { a, b })
+			w.l = 0
+		end,
+	}
+	return L
+end
+local half = function()
+	return 0.5
+end
+do
+	POW = { USA = 10000, Mexico = 100 }
+	local s = save()
+	local w = { id = 1, a = "USA", b = "Mexico", l = 4, att = "USA" }
+	s.wars = { w }
+	local d = { day = 3, ruler = {} }
+	local L = wlH()
+	War.WlDay(s, d, L.H, half)
+	check("wlTroops = sqrt(power) x 5000", w.t0 and w.t0.a == 500000 and w.t0.b == 50000, w.t0 and w.t0.a)
+	check("day 1 losses: a loses min(A*cap, eb*loss), b loses min(B*cap, ea*loss)", w.tr.a == 500000 - 1500 and w.tr.b == 50000 - 4000, w.tr.a .. "/" .. w.tr.b)
+	check("losses split into infantry, vehicles, planes", w.ls.b.inf + w.ls.b.veh + w.ls.b.air == 4000 and w.ls.b.veh == 800 and w.ls.b.air == 400)
+	check("stronger side pushes the front", w.pu == "a" and w.fp > 60 and w.fp < 62, w.fp)
+	local bt = w.bt and Data.Cities[w.bt.c]
+	check("battle for an enemy city", bt ~= nil and bt.country == "Mexico" and w.bt.s == "a" and w.bt.hb < 1)
+	local got
+	for i = 1, 6 do
+		d.day += 1
+		War.WlDay(s, d, L.H, half)
+		if next(w.cc) then
+			got = i
+			break
+		end
+	end
+	local id, side = next(w.cc)
+	check("a city is captured", got ~= nil and side == "a" and Data.Cities[tonumber(id)].country == "Mexico" and w.ev[1] and w.ev[1].s == "a")
+	check("capture news", L.said[#L.said] and L.said[#L.said]:find("USA captured") ~= nil, L.said[#L.said])
+	check("no conquest yet", #L.conq == 0)
+	-- a strike on one of USA's cities kills 1% (missile) of USA's troops and counts as strike losses
+	local usa
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "USA" then
+			usa = i
+			break
+		end
+	end
+	local before = w.tr.a
+	check("missile strike thins troops", War.WlStrike(s, "msl", usa) and w.tr.a == before - math.floor(before * 0.01 + 0.5) and w.ls.a.stk == math.floor(before * 0.01 + 0.5))
+	check("weapon without a WLSTK share does nothing", not War.WlStrike(s, "emp", usa) and w.tr.a == before - math.floor(before * 0.01 + 0.5))
+	-- falls below level 3: captured cities handed back, troops cleared
+	w.l = 2
+	War.WlDay(s, d, L.H, half)
+	check("cities handed back below level 3", w.cc == nil and w.tr == nil and w.bt == nil and L.said[#L.said]:find("hand back") ~= nil)
+	check("no strike effect on a level-2 war", not War.WlStrike(s, "nuke", usa))
+	-- back at war: fresh troops on the next day (old save style: no tr at all)
+	w.l = 3
+	War.WlDay(s, d, L.H, half)
+	check("re-raised at level 3", type(w.tr) == "table" and w.t0.a == 500000)
+end
+do
+	-- allies bring 35% of their troops; recovery of 3% a day up to the start strength
+	POW = { USA = 10000, Mexico = 10000, Canada = 400 }
+	local s = save()
+	local w = { id = 2, a = "USA", b = "Mexico", l = 3, al = { Canada = "b" } }
+	s.wars = { w }
+	War.WlInit(s, w)
+	w.tr.a = 300000
+	War.WlDay(s, { day = 1, ruler = {} }, wlH().H, half)
+	check("ally joins with 35% of its troops", w.at.Canada ~= nil and w.at.Canada <= math.floor(100000 * 0.35 + 0.5) and w.at.Canada > 30000, w.at.Canada)
+	check("recovery +3% of base before the battle", w.tr.a < 300000 + 15000 and w.tr.a > 300000, w.tr.a)
+	w.al = nil
+	War.WlDay(s, { day = 2, ruler = {} }, wlH().H, half)
+	check("ally that left is dropped", w.at.Canada == nil)
+end
+do
+	-- collapse: an army down to a handful surrenders (dipConquer), but never the player's own country
+	POW = { USA = 10000, Mexico = 100 }
+	local s = save()
+	local w = { id = 3, a = "USA", b = "Mexico", l = 4 }
+	s.wars = { w }
+	War.WlInit(s, w)
+	w.tr.b = 10
+	local L = wlH()
+	War.WlDay(s, { day = 1, ruler = {} }, L.H, half)
+	check("collapsed army surrenders", #L.conq == 1 and L.conq[1][1] == "USA" and L.conq[1][2] == "Mexico" and L.said[1]:find("collapsed") ~= nil)
+	s = save()
+	s.pol = { r = 3, c = "Mexico" }
+	w = { id = 4, a = "USA", b = "Mexico", l = 4 }
+	s.wars = { w }
+	War.WlInit(s, w)
+	w.tr.b = 10
+	L = wlH()
+	War.WlDay(s, { day = 1, ruler = {} }, L.H, half)
+	check("the player's own country never falls this way", #L.conq == 0)
+end
+do
+	-- the side you govern fights with your army (milStr x 100) and your army shares its losses
+	POW = { USA = 100, Mexico = 10000 }
+	local s = save()
+	s.pol = { r = 3, c = "USA", mil = { units = { inf = 10 } } }
+	ARMY.str, ARMY.killed = 1000, 0
+	local w = { id = 5, a = "USA", b = "Mexico", l = 4 }
+	s.wars = { w }
+	War.WlInit(s, w)
+	check("governed side adds your army", War.WlSide(s, w, "a") == w.tr.a + 100000)
+	War.WlDay(s, { day = 1, ruler = {} }, wlH().H, half)
+	check("your army shares the losses (milKill)", ARMY.killed > 0 and ARMY.killed < 0.1, ARMY.killed)
+	ARMY.killed = 0
+	s.pol.mil = nil
+	check("no army: no player troops", War.WlPT(s) == 0)
+	ARMY.str = 0
+	-- a ruled country's war carries no troops
+	local w2 = { id = 6, a = "USA", b = "Mexico", l = 4, tr = { a = 5, b = 5 }, cc = { ["1"] = "a" } }
+	s.wars = { w2 }
+	War.WlDay(s, { day = 1, ruler = { Mexico = "Peru" } }, wlH().H, half)
+	check("ruled country: troops cleared", w2.tr == nil and w2.cc == nil)
+	check("wlK formats", War.WlK(950) == "950" and War.WlK(1500) == "1.5k" and War.WlK(25000) == "25k" and War.WlK(2.5e6) == "2.5M")
 end
 
 print(("warfund: %d passed, %d failed"):format(pass, fail))

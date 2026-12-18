@@ -285,6 +285,41 @@ do
 	check("old in-flight ship without from adds no route", next(s.deep.rt) == nil)
 end
 
+-- strike on the city you're in: Air One Evacuation is asked first (web bunkPlayer -> evLand)
+do
+	local asked = {}
+	local evOk = true
+	Stubs.Travel = {
+		Evac = function(_, k, ci)
+			table.insert(asked, { k, ci })
+			return evOk
+		end,
+	}
+	local function hit(s, k)
+		s.loc = { city = 5 }
+		s.pol = { mil = { strikes = { { city = 5, k = k, t = clock, foe = true } } } }
+		local log = {}
+		D.Tick(s, log, ctx())
+		return log
+	end
+	local s = save(1e9)
+	hit(s, "icbm")
+	check("evacuated: the strike costs nothing", s.cash >= 1e9 - 1 and #asked == 1 and asked[1][1] == "icbm" and asked[1][2] == 5, s.cash)
+	evOk = false
+	s = save(1e9)
+	hit(s, "icbm")
+	check("not evacuated: cash lost as before", s.cash < 1e9 and #asked == 2)
+	s = save(1e9)
+	s.trip = { ev = true, to = 6 }
+	hit(s, "icbm")
+	check("already flying out: strike skipped", s.cash >= 1e9 - 1 and #asked == 2)
+	s = save(1e9)
+	s.bunk = { lv = 4, city = 5, inb = true }
+	hit(s, "icbm")
+	check("inside a bunker that surely holds: Air One not scrambled", #asked == 2)
+	Stubs.Travel = nil
+end
+
 print(("deep: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")
