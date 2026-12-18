@@ -2708,9 +2708,10 @@ end
 -- oxBuy / oxCancel / oxClaim, oreask / oresale) and fuel (foEnsure / foOrder, fuelsell / fuelord). Lots live in the MemoryStore
 -- sorted map "meridia_pmkt_v1" keyed "<kind>:<TMAX - listed at>-<uid>-<GUID>" (kind gd, ore or fu; key order = newest first), so
 -- UpdateAsync makes a buy atomic (no double sale); seller payouts go to a per-seller inbox in DataStore "meridia_pmkt_v1" (key
--- "p<UserId>", same format and Deliver as Send Money). Each kind's board (PM.KB: gd newest 200 in at most 5 range reads every 15 s;
--- ore newest 80 / fuel newest 30 in one read of 100 every 60 s) is mirrored to ReplicatedStorage.PMKT / PMKT_ore / PMKT_fu (JSON),
--- or at the next 5 s tick after an action on that kind (debounced, never more than once per 5 s per kind); no board reads while
+-- "p<UserId>", same format and Deliver as Send Money). Each kind's board (PM.KB: gd newest 200 in at most 5 range reads of 100
+-- every 60 s; ore newest 80 / fuel newest 30 in one read of 100 every 120 s; see PM.KB for the request-unit budget) is mirrored to
+-- ReplicatedStorage.PMKT / PMKT_ore / PMKT_fu (JSON), or sooner after an action on that kind (never more than once per PM.KB.soon
+-- s per kind); no board reads while
 -- the server has no players; availability to PMktOk. Every player with lots, purchases or payouts is swept every
 -- 30 s (their inbox every 5 min otherwise). Like Send Money, nothing runs in a player's first Online.JOIN seconds (joinSyncing).
 -- Studio without API services: every call is pcall'd and the app says the market is unavailable here.
@@ -2765,6 +2766,15 @@ do
 			local inv = Fleet.Inv(s, c)
 			inv[g] = (inv[g] or 0) + q
 		end
+		-- web rigTick, with its log: tanker arrivals in this tick are told like in the hourly tick
+		local function rigTick()
+			local lg = {}
+			Rigs.Tick(s, lg, os.time())
+			for _, line in ipairs(lg) do
+				logLine(s, line)
+				notice(player, line)
+			end
+		end
 		return {
 			uid = player.UserId,
 			name = string.sub(player.Name, 1, 20),
@@ -2805,7 +2815,7 @@ do
 			-- (no rigs left) is the rest sold at the rigs' market price (web rigSell), never written above a rig's room or lost
 			back = function(c, g, q, src)
 				if src == "rig" then
-					Rigs.Tick(s, nil, os.time()) -- produce up to now with the escrow still reserved, then hand it back
+					rigTick() -- produce up to now with the escrow still reserved, then hand it back
 					local left = q > 0 and Rigs.Back(s, q) or 0
 					if left > 1e-9 then
 						local v = math.floor(left * Rigs.Px("fuel") * Rigs.C.sell + 0.5)
@@ -2878,7 +2888,7 @@ do
 			end,
 			-- web rigTick before reading the rigs' fuel
 			rigFuel = function()
-				Rigs.Tick(s, nil, os.time())
+				rigTick()
 				return Rigs.Fuel(s)
 			end,
 			rigTake = function(q)
@@ -2980,7 +2990,7 @@ do
 			if next(states) then
 				for _, kind in ipairs(PM.ORDER) do
 					local last = PX.at[kind] or -math.huge
-					if t - last >= PM.KB[kind].every or (PX.dirty[kind] and t - last >= 5) then
+					if t - last >= PM.KB[kind].every or (PX.dirty[kind] and t - last >= PM.KB[kind].soon) then
 						PX.at[kind], PX.dirty[kind] = t, nil
 						pcall(refresh, kind)
 					end
@@ -3099,7 +3109,18 @@ do
 		end
 		IX.all = all -- a new table: a sweep still walking the old one is not disturbed
 		IX.full = n < IT.PAGE
-		RS:SetAttribute(IT.ATTR, HttpService:JSONEncode(IT.Board(IX.all, os.time())))
+		local keep = {} -- listings held or founded by players here stay on the board past the top 200
+		for _, s in pairs(states) do
+			for k, h in pairs(type(s.iph) == "table" and s.iph or {}) do
+				if type(h) == "table" and (tonumber(h.q) or 0) > 0 then
+					keep[k] = true
+				end
+			end
+			if type(s.ipo) == "table" and type(s.ipo.key) == "string" then
+				keep[s.ipo.key] = true
+			end
+		end
+		RS:SetAttribute(IT.ATTR, HttpService:JSONEncode(IT.Board(IX.all, os.time(), keep)))
 	end
 	local function report(player, s, log)
 		if #log > 0 and states[player] == s then
@@ -3115,23 +3136,29 @@ do
 			return false, IT.DOWN
 		end
 		local ctx = IX.ctx(player, s)
+		local ok, msg
 		if a == "tr" then
-			IX.dirty = true
-			return IT.Trade(s, ctx, IX.st, x, y)
+			ok, msg = IT.Trade(s, ctx, IX.st, x, y)
 		elseif a == "tk" then
 			return IT.Rename(s, ctx, x)
 		elseif a == "dev" then
-			IX.dirty = true
-			return IT.Dev(ctx, IX.st, x, y)
+			ok, msg = IT.Dev(ctx, IX.st, x, y)
+		else
+			return false, "Unknown action"
 		end
-		return false, "Unknown action"
+		if ok then -- refresh the board soon only when a listing changed
+			IX.dirty = true
+		end
+		return ok, msg
 	end
 	local more = handlers.more
 	function handlers.more(player, s, key, a, x, ...)
 		if key == "ipo" then
 			local handled, ok, msg = IT.Route(s, IX.ctx(player, s), (IX.ok and store) and IX.st or nil, a, x)
 			if handled then
-				IX.dirty = true
+				if ok then
+					IX.dirty = true
+				end
 				return ok, msg
 			end
 		end

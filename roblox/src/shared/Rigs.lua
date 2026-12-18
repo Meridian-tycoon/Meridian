@@ -160,6 +160,14 @@ function R.CapU(r)
 	local d = R.Day(r)
 	return { oil = d.oil * R.C.store, fuel = (d.fuel + d.oil * R.Px("oil") / R.Px("fuel") * R.C.fuelX) * R.C.store }
 end
+-- web oil-rigs.js full(r): how full the rig's storage is, in whole percent
+function R.Full(r)
+	local cp, st = R.CapU(r), type(r.st) == "table" and r.st or nil
+	if not st then
+		return 0
+	end
+	return math.floor(math.min(1, ((tonumber(st.oil) or 0) + (tonumber(st.fuel) or 0)) / math.max(1, cp.oil + cp.fuel)) * 100 + 0.5)
+end
 function R.Tk(r)
 	if type(r.tk) ~= "table" then
 		r.tk = {}
@@ -240,7 +248,9 @@ function R.Tick(s, log, now)
 	now = now or os.time()
 	local free = R.Room(s) - R.Esc(s)
 	for _, r in ipairs(R.List(s)) do
-		free -= math.max(0, r.st and r.st.fuel or 0)
+		-- a rig over its room (its level's room shrank, or the fuel price moved) only takes up its room: what it holds above that
+		-- is clipped to the room below, so it must not count against the other rigs' room
+		free -= math.max(0, math.min(r.st and r.st.fuel or 0, R.CapU(r).fuel))
 	end
 	for _, r in ipairs(R.List(s)) do
 		r.st = r.st or { oil = 0, fuel = 0 }

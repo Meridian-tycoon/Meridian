@@ -13,13 +13,16 @@
 --   st = { get(key) -> ok, v|nil ; update(key, fn) -> ok, v|nil (atomic UpdateAsync: fn(old) returns the new value or nil = refused) ;
 --          remove(key) -> ok }   one MemoryStore sorted map shared by every server:
 --     "ipo:<uid>-<GUID>"  a listing (kind "ipo"; one per listing, a relisting gets a new key) =
---        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt,
+--        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt, rq,
 --         h = {[holderUid] = {q, i, a, v, x, t, ot, d0, dq, dps, n}}}
 --        h is the hold docs: the listing, not the save, is the record of who holds what (q), their 24 h window (d0, dq), last trade
 --        (t, for the 1-minute rule) and last collected dividend marker (dps). i = the id of the holder's last order on this listing with
 --        its result (a = cash to the holder, negative for a buy; v = dividends paid with it; x = fill price), so an order whose answer
 --        was lost is settled exactly once. At most MAXH holder entries; entries with q = 0 untouched for HKEEP are dropped (dropping one
 --        never pays anything: an order is paid once, from the pending record in the save).
+--        rq: shares held by players when the founder published the listing again after it expired (pub - pool then). Its holder
+--        entries were lost with it, so each holder restores its own entry from its save (order "rst", once, no cash moves), at most
+--        rq shares in all: a stale save can't create shares (or the cash a sale of them would pay).
 --     "tk:<TICKER>"       the ticker reservation {u, k = listing key} (web ipotk)
 --   ctx = { uid, name, now, dev, syncing (Online.JOIN window), id() -> "<uid>-<GUID>", save() -> ok, real(tk) -> true for a real stock,
 --           all = {key = clean listing} (the server's board cache, refreshed every 30 s), full (the cache holds every listing) }
@@ -28,7 +31,8 @@
 --       to remove once every holder has cashed out. s.ipo.key / pubd / pool / held / halt / perr / pdps: my listing online (IPO.lua).
 -- Order of writes (as Send Money / Player Market): an order that takes cash (buy, buyback, delist) holds it and writes my save first
 -- (undone if the save fails), then the listing (UpdateAsync, checked again there), then settles in memory; a lost answer stays in
--- s.ipt.p and is settled by the next sweep (the listing's h[uid].i says whether it landed). Nothing runs in the join window.
+-- s.ipt.p and is settled by the next sweep (the listing's h[uid].i says whether it landed). Dividend collections are saved as pending
+-- orders the same way before they are sent. Nothing runs in the join window.
 local I = script and require(script.Parent:WaitForChild("IPO")) or require("./IPO")
 
 local T = { KEY = "ipot" }
@@ -123,6 +127,7 @@ function T.Clean(v, id)
 		at = n0(v.at),
 		dps = n0(v.dps),
 		dpsAt = n0(v.dpsAt),
+		rq = math.floor(n0(v.rq)),
 		h = {},
 	}
 	if type(v.h) == "table" then
@@ -411,6 +416,35 @@ local function apply(l, uid, op, now)
 		end
 		l.h[uk] = { q = 0, i = op.id, a = 0, v = 0, x = 0, t = e and e.t or 0, ot = now, d0 = 0, dq = 0, dps = 0, n = "" }
 		return true
+	elseif k == "rst" then -- a holder restores its entry on a republished listing from its save (no cash moves)
+		if e then
+			return true -- already on the listing: the save mirrors it
+		end
+		local q = math.min(math.floor(n0(op.q)), l.rq, math.floor(l.N * T.C.hold))
+		if q <= 0 then
+			return false, "Nothing to restore"
+		end
+		if n >= T.MAXH then
+			return false, ("%s has the most shareholders a listing can hold (%d)"):format(l.tk, T.MAXH)
+		end
+		l.rq -= q
+		local d0 = math.min(n0(op.d0), now)
+		l.h[uk] = {
+			q = q,
+			i = op.id,
+			a = 0,
+			v = 0,
+			x = 0,
+			t = math.min(n0(op.at), now),
+			ot = now,
+			d0 = d0,
+			dq = now - d0 < 24 * DAY and n0(op.dq) or 0,
+			-- dividends start from the republished marker: the listing's record of what this holder collected is gone, and a
+			-- rolled-back save's older marker would pay a collection twice (what was uncollected before the expiry is forfeited)
+			dps = l.dps,
+			n = tostring(op.n or ""):sub(1, 20),
+		}
+		return true
 	end
 	return false, "Unknown order"
 end
@@ -469,6 +503,25 @@ local function finalize(s, ctx, A, fid, op, e, l, log)
 	local now, k = ctx.now, op.k
 	if l and ctx.all then
 		ctx.all[fid] = l
+	end
+	if k == "rst" then -- mirror only: never pays
+		local h = s.iph[fid]
+		if h then
+			local q0 = n0(h.q)
+			h.q, h.at, h.d0, h.dq, h.dps = e.q, e.t, e.d0, e.dq, e.dps
+			if l then
+				h.tk, h.n, h.px = l.tk, l.name, T.Bid(l, now)
+			end
+			local m = ("Markets: %s was published again: your %s shares were restored"):format(h.tk or op.tk or "?", sh(e.q))
+			if e.q < q0 then
+				m ..= (" (%s could not be restored)"):format(sh(q0 - e.q))
+			end
+			if log then
+				table.insert(log, m)
+			end
+			return m
+		end
+		return "Order settled"
 	end
 	if k == "buy" or k == "sell" or k == "col" then
 		s.cash += n0(op.hold) + (e.a or 0) + n0(e.v)
@@ -546,6 +599,16 @@ local function settle(s, ctx, st, A, fid, op, log)
 		end
 		undo(s, A, fid, op)
 		local m = r == "gone" and "Listing not found" or e
+		if op.k == "rst" then -- nothing left to restore (the listing's rq is used up): the save follows the listing
+			if r == "refused" and s.iph[fid] then
+				s.iph[fid].q = 0
+				m = ("Markets: %s was published again, but your %s shares could not be restored (%s)"):format(op.tk or "?", sh(n0(op.q)), tostring(e))
+				if log then
+					table.insert(log, m)
+				end
+			end
+			return false, m
+		end
 		if log then
 			table.insert(log, ("Order on %s cancelled: %s"):format(op.tk or "?", m))
 		end
@@ -711,7 +774,7 @@ function T.Route(s, ctx, st, a, x)
 	return false
 end
 -- web ipoAct "ipoTk": a new ticker when mine is taken online (before the listing is published)
-function T.Rename(s, ctx, tk)
+function T._rename(s, ctx, tk)
 	local o = I.S(s)
 	tk = tostring(tk or ""):upper()
 	if o.st ~= "live" or o.key then
@@ -728,6 +791,10 @@ function T.Rename(s, ctx, tk)
 	end
 	o.tk, o.perr = tk, nil
 	return true, "Ticker changed to " .. tk
+end
+-- under the busy lock: a sweep publishing my listing (create) yields with o.tk in hand
+function T.Rename(s, ctx, tk)
+	return locked(ctx.uid, T._rename, s, ctx, tk)
 end
 -- web ipoDev: the developer halts / resumes a listing or delists it at 90% of fair value
 function T.Dev(ctx, st, fid, k)
@@ -770,7 +837,7 @@ end
 local function name(s, ctx)
 	return (tostring(s.name or ctx.name or "Meridian"):gsub("[<>\"]", ""):sub(1, 21)) .. " Holdings"
 end
-local function newDoc(s, ctx, o, now, pool, dps, sent)
+local function newDoc(s, ctx, o, now, pool, dps, sent, rq)
 	local E, bk = math.floor((o.E or 0) * 100 + 0.5) / 100, math.floor((o.bk or 0) + 0.5)
 	return {
 		u = ctx.uid,
@@ -792,6 +859,7 @@ local function newDoc(s, ctx, o, now, pool, dps, sent)
 		at = now,
 		dps = dps,
 		dpsAt = now,
+		rq = rq or 0,
 		h = {},
 	}
 end
@@ -863,12 +931,15 @@ local function founder(s, ctx, st, A, log)
 		end
 		d = T.Clean(raw, key)
 	end
-	if not d then -- expired (nobody touched it for 45 days) or the first write was lost: publish it again
+	if not d then -- expired (nobody touched it for 45 days) or the first write was lost: publish it again. The holder entries went
+		-- with it: the shares players held then (pub - pool) stay out of the pool as rq, and each holder restores its own entry from
+		-- its save (holdings, order "rst")
+		local pool = math.max(0, math.min(o.pool or o.pub, o.pub))
 		st.update(key, function(old)
 			if old ~= nil then
 				return nil
 			end
-			return newDoc(s, ctx, o, now, math.min(o.pool or o.pub, o.pub), o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25))
+			return newDoc(s, ctx, o, now, pool, o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25), o.pub - pool)
 		end)
 		return
 	end
@@ -926,13 +997,18 @@ local function holdings(s, ctx, st, A, log)
 			s.iph[fid] = { tk = x.tk, n = x.name, q = e.q, avg = e.x, px = T.Bid(x, now), at = e.t, d0 = e.d0, dq = e.dq, dv = 0, dps = e.dps, ct = 0, tt = 0 }
 		end
 	end
-	local auto
+	local auto, ops = nil, {}
 	for fid, h in pairs(s.iph) do
 		local x = all[fid]
 		if x and not A.p[fid] then
 			local e = x.h[uk]
 			h.tk, h.n, h.px = x.tk, x.name, T.Bid(x, now)
-			h.q = e and e.q or 0
+			if not e and n0(h.q) > 0 and x.rq > 0 and x.u ~= ctx.uid then
+				-- the listing was published again after it expired: restore my entry from my save (shares only, capped by rq)
+				ops[fid] = { k = "rst", id = ctx.id(), t = now, tk = x.tk, n = ctx.name, q = math.floor(n0(h.q)), at = h.at, d0 = h.d0, dq = h.dq }
+			else
+				h.q = e and e.q or 0
+			end
 			if e then
 				h.at, h.d0, h.dq = e.t, e.d0, e.dq
 			end
@@ -943,9 +1019,7 @@ local function holdings(s, ctx, st, A, log)
 					end
 				elseif T.Due(e, x) > 0 and now - n0(h.ct) >= T.COL then
 					h.ct = now
-					local op = { k = "col", id = ctx.id(), t = now, tk = x.tk }
-					A.p[fid] = op
-					settle(s, ctx, st, A, fid, op, log)
+					ops[fid] = { k = "col", id = ctx.id(), t = now, tk = x.tk }
 				end
 			end
 			if h.q > 0 and now - n0(h.tt) >= T.TOUCH then
@@ -956,6 +1030,22 @@ local function holdings(s, ctx, st, A, log)
 			end
 		elseif not x and ctx.full and n0(h.q) <= 0 and not A.p[fid] then
 			s.iph[fid] = nil
+		end
+	end
+	if next(ops) then
+		-- dividend collections are saved as pending orders first (one save for all), so a crash or leave after the listing paid
+		-- them can't lose the cash: the next sweep settles them from the listing (e.i). Restores ride along (they pay nothing).
+		for fid, op in pairs(ops) do
+			A.p[fid] = op
+		end
+		if ctx.save() then
+			for fid, op in pairs(ops) do
+				settle(s, ctx, st, A, fid, op, log)
+			end
+		else
+			for fid in pairs(ops) do
+				A.p[fid] = nil
+			end
 		end
 	end
 	if auto then -- one cash-out per sweep (web ipoAuto)
@@ -1026,8 +1116,9 @@ function T.Sweep(s, ctx, st)
 	return locked(ctx.uid, T._sweep, s, ctx, st)
 end
 
--- the board mirrored to ReplicatedStorage (web ipo .limit(200), sorted by market cap): listing fields without the holder entries
-function T.Board(all, now)
+-- the board mirrored to ReplicatedStorage (web ipo .limit(200), sorted by market cap): listing fields without the holder entries.
+-- keep = {key = true}: listings held (or founded) by players in this server, kept past the top 200 so they can still be opened
+function T.Board(all, now, keep)
 	local out = {}
 	for id, x in pairs(all or {}) do
 		local nh = 0
@@ -1039,8 +1130,14 @@ function T.Board(all, now)
 	table.sort(out, function(a, b)
 		return a.cap > b.cap
 	end)
-	while #out > T.BOARD do
-		table.remove(out)
+	if #out > T.BOARD then
+		local top = {}
+		for i, x in ipairs(out) do
+			if i <= T.BOARD or (keep and keep[x.id]) then
+				table.insert(top, x)
+			end
+		end
+		out = top
 	end
 	return out
 end

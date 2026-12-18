@@ -32,7 +32,8 @@
 --   buy  = {sid = {key, k, c, g, q, px, amt, to, sn, v, d, t}} my purchases whose cash is taken but not settled yet (d: depot for ore/fuel)
 --   out  = {sid = sale}                                payouts I owe a seller, until their inbox has them
 --   done = {sid = t} }                                 sales I was paid for (from the lot or my inbox), so none is paid twice
---                                                      (ids still on a live lot are always kept; the rest at most DONEMAX)
+--                                                      (kept KEEP days, never trimmed by count: dropping a newer-than-KEEP
+--                                                      id could pay a sale twice; listing stops at DONEMAX instead)
 -- Saves: an action saves first (undone if it fails); a sweep saves only where a shared write needs it first (before claiming the
 -- inbox, before tombstoning and removing a closed lot) and once at the end if anything else changed. Payouts delivered to an inbox
 -- (Online.Deliver, idempotent by id) are not saved on their own: an unsaved delivery is simply delivered again.
@@ -58,9 +59,13 @@ M.SOLDMAX = 250 -- sales one lot can record (a full lot refuses buys; relist to 
 M.KEEP = 60 * 86400 -- paid ids and inbox tombstones are kept this long (longer than a lot can live untouched)
 M.MAXOPEN = 10 -- lots one seller can have at a time (open, listing, or closed and waiting to be collected); Roblox only
 M.READMAX = 10 -- lots and pending purchases read per sweep each (lots in turn when there are more)
-M.DONEMAX = 5000 -- paid sale ids kept in a save / tombstones kept in an inbox (newest; ids on a live lot are always kept)
+-- Paid sale ids (save) and inbox tombstones are only ever dropped by age (KEEP): a count trim could forget a sale younger than KEEP,
+-- so a buyer whose answer was lost would be refunded although the seller was paid (or a sale paid twice). Their size is bounded
+-- instead by refusing new listings while a seller has DONEMAX paid sales younger than KEEP (at most DONEMAX + the sales open lots
+-- can still record, CAP x SOLDMAX: ~1.2 MB of ids, well inside a 4 MB DataStore value)
+M.DONEMAX = 15000
 M.BOARD = 200 -- newest open lots on the board (web gdask orderBy("at","desc").limit(200))
-M.PAGES = 5 -- key-range pages of 200 read per board refresh, so closed lots waiting to be collected can't crowd out open ones
+M.PAGES = 5 -- key-range pages of 100 read per goods board refresh, so closed lots waiting to be collected can't crowd out open ones
 M.TMAX = 9999999999 -- lot keys start with TMAX - listing time (10 digits): key order = newest first
 M.SYNC = "The player market is syncing your save, try again in a few seconds"
 M.KINDS = { gd = true, ore = true, fu = true }
@@ -74,12 +79,16 @@ M.ISORE = {}
 for _, g in ipairs(M.ORE) do
 	M.ISORE[g] = true
 end
--- boards: gd newest 200 (gdask limit 200, up to PAGES reads); ore newest 80 (oreask limit 80), fuel newest 30 (fuelsell limit 30),
--- one read of 100 keys each, refreshed every `every` s (or 5 s after an action of that kind)
+-- boards: gd newest 200 (gdask limit 200, up to PAGES reads of 100); ore newest 80 (oreask limit 80), fuel newest 30 (fuelsell
+-- limit 30), one read of 100 keys each; refreshed every `every` s, or `soon` s after an action of that kind in this server.
+-- MemoryStore cost: a range read costs one request unit per item returned, and the whole experience gets 1000 + 100 x players
+-- units a minute (every server together). Worst case per server (when 300+ closed lots wait to be collected): gd 500 items a
+-- minute (an action can bring a refresh forward, at most every `soon` s), ore and fuel 50 each; it was 4000+ (1000 every 15 s,
+-- and every 5 s after actions). A read returns (and costs) only the lots that exist, so a quiet market costs far less.
 M.KB = {
-	gd = { board = M.BOARD, pages = M.PAGES, page = 200, every = 15 },
-	ore = { board = 80, pages = 1, page = 100, every = 60 },
-	fu = { board = 30, pages = 1, page = 100, every = 60 },
+	gd = { board = M.BOARD, pages = M.PAGES, page = 100, every = 60, soon = 15 },
+	ore = { board = 80, pages = 1, page = 100, every = 120, soon = 15 },
+	fu = { board = 30, pages = 1, page = 100, every = 120, soon = 15 },
 }
 M.ICON = { gd = "🛒", ore = "🪐", fu = "🛢" }
 M.ORDER = { "gd", "fu", "ore" }
@@ -244,6 +253,9 @@ local function capMsg(kind)
 	return ("Up to %d player listings at a time: cancel one or wait for one to sell"):format(M.CAP.gd)
 end
 M.CapMsg = capMsg
+function M.FullMsg()
+	return ("You've had %d player-market sales in the last %d days: you can list again once older ones age out"):format(M.DONEMAX, math.floor(M.KEEP / 86400))
+end
 
 -- save now; a successful save clears ctx.dirty (changes waiting for the end-of-sweep save)
 local function save(ctx)
@@ -253,24 +265,11 @@ local function save(ctx)
 	end
 	return ok
 end
--- keep at most `max` ids in a {id = t} list: drop those older than `keep`, then the oldest; ids in `live` are always kept
-local function trim(done, now, keep, max, live)
-	local all = {}
+-- drop the ids of a {id = t} list older than `keep` (by age only, see DONEMAX); ids in `live` are always kept
+local function trim(done, now, keep, live)
 	for id, t in pairs(done) do
-		if not (live and live[id]) then
-			if now - (tonumber(t) or 0) > keep then
-				done[id] = nil
-			else
-				table.insert(all, { id, tonumber(t) or 0 })
-			end
-		end
-	end
-	if #all > max then
-		table.sort(all, function(x, y)
-			return x[2] > y[2]
-		end)
-		for i = max + 1, #all do
-			done[all[i][1]] = nil
+		if not (live and live[id]) and now - (tonumber(t) or 0) > keep then
+			done[id] = nil
 		end
 	end
 end
@@ -446,6 +445,9 @@ function M._list(s, ctx, st, kind, c, g, q, px, src)
 	local A = M.S(s)
 	if countK(A.esc, kind) >= M.CAP[kind] then
 		return false, capMsg(kind)
+	end
+	if count(A.done) >= M.DONEMAX then
+		return false, M.FullMsg()
 	end
 	if not holds(ctx, src, c, g, q) then
 		return false, "You no longer have that much"
@@ -915,7 +917,7 @@ function M._drain(s, ctx, st, A, log)
 			end
 		end
 		b.q = keep
-		trim(b.done, ctx.now, M.KEEP, M.DONEMAX)
+		trim(b.done, ctx.now, M.KEEP)
 		return b
 	end)
 	return true
@@ -975,7 +977,7 @@ function M._settle(s, ctx, st, A, key, a, log, gone)
 				for sid in pairs(ids) do
 					b.done[sid] = b.done[sid] or ctx.now
 				end
-				trim(b.done, ctx.now, M.KEEP, M.DONEMAX, ids)
+				trim(b.done, ctx.now, M.KEEP, ids)
 				return b
 			end)
 		end
@@ -1048,7 +1050,7 @@ function M._sweep(s, ctx, st, A, log, opts)
 	end
 	if allRead then
 		local n0 = count(A.done)
-		trim(A.done, ctx.now, M.KEEP, math.max(0, M.DONEMAX - count(live)), live)
+		trim(A.done, ctx.now, M.KEEP, live)
 		if count(A.done) ~= n0 then
 			ctx.dirty = true
 		end

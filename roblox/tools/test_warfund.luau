@@ -215,6 +215,29 @@ do
 	check("bad click size resets to 1", s.tensX == 1)
 end
 
+-- ---------- review fixes: arms on a leftover meter for a pair at war; a war breaking out again clears its troops ----------
+do
+	local s = save(1e12)
+	s.wars = { { id = 1, a = "USA", b = "China", l = 3 } }
+	s.wf = { tens = { ["China|USA"] = { v = 50, f = { USA = 0, China = 3e6 } } } }
+	local cash = s.cash
+	force(0.5) -- not caught
+	local ok, msg = wf(s, "tens", "China|USA", "tarms")
+	check("arms on a pair at war: refused, nothing paid", not ok and s.cash == cash and msg:find("already at war") ~= nil, msg)
+	force(0.5)
+	ok = wf(s, "tens", "China|USA", "tpeace")
+	check("talks on a leftover meter still work", ok and s.cash < cash)
+end
+do
+	local s = save(1e14)
+	s.wars = { { id = 7, a = "USA", b = "Mexico", l = 1, tr = { a = 500, b = 500 }, t0 = { a = 9, b = 9 } } }
+	local big = math.ceil(WF.Pt("USA", "Mexico") * 101 / C.esc)
+	local ok = wf(s, "send", "e", "USA", "Mexico", big)
+	local w = s.wars[1]
+	check("old war breaks out again", ok and #s.wars == 1 and w.l == 4 and w.att == "USA")
+	check("old war's troops cleared (web delete w.tr)", w.tr == nil)
+end
+
 -- ---------- daily step ----------
 do
 	local s = save()
@@ -308,6 +331,7 @@ do
 	if o then
 		local ok, msg = wf(s, "offer", o.id, true)
 		check("take the money", ok and s.cash == o.amt and s.wf.tens[WF.Pair("USA", o.vs)] ~= nil, msg)
+		check("accepted offer counts as earned", s.earned == o.amt, s.earned)
 		check("offer used up", not wf(s, "offer", o.id, true))
 	end
 	force(0.01, 0.9, 0.5, 0.5, 0.0)

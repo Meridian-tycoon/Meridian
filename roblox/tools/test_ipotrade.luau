@@ -31,6 +31,11 @@ end
 local S = { map = {}, down = false, lose = false, writes = 0 }
 S.st = {
 	get = function(k)
+		if S.hook then
+			local f = S.hook
+			S.hook = nil
+			f(k)
+		end
 		if S.down then
 			return false
 		end
@@ -422,6 +427,121 @@ for _, P in ipairs(ps) do
 	end
 end
 check("random trading: saves match the listing, nothing pending", mirrored)
+
+-- 13. a listing published again after it expired: holders restore their entries from their saves (shares only, capped by rq)
+local K = founderOf(5, "KILO")
+sweep(K)
+local kid = K.s.ipo.key
+local R1, R2, R3 = player(201, 1e9), player(202, 1e9), player(203, 0)
+clock += 61
+check("R1 buys", (trade(R1, kid, 1000)))
+check("R2 buys", (trade(R2, kid, 500)))
+K.s.ipo.dps = 0.4
+clock += 700
+sweep(K)
+check("founder mirrors held", K.s.ipo.held == 1500)
+local kdps = T.Clean(S.map[kid], kid).dps
+check("dps published before expiry", kdps > 0, kdps)
+S.map[kid] = nil -- expired
+sweep(K)
+L = T.Clean(S.map[kid], kid)
+check("republished with rq = held shares, empty h", L and L.rq == 1500 and next(L.h) == nil and L.pool == L.pub - 1500)
+check("republished keeps the dividend marker", L.dps == kdps)
+local c1 = R1.s.cash
+clock += 61
+sweep(R1)
+L = T.Clean(S.map[kid], kid)
+check("R1 restored", R1.s.iph[kid].q == 1000 and L.h["201"] and L.h["201"].q == 1000 and L.rq == 500, R1.s.iph[kid].q)
+check("restore moves no cash", R1.s.cash == c1, R1.s.cash - c1)
+check("restore starts dividends at the republished marker", L.h["201"].dps == L.dps)
+check("nothing pending after the restore", next(R1.s.ipt.p) == nil)
+R2.s.iph[kid].q = 900 -- a stale save claiming more than it held: capped by what is left of rq
+sweep(R2)
+L = T.Clean(S.map[kid], kid)
+check("restore capped by rq", R2.s.iph[kid].q == 500 and L.h["202"].q == 500 and L.rq == 0, R2.s.iph[kid].q)
+R3.s.iph = { [kid] = { tk = "KILO", q = 100, avg = 0, px = 0, at = 0, d0 = 0, dq = 0, dv = 0, ct = 0, tt = 0 } }
+local log3 = sweep(R3)
+L = T.Clean(S.map[kid], kid)
+check("no rq left: the save follows the listing", R3.s.iph[kid].q == 0 and L.h["203"] == nil and R3.s.cash == 0, #log3)
+check("restored shares conserved", L.pool + sumHeld(L) == L.pub)
+local c2 = R1.s.cash
+clock += 61
+sweep(R1)
+check("restored entry: nothing paid twice", R1.s.cash == c2, R1.s.cash - c2)
+check("restored holder can sell", (trade(R1, kid, -1000)) and R1.s.iph[kid].q == 0 and R1.s.cash > c2)
+L = T.Clean(S.map[kid], kid)
+check("pool back after the restored sale", L.pool + sumHeld(L) == L.pub)
+-- rst on a listing that already holds my entry is a no-op (lost-answer resend)
+do
+	local l2 = T.Clean(S.map[kid], kid)
+	local rq0 = l2.rq
+	l2.rq = 10
+	local okA = T._apply(l2, 202, { k = "rst", id = "x", q = 10 }, clock)
+	check("rst with an entry already there: no change", okA and l2.rq == 10 and l2.h["202"].q == 500)
+	l2.rq = rq0
+end
+
+-- 14. dividend collection is saved before it is sent
+K.s.ipo.dps = 0.8
+clock += 700
+sweep(K)
+L = T.Clean(S.map[kid], kid)
+check("dps raised", L.dps > T.Clean(S.map[kid], kid).h["202"].dps)
+local due2 = T.Due(L.h["202"], L)
+c2 = R2.s.cash
+R2.saveOk = false
+sweep(R2)
+check("save failed: nothing collected, nothing pending", R2.s.cash == c2 and next(R2.s.ipt.p) == nil and T.Clean(S.map[kid], kid).h["202"].dps < L.dps)
+R2.saveOk = true
+clock += T.COL + 1
+local sv0 = R2.saves
+S.lose = true
+sweep(R2)
+S.lose = false
+check("collection saved as pending before it was sent", R2.saves == sv0 + 1 and R2.saved.ipt.p[kid] and R2.saved.ipt.p[kid].k == "col")
+check("answer lost: cash not credited yet", R2.s.cash == c2 and R2.s.ipt.p[kid] ~= nil)
+-- the server crashes: the player comes back with the saved copy, and the next sweep settles the collection once
+local R2b = player(202, 0)
+R2b.s = deep(R2.saved)
+local cb = R2b.s.cash
+clock += 61
+sweep(R2b)
+check("crash after the listing paid: collected from the saved order", near(R2b.s.cash - cb, due2) and next(R2b.s.ipt.p) == nil, R2b.s.cash - cb)
+cb = R2b.s.cash
+clock += T.COL + 1
+sweep(R2b)
+check("collected once", R2b.s.cash == cb)
+
+-- 15. Rename runs under the busy lock (a sweep publishing the listing yields with the ticker in hand)
+local Q = founderOf(6, "QUUX")
+local rOk, rMsg
+S.hook = function()
+	rOk, rMsg = T.Rename(Q.s, Q.ctx(), "ZEST")
+end
+sweep(Q)
+check("rename refused while a sweep runs", rOk == false and rMsg == "One moment…" and Q.s.ipo.tk == "QUUX", rMsg)
+
+-- 16. the board keeps listings held by players here past the top 200
+refresh()
+do
+	local b0 = T.BOARD
+	T.BOARD = 1
+	local all = T.Board(cache, clock)
+	local small
+	for id in pairs(cache) do
+		if id ~= all[1].id then
+			small = id
+		end
+	end
+	local kept = T.Board(cache, clock, { [small] = true })
+	local has = false
+	for _, x in ipairs(kept) do
+		has = has or x.id == small
+	end
+	check("board cut to BOARD", #all == 1)
+	check("held listing kept off the top", has and #kept == 2)
+	T.BOARD = b0
+end
 
 print(("test_ipotrade: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
