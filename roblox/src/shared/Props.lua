@@ -6,6 +6,17 @@ local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local War = require(Shared:WaitForChild("War"))
 local Gov = require(Shared:WaitForChild("Gov"))
+-- world events (web wevPropF / wevRenoF, Bazaar.PropF / RenoF): the Construction Boom lifts the property market (6-18%, start and lift
+-- hashed from the week, the same on every server) and cuts renovation costs 15%. Bazaar is loaded lazily; a failed load counts as no event.
+local function baz()
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	return ok and type(B) == "table" and B or nil
+end
+local function evF(k, lo, hi)
+	local B = baz()
+	local f = B and B[k] and B[k]() or 1
+	return (type(f) == "number" and f >= lo and f <= hi) and f or 1
+end
 local P = { KEY = "prop", APP = { "realty", "Real Estate", "166534", "🏘" } }
 local PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
 local DEMAND = { 0.7, 0.85, 1, 1.25, 1.6 }
@@ -120,7 +131,7 @@ function P.Mk(s, ci)
 	local f = s.flip or {}
 	local d = (f.mk and f.mk[tostring(ci)]) or drift0(ci)
 	local sh = math.min(0, (f.sh and f.sh[tostring(ci)]) or 0)
-	return math.clamp(d * (1 + sh) * (1 + P.Ssn(c)) * P.WarF(s, c, ci) * P.Pres(s, ci), 0.3, 1.7)
+	return math.clamp(d * (1 + sh) * (1 + P.Ssn(c)) * P.WarF(s, c, ci) * P.Pres(s, ci) * evF("PropF", 1, 1.18), 0.3, 1.7)
 end
 function P.Why(s, ci)
 	local c, f, out = city(ci), s.flip or {}, {}
@@ -141,6 +152,10 @@ function P.Why(s, ci)
 	end
 	if p > 0 then
 		table.insert(out, { "🏢 Your businesses", p })
+	end
+	local e = evF("PropF", 1, 1.18) - 1
+	if e > 0 then
+		table.insert(out, { "🏗️ Construction Boom", e })
 	end
 	return out
 end
@@ -165,7 +180,7 @@ function P.Ask(s, x, ci)
 	return round(P.Base(x.k, c) * P.CondF(x.c, c) * P.Mk(s, ci) * x.p * (1 + FL.close))
 end
 function P.RvCost(h, R, c)
-	return round(P.Base(h.k, c) * R.cost)
+	return round(P.Base(h.k, c) * R.cost * evF("RenoF", 0.85, 1))
 end
 function P.RvTo(h, R)
 	if h.c >= R.cap or h.c < (R.min or 0) then

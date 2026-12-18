@@ -294,9 +294,12 @@ function Fleet.FuelWalk(day)
 	walkMemo.day, walkMemo.v = day, v
 	return v
 end
--- web fuelM: today's fuel price index (0.6-2)
+-- web fuelM: today's fuel price index (0.6-2) x the world-event factor (web wevFuelF, Bazaar.FuelF: 0.75 Freight Rush, 1.3 Oil Shock;
+-- from the shared week, the same on every server)
 function Fleet.FuelM(t)
-	return Fleet.FuelWalk(Fleet.GameDay(t)).fuel
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	local f = ok and type(B) == "table" and B.FuelF and B.FuelF(t) or 1
+	return Fleet.FuelWalk(Fleet.GameDay(t)).fuel * ((type(f) == "number" and f >= 0.75 and f <= 1.3) and f or 1)
 end
 -- web FX(): defaults every field (old saves have none)
 function Fleet.FX(s)

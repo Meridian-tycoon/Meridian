@@ -183,6 +183,41 @@ function Market.Dec(str)
 	return out
 end
 
+-- ===== World-event stock rally (web wevMk 13758) =====
+-- want = Bazaar.WevStk(now): {sec, f} (f 1..1.25, from the shared week, so every server moves the same sector by the same factor) or nil.
+-- MK.evx = {sec, lf} remembers the factor already applied, so prices carry only f / lf each step and fall back by 1 / lf when the event
+-- ends or switches sector: the rally never compounds. Stocks of that sector only, floored at 5% of their start price like the walk.
+function Market.WevStep(MK, now, want)
+	local function ap(sec, k)
+		for _, a in ipairs(Market.ASSETS) do
+			if a.t == "s" and a.sec == sec then
+				MK.px[a.s] = math.max(a.p0 * 0.05, (MK.px[a.s] or a.p0) * k)
+			end
+		end
+	end
+	if type(want) ~= "table" or type(want.sec) ~= "string" or type(want.f) ~= "number" or want.f ~= want.f then
+		want = nil
+	else
+		want = { sec = want.sec, f = math.clamp(want.f, 1, 1.25) }
+	end
+	local x = MK.evx
+	if x ~= nil and (type(x) ~= "table" or not (type(x.lf) == "number" and x.lf > 0)) then
+		x, MK.evx = nil, nil
+	end
+	if x and (not want or x.sec ~= want.sec) then
+		ap(x.sec, 1 / x.lf)
+		x, MK.evx = nil, nil
+	end
+	if want then
+		if not x then
+			x = { sec = want.sec, lf = 1 }
+			MK.evx = x
+		end
+		ap(x.sec, want.f / x.lf)
+		x.lf = want.f
+	end
+end
+
 -- ===== RPL rally (web XRPB) =====
 Market.XRPB = { dur = 300, peak = 999, sym = "RPL" }
 -- web xrpBoomF: the price multiplier at now (1 outside the 5 minutes)

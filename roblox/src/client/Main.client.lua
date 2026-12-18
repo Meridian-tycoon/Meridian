@@ -1284,7 +1284,7 @@ local function fleetSection(parent, ci, order)
 		local nx = Fleet.FXT[tr.i + 1]
 		local tons = tonumber(fx.tons) or 0
 		local W = Fleet.FuelWalk(Fleet.GameDay())
-		local fm = W.fuel
+		local fm = Fleet.FuelM()
 		local up, wn = 0, 0
 		for _, v in ipairs(state.fleet or {}) do
 			up += Fleet.Upkeep(v)
@@ -1550,9 +1550,16 @@ local function depotList(parent, cityIndex)
 				pill(b2, "To depot", "chip", function()
 					act("lcmove", cityIndex, g, "out")
 				end)
-				pill(b2, "Sell all · " .. money(Economy.SellPrice(g, city) * q), "solid", function()
-					act("lcmove", cityIndex, g, "sell")
-				end)
+				if Data.Goods[g] and not Data.Goods[g].gov then -- web lcSell: 25% or all, at the live price
+					pill(b2, "Sell 25%", "chip", function()
+						act("lcmove", cityIndex, g, "sell", 0.25)
+					end)
+					pill(b2, "Sell all · " .. money(Economy.SellPrice(g, city) * q), "solid", function()
+						act("lcmove", cityIndex, g, "sell", 1)
+					end)
+				else
+					text(rr, "Can't be sold here", 12, T.muted, SANS, 3)
+				end
 			end
 			for g, q in pairs(inv) do
 				if q >= 1 and Data.Goods[g] then
@@ -1564,8 +1571,49 @@ local function depotList(parent, cityIndex)
 					end)
 				end
 			end
+			-- web lcMkt: lots listed on the player market ship out of this center
+			do
+				local mk = LC.Mkt(state, cityIndex)
+				n += 1
+				section(parent, ("On the player market · %d listing%s"):format(#mk, #mk == 1 and "" or "s"), n)
+				if #mk == 0 then
+					n += 1
+					text(parent, "Nothing listed. Post listings from the Market tab: they ship out of this center.", 12, T.muted, SANS, n)
+				end
+				for _, m in ipairs(mk) do
+					n += 1
+					text(parent, ("%s · %s left · %s · asking %s"):format(Data.Goods[m.g] and Data.Goods[m.g].name or tostring(m.g), qty(m.q), m.w, money(m.p or 0)), 12, T.ink, SANS, n)
+				end
+			end
+			-- web lcRep report (ocBody "rp"): today and yesterday
+			n += 1
+			section(parent, "Daily report", n)
+			for _, R in ipairs({ { "Today", type(L.rep) == "table" and L.rep.d == (state.days or 0) and L.rep or nil }, { "Yesterday", type(L.prev) == "table" and L.prev or nil } }) do
+				n += 1
+				local x = R[2]
+				if x then
+					text(parent, ("%s (day %d) · sold %s · spoiled -%s · stolen -%s · net %s"):format(R[1], x.d or 0, money(x.sold or 0), money(x.sp or 0), money(x.th or 0), money((x.sold or 0) + (x.ship or 0) + (x.job or 0) - (x.sp or 0) - (x.th or 0))), 12, T.ink, MONO, n)
+				else
+					text(parent, R[1] .. " · no data yet", 12, T.muted, SANS, n)
+				end
+			end
 		end
 	elseif depotMode == "Hire" then
+		-- web TPOL / txHubCard: this city's hub picks which contract offers auto-dispatch takes (never changes their pay)
+		if table.find(Logistics.Hubs(state), cityIndex) then
+			local hasD = Logistics.Lvl(state, "dispatch") > 0
+			local pol = Logistics.HubPol(state, cityIndex)
+			section(parent, "Auto-dispatch · " .. (Logistics.TPOLK[pol] or "Manual only"), 990)
+			text(parent, hasD and ((state.logi or {}).auto ~= false and "Takes offers by this policy when trucks are free." or "Master switch is off (Freight app).") or "Buy Dispatch software in the Freight app to unlock.", 12, T.muted, SANS, 991)
+			local pr = buttonRow(parent, 992)
+			for _, p in ipairs(Logistics.TPOL) do
+				pill(pr, p[2], pol == p[1] and "chipOn" or (hasD and "chip" or "ghost"), function()
+					if hasD then
+						act("hubpol", cityIndex, p[1])
+					end
+				end)
+			end
+		end
 		section(parent, "Hire a logistics company", 3)
 		text(parent, ("Rival carriers move your goods to any city where you have a depot, even overseas, without owning vehicles. Lost shipments are refunded. Fees follow the fuel index (%.2fx)%s · %d/%d shipments in flight."):format(Fleet.FuelM(), Fleet.Tier(state).disc > 0 and (" less your " .. Fleet.Tier(state).n .. " discount of " .. math.floor(Fleet.Tier(state).disc * 100 + 0.5) .. "%") or "", #(state.hired or {}), Fleet.SlotCap(state)), 12, T.muted, SANS, 4)
 		local goods, dests = {}, {}
