@@ -129,7 +129,8 @@ function Retail.RivalsIn(s, ci)
 	return n
 end
 function Retail.CompMult(s, ci)
-	return math.max(0.6, 1 - 0.13 * #Retail.RivalsIn(s or {}, ci))
+	-- web compMult: × wfFeudHit (a company feuding with you, Shared/WarFund.lua)
+	return math.max(0.6, 1 - 0.13 * #Retail.RivalsIn(s or {}, ci)) * (s and s.wf and require(script.Parent:WaitForChild("WarFund")).FeudHit(s, ci) or 1)
 end
 function Retail.BuyoutCost(c, s)
 	return math.floor(30000 * Retail.PRICE[c.size or 3] * (1 + (s.days or 0) / 40) + 0.5)
