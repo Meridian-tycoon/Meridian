@@ -2482,6 +2482,7 @@ end)
 -- Join window: a player's first Online.JOIN (20) seconds are not swept and can't send, because a quick server hop lets the old
 -- server's PlayerRemoving save land after this server's transfer save and overwrite it. This only narrows that race for transfers;
 -- a real session lock on the player save is a separate, game-wide save issue.
+local joinSyncing -- (player) -> true in the join window; the player goods exchange below uses it too
 do
 	local XO = require(Shared:WaitForChild("Online"))
 	local XF = { ok = false, joinT = {} }
@@ -2502,6 +2503,7 @@ do
 		local t0 = XF.joinT[player.UserId]
 		return t0 ~= nil and os.clock() - t0 < XO.JOIN
 	end
+	joinSyncing = syncing
 	XF.st = {
 		qget = function(uid)
 			return pcall(function()
@@ -2698,6 +2700,254 @@ do
 			for player in pairs(states) do
 				task.spawn(sweep, player)
 			end
+		end
+	end)
+end
+
+-- Player goods exchange (Shared/PMarket.lua; web gxList / gxBuy / gxCancel / gxClaim, Firestore gdask / gdsale): lots live in the
+-- MemoryStore sorted map "meridia_pmkt_v1" keyed "<kind>:<TMAX - listed at>-<uid>-<GUID>" (gd now; fuel and ore lots reuse it
+-- later; key order = newest first), so UpdateAsync makes a buy atomic (no double sale); seller payouts go to a per-seller inbox in
+-- DataStore "meridia_pmkt_v1" (key "p<UserId>", same format and Deliver as Send Money). The newest 200 open gd lots (PM.Board, at
+-- most PM.PAGES range reads) are mirrored to ReplicatedStorage.PMKT (JSON) every 15 s, or at the next 5 s tick after an action
+-- (debounced, never more than once per 5 s); availability to PMktOk. Every player with lots, purchases or payouts is swept every
+-- 30 s (their inbox every 5 min otherwise). Like Send Money, nothing runs in a player's first Online.JOIN seconds (joinSyncing).
+-- Studio without API services: every call is pcall'd and the app says the market is unavailable here.
+do
+	local PM = More.mods.pmkt
+	local PX = { ok = false, qAt = {}, dirty = false }
+	pcall(function()
+		PX.map = game:GetService("MemoryStoreService"):GetSortedMap("meridia_pmkt_v1")
+	end)
+	pcall(function()
+		PX.ds = DataStoreService:GetDataStore("meridia_pmkt_v1")
+	end)
+	PX.st = {
+		get = function(k)
+			return pcall(function()
+				return (PX.map:GetAsync(k))
+			end)
+		end,
+		update = function(k, fn)
+			return pcall(function()
+				return (PX.map:UpdateAsync(k, function(old)
+					return fn(old)
+				end, PM.TTL))
+			end)
+		end,
+		remove = function(k)
+			return (pcall(function()
+				PX.map:RemoveAsync(k)
+			end))
+		end,
+		qget = function(uid)
+			return pcall(function()
+				local o = Instance.new("DataStoreGetOptions")
+				o.UseCache = false
+				return (PX.ds:GetAsync("p" .. uid, o))
+			end)
+		end,
+		qupdate = function(uid, fn)
+			return (pcall(function()
+				PX.ds:UpdateAsync("p" .. uid, function(old)
+					return fn(old)
+				end)
+			end))
+		end,
+	}
+	PX.ctx = function(player, s)
+		local function city(c)
+			return Data.Cities[tonumber(c)]
+		end
+		local function wh(c, g, q)
+			Fleet.EnsureWh(s, c)
+			local inv = Fleet.Inv(s, c)
+			inv[g] = (inv[g] or 0) + q
+		end
+		return {
+			uid = player.UserId,
+			name = string.sub(player.Name, 1, 20),
+			now = os.time(),
+			syncing = joinSyncing ~= nil and joinSyncing(player) or false,
+			id = function()
+				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
+			end,
+			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			save = function()
+				if not store or states[player] ~= s then
+					return false
+				end
+				local ok, err = pcall(function()
+					store:SetAsync("u" .. player.UserId, s)
+				end)
+				if not ok then
+					warn("Meridia: player market save failed for", player.Name, err)
+				end
+				return ok
+			end,
+			city = city,
+			good = function(g)
+				return Data.Goods[g]
+			end,
+			hasHQ = function(c)
+				return HQ.Has(s, city(c))
+			end,
+			lcInv = function(c)
+				local L = LC.Get(s, c)
+				return L and L.inv or nil
+			end,
+			lcSub = function(c, g, q)
+				LC.Sub(LC.Get(s, c), g, q)
+			end,
+			-- web pmBack: to the logistics center it came from, else the warehouse
+			back = function(c, g, q, src)
+				if not (city(c) and q > 0) then
+					return "warehouse"
+				end
+				local L = LC.Get(s, c)
+				if src == "lc" and L then
+					L.inv[g] = (L.inv[g] or 0) + q
+					return "logistics center"
+				end
+				wh(c, g, q)
+				return "warehouse"
+			end,
+			hasWh = function(c)
+				return Fleet.HasWh(s, c)
+			end,
+			room = function(c)
+				return Fleet.Room(s, c)
+			end,
+			tpu = Fleet.Tpu,
+			idle = function()
+				return PM.Idle(s)
+			end,
+			capU = function(v, g)
+				return Fleet.CapU(v, g, s)
+			end,
+			vname = function(v)
+				local c = city(v.city)
+				return ("%s #%s (%s)"):format(Fleet.ByKey[v.type] and Fleet.ByKey[v.type].name or "Vehicle", tostring(v.id), c and c.name or "?")
+			end,
+			-- web gxBuy: the vehicle drives to the lot's city with the goods (at least 2 min, no fuel); they arrive like any delivery
+			fetch = function(v, c, g, q)
+				local from = v.city
+				local sec = 120
+				pcall(function()
+					sec = math.max(120, Fleet.LegSec(v, from, c, s) or 0)
+				end)
+				local now = os.time()
+				v.from, v.dest, v.cargo, v.dep, v.arr, v.city = from, c, { g = g, q = q }, now, now + sec, nil
+				return sec
+			end,
+			toWh = wh,
+		}
+	end
+	local function refresh()
+		local lots = PM.Board(function(after)
+			return pcall(function()
+				return PX.map:GetRangeAsync(Enum.SortDirection.Ascending, 200, { key = after or "gd:" }, { key = "gd;" })
+			end)
+		end, function(a)
+			return Data.Goods[a.g] ~= nil and not Data.Goods[a.g].gov and Data.Cities[tonumber(a.c)] ~= nil
+		end)
+		if not lots then
+			return
+		end
+		local out = {}
+		for _, a in ipairs(lots) do
+			table.insert(out, { id = a.id, uid = a.uid, name = a.name, c = tonumber(a.c), g = a.g, q = math.floor(a.q), px = a.px, at = a.at })
+		end
+		RS:SetAttribute("PMKT", HttpService:JSONEncode(out))
+	end
+	local function report(player, s, log)
+		if #log > 0 and states[player] == s then
+			for _, line in ipairs(log) do
+				logLine(s, line)
+				notice(player, line)
+			end
+			push(player)
+		end
+	end
+	function handlers.pmkt(player, s, a, x, y, z, w)
+		if not (PX.ok and store) then
+			return false, PM.DOWN
+		end
+		local ctx, ok, msg = PX.ctx(player, s), false, "Unknown action"
+		if a == "list" then
+			ok, msg = PM.List(s, ctx, PX.st, "gd", x, y, z, w)
+		elseif a == "buy" then
+			ok, msg = PM.Buy(s, ctx, PX.st, x, y, z)
+		elseif a == "cancel" then
+			ok, msg = PM.Cancel(s, ctx, PX.st, x)
+		end
+		if ok then
+			PX.dirty = true -- the board is refreshed at the loop's next tick
+			-- a seller in this server is paid now, not at their next sweep (skipped in their join window, like every sweep)
+			local lot = PM.Seller(x)
+			local p = a == "buy" and lot and Players:GetPlayerByUserId(lot)
+			if p and states[p] and not (joinSyncing and joinSyncing(p)) then
+				task.spawn(function()
+					local sp = states[p]
+					local okS, log = pcall(PM.Sweep, sp, PX.ctx(p, sp), PX.st, { queue = true })
+					if okS then
+						report(p, sp, log)
+					end
+				end)
+			end
+		end
+		return ok, msg
+	end
+	Players.PlayerRemoving:Connect(function(player)
+		PX.qAt[player.UserId] = nil
+		PM.Forget(player.UserId)
+	end)
+	task.spawn(function()
+		for try = 1, 3 do
+			PX.ok = (PX.map and PX.ds and pcall(function()
+				PX.map:GetRangeAsync(Enum.SortDirection.Ascending, 1)
+			end)) and true or false
+			if PX.ok or not (PX.map and PX.ds) then
+				break
+			end
+			task.wait(5 * try)
+		end
+		RS:SetAttribute("PMktOk", PX.ok)
+		if not PX.ok then
+			warn("Meridia: player market unavailable (MemoryStore/DataStore not reachable; turn on Studio API access to test)")
+			return
+		end
+		local last, sweepAt = -15, -30
+		while true do
+			local t = os.clock()
+			if t - last >= 15 or (PX.dirty and t - last >= 5) then
+				last, PX.dirty = t, false
+				pcall(refresh)
+			end
+			if t - sweepAt >= 30 then
+				sweepAt = t
+				for player, s in pairs(states) do
+					task.spawn(function()
+						local uid = player.UserId
+						if joinSyncing and joinSyncing(player) then
+							return -- join window: the first sweep after it also claims the inbox
+						end
+						local q = not PX.qAt[uid] or t - PX.qAt[uid] >= 300
+						if q then
+							PX.qAt[uid] = t
+						end
+						if not store then
+							return
+						end
+						local okS, log = pcall(PM.Sweep, s, PX.ctx(player, s), PX.st, { queue = q })
+						if okS then
+							report(player, s, log)
+						else
+							warn("Meridia: player market sweep failed for", player.Name, log)
+						end
+					end)
+				end
+			end
+			task.wait(5)
 		end
 	end)
 end

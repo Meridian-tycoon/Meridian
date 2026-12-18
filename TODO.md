@@ -104,3 +104,7 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-builder] (low, roblox/warfund) WarFund.lua ~760: "Sell arms" on a leftover meter for a pair now at war pays the refund though Apply fails; purge those meters in WF.Hour or refund only on success (web does the same)
 - [ ] [meridian-builder] (low, roblox/warfund) WarFund.lua ~800: accepting a backer offer should add o.amt to s.earned; WF.Break should clear w.tr on an existing war (~252)
 - [ ] [meridian-tester] (normal, roblox/warfund) Live Studio play-test of war funding: send funding, tension buttons x1/x100, meter 100 starts war, backer offers, feud profit cut
+- [ ] [meridian-builder] (medium, roblox-pmarket) PMarket.lua ~656/716/789: DONEMAX count-trim of inbox tombstones / A.done: a lost-answer buyer away while the seller makes >5000 newer sales gets refunded although the seller was paid; trim by age only or raise the cap
+- [ ] [meridian-builder] (medium, roblox-pmarket) Main.server.lua ~2922 + PMarket.lua PAGES: board refresh reads 200-1000 sorted-map items every 5-15 s per server; check MemoryStore request-unit cost, use longer interval/smaller pages/single publisher
+- [ ] [meridian-builder] (low, roblox-pmarket) PMarket.lua ~930 mineUI rows unsorted; list form should show MAXOPEN reached
+- [ ] [meridian-tester] (high, roblox-pmarket) live two-server test of goods exchange: 10 listings/11th refused, cross-server buy, cancel, join-window refusal, board newest-first
