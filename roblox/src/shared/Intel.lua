@@ -1,7 +1,7 @@
 -- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
 -- the nuclear licence (web NLC, nlcOk, nlcApply), weapon tests (web WTCFG, wtPlayer, wtDay) and AI missile strikes in world wars (web AIMCFG, aimHour, aimHit).
 -- s.intel = {on, net, nu, cd, intel = {country = {o, s, i = until}}, log, ci, n, ok}; s.cspy = {ag = {{n, sk, xp, op}}, log, n, ok, caught, sh};
--- s.nlc = "ok"; s.wtest = {l, nx, ld}; s.aim = {h = {{city, t, until, dmg}}, t}.
+-- s.nlc = "ok"; s.wtest = {l, nx, ld}; s.aim = {h = {{city, t, until, dmg}}, t}. AI missiles roll Army.Intercept (Iron Dome, batteries, bunker) before they hit (web aimLand).
 -- Roblox: tension between two countries is the s.wars level (War.lua), so a false flag raises that level and back-channel talks lower it.
 -- Weapon tests are fired at open sea from this screen (no map picking). Not ported: the shared online tension board, test rings on the globe.
 local Shared = script.Parent
@@ -424,7 +424,11 @@ function I.Tick(s, log, ctx)
 						for _, sh in ipairs(s.shops or {}) do
 							mine += sh.city == ci and 1 or 0
 						end
-						if ci and mine > 0 then
+						-- web aimLand: a missile at a city where you have businesses rolls Iron Dome, your batteries and the bunker first
+						local by = ci and mine > 0 and require(Shared:WaitForChild("Army")).Intercept(s, "msl", ci, ctx.dev)
+						if by then
+							table.insert(log, ("🛡 %s's missile intercepted over %s by %s"):format(att, Data.Cities[ci].name, by == "dome" and "Iron Dome" or "your air defense"))
+						elseif ci and mine > 0 then
 							local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
 							local inj = ok and Civil.Inj(s, "gov:" .. att)
 							local dm = I.AIM.hit * (I.CiOn(s) and I.C.ciDmg or 1) * (inj and 0.5 or 1)
