@@ -101,3 +101,6 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-builder] (low, roblox-xfer) roblox/src/shared/Online.lua:246 money(e.v) errors on a corrupted xfo entry and stalls that player's Flush each minute; use money(whole(e.v))
 - [ ] [meridian-builder] (low, roblox-xfer) roblox/src/shared/Online.lua:222,236 Flush history-row match should require h.to (sent rows only)
 - [ ] [meridian-tester] (high, roblox-xfer) cross-server Send Money live check: two-server send, hop inside the 20 s join window, bank-unavailable refusal, inbox-full refund
+- [ ] [meridian-builder] (low, roblox/warfund) WarFund.lua ~760: "Sell arms" on a leftover meter for a pair now at war pays the refund though Apply fails; purge those meters in WF.Hour or refund only on success (web does the same)
+- [ ] [meridian-builder] (low, roblox/warfund) WarFund.lua ~800: accepting a backer offer should add o.amt to s.earned; WF.Break should clear w.tr on an existing war (~252)
+- [ ] [meridian-tester] (normal, roblox/warfund) Live Studio play-test of war funding: send funding, tension buttons x1/x100, meter 100 starts war, backer offers, feud profit cut
