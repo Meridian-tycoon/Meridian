@@ -2800,32 +2800,17 @@ do
 			lcSub = function(c, g, q)
 				LC.Sub(LC.Get(s, c), g, q)
 			end,
-			-- web pmBack: to the logistics center it came from, else the warehouse; fuel back onto the rigs (web keeps it there until
-			-- an order is filled) up to their room, the rest into my first depot (a rig over its room would lose it at the next tick)
+			-- web pmBack: to the logistics center it came from, else the warehouse. Fuel goes back onto the rigs (web keeps it there
+			-- until an order is filled): Rigs.Tick keeps room on them for my escrowed listing, so it fits. Only if that room is gone
+			-- (no rigs left) is the rest sold at the rigs' market price (web rigSell), never written above a rig's room or lost
 			back = function(c, g, q, src)
-				if src == "rig" and q > 0 then
-					local left = q
-					for _, r in ipairs(Rigs.List(s)) do
-						r.st = r.st or { oil = 0, fuel = 0 }
-						local add = math.max(0, math.min(left, Rigs.CapU(r).fuel - (r.st.fuel or 0)))
-						r.st.fuel = (r.st.fuel or 0) + add
-						left -= add
-					end
+				if src == "rig" then
+					Rigs.Tick(s, nil, os.time()) -- produce up to now with the escrow still reserved, then hand it back
+					local left = q > 0 and Rigs.Back(s, q) or 0
 					if left > 1e-9 then
-						local ks = {}
-						for k in pairs(s.wh or {}) do
-							if city(k) then
-								table.insert(ks, tonumber(k))
-							end
-						end
-						table.sort(ks)
-						local rs = Rigs.List(s)
-						if ks[1] then
-							wh(ks[1], g, left)
-							return "rigs (" .. city(ks[1]).name .. " depot for what didn't fit)"
-						elseif rs[1] then
-							rs[1].st.fuel += left
-						end
+						local v = math.floor(left * Rigs.Px("fuel") * Rigs.C.sell + 0.5)
+						s.cash = (s.cash or 0) + v
+						return ("rigs (%s fuel with no room on a rig sold for %s)"):format(PM.gq(left), PM.money(v))
 					end
 					return "rigs"
 				end

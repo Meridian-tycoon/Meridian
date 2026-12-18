@@ -458,8 +458,8 @@ function M._list(s, ctx, st, kind, c, g, q, px, src)
 	take(ctx, src, c, g, q)
 	A.esc[key] = { k = kind, c = c, g = g, q = q, px = px, at = ctx.now, src = src, pend = true }
 	if not ctx.save() then
+		ctx.back(c, g, q, src) -- before the escrow entry goes: rig fuel keeps its room until it is back (Rigs.Esc)
 		A.esc[key] = nil
-		ctx.back(c, g, q, src)
 		return false, M.BUSY
 	end
 	-- 2. the lot goes up for everyone
@@ -476,8 +476,8 @@ function M._list(s, ctx, st, kind, c, g, q, px, src)
 		ctx.save()
 		return true, ("%s Listed %s %s for other players at %s each"):format(ic, gq(q), lower(ctx, g), money(px))
 	elseif okU then
-		A.esc[key] = nil
 		local w = ctx.back(c, g, q, src)
+		A.esc[key] = nil
 		ctx.save()
 		return false, ("Listing refused: %s %s back in the %s"):format(gq(q), lower(ctx, g), w)
 	end
@@ -626,6 +626,15 @@ function M.Buy(s, ctx, st, key, q, vid)
 	end
 	return locked(ctx.uid, M._buy, s, ctx, st, key, a, q, px, amt, veh, nil)
 end
+-- an amount of fuel a buyer may take from a lot of aq units (M._buyTo): q itself, or the nearest that leaves 0 or at least
+-- M.FU.min behind; other kinds: q unchanged
+function M.FuQ(kind, q, aq)
+	if kind ~= "fu" or q >= aq or aq - q >= M.FU.min then
+		return q
+	end
+	local x = aq - M.FU.min
+	return x >= M.FU.min and x or aq
+end
 -- web oxBuy / foOrder: delivered into one of my depots as soon as the buy lands (no vehicle)
 function M._buyTo(s, ctx, st, key, a, kind, q, to)
 	local G = ctx.good(a.g)
@@ -654,6 +663,14 @@ function M._buyTo(s, ctx, st, key, a, kind, q, to)
 		end
 		if q > aq then
 			return false, ("%s only has %s fuel"):format(string.sub(tostring(a.name or "The seller"), 1, 20), gq(aq))
+		end
+		-- Roblox only: a rest under the smallest order could never be bought (and is hidden from the board): take it all or
+		-- leave at least M.FU.min
+		if q < aq and aq - q < M.FU.min then
+			if aq < 2 * M.FU.min then
+				return false, ("Buy all %s fuel: a smaller order would leave less than %d"):format(gq(aq), M.FU.min)
+			end
+			return false, ("Buy all %s fuel, or at most %s so %d are left for others"):format(gq(aq), gq(aq - M.FU.min), M.FU.min)
 		end
 		amt = math.floor(q * px + 0.5) -- web Math.round(q*sl.px)
 	else
@@ -716,6 +733,11 @@ function M._buy(s, ctx, st, key, a, q, px, amt, veh, to)
 			why = ("only %d left"):format(math.floor(tonumber(cur.q) or 0))
 			return nil
 		end
+		local rest = math.floor(tonumber(cur.q) or 0) - q
+		if M.Kind(key) == "fu" and rest > 0 and rest < M.FU.min then
+			why = ("only %d left: buy all of it or leave at least %d"):format(math.floor(tonumber(cur.q) or 0), M.FU.min)
+			return nil
+		end
 		if tonumber(cur.px) ~= px or cur.g ~= a.g or tonumber(cur.c) ~= tonumber(a.c) then
 			why = "the listing changed"
 			return nil
@@ -768,9 +790,13 @@ function M._got(s, ctx, st, A, sid)
 	elseif veh then
 		local sec = ctx.fetch(veh, b.c, b.g, b.q)
 		msg = ("🛒 Bought %s %s for %s. %s is on its way to fetch it: arrives in %s in %d min"):format(gq(b.q), lower(ctx, b.g), money(b.amt), ctx.vname(veh), cname(ctx, b.c), math.max(1, math.floor(sec / 60 + 0.5)))
-	else
-		ctx.toWh(b.c, b.g, b.q)
+	elseif b.d == nil and tonumber(b.c) and ctx.city(tonumber(b.c)) then
+		-- goods with no free vehicle left: straight into my warehouse in the lot's city
+		ctx.toWh(tonumber(b.c), b.g, b.q)
 		msg = ("🛒 Bought %s %s for %s: in your %s warehouse"):format(gq(b.q), lower(ctx, b.g), money(b.amt), cname(ctx, b.c))
+	else
+		-- a depot that isn't a city (a damaged save; fuel lots have no city to fall back on): nothing to put anywhere
+		msg = ("%s Bought %s %s for %s, but the depot it was going to is gone"):format(M.ICON[b.k] or "🛒", gq(b.q), lower(ctx, b.g), money(b.amt))
 	end
 	A.out[sid] = { id = sid, k = b.k, key = b.key, to = b.to, f = ctx.uid, fn = string.sub(tostring(ctx.name or "Tycoon"), 1, 20), c = b.c, g = b.g, q = b.q, px = b.px, amt = b.amt, t = ctx.now }
 	ctx.dirty = true
@@ -911,10 +937,10 @@ function M._settle(s, ctx, st, A, key, a, log, gone)
 			return
 		end
 		local left = math.max(0, tonumber(e.q) or 0)
+		local w = left > 0 and ctx.back(e.c, e.g, left, e.src) -- while the escrow entry still holds its rig room
 		A.esc[key] = nil
 		ctx.dirty = true
 		if left > 0 then
-			local w = ctx.back(e.c, e.g, left, e.src)
 			table.insert(log, e.pend and ("🛒 Your player listing of %s %s didn't go up: back in the %s"):format(gq(left), lower(ctx, e.g), w) or ("🛒 Your player listing of %s %s has closed: %s back in the %s"):format(gq(e.q), lower(ctx, e.g), gq(left), w))
 		end
 		return
@@ -955,11 +981,11 @@ function M._settle(s, ctx, st, A, key, a, log, gone)
 		end
 		if okT and st.remove(key) then
 			local left = math.max(0, tonumber(e.q) or 0)
+			if left >= 0.01 then
+				ctx.back(e.c, e.g, left, e.src) -- while the escrow entry still holds its rig room
+			end
 			A.esc[key] = nil
 			ctx.dirty = true
-			if left >= 0.01 then
-				ctx.back(e.c, e.g, left, e.src)
-			end
 		end
 	end
 end
@@ -1205,7 +1231,17 @@ local function mineUI(body, kit, n, s, D)
 		else
 			line = ("%s Selling %s %s %s at %s each%s"):format(M.ICON[k] or "🛒", gq(e.q), gn, k == "fu" and "from your rigs" or ("in " .. (C and C.name or "?")), money(tonumber(e.px) or 0), e.pend and " · listing…" or e.x and " · cancelled, waiting for payments" or "")
 		end
-		kit.text(body, esc(line), 12, T.ink, kit.SANS, n)
+		if not x[3] and not e.x then
+			-- my own listing, cancellable here even when the board hides it (e.g. a fuel rest under the smallest order)
+			local r = kit.row(body, n)
+			kit.text(r, esc(line), 12, T.ink, kit.SANS, 1)
+			local key = x[1]
+			kit.pill(kit.buttons(r, 2), "Cancel", "ghost", function()
+				kit.act("pmkt", "cancel", key)
+			end)
+		else
+			kit.text(body, esc(line), 12, T.ink, kit.SANS, n)
+		end
 	end
 	return n
 end
@@ -1321,6 +1357,12 @@ local function lotRowTo(body, kit, n, a, s, me, D, kind, blocked)
 	local mine = a.uid == me
 	local r = kit.row(body, n)
 	local ref = G and G.price or 0
+	if kind == "fu" then
+		local okR, R = pcall(function()
+			return require(script.Parent:WaitForChild("Rigs"))
+		end)
+		ref = okR and R.Px("fuel") or ref -- the market price the asks are set from (M._listFuel ctx.fuelPx)
+	end
 	kit.text(r, ("<b>%s</b> · %s"):format(esc(G and G.name or a.g), mine and "your listing" or ("from " .. esc(tostring(a.name or "?"):sub(1, 20)))), 13, mine and T.accent or T.ink, kit.SANS, 1)
 	kit.text(r, ("%s units at <b>%s</b> each · %d%% of %s"):format(gq(a.q), money(a.px), ref > 0 and math.floor(a.px / ref * 100 + 0.5) or 0, kind == "ore" and "the government price" or "market"), 12, T.muted, kit.SANS, 2)
 	if mine then
@@ -1355,15 +1397,19 @@ local function lotRowTo(body, kit, n, a, s, me, D, kind, blocked)
 	if aq < lo then
 		return
 	end
-	local q = math.floor(tonumber(ui.q[a.id]) or aq)
-	q = math.clamp(q, lo, aq)
+	local q = math.clamp(math.floor(tonumber(ui.q[a.id]) or aq), lo, aq)
+	q = M.FuQ(kind, q, aq)
 	local b2 = kit.buttons(r, 4)
+	local shown = {}
 	for _, f in ipairs({ 0.1, 0.25, 0.5, 1 }) do
-		local x = math.max(lo, math.floor(aq * f))
-		kit.pill(b2, gq(x), x == q and "chipOn" or "chip", function()
-			ui.q[a.id] = x
-			kit.repaint()
-		end)
+		local x = M.FuQ(kind, math.max(lo, math.floor(aq * f)), aq)
+		if not shown[x] then
+			shown[x] = true
+			kit.pill(b2, gq(x), x == q and "chipOn" or "chip", function()
+				ui.q[a.id] = x
+				kit.repaint()
+			end)
+		end
 	end
 	local amt = kind == "fu" and math.floor(q * a.px + 0.5) or math.floor(q * a.px * 100 + 0.5) / 100
 	kit.pill(b2, ("Buy %s · %s"):format(gq(q), money(amt)), (s.cash or 0) >= amt and "solid" or "ghost", function()
@@ -1601,6 +1647,7 @@ local function toTab(body, kit, n, s, me, D, kind)
 		listFuelUI(body, kit, n, s, D)
 	end
 end
+M._mineUI, M._lotRowTo = mineUI, lotRowTo -- for the stub tests (a fake kit)
 local TABS = { gd = "🛒 Goods", fu = "🛢 Fuel", ore = "🪐 Ore" }
 local INTRO = {
 	gd = "Buy what other players list. Goods go to your warehouse in that city: one of your free vehicles drives there to fetch them. Sellers are paid minus the 2% market fee.",

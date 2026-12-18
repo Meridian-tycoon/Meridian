@@ -846,6 +846,198 @@ check("worth: ore and fuel escrow", M.Worth({ pmk = { esc = { a = { g = "fuel", 
 -- old saves: an escrow entry with no kind counts as goods
 check("old escrow counts as goods", M.CountK({ x = { g = "steel", q = 1 } }, "gd") == 1 and M.CountK({ x = { g = "steel", q = 1 } }, "ore") == 0)
 
+-- REVIEW FIXES ------------------------------------------------------------------------------------------------------------
+-- 1. escrowed fuel keeps its room on the rigs (Rigs.Tick / Rigs.Back), so a hand-back always fits and nothing is lost
+local R = require("../src/shared/Rigs")
+local function mkRig(id, fuel, at)
+	return { id = id, lat = 0, lon = id, lv = 1, t = at, at = at, st = { oil = 0, fuel = fuel } }
+end
+local cap1 = R.CapU(mkRig(1, 0, 0)).fuel
+check("rigs: cap is positive", cap1 > 1000, cap1)
+-- no escrow: a rig still fills to its room (rigTick unchanged)
+local s0 = { rigs = { mkRig(1, 0, 0) } }
+R.Tick(s0, nil, 30 * 3600)
+check("rigs tick: no escrow fills to the room", math.abs(s0.rigs[1].st.fuel - cap1) < 1e-6, s0.rigs[1].st.fuel)
+-- an escrowed listing of half the room: production stops at room - escrow, then the hand-back fits exactly
+local E = math.floor(cap1 / 2)
+local s1 = { rigs = { mkRig(1, 0, 0) }, pmk = { esc = { k1 = { k = "fu", g = "fuel", q = E, src = "rig" }, k2 = { k = "ore", g = "he3", q = 1e9 } } } }
+check("rigs esc: counts only fuel lots", R.Esc(s1) == E)
+R.Tick(s1, nil, 30 * 3600)
+check("rigs tick: escrow keeps its room", math.abs(s1.rigs[1].st.fuel - (cap1 - E)) < 1e-6, s1.rigs[1].st.fuel)
+check("rigs back: hand-back fits", R.Back(s1, E) == 0 and math.abs(s1.rigs[1].st.fuel - cap1) < 1e-6)
+check("rigs back: never above a rig's room", R.Back(s1, 10) == 10 and s1.rigs[1].st.fuel <= cap1 + 1e-9)
+-- two rigs: the escrow is reserved across both (sum of fuel <= total room - escrow)
+local s2 = { rigs = { mkRig(1, 0, 0), mkRig(2, 0, 0) }, pmk = { esc = { k = { k = "fu", q = cap1 * 1.5 } } } }
+R.Tick(s2, nil, 30 * 3600)
+check("rigs tick: two rigs leave room for the escrow", math.abs(R.Fuel(s2) - cap1 * 0.5) < 1e-6, R.Fuel(s2))
+s2.pmk.esc = {}
+check("rigs back: 1.5 rooms fit on two rigs", R.Back(s2, cap1 * 1.5) < 1e-6 and math.abs(R.Fuel(s2) - 2 * cap1) < 1e-6)
+-- fuel already on board above the reserve is never cut, only not added to
+local s3 = { rigs = { mkRig(1, cap1, 0) }, pmk = { esc = { k = { k = "fu", q = 100 } } } }
+R.Tick(s3, nil, 30 * 3600)
+check("rigs tick: fuel on board never cut", math.abs(s3.rigs[1].st.fuel - cap1) < 1e-6)
+-- no rigs: nothing fits (Main sells the rest at the rig price instead of losing it)
+check("rigs back: no rigs, all left over", R.Back({ rigs = {} }, 250) == 250)
+
+-- end to end with real rigs: list, the rigs keep producing for weeks, then cancel / expiry / unsold rest all fit back
+local function rigPlayer(uid, now)
+	local P = player(uid, 0)
+	P.s.rigs = { mkRig(1, 0, now) }
+	R.Tick(P.s, nil, now)
+	P.s.rigs[1].st.fuel = cap1 -- full rigs
+	local base = P.ctx
+	P.ctx = function()
+		local c = base()
+		c.rigs = function()
+			return #R.List(P.s)
+		end
+		c.rigFuel = function()
+			R.Tick(P.s, nil, clock)
+			return R.Fuel(P.s)
+		end
+		c.rigTake = function(q)
+			R.Take(P.s, q)
+		end
+		-- mirrors Main.server.lua ctx.back for src "rig"
+		c.back = function(ci, g, q, src)
+			R.Tick(P.s, nil, clock)
+			local left = q > 0 and R.Back(P.s, q) or 0
+			if left > 1e-9 then
+				P.s.cash += math.floor(left * R.Px("fuel") * R.C.sell + 0.5)
+				return "rigs (sold the rest)"
+			end
+			return "rigs"
+		end
+		return c
+	end
+	return P
+end
+local RP = rigPlayer(60, clock)
+check("rig seller: list 500 from full rigs", (flist(RP, 500, 1)) and math.abs(R.Fuel(RP.s) - (cap1 - 500)) < 1e-6)
+local rk = first(RP.s.pmk.esc)
+clock += 14 * 86400
+R.Tick(RP.s, nil, clock)
+check("rig seller: rigs refill only to room - escrow", math.abs(R.Fuel(RP.s) - (cap1 - 500)) < 1e-6, R.Fuel(RP.s))
+check("rig seller: cancel", (M.Cancel(RP.s, RP.ctx(), S.st, rk)))
+check("rig seller: cancel hands it all back, at the room", math.abs(R.Fuel(RP.s) - cap1) < 1e-6 and RP.s.cash == 0, R.Fuel(RP.s))
+M.Sweep(RP.s, RP.ctx(), S.st)
+check("rig seller: cancel collected", next(RP.s.pmk.esc) == nil and S.map[rk] == nil)
+-- expiry: the lot vanishes from the map while the rigs kept producing
+check("rig seller: list again", (flist(RP, 400, 1)))
+local rk2 = first(RP.s.pmk.esc)
+clock += 7 * 86400
+S.map[rk2] = nil
+M.Sweep(RP.s, RP.ctx(), S.st, { queue = true })
+check("rig seller: expired lot fits back", next(RP.s.pmk.esc) == nil and math.abs(R.Fuel(RP.s) - cap1) < 1e-6 and RP.s.cash == 0, R.Fuel(RP.s))
+-- unsold rest after a partial sale, then cancel
+check("rig seller: list 300", (flist(RP, 300, 1)))
+local rk3 = first(RP.s.pmk.esc)
+local RB = player(61, 1e6)
+check("rig seller: a buyer takes 200", (obuy(RB, rk3, 200, 1)))
+clock += 3 * 86400
+R.Tick(RP.s, nil, clock)
+check("rig seller: sold units still reserved until paid", R.Fuel(RP.s) <= cap1 - 100 + 1e-6, R.Fuel(RP.s))
+M.Cancel(RP.s, RP.ctx(), S.st, rk3)
+M.Sweep(RP.s, RP.ctx(), S.st, { queue = true })
+check("rig seller: rest back, sale paid, all fits", next(RP.s.pmk.esc) == nil and R.Fuel(RP.s) <= cap1 + 1e-6 and RP.s.cash == 200 * 45, RP.s.cash)
+-- no rigs left when the fuel comes back: sold at the rig price, never lost
+check("rig seller: list 100", (flist(RP, 100, 1)))
+local rk4 = first(RP.s.pmk.esc)
+RP.s.rigs = {}
+local cash0 = RP.s.cash
+M.Cancel(RP.s, RP.ctx(), S.st, rk4)
+check("rig seller: no rigs, the rest is sold not lost", RP.s.cash == cash0 + math.floor(100 * R.Px("fuel") * R.C.sell + 0.5), RP.s.cash - cash0)
+
+-- 2. a fuel buy may not leave 1..99 units (unbuyable and hidden from the board)
+check("fuq: takes the rest", M.FuQ("fu", 200, 250) == 150 and M.FuQ("fu", 100, 150) == 150 and M.FuQ("fu", 100, 300) == 100 and M.FuQ("fu", 250, 250) == 250)
+check("fuq: other kinds unchanged", M.FuQ("gd", 5, 6) == 5 and M.FuQ("ore", 99, 100) == 99)
+local FS2 = player(70, 0)
+FS2.nrig, FS2.rig = 1, 1000
+check("fuel rest: list 250", (flist(FS2, 250, 1)))
+local rkey = first(FS2.s.pmk.esc)
+local FB2 = player(71, 1e6)
+local okR, msgR = obuy(FB2, rkey, 200, 1)
+check("fuel rest: leaving 50 refused", not okR and FB2.s.cash == 1e6 and S.map[rkey].q == 250, msgR)
+check("fuel rest: leaving 100 ok", (obuy(FB2, rkey, 150, 1)) and S.map[rkey].q == 100)
+check("fuel rest: under 2x min only all", not obuy(FB2, rkey, 99, 1) and (obuy(FB2, rkey, 100, 1)) and S.map[rkey].q == 0)
+-- the atomic check too: the lot shrank after the buyer read it
+check("fuel rest: list 400", (M.Sweep(FS2.s, FS2.ctx(), S.st, { queue = true })) and (flist(FS2, 400, 1)))
+local rkey2 = first(FS2.s.pmk.esc)
+S.map[rkey2].q = 250 -- someone else bought 150 meanwhile
+local getO = S.st.get
+S.st.get = function(k)
+	local ok, v = getO(k)
+	if ok and v and k == rkey2 then
+		v.q = 400 -- the buyer's stale read
+	end
+	return ok, v
+end
+local cashB = FB2.s.cash
+local okA, msgA = obuy(FB2, rkey2, 200, 1)
+S.st.get = getO
+check("fuel rest: atomic refusal refunds", not okA and FB2.s.cash == cashB and S.map[rkey2].q == 250 and next(FB2.s.pmk.buy) == nil, msgA)
+
+-- UI: own lots get a Cancel button in "Your player market"; fuel quantity pills are deduped and valid
+local pills, acts = {}, nil
+local KIT = {
+	T = setmetatable({}, { __index = function() return 0 end }),
+	SANS = 0, BOLD = 0,
+	row = function() return {} end,
+	text = function() return {} end,
+	section = function() end,
+	buttons = function() return {} end,
+	pill = function(_, label, style, fn)
+		table.insert(pills, { label = label, fn = fn })
+	end,
+	act = function(...)
+		acts = { ... }
+		return true
+	end,
+	repaint = function() end,
+}
+local mine = { pmk = { esc = { ["fu:1-a"] = { k = "fu", g = "fuel", q = 50, px = 45, at = 1, src = "rig" }, ["gd:2-b"] = { k = "gd", c = 1, g = "steel", q = 5, px = 1, at = 2, x = true } }, buy = {} } }
+M._mineUI({}, KIT, 0, mine, D2)
+local cancels = 0
+for _, p in ipairs(pills) do
+	if p.label == "Cancel" then
+		cancels += 1
+		p.fn()
+	end
+end
+check("mine ui: cancel on open lots only", cancels == 1 and acts and acts[2] == "cancel" and acts[3] == "fu:1-a")
+pills = {}
+local buyer = { cash = 1e6, wh = { ["1"] = {} }, pmk = {} }
+M._lotRowTo({}, KIT, 1, { id = "fu:9-z", uid = 9, name = "X", g = "fuel", q = 150, px = 45, at = 1 }, buyer, 1, D2, "fu", nil)
+local qp = {}
+for _, p in ipairs(pills) do
+	if p.label:match("^[%d,%.K]+$") then
+		table.insert(qp, p.label)
+	end
+end
+check("lot ui: fuel pills deduped and valid", #qp == 1 and qp[1] == "150", table.concat(qp, " "))
+pills = {}
+M._lotRowTo({}, KIT, 1, { id = "fu:9-y", uid = 9, name = "X", g = "fuel", q = 1000, px = 45, at = 1 }, buyer, 1, D2, "fu", nil)
+local qp2, seenP = {}, {}
+local dup = false
+for _, p in ipairs(pills) do
+	if p.label:match("^[%d,%.K]+$") then
+		dup = dup or seenP[p.label] ~= nil
+		seenP[p.label] = true
+		table.insert(qp2, p.label)
+	end
+end
+check("lot ui: 1000 lot pills", not dup and table.concat(qp2, " ") == "100 250 500 1,000", table.concat(qp2, " "))
+
+-- 3. _got: a fuel purchase (no city) whose depot isn't a city doesn't fall back to toWh(nil)
+local GP = player(80, 0)
+local GA = M.S(GP.s)
+GA.buy.x1 = { key = "fu:1-q", k = "fu", c = nil, g = "fuel", q = 100, px = 45, amt = 4500, to = 1, sn = "S", d = 99, t = 1 }
+local okGot, msgGot = pcall(M._got, GP.s, GP.ctx(), S.st, GA, "x1")
+check("got: fuel with a bad depot doesn't crash", okGot and GA.buy.x1 == nil and GA.out.x1 ~= nil, msgGot)
+GA.buy.x2 = { key = "gd:1-q", k = "gd", c = 1, g = "steel", q = 3, px = 1, amt = 3, to = 1, sn = "S", t = 1 }
+M._got(GP.s, GP.ctx(), S.st, GA, "x2")
+check("got: goods with no vehicle go to the warehouse", GP.wh[1].steel == 3)
+
 print(("PMarket stub tests: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")
