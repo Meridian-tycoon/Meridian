@@ -157,7 +157,7 @@ end
 function L.UpCost(s, k)
 	local u = L.LUK[k]
 	if k == "trucks" then
-		local n = L.LG(s).trucks - 2
+		local n = math.max(0, L.LG(s).trucks - 2 - Fleet.ShopTrucks(s)) -- web luCost: item-shop trucks don't raise the price
 		if #L.Hubs(s) > 0 then
 			return math.floor(u.base * (1 + n * 0.03) + 0.5)
 		end
@@ -174,7 +174,7 @@ function L.Upgrade(s, k)
 	if k ~= "trucks" and lvl(s, k) >= u.max then
 		return false, "Maxed out"
 	end
-	if k == "trucks" and #L.Hubs(s) == 0 and l.trucks - 2 >= u.max then
+	if k == "trucks" and #L.Hubs(s) == 0 and l.trucks - 2 - Fleet.ShopTrucks(s) >= u.max then
 		return false, "Own a trucking company for a bigger fleet"
 	end
 	local p = L.UpCost(s, k)
@@ -217,7 +217,7 @@ local function makeOffer(s, from)
 	return { id = id, ri = ri, from = from, to = to, km = km, tons = tons, g = g, pay = math.floor(pay + 0.5), exp = os.time() + (20 + math.random() * 40) * 60 * (1 + 0.25 * lvl(s, "broker")) }
 end
 function L.JobSec(s, o)
-	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine") * 0.95 ^ (L.HB(s, o.from).drv or 0))
+	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine") * 0.95 ^ (L.HB(s, o.from).drv or 0) / Fleet.ShopSpd(s))
 end
 function L.Accept(s, id)
 	local l = L.LG(s)

@@ -433,6 +433,16 @@ function Fleet.ServiceAll(s)
 	end
 	return true, ("Serviced %d vehicle%s for $%d"):format(n, n > 1 and "s" or "", t)
 end
+-- Item-shop trucks in the contract pool (web ishTr: Bazaar s.ish.pl, never more than the pool) and their speed (web ishSpd)
+function Fleet.ShopTrucks(s)
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	return ok and B.Tr(s) or 0
+end
+function Fleet.ShopSpd(s)
+	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
+	local v = ok and B.Spd(s) or 1
+	return math.clamp(v, 0.7, 1.4)
+end
 -- web vSellOk: parked, empty and idle (not on the road, no route, job, line, auction or shop duty)
 function Fleet.SellOk(v)
 	return v ~= nil and not v.ish and not v.arr and not v.job and not v.lco and not v.route and not v.al and not v.cargo and v.hm == nil and v.city ~= nil
