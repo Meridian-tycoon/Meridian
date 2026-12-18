@@ -3638,6 +3638,20 @@ local function renderPhone(target, appKey, plain)
 				act("army", "dis", k, 5)
 			end)
 		end
+		do -- web milDisbandAll: every free unit goes, garrisons stay
+			local free = -Army.Gar(state)
+			for _, k in ipairs(Army.ORDER) do
+				free += u[k] or 0
+			end
+			if free > 0 then
+				n += 1
+				local r = row(body, n)
+				text(r, ("%d free units · upkeep %s/hr%s"):format(free, money(Army.Upkeep(state)), Army.Gar(state) > 0 and " (garrisons stay)" or ""), 12, T.muted, SANS, 1)
+				pill(buttonRow(r, 2), "Disband army", "ghost", function()
+					act("army", "disall")
+				end)
+			end
+		end
 		for n2, w in pairs(m.wars or {}) do
 			n += 1
 			section(body, ("⚔ War with %s · front %d · enemy %d/%d · weariness %d · %s"):format(n2, math.floor(w.front), math.floor(w.enemyStr), w.enemyMax, math.floor(w.weariness), w.terrain), n)
@@ -3666,6 +3680,15 @@ local function renderPhone(target, appKey, plain)
 					end
 				end
 			end
+			if ld and ((m.wpn or {}).msl or 0) >= 2 then -- web wpnBarrage
+				for i, c in ipairs(Data.Cities) do
+					if c.country == n2 then
+						pill(br, ("🎆 Barrage %s ×%d"):format(c.name, math.min(Army.BARRAGE.n, m.wpn.msl)), "solid", function()
+							act("army", "barrage", i)
+						end)
+					end
+				end
+			end
 		end
 		for n2, o in pairs(m.occ or {}) do
 			n += 1
@@ -3686,6 +3709,50 @@ local function renderPhone(target, appKey, plain)
 			n += 1
 			text(body, ("👑 You control %s · loyalty %d"):format(n2, math.floor(p.ctrl[n2].loy)), 12, T.good, SANS, n)
 		end
+		do -- web agHtml: garrisons abroad
+			local ag = type(m.agar) == "table" and m.agar or {}
+			local list, seen = {}, {}
+			for c in pairs(ag) do
+				seen[c] = true
+				table.insert(list, c)
+			end
+			for c in pairs(ld and Army.Allies(state) or {}) do
+				if not seen[c] then
+					table.insert(list, c)
+				end
+			end
+			table.sort(list)
+			if #list > 0 then
+				local B = Army.C.batch
+				local fr = (u.inf or 0) - Army.Gar(state)
+				n += 1
+				section(body, ("Garrisons abroad · %d inf"):format(Army.AgTot(state)), n)
+				for _, c in ipairs(list) do
+					local g = ag[c] or 0
+					n += 1
+					local r = row(body, n)
+					text(r, ("%s · %d/%d inf · %s"):format(c, g, Army.AG.max, g > 0 and ("ally pays %s/hr · relations ↑"):format(money(g * Army.C.units.inf.up * Army.AG.fee * (ld and 1 or Army.C.reserveUp))) or "🛡 allied"), 12, T.ink, SANS, 1)
+					if ld then
+						local br = buttonRow(r, 2)
+						if fr >= B and g + B <= Army.AG.max then
+							pill(br, ("+%d garrison"):format(B), "chip", function()
+								act("army", "agsend", c, 1)
+							end)
+						end
+						if g > 0 then
+							pill(br, "−", "ghost", function()
+								act("army", "agsend", c, -1)
+							end)
+							pill(br, "🏠", "ghost", function()
+								act("army", "aghome", c)
+							end)
+						end
+					end
+				end
+				n += 1
+				text(body, ("Stationed troops stay out of your own battles. The ally pays %d%% of their upkeep and relations rise each day. If someone attacks a country you garrison, your army joins its defence and takes losses at the front."):format(math.floor(Army.AG.fee * 100 + 0.5)), 11, T.muted, SANS, n)
+			end
+		end
 		n += 1
 		section(body, "Arsenal", n)
 		for _, k in ipairs(Army.WORDER) do
@@ -3693,8 +3760,19 @@ local function renderPhone(target, appKey, plain)
 			n += 1
 			local r = row(body, n)
 			text(r, ("%s %s × %d · %s · %d h build · needs %s"):format(W.i, W.n, (m.wpn or {})[k] or 0, money(W.cost), W.build, W.need), 12, T.ink, SANS, 1)
-			pill(buttonRow(r, 2), "Build", "solid", function()
-				act("army", "build", k)
+			local br = buttonRow(r, 2)
+			local qb = corner(make("TextBox", { -- web wpnBuildN: how many to build, 1-99 (the server clamps)
+				Text = "1",
+				ClearTextOnFocus = false,
+				TextColor3 = T.ink,
+				BackgroundColor3 = T.space,
+				Font = SANS,
+				TextSize = 13,
+				Size = UDim2.new(0, 44, 0, 30),
+			}, br), 6)
+			pill(br, "Build", "solid", function()
+				local q = math.floor(tonumber(qb.Text) or 1)
+				act("army", "buildn", k, q == q and math.clamp(q, 1, Army.BUILDN) or 1)
 			end)
 		end
 		for _, q in ipairs(m.wq or {}) do

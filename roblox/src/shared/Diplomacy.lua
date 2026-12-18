@@ -3,6 +3,7 @@
 -- s.dip = {day, gdp, ph, phc, gr, pcd (truce until day by pair), news}; wars in s.wars get w.al = {country = "a"|"b"};
 -- embargoes live in s.gov[country].emb = {[target] = time}; your country's embargoes are set by you as Leader.
 -- AI conquest and liberation (web dipConquer): s.dip.ruler[country] = conqueror, rsince, ccd. The player's own country is never taken this way.
+-- Garrisons abroad (Army.lua s.pol.mil.agar): a war on a garrisoned ally pulls your army into its defence (web agDefend).
 -- Not ported: living-war troop battles for cities, the surprise invasion of the player's country, the shared online
 -- world wars, cabinet votes (embargoes pass at once here), troop march animations.
 local Shared = script.Parent
@@ -271,6 +272,25 @@ function D.Day(s, log)
 					w.al = al
 					al[n] = sd
 					say(s, ("%s sends troops to back %s against %s"):format(n, w[sd], sd == "a" and w.b or w.a), log, me == w.a or me == w.b)
+				end
+			end
+		end
+	end
+	-- web agDefend: someone attacks a country where you station a garrison (Army garrisons abroad): your army joins its defence
+	do
+		local agar = me and s.pol and s.pol.mil and type(s.pol.mil.agar) == "table" and s.pol.mil.agar or nil
+		for n, g in pairs(agar or {}) do
+			if (tonumber(g) or 0) > 0 then
+				for _, w in ipairs(ws) do
+					if w.l >= 3 and (w.a == n or w.b == n) and w.a ~= me and w.b ~= me and not w.inv and not (w.al and w.al[me]) then
+						local sd = w.a == n and "a" or "b"
+						local en = sd == "a" and w.b or w.a
+						if en ~= me then
+							w.al = w.al or {}
+							w.al[me] = sd
+							say(s, ("🛡 Your garrison in %s fights back against %s: your army joins the defence"):format(n, en), log, true)
+						end
+					end
 				end
 			end
 		end
