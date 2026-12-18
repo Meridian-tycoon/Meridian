@@ -261,6 +261,9 @@ function SM:claim(now)
 		return self.ds:UpdateAsync(S.KEY, function(old)
 			local o = S.Clean(old, now)
 			other, future = nil, false
+			if self.closing then -- Release ran while this claim was in flight: never take the lease on the way out
+				return nil
+			end
 			if o and o.future then
 				future = true
 				return nil
@@ -280,6 +283,13 @@ function SM:claim(now)
 		end)
 	end)
 	self.lastW = now
+	if self.closing then -- the claim landed just before Release: free the lease again
+		if ok and type(res) == "table" and type(res.lease) == "table" and res.lease.id == self.id then
+			pcall(self.write, self, now, nil)
+		end
+		self.mode = "follow"
+		return false, {}
+	end
 	if not ok then
 		self.warn("market claim failed: " .. tostring(res))
 		if self.mode == "init" then
@@ -315,11 +325,15 @@ function SM:write(now, lease)
 	if not self:hasBudget("UpdateAsync") then
 		return false, {}
 	end
-	local MK, other, seq = self.MKT, nil, nil
+	local MK, other, seq, quit = self.MKT, nil, nil, false
 	local ok, err = pcall(function()
 		self.ds:UpdateAsync(S.KEY, function(old)
 			local o = S.Clean(old, now)
-			other = nil
+			other, quit = nil, false
+			if self.closing and lease then -- a loop write still in flight when Release ran: don't store the lease again
+				quit = true
+				return nil
+			end
 			if o and o.future then
 				other = o
 				return nil
@@ -341,6 +355,10 @@ function SM:write(now, lease)
 		self.warn("market write failed: " .. tostring(err))
 		return false, {}
 	end
+	if quit then
+		self.mode = "follow"
+		return false, {}
+	end
 	if other then
 		self.news = {}
 		if other.future then
@@ -353,6 +371,9 @@ function SM:write(now, lease)
 	self.writes += 1
 	self.news = {}
 	self.rseq, self.rday, self.wday, self.rlease = seq, MK.day, MK.day, lease and lease.id or nil
+	if self.closing and lease then -- this write landed just before Release's: free the lease again
+		return self:write(now, nil)
+	end
 	return false, {}
 end
 
@@ -434,6 +455,9 @@ end
 -- Call every market tick (after the runner's Step / DayStep). Never errors. Returns (resend the Days / Open attributes, news lines
 -- from the runner to log here). No DataStore (Studio without API access): the old per-server market from the first call on.
 function SM:Tick(now)
+	if self.closing then -- shutting down (Release): no read, no claim, no write
+		return false, {}
+	end
 	if not self.ds then
 		if self.mode == "init" then
 			return self:fallback(now), {}
@@ -458,6 +482,9 @@ end
 -- attributes.
 function SM:Run(now, wev)
 	local MK, news, all = self.MKT, {}, false
+	if self.closing then
+		return news, false
+	end
 	if self:Steps() then
 		news = Market.Step(MK.px, MK.hist)
 		Market.WevStep(MK, now, wev and wev(now)) -- web wevMk, before the RPL step like web mktStep
@@ -480,8 +507,11 @@ function SM:Run(now, wev)
 	return news, all or sa
 end
 
--- BindToClose: the runner stores the market one last time and frees the lease so another server takes over at once
+-- BindToClose: the runner stores the market one last time and frees the lease so another server takes over at once. From here on
+-- (closing) Tick / Run do nothing on this server, so the market loop, still ticking during BindToClose, can't read the freed lease
+-- and claim it back, and a loop write or claim already in flight can't store a lease (its transform sees closing and cancels).
 function SM:Release(now)
+	self.closing = true
 	if self.mode ~= "run" or not self.ds then
 		return
 	end

@@ -310,6 +310,70 @@ do
 	now += 7
 end
 
+-- ---------- release while the market loop keeps ticking (BindToClose) ----------
+do
+	-- route 1: the dying runner's loop ticks again with an old lastR -> it would read the freed lease and claim it back
+	local s = newStore()
+	local R = server(s, "R", T0)
+	R.sm:Tick(T0)
+	local F = server(s, "F", T0 + 1)
+	F.sm:Tick(T0 + 1)
+	R.sm:Release(T0 + 5)
+	check("release: lease freed", s.val.lease == nil and R.sm.closing == true)
+	R.sm.lastR = -math.huge
+	local sets0, gets0 = R.v.sets, R.v.gets
+	local news, all = R.sm:Run(T0 + 10)
+	check("closing: the dying runner's next tick stays follower", R.sm.mode == "follow" and not R.sm:Steps())
+	check("closing: no lease re-claimed", s.val.lease == nil)
+	check("closing: no read, no write", R.v.sets == sets0 and R.v.gets == gets0)
+	check("closing: Run returns nothing to do", #news == 0 and all == false)
+	local p0 = R.MKT.px.LUMN
+	for i = 1, 5 do
+		R.sm:Run(T0 + 10 + i * 10)
+	end
+	check("closing: the dying server never steps the prices", R.MKT.px.LUMN == p0 and s.val.lease == nil)
+	F.sm.lastR = -math.huge
+	tick(F, T0 + 11)
+	check("closing: another server claims at once", F.sm.mode == "run" and s.val.lease.id == "F")
+	-- route 2: a loop write is in flight when Release runs (its transform is re-run after Release's write lands)
+	local s2 = newStore()
+	local R2 = server(s2, "R2", T0)
+	R2.sm:Tick(T0)
+	local F2 = server(s2, "F2", T0 + 1)
+	F2.sm:Tick(T0 + 1)
+	s2.hook = function()
+		R2.sm:Release(T0 + 21)
+	end
+	R2.sm.lastW = -math.huge
+	R2.sm:Tick(T0 + 20) -- the loop's write; Release lands inside it
+	check("in-flight write: the lease is not stored again", s2.val.lease == nil, s2.val.lease and s2.val.lease.id)
+	check("in-flight write: runner ends as follower", R2.sm.mode == "follow" and R2.sm.closing)
+	F2.sm.lastR = -math.huge
+	tick(F2, T0 + 22)
+	check("in-flight write: another server claims at once", F2.sm.mode == "run" and s2.val.lease.id == "F2")
+	-- an in-flight claim (a follower shutting down while it takes an expired lease) doesn't take it either
+	local s3 = newStore()
+	local G = server(s3, "G", T0)
+	s3.hook = function()
+		G.sm:Release(T0)
+	end
+	G.sm:Tick(T0)
+	check("in-flight claim: no lease taken on the way out", s3.val == nil or s3.val.lease == nil)
+	check("in-flight claim: not a runner", G.sm.mode ~= "run")
+	-- a follower's Release makes it inert too
+	local s4 = newStore()
+	local R4 = server(s4, "R4", T0)
+	R4.sm:Tick(T0)
+	local F4 = server(s4, "F4", T0 + 1)
+	F4.sm:Tick(T0 + 1)
+	F4.sm:Release(T0 + 2)
+	check("follower release: no write", F4.v.sets == 0 and s4.val.lease.id == "R4")
+	local g0 = F4.v.gets
+	F4.sm.lastR = -math.huge
+	F4.sm:Tick(T0 + SMod.LEASE + 100)
+	check("follower release: never claims an expired lease while closing", F4.v.gets == g0 and F4.v.sets == 0 and s4.val.lease.id == "R4")
+end
+
 -- ---------- two servers racing for an empty market ----------
 do
 	local s2 = newStore()
