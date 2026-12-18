@@ -81,11 +81,18 @@ IntelStub = {
 			return false
 		end,
 }
+local STORM = { on = nil } -- countries with a weather storm, read by the WorldExtras stub
 local Stubs = {
 	GameData = Data,
 	Intel = IntelStub,
 	Army = { W = { msl = { n = "Missile" }, nuke = { n = "Nuclear warhead" } } },
 	Retail = { RIVALS = { { n = "Apex Logistics" }, { n = "Bolt Freight" } } },
+	-- weather storms (WorldExtras.StormAt): the test sets stormOn[country] to put a storm over that country's cities
+	WorldExtras = {
+		StormAt = function(c)
+			return (c and STORM.on and STORM.on[c.country]) and { id = "t" } or nil
+		end,
+	},
 	Staff = {
 		LawK = function()
 			return 1
@@ -478,6 +485,38 @@ if type(brandsSrc) == "string" and type(retailSrc) == "string" then
 	check("Retail.Block honours nociv", retailSrc:find("%(s and not s%.nociv%) and require") ~= nil)
 else
 	print("civil: brand pool checks skipped (pass Brands.lua and Retail.lua as the 3rd and 4th arguments)")
+end
+
+-- ---------- weather storms in the population tick (web popTick: stormSick .6, stormAcc 2) ----------
+do
+	local n = "China"
+	local function run(on)
+		STORM.on = on and { [n] = true } or nil
+		local s = { cash = 0 }
+		C.PopOf(s, n, clock)
+		s.popT = clock - 24 * DAY
+		C.Tick(s, {}, { now = clock })
+		STORM.on = nil
+		return s.popn[n].c
+	end
+	local calm, wet = run(false), run(true)
+	local function near(a, b)
+		return math.abs(a - b) <= math.max(2, b * 1e-6)
+	end
+	check("storm: natural deaths unchanged", calm[1] == wet[1], ("%d vs %d"):format(calm[1], wet[1]))
+	check("storm: sickness deaths x1.6", calm[2] > 0 and near(wet[2], calm[2] * 1.6), ("%d vs %d"):format(wet[2], calm[2]))
+	check("storm: accident deaths x3", calm[3] > 0 and near(wet[3], calm[3] * 3), ("%d vs %d"):format(wet[3], calm[3]))
+	local other = { cash = 0 }
+	STORM.on = { [n] = true }
+	C.PopOf(other, "Japan", clock)
+	other.popT = clock - 24 * DAY
+	C.Tick(other, {}, { now = clock })
+	STORM.on = nil
+	local base = { cash = 0 }
+	C.PopOf(base, "Japan", clock)
+	base.popT = clock - 24 * DAY
+	C.Tick(base, {}, { now = clock })
+	check("storm: other countries unaffected", other.popn.Japan.c[3] == base.popn.Japan.c[3])
 end
 
 print(("civil: %d passed, %d failed"):format(pass, fail))

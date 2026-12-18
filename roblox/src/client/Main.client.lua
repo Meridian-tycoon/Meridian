@@ -944,6 +944,10 @@ local function shopPage(parent, ci)
 	if ev then
 		text(parent, ev.m > 1 and ("📈 Tourist boom: sales ×1.6 for %d more h"):format(ev.d) or ("📉 Economic slump: sales ×0.55 for %d more h"):format(ev.d), 13, ev.m > 1 and T.good or T.bad, BOLD, 0)
 	end
+	-- weather storm over the city (web cityHead STORM tag, stormMult x0.85)
+	if WX.StormAt(c, workspace:GetServerTimeNow()) then
+		text(parent, "🌀 STORM: sales ×0.85 while it lasts", 13, T.bad, BOLD, 0)
+	end
 	-- City Market Leader + antitrust probe (web mlLine); the server applies every answer
 	do
 		local AT = require(Shared:WaitForChild("Antitrust"))
@@ -2868,6 +2872,24 @@ local function renderPhone(target, appKey, plain)
 		text(body, ("%s %s in the north · %d days left"):format(sn[3], sn[2], WX.SsnLeft()), 13, T.ink, MONO, 1)
 		text(body, "Seasons follow the real calendar and flip south of the equator. Disasters cut income in a city for a few days and cost repairs. Insurance cuts repair bills 80% and income loss 65%.", 12, T.muted, SANS, 2)
 		local n = 2
+		-- weather storms (web phone "weather": active storms, else clear skies, then the next storm)
+		do
+			local now = workspace:GetServerTimeNow()
+			local act = WX.Storms(now)
+			for _, x in ipairs(act) do
+				n += 1
+				text(body, ("🌀 Storm near %s · ends in %s"):format(WX.StormNear(x, now), WX.FmtDur(x["end"] - now)), 13, T.bad, BOLD, n)
+			end
+			if #act == 0 then
+				n += 1
+				text(body, "Clear skies · No storms anywhere right now.", 13, T.ink, SANS, n)
+			end
+			local up = WX.NextStorm(now)
+			if up then
+				n += 1
+				text(body, ("Next storm: %s · %.1f h"):format(os.date("%a %H:%M", math.floor(up.start)), (up["end"] - up.start) / 3600), 12, T.muted, SANS, n)
+			end
+		end
 		local act0 = (state.dsx or {}).act or {}
 		if next(act0) then
 			n += 1

@@ -1,6 +1,7 @@
 -- City events, industry events and business incidents (index.html simDay):
 -- tourist booms / slumps (S.events), droughts / strikes / outages (IEV, S.iev),
 -- break-ins, breakdowns, fines and lawsuits on shops (secfirm / lawfirm protect).
+-- EvMult also applies the weather-storm cut (WorldExtras.StormMult, web stormMult).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -15,10 +16,10 @@ World.IEV = {
 World.IEVK = { "drought", "bumper", "strike", "rich", "outage" }
 World.INCIDENTS = { { "Break-in at your", 0.04 }, { "Equipment breakdown at your", 0.03 }, { "Health inspection fine at your", 0.02 }, { "Customer lawsuit against your", 0.06 } }
 
--- Sales multiplier from a city boom (1.6) or slump (0.55).
+-- Sales multiplier from a city boom (1.6) or slump (0.55), x0.85 under a weather storm (web _evMult: stormMult).
 function World.EvMult(s, ci)
 	local e = (s.events or {})[tostring(ci)]
-	return (e and e.m or 1) * require(script.Parent:WaitForChild("Civil")).CityMult(s, ci)
+	return (e and e.m or 1) * require(Shared:WaitForChild("WorldExtras")).StormMult(ci, os.time()) * require(Shared:WaitForChild("Civil")).CityMult(s, ci)
 end
 -- Output multiplier from an industry event for this category.
 function World.IevMult(s, ci, cat)

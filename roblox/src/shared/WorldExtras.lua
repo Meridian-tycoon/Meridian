@@ -1,4 +1,5 @@
--- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct).
+-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
+-- and weather storms (web stormsOfWeek/activeStorms/stormCenter/stormAt/stormMult: GX.StormsOfWeek/Storms/StormCenter/StormAt/StormMult).
 -- s.dsx = {act = {[ci] = {k, m, d, left}}, ins = {[ci] = true}, hist}, s.lto = {tk, hist, fd, pd, pn, spent, won}, s.spt = {cl = {[ci] = club}, tr}.
 -- Runs once per game day (s.days) from the production loop. Seasons follow the real UTC month like the web game.
 local Shared = script.Parent
@@ -216,6 +217,126 @@ function GX.SsnLeft()
 	local tgt = os.time({ year = t.year + (nx > 11 and 1 or 0), month = nx % 12 + 1, day = 1, hour = 0 })
 	local now = os.time(os.date("!*t"))
 	return math.max(1, math.ceil((tgt - now) / 86400))
+end
+
+-- Weather storms (web WEEK, rng, stormsOfWeek, activeStorms, stormCenter, stormAt, stormMult, index.html 3784-3801) --
+-- Two drifting storms a week, 4-6 h each, seeded by the week number so every server (and the web game) agrees.
+-- Times are in seconds (os.time / GetServerTimeNow); the week number is the same as the web's floor(ms / WEEK).
+GX.WEEK = 7 * 24 * 3600
+local M32 = 4294967296
+-- Math.imul for uint32 values: low 32 bits of a*b, split in 16-bit halves so doubles stay exact
+local function imul(a, b)
+	local ah, al = bit32.rshift(a, 16), bit32.band(a, 0xffff)
+	local bh, bl = bit32.rshift(b, 16), bit32.band(b, 0xffff)
+	return (al * bl + bit32.lshift(bit32.band(ah * bl + al * bh, 0xffff), 16)) % M32
+end
+-- web rng (mulberry32)
+function GX.Rng(seed)
+	seed = seed % M32
+	return function()
+		seed = (seed + 0x6D2B79F5) % M32
+		local t = imul(bit32.bxor(seed, bit32.rshift(seed, 15)), bit32.bor(1, seed))
+		t = bit32.bxor((t + imul(bit32.bxor(t, bit32.rshift(t, 7)), bit32.bor(61, t))) % M32, t)
+		return bit32.bxor(t, bit32.rshift(t, 14)) / M32
+	end
+end
+local sow, sowN = {}, 0
+-- web stormsOfWeek / _stormsOfWeek (cached per week; returns the shared list, callers must not change it)
+function GX.StormsOfWeek(w)
+	local o = sow[w]
+	if o then
+		return o
+	end
+	local r = GX.Rng(w * 7919 + 13)
+	o = {}
+	local a = r() * 0.45
+	local b = 0.5 + r() * 0.45 -- one in each half of the week
+	for _, f in ipairs({ a, b }) do
+		local start = w * GX.WEEK + f * GX.WEEK
+		local dur = (4 + r() * 2) * 3600
+		local lat, lon = -45 + r() * 100, -180 + r() * 360
+		local hd, spd = r() * math.pi * 2, 12 + r() * 18 -- drift heading and km/h
+		table.insert(o, { id = ("%d-%.3f"):format(w, f), start = start, ["end"] = start + dur, lat = lat, lon = lon, hd = hd, spd = spd, rad = 5 + r() * 4, spin = r() < 0.5 and 1 or -1 })
+	end
+	if sowN > 8 then
+		sow, sowN = {}, 0
+	end
+	sow[w], sowN = o, sowN + 1
+	return o
+end
+-- web activeStorms: storms of this and last week that are blowing at `now`
+function GX.Storms(now)
+	local w = math.floor(now / GX.WEEK)
+	local out = {}
+	for _, wk in ipairs({ w - 1, w }) do
+		for _, x in ipairs(GX.StormsOfWeek(wk)) do
+			if now >= x.start and now < x["end"] then
+				table.insert(out, x)
+			end
+		end
+	end
+	return out
+end
+-- web stormCenter: {lon, lat} after drifting spd km/h along heading hd
+function GX.StormCenter(x, now)
+	local km = (now - x.start) / 3600 * x.spd
+	local lat = x.lat + math.cos(x.hd) * km / 111
+	local lon = x.lon + math.sin(x.hd) * km / (111 * math.max(0.2, math.cos(x.lat * math.pi / 180)))
+	return ((lon + 540) % 360) - 180, math.max(-80, math.min(80, lat))
+end
+-- great-circle angle in degrees (replaces d3.geoDistance * 180 / PI)
+function GX.GeoDeg(lon1, lat1, lon2, lat2)
+	local r = math.pi / 180
+	local p1, p2 = lat1 * r, lat2 * r
+	local dp, dl = p2 - p1, (lon2 - lon1) * r
+	local h = math.sin(dp / 2) ^ 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ^ 2
+	return 2 * math.atan2(math.sqrt(h), math.sqrt(math.max(0, 1 - h))) / r
+end
+-- web stormAt: the storm over city c (a GameData city or {lon, lat}) at `now`, or nil
+function GX.StormAt(c, now)
+	if not (c and c.lon and c.lat) then
+		return nil
+	end
+	for _, x in ipairs(GX.Storms(now)) do
+		local lon, lat = GX.StormCenter(x, now)
+		if GX.GeoDeg(lon, lat, c.lon, c.lat) < x.rad then
+			return x
+		end
+	end
+	return nil
+end
+-- web stormMult: a city under a storm earns x0.85
+function GX.StormMult(ci, now)
+	return GX.StormAt(Data.Cities[tonumber(ci) or 0], now or os.time()) and 0.85 or 1
+end
+-- web fmtDur (seconds in): "2h 05m" or "12 min"
+function GX.FmtDur(sec)
+	local m = math.max(0, math.floor(sec / 60 + 0.5))
+	return m >= 60 and ("%dh %02dm"):format(m // 60, m % 60) or (m .. " min")
+end
+-- web Weather phone: the next storm to start after `now` (this week or next)
+function GX.NextStorm(now)
+	local w, up = math.floor(now / GX.WEEK), nil
+	for _, wk in ipairs({ w, w + 1 }) do
+		for _, x in ipairs(GX.StormsOfWeek(wk)) do
+			if x.start > now and (not up or x.start < up.start) then
+				up = x
+			end
+		end
+	end
+	return up
+end
+-- name of the city nearest a storm's centre (web Weather phone `near`)
+function GX.StormNear(x, now)
+	local lon, lat = GX.StormCenter(x, now)
+	local best, bd = nil, math.huge
+	for _, c in ipairs(Data.Cities) do
+		local d = GX.GeoDeg(lon, lat, c.lon, c.lat)
+		if d < bd then
+			best, bd = c, d
+		end
+	end
+	return best and best.name or "?"
 end
 
 -- Sports clubs ---------------------------------------------------------------
