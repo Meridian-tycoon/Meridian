@@ -3014,3 +3014,171 @@ do
 		end
 	end)
 end
+
+-- Player share trading (Shared/IPOTrade.lua; web ipoTrade / ipoSync / ipoDiv / ipoAuto / ipoDev, Firestore ipo / hold / ipotk): every
+-- player's online listing lives in the MemoryStore sorted map "meridia_ipo_v1" under "ipo:<uid>-<GUID>" (holder entries inside it, so
+-- UpdateAsync checks pool, caps and holdings in one atomic write), ticker reservations under "tk:<TICKER>". The board (up to 600 keys
+-- in 3 range reads, every 30 s and 5 s after a trade; none while the server is empty) is cached here and mirrored to
+-- ReplicatedStorage.IPOT (JSON, top 200 by market cap); availability to IPOTOk. Every player is swept every 30 s (orders whose answer
+-- was lost, founder publish, dividends, delisted cash-outs), never in the Online.JOIN window. Go Public's buyback / secondary offering
+-- / delisting go through here once the listing is online (handlers.more is wrapped for key "ipo").
+do
+	local IT = More.mods.ipot
+	local IX = { ok = false, all = {}, full = false, at = -math.huge, dirty = false }
+	pcall(function()
+		IX.map = game:GetService("MemoryStoreService"):GetSortedMap("meridia_ipo_v1")
+	end)
+	IX.st = {
+		get = function(k)
+			return pcall(function()
+				return (IX.map:GetAsync(k))
+			end)
+		end,
+		update = function(k, fn)
+			return pcall(function()
+				return (IX.map:UpdateAsync(k, function(old)
+					return fn(old)
+				end, IT.TTL))
+			end)
+		end,
+		remove = function(k)
+			return (pcall(function()
+				IX.map:RemoveAsync(k)
+			end))
+		end,
+	}
+	IX.ctx = function(player, s)
+		return {
+			uid = player.UserId,
+			name = string.sub(player.Name, 1, 20),
+			now = os.time(),
+			dev = Economy.IsDev(player),
+			syncing = joinSyncing ~= nil and joinSyncing(player) or false,
+			id = function()
+				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
+			end,
+			save = function()
+				if not store or states[player] ~= s then
+					return false
+				end
+				local ok, err = pcall(function()
+					store:SetAsync("u" .. player.UserId, s)
+				end)
+				if not ok then
+					warn("Meridia: player stock save failed for", player.Name, err)
+				end
+				return ok
+			end,
+			real = function(tk)
+				return Market.ByS[tk] ~= nil
+			end,
+			all = IX.all,
+			full = IX.full,
+		}
+	end
+	local function refresh()
+		local all, after, n = {}, nil, 0
+		for _ = 1, IT.PAGES do
+			local ok, items = pcall(function()
+				return IX.map:GetRangeAsync(Enum.SortDirection.Ascending, IT.PAGE, { key = after or "ipo:" }, { key = "ipo;" })
+			end)
+			if not ok then
+				return
+			end
+			for _, it in ipairs(items) do
+				local x = IT.Clean(it.value, it.key)
+				if x then
+					all[it.key] = x
+				end
+			end
+			n = #items
+			after = n > 0 and items[n].key or nil
+			if n < IT.PAGE or not after then
+				break
+			end
+		end
+		IX.all = all -- a new table: a sweep still walking the old one is not disturbed
+		IX.full = n < IT.PAGE
+		RS:SetAttribute(IT.ATTR, HttpService:JSONEncode(IT.Board(IX.all, os.time())))
+	end
+	local function report(player, s, log)
+		if #log > 0 and states[player] == s then
+			for _, line in ipairs(log) do
+				logLine(s, line)
+				notice(player, line)
+			end
+			push(player)
+		end
+	end
+	function handlers.ipot(player, s, a, x, y)
+		if not (IX.ok and store) then
+			return false, IT.DOWN
+		end
+		local ctx = IX.ctx(player, s)
+		if a == "tr" then
+			IX.dirty = true
+			return IT.Trade(s, ctx, IX.st, x, y)
+		elseif a == "tk" then
+			return IT.Rename(s, ctx, x)
+		elseif a == "dev" then
+			IX.dirty = true
+			return IT.Dev(ctx, IX.st, x, y)
+		end
+		return false, "Unknown action"
+	end
+	local more = handlers.more
+	function handlers.more(player, s, key, a, x, ...)
+		if key == "ipo" then
+			local handled, ok, msg = IT.Route(s, IX.ctx(player, s), (IX.ok and store) and IX.st or nil, a, x)
+			if handled then
+				IX.dirty = true
+				return ok, msg
+			end
+		end
+		return more(player, s, key, a, x, ...)
+	end
+	Players.PlayerRemoving:Connect(function(player)
+		IT.Forget(player.UserId)
+	end)
+	task.spawn(function()
+		for try = 1, 3 do
+			IX.ok = (IX.map and pcall(function()
+				IX.map:GetRangeAsync(Enum.SortDirection.Ascending, 1)
+			end)) and true or false
+			if IX.ok or not IX.map then
+				break
+			end
+			task.wait(5 * try)
+		end
+		RS:SetAttribute(IT.OKATTR, IX.ok)
+		if not IX.ok then
+			warn("Meridia: player stock market unavailable (MemoryStore not reachable; turn on Studio API access to test)")
+			return
+		end
+		local sweepAt = -30
+		while true do
+			local t = os.clock()
+			if next(states) and (t - IX.at >= IT.EVERY or (IX.dirty and t - IX.at >= 5)) then
+				IX.at, IX.dirty = t, false
+				pcall(refresh)
+			end
+			if t - sweepAt >= IT.EVERY and store then
+				sweepAt = t
+				for player, s in pairs(states) do
+					task.spawn(function()
+						if joinSyncing and joinSyncing(player) then
+							return
+						end
+						local okS, log = pcall(IT.Sweep, s, IX.ctx(player, s), IX.st)
+						if okS and type(log) == "table" then
+							report(player, s, log)
+						elseif not okS then
+							warn("Meridia: player stock sweep failed for", player.Name, log)
+						end
+					end)
+				end
+			end
+			task.wait(5)
+		end
+	end)
+end

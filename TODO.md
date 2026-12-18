@@ -112,3 +112,7 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-builder] (low, roblox-pmarket) Rigs.lua ~243 Tick free room subtracts a rig's raw fuel before the over-room clip; use math.min(fuel, CapU(r).fuel)
 - [ ] [meridian-builder] (low, roblox-pmarket) Main.server.lua ~2808 ctx.back/rigFuel run Rigs.Tick with no log, tanker arrivals in that tick are silent
 - [ ] [meridian-builder] (low, roblox/dash) Dash.lua:338 Rigs.CapU(r) returns a table {oil,fuel}; rig card arithmetic will throw, use st.fuel / CapU(r).fuel
+- [ ] [meridian-builder] (medium, roblox-ipot) IPOTrade.lua ~866: founder republish after MemoryStore expiry (45 days) writes h={} and zeroes holders' s.iph; restore entries from s.iph or keep a durable DataStore copy of holder records
+- [ ] [meridian-builder] (medium, roblox-ipot) IPOTrade.lua ~944: dividend "col" settles without save-first; crash/leave during sweep loses credited cash
+- [ ] [meridian-builder] (low, roblox-ipot) Main.server.lua ~3122 run Rename under the busy lock; ~3119 set IX.dirty only on success; IPOTrade ~1042 show held listings even when off the top-200 board
+- [ ] [meridian-tester] (medium, roblox-ipot) live two-server test of player share trading: buy/sell/dividends/delist cash-out, lost-answer recovery, dev halt/delist
