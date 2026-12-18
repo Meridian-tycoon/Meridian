@@ -3575,6 +3575,93 @@ local function renderPhone(target, appKey, plain)
 					n += 1
 					text(body, ("%s %s · %s · %s · %d min left"):format(Colony.T[m.t][2], Colony.T[m.t][1], Colony.SITES[m.site][1], m.ret and "returning" or "outbound", math.max(0, math.floor((m.eta - os.time()) / 60))), 12, T.muted, SANS, n)
 				end
+				do -- web colMgrCard: the Space manager (server runs it; settings go through the colony remote as mission "mgr")
+					local mg = type(state.col) == "table" and type(state.col.mgr) == "table" and state.col.mgr or {}
+					local on = function(k)
+						if k == "crew" or k == "supply" or k == "stock" then
+							return not (mg[k] == 0 or mg[k] == false)
+						end
+						return mg[k] == 1 or mg[k] == true
+					end
+					local keep = tonumber(mg.keep) or Colony.MGR.keep
+					local ports = Colony.MgrPorts(state, mg)
+					local fee, far = Colony.MgrFees(state)
+					n += 1
+					section(body, "🤖 Space manager", n)
+					local st = not on("on") and "Off" or (mg.st ~= nil and mg.st ~= "" and mg.st or "Running")
+					local ready = 0
+					for _, p in ipairs(ports) do
+						ready += p.l
+					end
+					n += 1
+					text(body, st .. ((on("on") and ready == 0) and " · make sure your spaceports are producing launches" or ""), 13, not on("on") and T.muted or (st:find("Running") and T.good or T.accent), BOLD, n)
+					for _, it in ipairs({
+						{ "on", "Manager", "Runs crews, supply runs, depot stock and ore sales for your colonies." },
+						{ "crew", "Crew", "Sends a crew rotation before the current crew's time runs out." },
+						{ "supply", "Supply", ("Flies a supply run to any colony under %d days."):format(Colony.MGR.autoBelow) },
+						{ "stock", "Stock", ("Buys medicine, bread and fuel for the next %d crew and supply runs per colony: market price +%d%%, or +%d%% space freight from the nearest depot city."):format(Colony.MGR.minGoodsMissions, math.floor(fee * 100 + 0.5), math.floor(far * 100 + 0.5)) },
+						{ "sell", "Auto-sell", ("Sells any ore stack over %d units in a spaceport depot to the Space broker."):format(Colony.MGR.sellAt) },
+					}) do
+						n += 1
+						local r = row(body, n)
+						text(r, it[3], 12, T.muted, SANS, 1)
+						local k, v = it[1], on(it[1])
+						pill(buttonRow(r, 2), it[2] .. (v and " On" or " Off"), v and "solid" or "ghost", function()
+							act("colony", "send", nil, "mgr", nil, k, not v)
+						end)
+					end
+					n += 1
+					local kr = row(body, n)
+					text(kr, "Cash reserve: never spends below " .. money(keep), 12, T.muted, SANS, 1)
+					local kbr = buttonRow(kr, 2)
+					local kb = corner(make("TextBox", {
+						Text = tostring(math.floor(keep)),
+						ClearTextOnFocus = false,
+						TextColor3 = T.ink,
+						BackgroundColor3 = T.space,
+						Font = SANS,
+						TextSize = 13,
+						Size = UDim2.new(0, 130, 0, 30),
+					}, kbr), 6)
+					pill(kbr, "Set", "ghost", function()
+						act("colony", "send", nil, "mgr", nil, "keep", tonumber((string.gsub(kb.Text, "[,%$%s]", ""))))
+					end)
+					n += 1
+					local hr = row(body, n)
+					text(hr, "Preferred hub: launches and stocks from this spaceport first.", 12, T.muted, SANS, 1)
+					local hbr = buttonRow(hr, 2)
+					pill(hbr, "Any spaceport", mg.hub == nil and "solid" or "ghost", function()
+						act("colony", "send", nil, "mgr", nil, "hub", "")
+					end)
+					for _, p in ipairs(ports) do
+						pill(hbr, Data.Cities[p.c].name, tonumber(mg.hub) == p.c and "solid" or "ghost", function()
+							act("colony", "send", nil, "mgr", nil, "hub", p.c)
+						end)
+					end
+					local today, before = Colony.MgrReport(mg, os.time())
+					for _, rr in ipairs({ { today, "Today" }, { before, "Before that" } }) do
+						local r = rr[1]
+						if r then
+							n += 1
+							text(body, ("%s: %d crew · %d supply · bought %s · sold %s%s"):format(rr[2], r.crew, r.sup, money(r.spent), money(r.sold), r.ore > 0 and (" (" .. math.floor(r.ore) .. " ore)") or ""), 12, T.ink, MONO, n)
+						end
+					end
+					n += 1
+					text(body, "You only keep launches coming. Founding, expanding, upgrades, assaults and tourist flights stay manual.", 12, T.muted, SANS, n)
+					local lg = type(mg.log) == "table" and mg.log or {}
+					if #lg == 0 then
+						n += 1
+						text(body, "Nothing done yet.", 12, T.muted, SANS, n)
+					end
+					for i = 1, math.min(8, #lg) do
+						local e = lg[i]
+						if type(e) == "table" and type(e.txt) == "string" then
+							local q = math.max(0, math.floor(((os.time() - (tonumber(e.t) or os.time())) / 60) + 0.5))
+							n += 1
+							text(body, ("%s · %s ago"):format(e.txt, q < 60 and (q .. " min") or q < 2880 and (math.floor(q / 60) .. " h") or (math.floor(q / 1440) .. " d")), 12, T.muted, SANS, n)
+						end
+					end
+				end
 			end
 			n += 1
 			section(body, "☄ Asteroid mining", n)

@@ -6,7 +6,11 @@
 -- Mars colony sites (web COLP.mars, TFCFG.site, tfOpen, tfCheck): CO.MARS lists the 16 sites and their ores; sites 13-16 open with the
 -- Mars terraforming meter (Shared/Mars.lua) and CO.TfCheck writes a news line for each milestone. Like the web (colWhy), colonies are not
 -- founded on Mars: Mars runs from the Mars base, so there are no Mars colonies to move (colMarsMove) and no Mars ore from colonies.
--- Not ported: player-vs-player assaults, the space manager.
+-- Space manager (web colMgr, COLCFG.mgr; plan task 29b): CO.Mgr runs from CO.Tick every 20 s while s.col.mgr.on. It sells ore stacks over 20
+-- from spaceport depots at the broker price, stocks crew/supply cargo at the market price +10% (+25% space freight from the nearest
+-- depot city; +5% / +15% with a Space head, Staff.SpFee), never below the cash reserve, and sends at most 6 crew/supply runs a tick.
+-- Settings come through the colony remote as action "send" with mission "mgr" (CO.MgrAct), so Main.server.lua needs no change.
+-- Not ported: player-vs-player assaults, the God's Scythe switch (dev-only web scyDev), the Office "saved" tally (ofSav).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -218,6 +222,9 @@ function CO.Why(s, i, t, inv, hasLunar, u, b)
 	return ""
 end
 function CO.Send(s, i, t, from, inv, hasLunar, u, b)
+	if t == "mgr" then -- Space manager settings ride on the colony remote: u = setting, b = value
+		return CO.MgrAct(s, u, b)
+	end
 	local why = CO.Why(s, i, t, inv, hasLunar, u, b)
 	if why ~= "" then
 		return false, why
@@ -403,6 +410,16 @@ function CO.Tick(s, log, invOf)
 				arrive(s, m, now, log)
 			end
 		end
+		-- web colTick: the Space manager every COLCFG.mgr.every
+		local mg = c0.mgr
+		local last = type(mg) == "table" and tonumber(mg.last) or 0
+		if type(mg) == "table" and (mg.on == 1 or mg.on == true) and (last ~= last or now - last >= CO.MGR.every or last > now) then
+			mg.last = now
+			local ok, err = pcall(CO.Mgr, s, now, invOf, log)
+			if not ok and warn then
+				warn("colMgr", err)
+			end
+		end
 	end
 	if s.ast then
 		local a = s.ast
@@ -481,6 +498,397 @@ function CO.SellOre(s, inv, g)
 	inv[g] -= q
 	local v = q * G.price * CO.C.broker
 	s.cash += v
-	return true, ("Sold %d %s to a government buyer for %s"):format(q, string.lower(G.name), money(v))
+	return true, ("Sold %d %s to a government buyer for %s"):format(q, string.lower(G.name), money(v)), v
+end
+-- ===== Space manager (web colMgr 14759, colMgrLog 14753, colMgrRep 14755, colMgrPorts 14756, colMgrBuyAt 14757, colMgrReport 14782,
+-- COLCFG.mgr 14518, colClick "colmgr" 14699, colPick mkeep/mhub). s.col.mgr = {on, crew, supply, stock, sell, keep, hub, last, st, log, rep, prev}.
+-- Crews, supply runs, depot stock and ore sales run themselves; founding, expanding, upgrades, assaults and tourist flights stay manual.
+-- every is in seconds (web 20000 ms); autoBelow = web COLCFG.autoBelow (supply days).
+CO.MGR = { every = 20, minGoodsMissions = 2, fee = 0.1, far = 0.25, sellAt = 20, keep = 10000000, maxPerTick = 6, autoBelow = 15 }
+CO.ORE = { "lice", "ilm", "he3", "kreep", "anor", "rglass", "dice" } -- web COLORE (the ores in GameData)
+CO.MGRK = { on = true, crew = true, supply = true, stock = true, sell = true }
+local function mod(n)
+	return require(Shared:WaitForChild(n))
+end
+local function fin(v)
+	return type(v) == "number" and v == v and v > -math.huge and v < math.huge
+end
+local REPK = { "crew", "sup", "spent", "sold", "ore" }
+local function cleanRep(r)
+	if type(r) ~= "table" or not fin(r.t) then
+		return nil
+	end
+	local o = { t = r.t }
+	for _, k in ipairs(REPK) do
+		o[k] = fin(r[k]) and math.max(0, r[k]) or 0
+	end
+	return o
+end
+-- web COLS() mgr defaults: crew, supply and stock start on, auto-sell off, cash reserve $10M; log kept to 20 lines
+function CO.MgrS(s)
+	local c0 = CO.S(s)
+	local m = type(c0.mgr) == "table" and c0.mgr or {}
+	c0.mgr = m
+	m.on = (m.on == 1 or m.on == true) and 1 or 0
+	for _, k in ipairs({ "crew", "supply", "stock" }) do
+		m[k] = (m[k] == 0 or m[k] == false) and 0 or 1
+	end
+	m.sell = (m.sell == 1 or m.sell == true) and 1 or 0
+	m.keep = fin(m.keep) and m.keep >= 0 and math.min(1e15, m.keep) or CO.MGR.keep
+	local hub = tonumber(m.hub)
+	m.hub = hub and Data.Cities[hub] and hub or nil
+	m.last = fin(m.last) and m.last or 0
+	m.st = type(m.st) == "string" and m.st:sub(1, 80) or ""
+	local log = {}
+	for _, e in ipairs(type(m.log) == "table" and m.log or {}) do
+		if #log < 20 and type(e) == "table" and type(e.txt) == "string" and fin(e.t) then
+			table.insert(log, { t = e.t, txt = e.txt:sub(1, 200) })
+		end
+	end
+	m.log = log
+	m.rep, m.prev = cleanRep(m.rep), cleanRep(m.prev)
+	return m
+end
+-- web colMgrLog: the same line within a game day only refreshes its time; newest first, 20 lines
+function CO.MgrLog(m, txt, now)
+	now = now or os.time()
+	for _, e in ipairs(m.log) do
+		if e.txt == txt and now - e.t < H then
+			e.t = now
+			return
+		end
+	end
+	table.insert(m.log, 1, { t = now, txt = txt })
+	while #m.log > 20 do
+		table.remove(m.log)
+	end
+end
+-- web colMgrRep: counters for the current 24 real hours (rep) and the finished period before it (prev)
+function CO.MgrRep(m, k, n, now)
+	now = now or os.time()
+	local r = m.rep
+	if not r or now - r.t >= 86400 then
+		if r and (r.crew > 0 or r.sup > 0 or r.spent > 0 or r.sold > 0) then
+			m.prev = r
+		end
+		m.rep = { t = now, crew = 0, sup = 0, spent = 0, sold = 0, ore = 0 }
+	end
+	if k then
+		m.rep[k] = (m.rep[k] or 0) + n
+	end
+end
+-- web colMgrReport, read-only for the phone: {today, before} without changing the save
+function CO.MgrReport(m, now)
+	now = now or os.time()
+	local r, p = cleanRep(m and m.rep), cleanRep(m and m.prev)
+	if r and now - r.t >= 86400 then
+		if r.crew > 0 or r.sup > 0 or r.spent > 0 or r.sold > 0 then
+			p = r
+		end
+		r = nil
+	end
+	return r or { t = now, crew = 0, sup = 0, spent = 0, sold = 0, ore = 0 }, p
+end
+-- web ofSpFee: the Space head cuts the cargo surcharges (+10% -> +5%, +25% -> +15% at level 1)
+function CO.MgrFees(s)
+	local St = mod("Staff")
+	return St.SpFee(s, CO.MGR.fee), St.SpFee(s, CO.MGR.far)
+end
+-- web spPorts / colMgrPorts: my spaceport cities, the hub first, then the most launches ready
+function CO.MgrPorts(s, m)
+	local seen, out = {}, {}
+	for _, b in ipairs(type(s.biz) == "table" and s.biz or {}) do
+		local c = type(b) == "table" and b.op == "spaceport" and tonumber(b.city) or nil
+		if c and Data.Cities[c] and not seen[c] then
+			seen[c] = true
+			local inv = type(s.inv) == "table" and s.inv[tostring(c)] or nil
+			local l = type(inv) == "table" and tonumber(inv.launches) or 0
+			table.insert(out, { c = c, l = fin(l) and math.max(0, math.floor(l)) or 0 })
+		end
+	end
+	local hub = m and m.hub
+	table.sort(out, function(a, b)
+		if (a.c == hub) ~= (b.c == hub) then
+			return a.c == hub
+		end
+		if a.l ~= b.l then
+			return a.l > b.l
+		end
+		return a.c < b.c
+	end)
+	return out
+end
+-- web px(c, g): the city's market price (server prices only)
+local function px(ci, g)
+	local G = Data.Goods[g]
+	return G and G.price * mod("Economy").CityF(g, Data.Cities[ci]) or 0
+end
+local function distKm(a, b)
+	local A, B = Data.Cities[a], Data.Cities[b]
+	local r = math.pi / 180
+	local h = math.sin((B.lat - A.lat) * r / 2) ^ 2 + math.cos(A.lat * r) * math.cos(B.lat * r) * math.sin((B.lon - A.lon) * r / 2) ^ 2
+	return 12742 * math.asin(math.min(1, math.sqrt(h)))
+end
+-- web colMgrBuyAt: buy in the depot city at its market price +fee; if it can't sell the good (uninhabitable), at the nearest other
+-- depot city's price +far (space freight). Roblox guard: the freight price never goes below this city's own price, so stock the
+-- manager buys can't be sold back here at a profit.
+function CO.MgrBuyAt(s, c, g, now)
+	local G = Data.Goods[g]
+	if not G or G.gov or g == "uranium" then -- web alMkt
+		return nil
+	end
+	local Cv = mod("Civil")
+	local function ok(w)
+		return Data.Cities[w] ~= nil and not Cv.Unh(s, w, now) and px(w, g) > 0
+	end
+	local fee, far = CO.MgrFees(s)
+	-- Roblox guard: the unit price never goes below 0.95 x the Buy button (Economy.BuyPrice) or below the best sell price in any
+	-- city, so a manager buy then a sale anywhere can never make a profit (the Space head only trims the fee down to that floor).
+	local E = mod("Economy")
+	local lo = E.BuyPrice(g) * 0.95
+	for _, city in ipairs(Data.Cities) do
+		lo = math.max(lo, E.SellPrice(g, city))
+	end
+	if ok(c) then
+		return { w = c, u = math.max(px(c, g) * (1 + fee), lo) }
+	end
+	local best, bd
+	for k in pairs(type(s.wh) == "table" and s.wh or {}) do
+		local w = tonumber(k)
+		if w and w ~= c and ok(w) then
+			local d = distKm(w, c)
+			if not best or d < bd or (d == bd and w < best) then
+				best, bd = w, d
+			end
+		end
+	end
+	if not best then
+		return nil
+	end
+	return { w = best, u = math.max(math.max(px(best, g), px(c, g)) * (1 + far), lo) }
+end
+-- web colMgr: 1 sell ore stacks over sellAt to the broker (if sell), 2 stock the launch depots, 3 send crews and supply runs (max maxPerTick)
+function CO.Mgr(s, now, invOf, out)
+	now = now or os.time()
+	invOf = invOf or function(ci)
+		return mod("Fleet").Inv(s, ci)
+	end
+	local c0, m, K = CO.S(s), CO.MgrS(s), CO.MGR
+	if m.on ~= 1 then
+		m.st = "Off"
+		return
+	end
+	if not mod("Research").Has(s, "lunar") then
+		m.st = "Off · research Lunar outpost"
+		return
+	end
+	local g = CO.Gov(s)
+	if not g then
+		m.st = "Paused · you don't hold office"
+		return
+	end
+	local mine = {}
+	for _, x in ipairs(c0.list) do
+		if x.c == g then
+			table.insert(mine, x)
+		end
+	end
+	local P = CO.MgrPorts(s, m)
+	local ready = 0
+	for _, p in ipairs(P) do
+		ready += p.l
+	end
+	if ready == 0 then
+		m.st = "Waiting for launches (0 ready)"
+		CO.MgrLog(m, "Waiting: no launches ready · make sure your spaceports are producing launches", now)
+		return
+	end
+	local poor, sent, short = false, 0, false
+	-- 1 auto-sell: only ore held in my spaceport depots, at the broker price (CO.SellOre)
+	if m.sell == 1 then
+		for _, p in ipairs(P) do
+			local inv = type(s.inv) == "table" and s.inv[tostring(p.c)] or nil
+			if type(inv) == "table" then
+				for _, og in ipairs(CO.ORE) do
+					local q = math.floor(tonumber(inv[og]) or 0)
+					if q > K.sellAt then
+						local ok, _, v = CO.SellOre(s, inv, og)
+						if ok then
+							CO.MgrRep(m, "sold", v, now)
+							CO.MgrRep(m, "ore", q, now)
+							CO.MgrLog(m, ("Sold %d %s for %s"):format(q, gname(og), money(v)), now)
+						end
+					end
+				end
+			end
+		end
+	end
+	-- 2 stock: cargo for the next minGoodsMissions crew and supply runs per colony (capped at maxPerTick colonies)
+	local types = {}
+	if m.crew == 1 then
+		table.insert(types, "crew")
+	end
+	if m.supply == 1 then
+		table.insert(types, "supply")
+	end
+	if m.stock == 1 and #types > 0 and #mine > 0 then
+		local nM = K.minGoodsMissions * math.min(#mine, K.maxPerTick)
+		local need, keys = {}, {}
+		for _, t in ipairs(types) do
+			for k, v in pairs(CO.C.cargo[t]) do
+				if not need[k] then
+					table.insert(keys, k)
+				end
+				need[k] = (need[k] or 0) + v * nM
+			end
+		end
+		table.sort(keys)
+		local dep = {}
+		for _, p in ipairs(P) do
+			if p.c == m.hub then
+				dep = { p }
+				break
+			end
+			if p.l >= 1 then
+				table.insert(dep, p)
+			end
+		end
+		for _, p in ipairs(dep) do
+			local c = p.c
+			local inv = invOf(c)
+			for _, k in ipairs(keys) do
+				local want = math.ceil(need[k] - (tonumber(inv[k]) or 0))
+				if want >= 1 then
+					local b = CO.MgrBuyAt(s, c, k, now)
+					if not b then
+						CO.MgrLog(m, ("Can't buy %s for %s: no market sells it"):format(string.lower(gname(k)), Data.Cities[c].name), now)
+					elseif fin(b.u) and b.u > 0 then
+						-- like the Buy button: never more than the depot has room for (Fleet.Room, tonnes / Fleet.Tpu)
+						local F = mod("Fleet")
+						local room = math.floor(math.max(0, F.Room(s, c)) / F.Tpu(k) + 1e-9)
+						local cq = math.floor(math.max(0, s.cash - m.keep) / b.u)
+						local q = math.min(want, cq, room)
+						if cq < math.min(want, room) then
+							poor = true
+						end
+						if room < want then
+							CO.MgrLog(m, ("Depot full in %s: can't stock %s"):format(Data.Cities[c].name, string.lower(gname(k))), now)
+						end
+						if q >= 1 then
+							local v = q * b.u
+							s.cash -= v
+							inv[k] = (tonumber(inv[k]) or 0) + q
+							CO.MgrRep(m, "spent", v, now)
+							CO.MgrLog(m, ("Bought %d %s %s for %s"):format(q, string.lower(gname(k)), b.w == c and "in " .. Data.Cities[c].name or ("in %s (space freight to %s)"):format(Data.Cities[b.w].name, Data.Cities[c].name), money(v)), now)
+						end
+					end
+				end
+			end
+		end
+	end
+	-- 3 crews and supply runs, from the hub first, through the normal mission rules (CO.Why / CO.Send take the launches and cargo)
+	local function go(x, t)
+		if sent >= K.maxPerTick then
+			return false
+		end
+		for _, q in ipairs(c0.ms) do
+			if not q.ret and q.t == t and q.site == x.s then
+				return false
+			end
+		end
+		local why = ""
+		for _, p in ipairs(CO.MgrPorts(s, m)) do
+			local inv = invOf(p.c)
+			why = CO.Why(s, x.s, t, inv, true, "armored")
+			if why == "" then
+				local ok, msg = CO.Send(s, x.s, t, p.c, inv, true, "armored")
+				if ok then
+					sent += 1
+					CO.MgrRep(m, t == "crew" and "crew" or "sup", 1, now)
+					CO.MgrLog(m, ("Sent %s to %s"):format(t == "crew" and "crew" or "a supply run", CO.SITES[x.s][1]), now)
+					if out then
+						table.insert(out, "🤖 Space manager: " .. msg)
+					end
+					return true
+				end
+			end
+		end
+		if why ~= "" then
+			short = short or why:find("launches") ~= nil
+			CO.MgrLog(m, ("Waiting: %s to %s · %s"):format(string.lower(CO.T[t][1]), CO.SITES[x.s][1], why), now)
+		end
+		return false
+	end
+	for _, x in ipairs(mine) do
+		if CO.SITES[x.s] then
+			if m.crew == 1 and (x.crewTo or 0) - now < (CO.C.days + 1) * H then
+				go(x, "crew")
+			end
+			if m.supply == 1 and CO.Sup(x, now) < K.autoBelow then
+				go(x, "supply")
+			end
+		end
+	end
+	local left = 0
+	for _, p in ipairs(CO.MgrPorts(s, m)) do
+		left += p.l
+	end
+	m.st = poor and "Out of cash reserve" or short and ("Waiting for launches (%d ready)"):format(left) or "Running"
+	if poor then
+		CO.MgrLog(m, "Out of cash reserve: keeping " .. money(m.keep), now)
+	end
+end
+-- web colClick "colmgr" / colPick mkeep, mhub: v sets a switch (true/1 on, false/0 off; nil flips it), a cash reserve or a hub city
+function CO.MgrAct(s, k, v)
+	if type(k) ~= "string" then
+		return false, "Unknown setting"
+	end
+	if CO.MGRK[k] then
+		local m = CO.MgrS(s)
+		local want
+		if v == nil then
+			want = m[k] == 1 and 0 or 1
+		else
+			want = (v == true or v == 1) and 1 or 0
+		end
+		m[k] = want
+		if k == "on" then
+			local now = os.time()
+			m.st = want == 1 and "Starting…" or "Off"
+			-- keep m.last: switching off and on again never runs it more often than every CO.MGR.every s (the tick runs it when due)
+			local last = tonumber(m.last) or 0
+			if want == 1 and (last ~= last or now - last >= CO.MGR.every or last > now) then
+				m.last = now
+				local ok, err = pcall(CO.Mgr, s, now)
+				if not ok and warn then
+					warn("colMgr", err)
+				end
+			end
+			return true, "🤖 Space manager " .. (want == 1 and "on" or "off")
+		end
+		local nm = { crew = "Crew", supply = "Supply", stock = "Stock", sell = "Auto-sell" }
+		return true, ("%s %s"):format(nm[k], want == 1 and "on" or "off")
+	elseif k == "keep" then
+		local n = tonumber(v)
+		if not fin(n) or n < 0 then
+			return false, "Enter a cash amount"
+		end
+		local m = CO.MgrS(s)
+		m.keep = math.min(1e15, math.floor(n))
+		return true, "Cash reserve: never spends below " .. money(m.keep)
+	elseif k == "hub" then
+		local m = CO.MgrS(s)
+		if v == nil or v == "" or v == 0 then
+			m.hub = nil
+			return true, "Preferred hub: any spaceport"
+		end
+		local c = tonumber(v)
+		if not (c and Data.Cities[c]) then
+			return false, "Pick a city"
+		end
+		m.hub = c
+		return true, "Preferred hub: " .. Data.Cities[c].name
+	end
+	return false, "Unknown setting"
 end
 return CO
