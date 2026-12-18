@@ -350,6 +350,219 @@ do
 	check("futures old save", oi0 == 0 and np0 == 0)
 end
 
+-- 9. Futures commissions through the exchange (web futOpen / futClose exOnTrade, futVol, futExCard "Your futures volume today")
+do
+	local Fu = require("../src/shared/Futures")
+	local T0 = math.floor(NOW / 3600) * 3600 + 100
+	local function ectx(uid, ownerId, n)
+		return { uid = uid, name = "P" .. uid, owner = ownerId, now = T0, id = function()
+			return "fx-" .. n
+		end }
+	end
+	-- my own exchange ("me"): web rate (Mark 2026-12-18): 0.4% of the contract value lands in my exchange account, paid by the game
+	-- on top of my unchanged 0.1% futures fee
+	local s = { cash = 1e12, exVia = "me", exch = { name = "Big Board", at = NOW - 5000, mgr = 0, cap = 0, tot = 0 } }
+	local n = 0
+	local fctx = { now = T0, dev = false, exTrade = function(v)
+		n += 1
+		E.OnTrade(s, ectx(7, 7, n), v, X.C.com, 1)
+	end }
+	local e = Fu.Exps(T0)[1]
+	local px = Fu.Px(s, "oil", e, T0)
+	local nv = px * Fu.K.oil.sz * 10
+	local c0 = s.cash
+	local ok = Fu.Act(s, fctx, "open", "oil", e, 10)
+	check("fut open ok", ok)
+	check("fut open pays margin + 0.1% fee", near(c0 - s.cash, nv * 0.2 + nv * 0.001))
+	check("fut commission 0.4% to my exchange account", near(s.exch.cap, nv * 0.004) and near(s.exch.cap, nv * E.EXFEE))
+	check("fut commission in today's stats", s.exch.d.n == 1 and near(s.exch.d.vol, nv) and near(s.exch.d.com, nv * 0.004))
+	check("fut volume today", near(Fu.VolToday(s, T0), nv) and s.fut.d.n == 1)
+	local _, _, _, fv = D.Fut(s, Fu, T0)
+	check("dashboard futures volume today", near(fv, nv))
+	local id = s.fut.pos[1].id
+	local cap1 = s.exch.cap
+	Fu.Act(s, fctx, "close", id)
+	check("fut close routed too", n == 2 and near(s.exch.cap - cap1, nv * 0.004, 1e-6) and near(Fu.VolToday(s, T0), 2 * nv))
+	check("fut round trip on my own exchange: trader fee unchanged, owner earns web 0.4% each way", near(s.exch.cap, nv * 0.008, 1e-3) and #s.fut.pos == 0)
+	-- expiry / margin call are not trades
+	Fu.Act(s, fctx, "open", "oil", e, 1)
+	local before = n
+	Fu.Tick(s, {}, { now = e + 1, dev = false })
+	check("fut expiry pays no commission", n == before and #s.fut.pos == 0)
+	-- public market: no commission
+	local pub = { cash = 1e12 }
+	local pn = 0
+	Fu.Act(pub, { now = T0, exTrade = function(v)
+		pn += 1
+		E.OnTrade(pub, ectx(8, 7, 100 + pn), v, X.C.com, 1)
+	end }, "open", "grain", e, 2)
+	check("fut public route no commission", pn == 1 and (pub.exo == nil or next(pub.exo) == nil))
+	-- another player's exchange ("ny"): an outbox commission of 0.4% (max $50M), credited to the owner once
+	local tr = { cash = 1e12, exVia = "ny" }
+	local tn = 0
+	local tctx = { now = T0, exTrade = function(v)
+		tn += 1
+		E.OnTrade(tr, ectx(8, 7, 200 + tn), v, X.C.com, 1)
+	end }
+	Fu.Act(tr, tctx, "open", "oil", e, 10)
+	local ent = tr.exo["fx-201"]
+	check("fut ny commission queued", ent and ent.fu == 1 and ent.k == "c" and ent.to == 7 and ent.amt == math.min(E.COMMAX, math.floor(nv * 0.004)), ent and ent.amt)
+	local big = { cash = 0, exVia = "ny" }
+	E.OnTrade(big, ectx(8, 7, 300), 1e14, X.C.com, 1)
+	check("fut commission capped at $50M", big.exo["fx-300"].amt == E.COMMAX)
+	local odd = { cash = 0, exVia = "ny" }
+	E.OnTrade(odd, ectx(8, 7, 301), 1e9, 5, 1)
+	E.OnTrade(odd, ectx(8, 7, 302), 1e9, 0 / 0, 1)
+	check("fut rate is always the 0.4% exchange fee", odd.exo["fx-301"].amt == 4e6 and odd.exo["fx-302"].amt == 4e6)
+	local box = { q = { (function()
+		local c = table.clone(ent)
+		c.u = nil
+		return c
+	end)() } }
+	local st = {
+		get = function()
+			return true, nil
+		end,
+		update = function()
+			return true
+		end,
+		qget = function()
+			return true, box
+		end,
+		qupdate = function(_, fn)
+			box = fn(box) or box
+			return true
+		end,
+	}
+	local own = { cash = 0, exch = { name = "Big Board", at = NOW - 5000, mgr = 0, cap = 0, tot = 0 } }
+	local octx = { uid = 7, owner = 7, now = T0, name = "Owner", save = function()
+		return true
+	end, id = function()
+		return "z"
+	end }
+	E.Sweep(own, octx, st)
+	E.Sweep(own, octx, st)
+	check("fut commission credited once", own.exch.cap == ent.amt and own.exch.d.n == 1 and own.exch.cl[1].fu == 1)
+	-- old saves: no s.fut.d, a stale day
+	check("fut old save volume 0", Fu.VolToday({}, T0) == 0 and Fu.VolToday({ fut = { d = { day = 1, vol = 5 } } }, T0) == 0 and Fu.VolToday({ fut = { d = { day = math.floor(T0 / 3600), vol = 0 / 0 } } }, T0) == 0)
+	local _, _, _, v0 = D.Fut({}, Fu, T0)
+	check("dashboard futures volume old save", v0 == 0)
+end
+
+-- 10. Candle chart: Meridian 30 daily candles, an asset's candles, mkdStats; AI funds list; the feed keeps past trades
+do
+	local function series(a, days, f)
+		local l = {}
+		for d = 1, days do
+			local o, c = a.p0 * f(d - 1), a.p0 * f(d)
+			table.insert(l, { o = o, h = math.max(o, c) * 1.01, l = math.min(o, c) * 0.99, c = c })
+		end
+		l[#l].now = true
+		return l
+	end
+	local cs = {}
+	for _, a in ipairs(Market.ASSETS) do
+		cs[a.s] = series(a, 40, function()
+			return 1
+		end)
+	end
+	local K = D.IdxCandles(cs, 14)
+	check("index candles n + today", #K == 15 and K[15].now == true)
+	check("flat market index = 1000", near(K[1].o, 1000) and near(K[15].c, 1000) and near(K[3].h, 1010) and near(K[3].l, 990))
+	local K2 = D.IdxCandles(cs, 14)
+	local same = #K2 == #K
+	for i, k in ipairs(K) do
+		same = same and k.o == K2[i].o and k.c == K2[i].c and k.h == K2[i].h and k.l == K2[i].l
+	end
+	check("index candles deterministic", same)
+	-- everything up 1% a day: the index closes 1000 x 1.01^40
+	for _, a in ipairs(Market.ASSETS) do
+		cs[a.s] = series(a, 40, function(d)
+			return 1.01 ^ d
+		end)
+	end
+	K = D.IdxCandles(cs, 7)
+	check("index follows the stocks", near(K[#K].c, 1000 * 1.01 ^ 40) and K[#K].c > K[1].c)
+	-- a stock with a shorter history lines the days up from the newest; bad candles dropped; coins ignored
+	local short = Market.ASSETS[1]
+	cs[short.s] = { { o = 0 / 0, h = 1, l = 1, c = 1 }, { o = short.p0, h = short.p0, l = short.p0, c = short.p0 }, { o = short.p0, h = 0, l = -5, c = short.p0 * 2 } }
+	for _, a in ipairs(Market.ASSETS) do
+		if a.t == "c" then
+			cs[a.s] = { { o = 1 / 0, h = 0 / 0, l = 0, c = -1 } }
+		end
+	end
+	K = D.IdxCandles(cs, 28)
+	check("index candles: shortest history wins", #K == 2)
+	check("index candles finite", allFinite(K, "idx"))
+	check("bad high/low repaired", K[2].h >= K[2].c and K[2].l <= K[2].o and K[2].l > 0)
+	check("no history -> no candles", #D.IdxCandles({}, 14) == 0 and #D.IdxCandles(nil, 14) == 0)
+	local A = D.AssetCandles({ { o = 1, h = 2, l = 0.5, c = 1.5 }, "junk", { o = 1.5, h = 1.6, l = 1.4, c = 1.4 }, { o = 1.4, h = 1.5, l = 1, c = 1.2, now = true } }, 1)
+	check("asset candles: last n + today", #A == 2 and A[2].now == true and A[1].c == 1.4)
+	-- mkdStats
+	local st = D.CandleStats({ { o = 10, h = 11, l = 9, c = 10 }, { o = 10, h = 13, l = 10, c = 12 }, { o = 12, h = 12, l = 8, c = 9, now = true } })
+	check("stats change", st.start == 10 and st.last == 9 and st.ch == -1 and near(st.chp, -10))
+	check("stats high/low and when", st.hi == 13 and st.hiAgo == 1 and st.lo == 8 and st.loAgo == 0 and st.range == 5 and near(st.rangeP, 62.5))
+	check("stats up days best worst", st.up == 1 and st.days == 2 and near(st.best, 20) and st.bestAgo == 1 and near(st.worst, -25) and st.worstAgo == 0)
+	check("stats avg and swing", near(st.avg, 31 / 3) and near(st.vol, math.sqrt((0.04 + 0.0625) / 2) * 100))
+	check("stats one candle / none", D.CandleStats({ { o = 1, h = 1, l = 1, c = 1 } }).days == 0 and D.CandleStats({}) == nil and allFinite(D.CandleStats({ { o = 1, h = 1, l = 1, c = 1 } }), "st1"))
+	-- AI funds: every fund with its volume today and commission; past trades kept when activity changes
+	local s = owner()
+	local c = { now = day0 + 1800, act = act, px = px, open = open, ipo = { "ACME" }, fut = { "Crude oil" }, rivals = { "Bramble Mart" } }
+	D.Forget()
+	local f = D.Feed(s, c)
+	check("funds: all 8 web EXAIF funds", #f.funds == 8)
+	local sum, sorted, comOk = 0, true, true
+	for i, r in ipairs(f.funds) do
+		sum += r.v
+		comOk = comOk and near(r.c, r.v * 0.001)
+		if i > 1 then
+			sorted = sorted and f.funds[i - 1].v >= r.v
+		end
+	end
+	check("funds sorted, commission 0.1%", sorted and comOk)
+	check("funds + rivals = AI volume", sum <= f.vol + 1e-6 and sum > 0.5 * f.vol)
+	check("funds finite", allFinite(f.funds, "funds"))
+	local old = {}
+	for i, e in ipairs(f.list) do
+		old[i] = { t = e.t, v = e.v, f = e.f }
+	end
+	c.act = act * 1.4
+	c.now = day0 + 1810
+	local g = D.Feed(s, c)
+	-- every trade shown for an old slot is one of the trades shown before (same fund, amount, time)
+	local kept, oldT = true, old[1] and old[1].t or 0
+	for _, e in ipairs(g.list) do
+		if e.t <= oldT then
+			local found = false
+			for _, o in ipairs(old) do
+				found = found or (o.t == e.t and o.f == e.f and o.v == e.v)
+			end
+			kept = kept and found
+		end
+	end
+	check("past trades unchanged when activity moves", kept and g.tn > f.tn)
+	check("new day starts over", D.Feed(s, { now = day0 + 3600 + 25, act = act, px = px, open = open }).tn <= 8)
+	D.Forget()
+	local nf = D.Feed({ cash = 0 }, c)
+	check("non-owner: no funds", #nf.funds == 0)
+	local oldSave = { cash = 0, exch = { name = "Old" } } -- no at / mgr / d fields
+	D.Forget()
+	check("old save feed", allFinite(D.Feed(oldSave, { now = day0 + 600, act = act, px = px, open = open }), "old"))
+	D.Forget()
+end
+
+-- per-fund commission shown with cents under $100 (never floored to $0)
+do
+	local function m(v)
+		return "$" .. math.floor(v + 0.5)
+	end
+	check("MoneyC cents", D.MoneyC(0.37, m) == "$0.37" and D.MoneyC(0.004, m) == "$0.00" and D.MoneyC(12.5, m) == "$12.50" and D.MoneyC(99.994, m) == "$99.99", D.MoneyC(0.37, m))
+	check("MoneyC big uses money", D.MoneyC(150.4, m) == "$150" and D.MoneyC(-250, m) == "$-250")
+	check("MoneyC negative / junk", D.MoneyC(-0.5, m) == "-$0.50" and D.MoneyC(nil, m) == "$0.00" and D.MoneyC(0 / 0, m) == "$0")
+	-- a small fund volume's 0.1% commission is cents, not $0
+	check("MoneyC on a fund commission", D.MoneyC(250 * X.C.com, m) == "$0.25")
+end
+
 print(("test_exdash: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

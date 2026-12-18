@@ -1,9 +1,12 @@
 -- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
 -- Oil, steel and grain climb with world tension and trade embargoes. 20% margin, 0.1% fee, margin call at -90% of margin.
 -- s.fut = {w = {k = wobble}, pos = {{id, k, e, n, px, m, at}}, log, seq, real, t}
-local Shared = script.Parent
-local Data = require(Shared:WaitForChild("GameData"))
-local War = require(Shared:WaitForChild("War"))
+local Shared = script and script.Parent
+local Data = Shared and require(Shared:WaitForChild("GameData")) or require("./GameData")
+-- stub tests (tools/test_exdash.luau) run without Roblox: no war tension there
+local War = Shared and require(Shared:WaitForChild("War")) or { Tension = function()
+	return 0
+end }
 local F = { KEY = "fut", APP = { "fut", "Futures", "0f766e", "📜" } }
 F.C = { m = 0.2, fee = 0.001, call = 0.9, exp = { 3, 7, 14 }, max = 500, broker = 0.85 }
 F.K = {
@@ -35,6 +38,21 @@ function F.S(s)
 	f.seq = f.seq or 0
 	f.real = f.real or 0
 	return f
+end
+-- web futVol: today's futures volume f.d = {day, vol, n} (one futures day = one real hour, like the exchange day)
+function F.Vol(f, now, v)
+	local d = math.floor(now / DAY)
+	if type(f.d) ~= "table" or f.d.day ~= d then
+		f.d = { day = d, vol = 0, n = 0 }
+	end
+	f.d.vol = (tonumber(f.d.vol) or 0) + math.max(0, tonumber(v) or 0)
+	f.d.n = (tonumber(f.d.n) or 0) + 1
+end
+-- today's volume (0 for old saves and past days)
+function F.VolToday(s, now)
+	local d = type(s.fut) == "table" and type(s.fut.d) == "table" and s.fut.d or nil
+	local v = d and d.day == math.floor(now / DAY) and tonumber(d.vol) or 0
+	return (v == v and v >= 0 and v < math.huge) and v or 0
 end
 local function gp(g)
 	local d = Data.Goods[g]
@@ -120,6 +138,14 @@ local function close(s, f, i, why, ctx, log)
 	local back = math.max(0, p.m + pl)
 	local fe = why == "close" and math.abs(px * C.sz * p.n) * F.C.fee or 0
 	s.cash += back - fe
+	if why == "close" then
+		-- web futClose: only a player's close counts as a trade (expiry and margin calls don't)
+		local nv = math.abs(px * C.sz * p.n)
+		F.Vol(f, ctx.now, nv)
+		if ctx.exTrade then
+			ctx.exTrade(nv)
+		end
+	end
 	local real = back - p.m
 	f.real += real
 	table.remove(f.pos, i)
@@ -186,6 +212,11 @@ function F.Act(s, ctx, a, x, e, n)
 			return false, ("Need $%d (margin + fee)"):format(math.floor(m + fe + 0.5))
 		end
 		s.cash -= m + fe
+		-- web futOpen: exOnTrade (the commission through the exchange your trades go to) and futVol (today's volume)
+		F.Vol(f, ctx.now, nv)
+		if ctx.exTrade then
+			ctx.exTrade(nv)
+		end
 		local ex
 		for _, p in ipairs(f.pos) do
 			if p.k == x and p.e == e then

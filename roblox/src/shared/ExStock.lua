@@ -145,6 +145,13 @@ function E.S(s)
 	s.exo = type(s.exo) == "table" and s.exo or {} -- fills / commissions not delivered to the owner's inbox yet (id -> entry)
 	s.exfd = type(s.exfd) == "table" and s.exfd or {} -- owner: credited fill ids still in the inbox -> time
 	E.FdCap(s.exfd)
+	-- selling the exchange: s.exbuy = my purchase not settled yet; s.exoff = my offer / waiting for the sale payment
+	if s.exbuy ~= nil and not (type(s.exbuy) == "table" and type(s.exbuy.id) == "string" and finite(s.exbuy.p) and s.exbuy.p >= 1 and finite(s.exbuy.from)) then
+		s.exbuy = nil
+	end
+	if s.exoff ~= nil and type(s.exoff) ~= "table" then
+		s.exoff = nil
+	end
 	if s.exVia ~= "me" and s.exVia ~= "ny" then
 		s.exVia = ""
 	end
@@ -204,13 +211,19 @@ end
 
 -- web exOnTrade: called after every public market trade of value v. "me": the fee lands in your own exchange account;
 -- "ny": a commission entry for the owner goes into the outbox (u = 1: not saved yet, so the flush saves before delivering it)
-function E.OnTrade(s, ctx, v)
+-- Futures (web futOpen / futClose call exOnTrade with the contract value, fu = 1): like web, the owner earns EXFEE (0.4%) of the
+-- contract value, paid by the game on top of the trader's unchanged 0.1% futures fee (Mark chose the web rate 2026-12-18; the new
+-- money is accepted). Same caps as stock commissions: one outbox entry per trade, at most COMMAX.
+function E.OnTrade(s, ctx, v, rate, fu)
 	E.S(s)
 	local via = E.Via(s, ctx.owner, ctx.uid)
 	if via == "" or not (finite(v) and v > 0) then
 		return
 	end
-	local c = v * E.EXFEE
+	if fu == 1 then
+		rate = E.EXFEE -- web exOnTrade: c = v * EXFEE, futures included
+	end
+	local c = v * (finite(rate) and rate > 0 and rate <= E.EXFEE and rate or E.EXFEE)
 	if via == "me" then
 		local x = s.exch
 		x.cap = num(x.cap) + c
@@ -223,7 +236,7 @@ function E.OnTrade(s, ctx, v)
 		return
 	end
 	local id = ctx.id()
-	s.exo[id] = { id = id, to = ctx.owner, k = "c", by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, amt), vol = math.min(E.AMTMAX, math.max(amt * 250, math.floor(v))), t = ctx.now, u = 1 }
+	s.exo[id] = { id = id, to = ctx.owner, k = "c", fu = fu == 1 and 1 or nil, by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, amt), vol = math.min(E.AMTMAX, math.max(amt * 250, math.floor(v))), t = ctx.now, u = 1 }
 end
 
 -- web exListFee: when a player lists their company (IPO.lua list), 1% of the money raised goes to the exchange owner. It comes out of
@@ -790,40 +803,291 @@ end
 
 -- world_nyse UpdateAsync transforms (Main.server.lua NYSE.claim / NYSE.release; web exClaim). Claim: only while no one owns it
 -- (0 / missing) or uid already does -> uid; otherwise nil (no write) and the current owner. Release: back to 0 only if uid holds it.
+-- world_nyse holds the owner's UserId (a number), or while a sale offer is open (web world/nyse {uid, name, own, to, toName, price})
+-- the offer record {u = owner, to = buyer, tn = buyer's name, p = price, id, t, nm = exchange name, on = owner's name}.
+-- NyseOf(v) -> owner (0 = nobody), offer or nil
+function E.NyseOf(v)
+	if type(v) == "table" then
+		local u = math.floor(num(v.u))
+		local o = nil
+		if u > 0 and math.floor(num(v.to)) > 0 and math.floor(num(v.p)) >= 1 and type(v.id) == "string" then
+			o = { u = u, to = math.floor(num(v.to)), tn = string.sub(tostring(v.tn or "Player"), 1, 20), p = math.floor(num(v.p)), id = v.id, t = num(v.t), nm = string.sub(tostring(v.nm or "Stock exchange"), 1, 30), on = string.sub(tostring(v.on or "Player"), 1, 20) }
+		end
+		return math.max(0, u), o
+	end
+	return math.max(0, math.floor(num(v))), nil
+end
 function E.NyseClaim(old, uid)
-	local o = math.floor(num(old))
+	local o = E.NyseOf(old)
 	if o > 0 and o ~= uid then
 		return nil, o
+	end
+	if o == uid and type(old) == "table" then
+		return old, nil -- already mine with an open offer: keep it
 	end
 	return uid, nil
 end
 function E.NyseRelease(old, uid)
-	if math.floor(num(old)) == uid then
+	if E.NyseOf(old) == uid then
 		return 0
 	end
 	return nil
+end
+
+-------------------------------------------------------------------------------------------------------------------------------
+-- Selling the exchange (web exOffer / exUnoffer / exAccept / exPaid). The owner offers it to one named player at a price; that player
+-- pays and takes world_nyse over in ONE atomic UpdateAsync that checks the offer is still the one they saw (same id and price, still
+-- to them, seller still the owner). Web has no time limit on an offer: it lasts until the owner withdraws it, replaces it with a new
+-- one, or the exchange changes hands.
+-- Buyer (save-first, like Send Money): cash taken and s.exbuy = {id, from, p, nm, on, t} saved BEFORE the world_nyse write (undone if
+-- the save fails). Then the write: "ok" (or "dup": world_nyse already names me, a retry after a lost answer or crash) -> the exchange
+-- is mine (fresh s.exch like web exAccept: mgr 0, account 0) and the payment {k = "sale", id = offer id, amt = price} goes to my outbox
+-- s.exo, delivered to the seller's inbox "f<seller>" (idempotent by id); "no" (offer changed or gone) -> refunded; DataStore error ->
+-- s.exbuy stays and every sweep retries the same offer id. No other exchange purchase while s.exbuy is open.
+-- Seller: their server sees world_nyse name someone else (Main.server.lua): the exchange account and the pool come back (E.Lost, as
+-- for any lost exchange) and s.exoff keeps the seller's sweep collecting "sale" entries from their inbox, each credited to cash once
+-- (s.exfd + inbox tombstones, like fills). Shares still stocked on the exchange are not part of the sale: the new owner starts with an
+-- empty stock (web exiListen resets world/exinv), so the seller should unstock first (the Exchange app says so). Buyers' exchange
+-- accounts (s.exb) stay with them and sell back to the new owner, like any change of owner.
+-- ny(fn) -> ok: one UpdateAsync on world_nyse (fn(old) -> new value or nil = no write).
+E.SALEMAX = 1e15
+E.EXOFFWAIT = 2 * E.KEEP -- an ex-owner's sweep keeps looking for the sale payment this long (wall clock and days played, see Sweep)
+E.EXOFFDAYS = E.EXOFFWAIT // 86400 -- ...counted as days on which the ex-owner played (a sweep ran), not just days passed
+function E.NyseOffer(old, uid, rec)
+	if E.NyseOf(old) ~= uid then
+		return nil
+	end
+	local r = table.clone(rec)
+	r.u = uid
+	return r
+end
+function E.NyseUnoffer(old, uid)
+	local o, of = E.NyseOf(old)
+	if o ~= uid or not of then
+		return nil
+	end
+	return uid
+end
+-- o = the offer the buyer accepted {u, id, p}. Returns new value (or nil), "ok" | "dup" | "no"
+function E.NyseAccept(old, buyer, o)
+	local ow, of = E.NyseOf(old)
+	if ow == buyer then
+		return nil, "dup"
+	end
+	if not of or of.to ~= buyer or of.id ~= o.id or of.p ~= o.p or ow ~= o.u then
+		return nil, "no"
+	end
+	return buyer, "ok"
+end
+
+-- owner: offer the exchange to player `to` (UserId, name tn) for `price`. toCash = their cash when they play in this server (nil
+-- otherwise: checked when they accept, like web)
+function E.Offer(s, ctx, ny, to, tn, price, toCash)
+	E.S(s)
+	if ctx.syncing then
+		return false, E.SYNC
+	end
+	if not E.IsOwner(s, ctx.owner, ctx.uid) then
+		return false, "Sign in to sell your exchange"
+	end
+	to = math.floor(num(to))
+	if not (to > 0) then
+		return false, "Pick a player to sell to"
+	end
+	if to == ctx.uid then
+		return false, "Pick another player to sell to"
+	end
+	price = math.floor(num(price))
+	if not (price >= 1) then
+		return false, "Enter a price above 0"
+	end
+	price = math.min(E.SALEMAX, price)
+	tn = string.sub(tostring(tn or "Tycoon"), 1, 20)
+	if toCash ~= nil and num(toCash) < price then
+		return false, ("%s can't afford %s"):format(tn, money(price))
+	end
+	local rec = { to = to, tn = tn, p = price, id = ctx.id(), t = ctx.now, nm = string.sub(tostring(s.exch.name), 1, 30), on = string.sub(tostring(ctx.name or "Tycoon"), 1, 20) }
+	local res = "no"
+	local ok = ny(function(old)
+		local v = E.NyseOffer(old, ctx.uid, rec)
+		res = v and "ok" or "no"
+		return v
+	end)
+	if not ok then
+		return false, "Couldn't send the offer: try again in a moment"
+	elseif res ~= "ok" then
+		return false, "You don't own the exchange any more"
+	end
+	s.exoff = { id = rec.id, to = to, tn = tn, p = price, t = ctx.now }
+	return true, ("🏛 Offered %s to %s for %s"):format(s.exch.name, tn, money(price)), rec
+end
+function E.Unoffer(s, ctx, ny)
+	E.S(s)
+	if not E.IsOwner(s, ctx.owner, ctx.uid) then
+		return false, "You don't own the exchange"
+	end
+	local res = "none"
+	local ok = ny(function(old)
+		local o, of = E.NyseOf(old)
+		res = o ~= ctx.uid and "gone" or of and "ok" or "none"
+		return E.NyseUnoffer(old, ctx.uid)
+	end)
+	if not ok then
+		return false, "Couldn't withdraw: try again in a moment"
+	elseif res == "gone" then
+		return false, "Too late: the offer was already accepted" -- s.exoff stays: the payment is on its way
+	end
+	s.exoff = nil
+	return true, "Offer withdrawn"
+end
+-- the buyer's world_nyse step (first try and every retry); returns "ok" | "no" | "err", message
+local function buyStep(s, ctx, ny)
+	local b = s.exbuy
+	local res = "err"
+	local ok = ny(function(old)
+		local v, r = E.NyseAccept(old, ctx.uid, { u = b.from, id = b.id, p = b.p })
+		res = r
+		return v
+	end)
+	if not ok then
+		return "err"
+	end
+	if res == "ok" or res == "dup" then
+		s.exbuy = nil
+		s.exch = { name = b.nm, at = ctx.now, mgr = 0, cap = 0, tot = 0, t = ctx.now }
+		s.exo[b.id] = { id = b.id, to = b.from, k = "sale", by = ctx.uid, bn = string.sub(tostring(ctx.name or "Tycoon"), 1, 20), amt = b.p, nm = b.nm, t = ctx.now, u = 1 }
+		ctx.save()
+		return "ok", ("🏛 You bought %s for %s"):format(b.nm, money(b.p))
+	end
+	s.exbuy = nil
+	s.cash += b.p
+	ctx.save()
+	return "no", ("The offer changed, check it again: %s refunded"):format(money(b.p))
+end
+-- buyer: accept the offer o (as this server last read world_nyse) after checking it is the one the player saw (id, price)
+function E.Accept(s, ctx, ny, o, id, price)
+	E.S(s)
+	if ctx.syncing then
+		return false, E.SYNC
+	end
+	if type(s.exbuy) == "table" then
+		return false, "Your exchange purchase is still going through"
+	end
+	if type(o) ~= "table" or o.to ~= ctx.uid then
+		return false, "There is no offer for you"
+	end
+	if (id ~= nil and id ~= o.id) or (price ~= nil and num(price) ~= o.p) then
+		return false, "The offer changed, check it again"
+	end
+	if Exchange.Own(s) then
+		return false, "You already own a stock exchange"
+	end
+	if num(s.cash) < o.p then
+		return false, ("You need %s in cash"):format(money(o.p))
+	end
+	if E.busy[ctx.uid] then
+		return false, E.SYNC
+	end
+	return guarded(E.busy, ctx.uid, function()
+		s.cash -= o.p
+		s.exbuy = { id = o.id, from = o.u, p = o.p, nm = o.nm, on = o.on, t = ctx.now }
+		if not ctx.save() then
+			s.cash += o.p
+			s.exbuy = nil
+			return false, "Couldn't save your game, try again"
+		end
+		local r, msg = buyStep(s, ctx, ny)
+		if r == "err" then
+			return true, ("Paying %s for %s: it goes through as soon as the exchange answers"):format(money(o.p), o.nm)
+		end
+		return r == "ok", msg
+	end)
 end
 
 -- the owner lost the exchange (another player owns world_nyse): the account pool goes back to their cash once, like the exchange
 -- account (s.exch.cap). Only what the pool held comes back (a negative pool is written off, never charged); the pool is closed
 -- (0). Returns the amount refunded. Buyers keep their s.exb: they can sell those shares back to the new owner's exchange (paid by
 -- the game, as every sell-back) or sell them on the game market.
-function E.Lost(s)
+function E.Lost(s, now)
 	E.S(s)
 	local v = math.max(0, math.floor(s.expool))
 	s.expool = 0
 	s.cash = num(s.cash) + v
+	-- the exchange was most likely sold: keep collecting the sale payment from my inbox for a while (it may arrive later, when the
+	-- buyer's server delivers it), even if this save never recorded the offer
+	s.exoff = s.exoff or {}
+	s.exoff.w = num(now) > 0 and num(now) or num(s.exoff.w)
+	s.exoff.dp, s.exoff.ld, s.exoff.ec = 0, nil, 0 -- days present, last day seen, empty inbox reads (the wait starts again)
 	return v
+end
+
+-- the tick saw world_nyse name another owner. One stale read must never take the exchange away: l = what this server noted at the
+-- first sighting ({t, rn = the start sequence then} or nil), clock = os.clock(), rn = the start sequence of the newest fresh view
+-- kept (NyseSeen: a write, or a UseCache = false read), so only a fresh view started after the first sighting confirms.
+-- Returns "first" (note {t, rn} and re-read now), "wait", "retry" (5 s on and still no newer view: re-read once more) or "lost"
+-- (a second, newer view >= 5 s later agrees). always = no DataStore (one server, nothing to re-read).
+function E.LostCheck(l, clock, rn, always)
+	if type(l) ~= "table" then
+		return "first"
+	elseif clock - num(l.t) < 5 then
+		return "wait"
+	elseif rn > num(l.rn) or always then
+		return "lost"
+	elseif not l.re then
+		return "retry"
+	end
+	return "wait"
+end
+
+-- a world_nyse view finished: rn = start sequence of the newest fresh view so far, my = this view's start sequence. Only a fresh view
+-- (a write, or a GetAsync with UseCache = false) counts; a cached read may be old, so rn stays.
+function E.NyseSeen(rn, my, fresh)
+	rn = num(rn)
+	if fresh and finite(my) and my > rn then
+		return my
+	end
+	return rn
+end
+
+-- offer target by name (web exOffer toName): here = {{uid, name, dn (display name), cash}} the other players in this server,
+-- look(name) -> uid, user name (any Roblox user) or nil. An exact user name here wins; a display name counts only when exactly one
+-- player here has it and it isn't someone else's user name; otherwise the exact user name is asked for. Returns {uid, name, cash?}
+-- (cash only for a player here) or nil, message.
+function E.PickTo(here, x, look)
+	local want = string.lower(tostring(x))
+	local dn = {}
+	for _, c in ipairs(here) do
+		if string.lower(tostring(c.name)) == want then
+			return c
+		elseif string.lower(tostring(c.dn or "")) == want then
+			table.insert(dn, c)
+		end
+	end
+	if #dn > 1 then
+		return nil, ("%d players here go by %s: type the exact user name of the one you mean"):format(#dn, x)
+	end
+	local uid, nm = look(x)
+	if dn[1] then
+		if uid and uid ~= dn[1].uid then
+			return nil, ("%s is %s's display name and another player's user name: type the exact user name"):format(x, dn[1].name)
+		end
+		return dn[1]
+	end
+	if not uid then
+		return nil, "No player called " .. x
+	end
+	return { uid = uid, name = nm or x }
 end
 
 -- owner: credit the fills and commissions in my inbox once (web exiCollect / exCollect), save, then tombstone them.
 -- s.exfd only guards ids still in the inbox queue (credited, tombstone not written yet); once an id has left the queue the
 -- inbox tombstone (box.done) stops it being queued again, so s.exfd drops it. The inbox is read uncached (st.qget): a stale
 -- read could miss an id that is still queued.
-local function collect(s, ctx, st, log)
+-- Returns read (the inbox was read), any (it held something this collect handles: with saleOnly, a sale payment)
+local function collect(s, ctx, st, log, saleOnly)
 	local okQ, box = st.qget(ctx.uid)
 	if not okQ then
-		return
+		return false, false
 	end
 	local q = type(box) == "table" and type(box.q) == "table" and box.q or {}
 	local inq, claim, any = {}, {}, false
@@ -831,10 +1095,19 @@ local function collect(s, ctx, st, log)
 	for _, e in ipairs(q) do
 		if type(e) == "table" and type(e.id) == "string" then
 			inq[e.id] = true
-			if not s.exfd[e.id] then
+			local skip = saleOnly and e.k ~= "sale" -- not the owner any more: only the sale payment is collected; the rest stays queued
+			if skip then
+				-- left alone (and its s.exfd mark, if any, kept)
+			elseif not s.exfd[e.id] then
 				if tonumber(e.to) == ctx.uid then
 					local who = string.sub(tostring(e.bn or "A player"), 1, 20)
-					if e.k == "c" then
+					if e.k == "sale" then
+						-- web exPaid: the buyer's payment for my exchange, to my cash
+						local v = math.clamp(math.floor(num(e.amt)), 0, E.SALEMAX)
+						s.cash += v
+						s.exoff = nil
+						table.insert(log, ("💰 %s paid %s for your stock exchange"):format(who, money(v)))
+					elseif e.k == "c" then
 						local v = math.clamp(math.floor(num(e.amt)), 0, E.COMMAX)
 						x.cap = num(x.cap) + v
 						x.tot = num(x.tot) + v
@@ -848,7 +1121,7 @@ local function collect(s, ctx, st, log)
 						else
 							Exchange.Rec(s, ctx.now, vol, v)
 							x.cl = type(x.cl) == "table" and x.cl or {}
-							table.insert(x.cl, 1, { bn = who, amt = v, vol = vol, t = ctx.now })
+							table.insert(x.cl, 1, { bn = who, amt = v, vol = vol, t = ctx.now, fu = e.fu == 1 and 1 or nil })
 							while #x.cl > 8 do
 								table.remove(x.cl)
 							end
@@ -874,8 +1147,10 @@ local function collect(s, ctx, st, log)
 				end
 				s.exfd[e.id] = ctx.now
 			end
-			claim[e.id] = true
-			any = true
+			if not skip then
+				claim[e.id] = true
+				any = true
+			end
 		end
 	end
 	if any and ctx.save() then
@@ -916,16 +1191,21 @@ local function collect(s, ctx, st, log)
 			inq = left
 		end
 	end
+	if saleOnly and not any then
+		return true, false
+	end
 	for id in pairs(s.exfd) do
 		if not inq[id] then
 			s.exfd[id] = nil
 		end
 	end
 	E.FdCap(s.exfd)
+	return true, any
 end
 
 -- every 30 s (and on join after the join window): settle my open trade, send waiting fills, publish my account, and as owner
--- collect my fills. Returns log lines.
+-- collect my fills. ctx.join = first sweep since joining: a non-owner reads the inbox once for a late sale payment; ctx.jd is set
+-- true once the inbox was read this sweep (owner collect, sale wait or that join check). Returns log lines.
 function E.Sweep(s, ctx, st)
 	E.S(s)
 	local log = {}
@@ -937,6 +1217,13 @@ function E.Sweep(s, ctx, st)
 			table.insert(log, line)
 		end
 		s.exlg = nil
+		-- my exchange purchase whose world_nyse answer was lost: retry the same offer id
+		if type(s.exbuy) == "table" and st.ny then
+			local r, msg = buyStep(s, ctx, st.ny)
+			if r ~= "err" then
+				table.insert(log, msg)
+			end
+		end
 		local any = false
 		for id, op in pairs(s.exq) do
 			if type(op) ~= "table" or op.id ~= id then
@@ -956,14 +1243,39 @@ function E.Sweep(s, ctx, st)
 		flush(s, ctx, st)
 		pubAcct(s, ctx, st)
 		if E.IsOwner(s, ctx.owner, ctx.uid) then
-			collect(s, ctx, st, log)
+			local read = collect(s, ctx, st, log)
+			ctx.jd = read
+		elseif type(s.exoff) == "table" then
+			-- ex-owner waiting for the sale payment: always look first (a seller back after a long break still gets paid), and stop
+			-- looking only after EXOFFWAIT on the clock AND EXOFFDAYS days played since the wait began AND an empty inbox read
+			local read, got = collect(s, ctx, st, log, true)
+			local o = s.exoff
+			if type(o) == "table" then
+				local day = math.floor(num(ctx.now) / 86400)
+				if num(o.ld) ~= day then
+					o.ld, o.dp = day, num(o.dp) + 1
+				end
+				if read and not got then
+					o.ec = num(o.ec) + 1
+				end
+				if ctx.now - num(o.w or o.t) > E.EXOFFWAIT and num(o.dp) >= E.EXOFFDAYS and num(o.ec) >= 1 then
+					s.exoff = nil
+				end
+			end
+			ctx.jd = read
+		elseif ctx.join then
+			-- first sweep since joining (ctx.join), not the owner, no s.exoff: a sale payment delivered after the wait above ended
+			-- would otherwise never be collected, so read the inbox once for "sale" entries (credited once, s.exfd / tombstones)
+			local read = collect(s, ctx, st, log, true)
+			ctx.jd = read -- the caller stops asking once a join collect read the inbox
 		end
 		return log
 	end)
 end
--- does this player need a sweep (open trade, waiting fills, unpublished account, or they own the exchange)?
-function E.Due(s, owner, uid)
-	return type(s) == "table" and ((type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or (type(s.exlf) == "table" and #s.exlf > 0) or E.IsOwner(s, owner, uid))
+-- does this player need a sweep (open trade, waiting fills, unpublished account, they own the exchange, or join = the one sale
+-- payment check after joining is still to do)?
+function E.Due(s, owner, uid, join)
+	return type(s) == "table" and (join == true or (type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or (type(s.exlf) == "table" and #s.exlf > 0) or type(s.exbuy) == "table" or type(s.exoff) == "table" or E.IsOwner(s, owner, uid))
 end
 
 -- web exiOwed: every account's shares at today's prices
@@ -1055,6 +1367,76 @@ local function parseAmt(str)
 	return num((tostring(str or ""):gsub(",", ""):gsub("^%s+", ""):gsub("%s+$", "")))
 end
 
+-- the open sale offer as the server last saw world_nyse (ReplicatedStorage.NyseOffer), or nil
+function E.OfferSeen()
+	local o = attr("NyseOffer", "{}")
+	if type(o.id) ~= "string" or not (num(o.p) >= 1) or not (num(o.to) > 0) then
+		return nil
+	end
+	return o
+end
+-- web exApp "Sale offer" / "Sell your exchange" (owner) and the buyer's "offers it to you ... Buy for $X" (exAccept)
+function E.SaleUI(body, kit, nx, own, owner)
+	local s, T, U = kit.state, kit.T, E.ui
+	local of = E.OfferSeen()
+	if own then
+		if of and num(of.u) == kit.uid then
+			kit.section(body, "Sale offer", nx())
+			kit.text(body, ("Offered to <b>%s</b> for <b>%s</b>. You get paid when they accept."):format(esc(of.tn or "a player"), kit.money(num(of.p))), 12, T.ink, kit.SANS, nx())
+			kit.pill(kit.buttons(body, nx()), "Withdraw offer", "ghost", function()
+				kit.act("exstk", "unoffer")
+			end)
+		else
+			kit.section(body, "Sell your exchange", nx())
+			kit.text(body, "Offer it to one player at your price. They pay you in cash and take it over. Unstock your shares first: the new owner starts with an empty stock, and the exchange account and the account pool come back to you.", 12, T.muted, kit.SANS, nx())
+			box(kit, body, nx(), "Player name", U.stn or "", function(v)
+				U.stn = v
+			end)
+			local others = {}
+			local okP, Pl = pcall(function()
+				return game:GetService("Players")
+			end)
+			for _, p in ipairs(okP and Pl:GetPlayers() or {}) do
+				if p.UserId ~= kit.uid then
+					table.insert(others, p.Name)
+				end
+			end
+			table.sort(others)
+			if #others > 0 then
+				local pr = kit.buttons(body, nx())
+				for i, nm in ipairs(others) do
+					if i > 6 then
+						break
+					end
+					kit.pill(pr, nm, U.stn == nm and "chipOn" or "chip", function()
+						U.stn = nm
+						kit.repaint()
+					end)
+				end
+			end
+			box(kit, body, nx(), "Price in $", U.spx or "", function(v)
+				U.spx = v
+			end)
+			kit.pill(kit.buttons(body, nx()), "Send offer", "solid", function()
+				kit.act("exstk", "offer", tostring(U.stn or ""), parseAmt(U.spx))
+			end)
+		end
+	elseif type(s.exbuy) == "table" then
+		kit.section(body, "Buying the exchange", nx())
+		kit.text(body, ("Paying %s for %s: it goes through as soon as the exchange answers."):format(kit.money(num(s.exbuy.p)), esc(s.exbuy.nm or "the exchange")), 12, T.ink, kit.SANS, nx())
+	elseif of and num(of.to) == kit.uid and owner then
+		kit.section(body, "Offer for you", nx())
+		kit.text(body, ("<b>%s</b> offers %s to you for <b>%s</b>."):format(esc(of.on or "The owner"), esc(of.nm or "the exchange"), kit.money(num(of.p))), 12, Color3.fromHex("fde68a"), kit.SANS, nx())
+		local id, p = of.id, num(of.p)
+		local b = kit.pill(kit.buttons(body, nx()), "Buy for " .. kit.money(p), num(s.cash) >= p and "solid" or "ghost", function()
+			kit.act("exstk", "accept", id, p)
+		end)
+		if num(s.cash) < p and b then
+			b.AutoButtonColor = false
+		end
+	end
+end
+
 function E.UI(body, kit, order)
 	local s, T, U = kit.state, kit.T, E.ui
 	local n = order or 10
@@ -1064,6 +1446,7 @@ function E.UI(body, kit, order)
 	end
 	local owner = kit.owner ~= 0 and kit.owner or nil
 	local own = E.IsOwner(s, owner, kit.uid)
+	E.SaleUI(body, kit, nx, own, owner)
 	local bd = E.Board()
 	local inv = owner and tonumber(bd.u) == owner and bd.i or {}
 	local px = kit.px
