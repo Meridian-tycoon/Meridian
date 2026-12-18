@@ -1,10 +1,12 @@
 -- Auction house (web AUCL, aucLots, aucBid, aucMult), item shop (web ISH_DEFS, ishE, ishQuote, ishBuy, ishSell),
--- weekly world events (web WEVK, WEVFX, WEVR) and the story chapters (web STORYCH, stUnlock, stJournal).
+-- weekly world events (web WEVK, WEVFX, WEVR), the story chapters (web STORYCH, stUnlock, stJournal) and the narration-only story
+-- layer: Yellow Sea arc (ysStep), fault-line lines (stSeen) and company feud lines F1-F5 (stRvHour).
 -- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr};
--- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, d}}}.
+-- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
--- Not ported: item financing, truck speed bonus, event price moves for goods, fuel, property and stocks, the Yellow Sea story arc and its choices.
+-- Not ported: item financing, truck speed bonus, event price moves for goods, fuel, property and stocks; story: fault-line rows other than
+-- the Yellow Sea one, backer-offer echoes (B3/B4), Priya/Ines calls, generals and occupation lines, the F2 needle trigger (F2 fires 2 days in).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -546,6 +548,9 @@ B.STORY = {
 		return false
 	end, x = "The giant companies are at each other's throats, and their chiefs settle scores in the cities you share. Profits there are never quite safe while a feud runs." },
 	{ id = "ys", t = "Chapter 3: The Kestrel Shoal", w = function(s)
+		if type(s.story) == "table" and type(s.story.ys) == "table" and (s.story.ys.st or 0) >= 1 then -- web: story().ys.st >= 1
+			return true
+		end
 		for _, w in ipairs(s.wars or {}) do
 			if type(w) == "table" and YS[w.a] and YS[w.b] then
 				return true
@@ -556,14 +561,560 @@ B.STORY = {
 	{ id = "off", t = "Chapter 4: Mr Gray calls", w = function(s) return type(s.ug) == "table" or type(s.cspy) == "table" end, x = "\"Good afternoon. No names. Six days.\" Mr Gray offers anonymous money to whoever will push a quarrel further. Taking it, or not, is now part of your story." },
 	{ id = "gov", t = "Chapter 5: In office", w = function(s) return s.pol ~= nil and (s.pol.r or -1) >= 0 end, x = "You hold public office. Wars, taxes and treaties are no longer things that happen to your business; some of them are now your decision." },
 	{ id = "war", t = "Chapter 6: The first war", w = function(s) return anyWar(s, 4) > 0 end, x = "The Long Calm is properly over: two neighbours are at war. Generals report captures and holds, markets swing, and anonymous money clears the Notary on both sides of the line." },
-	{ id = "aft", t = "Chapter 7: Aftermath", w = function(s) return type(s.story) == "table" and s.story.u ~= nil and s.story.u.war ~= nil and anyWar(s, 4) == 0 end, x = "The war ends in an accord, a shaky ceasefire or a changed map. Nobody calls it peace, and the Counting House is already tallying who paid for what." },
+	{ id = "aft", t = "Chapter 7: Aftermath", w = function(s) local y = type(s.story) == "table" and type(s.story.ys) == "table" and s.story.ys or {} return y.st == 5 or (y.ch and y.ch.l == 1) or (type(s.story) == "table" and s.story.u ~= nil and s.story.u.war ~= nil and anyWar(s, 4) == 0) end, x = "The war ends in an accord, a shaky ceasefire or a changed map. Nobody calls it peace, and the Counting House is already tallying who paid for what." },
 	{ id = "ww", t = "Chapter 8: The Long Calm Breaks", w = function(s) return anyWar(s, 4) >= 6 end, x = "Six wars at once, and the alliances drag in everyone else. Markets crash, fuel doubles in price, and every newsroom on Earth runs the same two words. Talia Okonjo files from Busan every night. When it ends, the world will be counting who held and who folded." },
 }
-local function storyTick(s, log, ctx)
+-- Story layer (web stNews, flNews, ysStep, ysBeat, ysEpi, stSeen, stRvHour, stFeudBeat, wfFeudEnd; docs/story/arc-yellow-sea.md,
+-- arc-rivalries.md). Narration only: it reads tension (s.wf.tens), wars (s.wars), rulers (s.dip.ruler) and company feuds (s.wf.cr)
+-- and never writes any of them. It steps once per game day (one real hour, like WarFund's wfLocalHour); missed steps run quiet
+-- and leave one summary line. Real brand names in the web text are swapped for the Roblox rival names.
+local YSC, YSK = { "Japan", "South Korea", "China" }, { "China|Japan", "China|South Korea", "Japan|South Korea" }
+local YSN = { [0] = "", "The Shoal", "The Incident", "Mobilisation", "War", "Aftermath" }
+B.YSK = YSK
+local STFIG = { "Dale Pruett", "Sasha Kovalenko", "Kenji Hasegawa", "Sir Alistair Penrose", "Mina Castell", "Lars Vinding", "Evelyn Marsh", "Claudine Vautrin" }
+local STCEO = { "Cal Brannigan", "Imogen Trask", "Takeshi Aoyagi", "Dame Philippa Wren", "Oliver Ostrander", "Mette Haraldsen", "Walter Kessler", "Henri Vautier" }
+-- marquee feud voices, key = rival indexes low_high (1-based), value = {{speaker, line}}
+local STMQ = { ["2_3"] = { { 3, "We build cars. They deliver parcels. Know your place." } }, ["3_7"] = { { 7, "I lend to everyone. Even Tokyo." } }, ["4_8"] = { { 4, "Water is not a commodity." }, { 8, "Neither is oil, apparently." } },
+	["4_6"] = { { 6, "I will sail around you." } }, ["1_2"] = { { 2, "Vancouver delivers." }, { 1, "Houston delivers first." } }, ["1_5"] = { { 1, "Phones are not shelf space." }, { 5, "Neither is loyalty." } } }
+local function rn(i)
+	return (Retail.RIVALS[i] or {}).n or "?"
+end
+-- fault lines (web FL): the Yellow Sea row and the catch-all row; t/h/b/w = Tense, Hostile, Brink, War start
+local FL = {
+	{ YSC, { t = { '@Japan:Hideaki Morosawa: "We do not forget eleven names"', "@South Korea:Park Ji-hwan urges calm as {A} and {B} swap ambassadors' protests" },
+		h = { "Boat rammed off Kestrel Shoal; {A} and {B} blame each other", '@China:Lin Shoumei: "Our waters, our laws"; Seoul closes its airspace' },
+		b = { "@China:{A} mobilises reservists, {B} carrier group leaves Qingdao", '@South Korea:Talia Okonjo, Busan: "Streets are empty, ports are not"' },
+		w = { "War in the Yellow Sea: {fav} and {oth} exchange fire after anonymous money surges", "@Japan:War in the Yellow Sea: {fav} and {oth} exchange fire after anonymous money surges. " .. rn(3) .. " halts Tokyo lines" } } },
+	{ nil, { t = { "Old wounds: {A} recalls its ambassador from {capB}" }, h = { "{A}-{B} talks collapse; markets slide" }, b = { "Brink: {A} mobilises reservists, {B} closes its border" }, w = {} } },
+}
+local function pick(t)
+	return t[math.random(#t)]
+end
+local function cty(n)
+	local L = {}
+	for _, c in ipairs(Data.Cities) do
+		if c.country == n then
+			table.insert(L, c)
+		end
+	end
+	return L
+end
+-- web cap: the country's biggest city (first one on ties)
+local function capOf(n)
+	local best
+	for _, c in ipairs(cty(n)) do
+		if not best or (c.size or 0) > (best.size or 0) then
+			best = c
+		end
+	end
+	return best
+end
+local function pairK(a, b)
+	if a > b then
+		a, b = b, a
+	end
+	return a .. "|" .. b
+end
+local function split(k)
+	return k:match("^(.-)|(.+)$")
+end
+local function idx(t, v)
+	for i, x in ipairs(t) do
+		if x == v then
+			return i
+		end
+	end
+	return nil
+end
+-- web flNews
+function B.FlNews(a, b, lv, x)
+	x = x or {}
+	local f = FL[2]
+	if idx(YSC, a) and idx(YSC, b) then
+		f = FL[1]
+	end
+	local A, Bc = a, b
+	if lv < 4 and f[1] and idx(f[1], a) > idx(f[1], b) then
+		A, Bc = b, a
+	end
+	local fav = x.fav == Bc and Bc or A
+	local oth = fav == A and Bc or A
+	local cs = cty(Bc)
+	local cx = { A = A, B = Bc, fav = fav, oth = oth, capA = (capOf(A) or {}).name or A, capB = (capOf(Bc) or {}).name or Bc, city = #cs > 0 and pick(cs).name or Bc, co = rn(math.random(#Retail.RIVALS)) }
+	local rows = {}
+	for _, r in ipairs(f[2][({ "t", "h", "b", "w" })[lv]] or {}) do
+		local m = r:match("^@([^:]+):")
+		local ok = true
+		if m then
+			for c in (m .. ","):gmatch("([^,]+),") do
+				if c ~= A and c ~= Bc then
+					ok = false
+				end
+			end
+		end
+		if ok then
+			table.insert(rows, r)
+		end
+	end
+	if #rows == 0 then
+		return ""
+	end
+	return (pick(rows):gsub("^@[^:]+:", ""):gsub("{(%w+)}", function(k)
+		return cx[k] or ("{" .. k .. "}")
+	end))
+end
+local function stS(s)
 	local st = type(s.story) == "table" and s.story or {}
 	s.story = st
-	st.u = st.u or {}
-	st.j = st.j or {}
+	st.u = type(st.u) == "table" and st.u or {}
+	st.j = type(st.j) == "table" and st.j or {}
+	st.seen = type(st.seen) == "table" and st.seen or {}
+	local y = type(st.ys) == "table" and st.ys or {}
+	st.ys = y
+	if not (type(y.st) == "number" and y.st >= 0 and y.st <= 5) then
+		y.st = 0
+	end
+	for _, k in ipairs({ "d0", "cd", "z", "d5" }) do
+		if not (type(y[k]) == "number" and y[k] >= 0) then
+			y[k] = 0
+		end
+	end
+	if not idx(YSK, y.pair) then
+		y.pair, y.st = nil, 0
+	end
+	if type(y.fav) ~= "string" then
+		y.fav = nil
+	end
+	y.ch = type(y.ch) == "table" and y.ch or {}
+	y.sk = type(y.sk) == "table" and y.sk or {}
+	local r = type(st.rv) == "table" and st.rv or {}
+	st.rv = r
+	for _, k in ipairs({ "feud", "cd", "sk" }) do
+		r[k] = type(r[k]) == "table" and r[k] or {}
+	end
+	return st
+end
+-- web stNews + stJournal: a journal line (from = a character's phone message) and a log line
+local function news(s, log, t, from)
+	local st = stS(s)
+	table.insert(st.j, 1, { t = t, f = from, d = s.days or 0 })
+	while #st.j > 60 do
+		table.remove(st.j)
+	end
+	table.insert(log, from and ("📨 " .. from .. ": " .. t) or ("📰 " .. t))
+end
+local function tens(s)
+	return type(s.wf) == "table" and type(s.wf.tens) == "table" and s.wf.tens or {}
+end
+local function ruler(s)
+	return type(s.dip) == "table" and type(s.dip.ruler) == "table" and s.dip.ruler or {}
+end
+local function ysRuled(s)
+	local R = ruler(s)
+	for _, c in ipairs(YSC) do
+		if R[c] then
+			return c
+		end
+	end
+	return nil
+end
+-- web ysLv: stage of the pair's tension (1 Tense, 2 Hostile, 3 Brink) or its war level, whichever is higher
+function B.YsLv(s, k)
+	local T = tens(s)[k]
+	local v = type(T) == "table" and tonumber(T.v) or 0
+	local w
+	for _, x in ipairs(s.wars or {}) do
+		if type(x) == "table" and (x.l or 0) > 0 and x.a and x.b and pairK(x.a, x.b) == k then
+			w = x
+			break
+		end
+	end
+	return type(T) == "table" and T or nil, w, math.max(v >= 80 and 3 or v >= 50 and 2 or v >= 25 and 1 or 0, w and w.l or 0)
+end
+local function ysBeat(s, log, n, T)
+	local ys = stS(s).ys
+	local a, b = split(ys.pair)
+	local fav = ys.fav or a
+	local oth = fav == a and b or a
+	local jp = ys.pair:find("Japan") ~= nil
+	local f = B.FlNews(a, b, n, { fav = fav, oth = oth })
+	if f ~= "" then
+		news(s, log, f .. ((n == 4 and ys.ch.f) and ". Funds cleared by the Notary." or ""))
+	end
+	if n == 1 and jp then
+		news(s, log, "Benedikt Sauer: yen and won wobble, " .. rn(3) .. " shares dip")
+	end
+	if n == 2 then
+		news(s, log, "Two facts: a boat was rammed off the Kestrel Shoal and Seoul has closed its airspace. One rumour, unconfirmed: the crew was not fishing. — MW", "Talia Okonjo, Busan")
+	end
+	if n == 3 and T then
+		local t = 0
+		for _, v in pairs(type(T.f) == "table" and T.f or {}) do
+			t += tonumber(v) or 0
+		end
+		if t > 0 then
+			news(s, log, ("The Counting House: %s in anonymous money has cleared the Notary on the %s–%s line"):format(money(t), a, b))
+		end
+	end
+	if n == 4 then
+		news(s, log, jp and ('Kenji Hasegawa: %s\'s Tokyo lines stay shut "until the water is calm"'):format(rn(3)) or ('Evelyn Marsh: %s "lends to everyone", and says it will keep lending'):format(rn(7)))
+	end
+end
+local function ysEpi(s, i)
+	local ys = stS(s).ys
+	local a, b = split(ys.pair)
+	local fav = ys.fav or a
+	local oth = fav == a and b or a
+	local e = ys.ch.e
+	if e == "c" then
+		local r = ysRuled(s)
+		if i then
+			return 'Meridian Wire: "the map has changed"'
+		end
+		return ("%s takes control of %s; %s condemns it"):format(r and ruler(s)[r] or "?", r or "?", ys.pair:find("Japan") and "Aiko Tanabe" or "Wen Kaixuan")
+	end
+	if i then
+		local m = 0
+		for _, x in ipairs(type(s.wf) == "table" and type(s.wf.mine) == "table" and s.wf.mine or {}) do
+			if type(x) == "table" and (x.t or 0) >= (ys.t or 0) and x.k == "e" and x.to == fav and idx(YSC, x.vs) then
+				m += tonumber(x.amt) or 0
+			end
+		end
+		if m > 0 then
+			return ("The Counting House: %s reached %s through the Notary before the war"):format(money(m), fav)
+		end
+		return e == "a" and "Dr Amara Nwosu's relief agency opens its first reconstruction camp" or 'Talia Okonjo, Busan: "Nobody here calls it peace"'
+	end
+	return e == "a" and ("Ambassador Yusuf Demirel hosts the Seoul Accord in Istanbul: %s and %s agree to stop fighting"):format(fav, oth) or ("A shaky ceasefire holds between %s and %s; sanctions stay"):format(fav, oth)
+end
+-- web ysStep: S.story.ys = {st 0 dormant, 1-4 beats, 5 aftermath; d0, pair, fav, ch, cd, z, d5, t, sk}
+function B.YsStep(s, quiet, log)
+	local ys, day = stS(s).ys, s.days or 0
+	if not quiet and #ys.sk > 0 then
+		local seen, n = {}, {}
+		for _, i in ipairs(ys.sk) do
+			if not seen[i] and YSN[i] then
+				seen[i] = true
+				table.insert(n, YSN[i])
+			end
+		end
+		ys.sk = {}
+		table.insert(log, "World: while you were away the Yellow Sea went through " .. table.concat(n, ", "))
+	end
+	if ys.st == 5 then
+		if day >= ys.d5 + 4 and not (ys.ch.l and ys.ch.l ~= 0) then
+			ys.ch.l = 1
+			if quiet then
+				table.insert(ys.sk, 5)
+			else
+				news(s, log, ysEpi(s, true))
+			end
+		end
+		if day >= ys.d5 + 8 then
+			ys.st, ys.pair, ys.fav, ys.ch, ys.cd = 0, nil, nil, {}, day + 40
+		end
+		return
+	end
+	if ys.st == 0 then
+		if day < ys.cd or ysRuled(s) then
+			return
+		end
+		local best
+		for _, k in ipairs(YSK) do
+			local _, w, lv = B.YsLv(s, k)
+			if lv > 0 and (not w or w.l <= 1) and (not best or lv > best.lv) then
+				best = { k = k, lv = lv }
+			end
+		end
+		if not best then
+			return
+		end
+		ys.pair, ys.d0, ys.t, ys.fav, ys.ch, ys.z = best.k, day, os.time(), (split(best.k)), {}, 0
+	end
+	local T, w, lv = B.YsLv(s, ys.pair)
+	local a, b = split(ys.pair)
+	if T and type(T.f) == "table" then
+		ys.ch.f = 1
+		ys.fav = (tonumber(T.f[a]) or 0) >= (tonumber(T.f[b]) or 0) and a or b
+	end
+	if w and w.att then
+		ys.fav = w.att
+	end
+	local function beat(n)
+		if quiet then
+			table.insert(ys.sk, n)
+		else
+			ysBeat(s, log, n, T)
+		end
+	end
+	if ys.st < 4 and lv > ys.st then
+		while ys.st < math.min(lv, 4) do
+			ys.st += 1
+			beat(ys.st)
+		end
+		ys.z = 0
+	elseif ys.st < 4 and lv == 0 then
+		ys.z += 1
+		if ys.z >= 6 then
+			if not quiet then
+				news(s, log, "Meridian Wire: the Yellow Sea cools, Kestrel Shoal ferries run normally")
+			end
+			ys.st, ys.pair, ys.cd, ys.z = 0, nil, day + 15, 0
+		end
+	elseif ys.st == 4 then
+		local r = ysRuled(s)
+		if r or not w or w.l <= 2 then
+			ys.ch.e = r and "c" or (not w and "a" or "f")
+			ys.st, ys.d5, ys.ch.l = 5, day, 0
+			if quiet then
+				table.insert(ys.sk, 5)
+			else
+				news(s, log, ysEpi(s, false))
+			end
+		end
+	end
+	while #ys.sk > 50 do
+		table.remove(ys.sk, 1)
+	end
+end
+-- web stSeen: a fault-line line when a pair's tension stage or war level rises (at most 2 a step; the arc's own pair is skipped)
+function B.StSeen(s, quiet, log)
+	local st = stS(s)
+	local seen, ys, now, fv = st.seen, st.ys, {}, {}
+	for k, T in pairs(tens(s)) do
+		local v = type(T) == "table" and tonumber(T.v) or 0
+		if v >= 25 then
+			now[k] = v >= 80 and 3 or v >= 50 and 2 or 1
+		end
+	end
+	for _, w in ipairs(s.wars or {}) do
+		if type(w) == "table" and (w.l or 0) > 0 and w.a and w.b then
+			local k = pairK(w.a, w.b)
+			if w.l >= (now[k] or 0) then
+				now[k], fv[k] = w.l, w.att or w.a
+			end
+		end
+	end
+	local keys = {}
+	for k in pairs(now) do
+		table.insert(keys, k)
+	end
+	table.sort(keys)
+	local n = 0
+	for _, k in ipairs(keys) do
+		if now[k] ~= seen[k] then
+			local up = now[k] > (seen[k] or 0)
+			seen[k] = now[k]
+			if up and not quiet and n < 2 and not (ys.st > 0 and ys.pair == k) then
+				local a, b = split(k)
+				local f = a and B.FlNews(a, b, math.clamp(now[k], 1, 4), { fav = fv[k] }) or ""
+				if f ~= "" then
+					n += 1
+					news(s, log, f)
+				end
+			end
+		end
+	end
+	for k in pairs(seen) do
+		if not now[k] then
+			seen[k] = nil
+		end
+	end
+end
+-- company feud lines F1-F5 (web stRvHour, stFeudBeat, wfFeudEnd; docs/story/arc-rivalries.md). Feud ends are os.time() here.
+local function hqC(i)
+	local st = Retail.RIVAL_START[i]
+	local c = st and Data.Cities[st[1] + 1]
+	return c and c.country
+end
+local function meC(s)
+	local c = Data.Cities[(s.home and s.home.city) or 1] or Data.Cities[1]
+	return c.country
+end
+local function feudPair(s, x)
+	local a, b = hqC(x.a), x.b == -1 and meC(s) or hqC(x.b)
+	return (a and b and a ~= b) and { a, b } or nil
+end
+local function stageOf(s, a, b)
+	local T = tens(s)[pairK(a, b)]
+	local v = type(T) == "table" and tonumber(T.v) or 0
+	return v >= 80 and 3 or v >= 50 and 2 or v >= 25 and 1 or 0
+end
+local function atWar4(s, a, b)
+	for _, w in ipairs(s.wars or {}) do
+		if type(w) == "table" and (w.l or 0) >= 4 and ((w.a == a and w.b == b) or (w.a == b and w.b == a)) then
+			return true
+		end
+	end
+	return false
+end
+local function liveFeuds(s, now)
+	local L = {}
+	for _, x in ipairs(type(s.wf) == "table" and type(s.wf.cr) == "table" and s.wf.cr or {}) do
+		if type(x) == "table" and Retail.RIVALS[x.a] and (x.b == -1 or Retail.RIVALS[x.b]) and (tonumber(x["end"]) or 0) > now then
+			table.insert(L, x)
+		end
+	end
+	return L
+end
+local function feudBeat(s, log, n, x, now)
+	local A, Bn, cA, hp = rn(x.a), x.b == -1 and "your company" or rn(x.b), STCEO[x.a] or "?", feudPair(s, x)
+	local rc = type(s.rivals) == "table" and s.rivals[x.a] and s.rivals[x.a].cities or {}
+	local sh = {}
+	for _, ci in ipairs(rc) do
+		local mine = false
+		if x.b == -1 then
+			for _, o in ipairs(s.shops or {}) do
+				mine = mine or o.city == ci
+			end
+			for _, o in ipairs(s.biz or {}) do
+				mine = mine or o.city == ci
+			end
+		else
+			mine = type(s.rivals[x.b]) == "table" and table.find(s.rivals[x.b].cities or {}, ci) ~= nil
+		end
+		if mine then
+			table.insert(sh, ci)
+		end
+	end
+	local ct = Data.Cities[#sh > 0 and pick(sh) or ((Retail.RIVAL_START[x.a] or { 0 })[1] + 1)] or Data.Cities[1]
+	if n == 1 then
+		news(s, log, ('%s snubs %s at the %s trade fair; %s calls it "a misunderstanding"'):format(A, Bn, ct.name, cA))
+		if x.b == -1 then
+			news(s, log, ("You took %s. We noticed."):format(ct.name), ("%s, %s"):format(STFIG[x.a] or "?", A))
+		else
+			for _, q in ipairs(STMQ[math.min(x.a, x.b) .. "_" .. math.max(x.a, x.b)] or {}) do
+				news(s, log, '"' .. q[2] .. '"', ("%s, %s"):format(STFIG[q[1]], rn(q[1])))
+			end
+		end
+	elseif n == 2 then
+		news(s, log, "Counting House: money flows from the boardroom, not the ministry")
+	elseif n == 3 and hp then
+		local f = B.FlNews(hp[1], hp[2], 1)
+		news(s, log, ("%s-%s tension rising; both CEOs accused of lobbying"):format(A, x.b == -1 and "rival" or Bn) .. ((f ~= "" and f:sub(1, 10) ~= "Old wounds") and (". " .. f) or ""))
+	elseif n == 4 then
+		if hp and atWar4(s, hp[1], hp[2]) then
+			news(s, log, ('%s says the war "is nobody\'s fault". Shares of %s up %d%%'):format(cA, A, 3 + math.random(0, 9)))
+		else
+			news(s, log, x.b == -1 and ('%s of %s is "open to a conversation" in %s'):format(cA, A, ct.name) or ("%s and %s CEOs shake hands at %s"):format(A, Bn, ct.name))
+		end
+	end
+end
+-- web wfFeudEnd (F5)
+local function feudEnd(s, log, f)
+	if f.bb == -1 then
+		news(s, log, "No hard feelings. Profit in shared cities is back to normal.", STCEO[f.a] or "?")
+	else
+		local c = capOf(hqC(f.a) or "")
+		news(s, log, ("%s and %s shake hands at %s; the %s-%s rivalry is over"):format(STCEO[f.a] or "?", STCEO[f.bb] or "?", c and c.name or "?", rn(f.a), rn(f.bb)))
+	end
+end
+function B.StRv(s, quiet, log, now)
+	local r, day = stS(s).rv, s.days or 0
+	now = now or os.time()
+	local sk = r.sk
+	if not quiet and (sk.f or 0) > 0 then
+		table.insert(log, ("World: while you were away boardroom rivalries went through %d story beat%s"):format(sk.f, sk.f > 1 and "s" or ""))
+		r.sk = {}
+		sk = r.sk
+	end
+	local function fire(f, n, x)
+		local bit = bit32.lshift(1, n)
+		if bit32.band(f.b, bit) ~= 0 then
+			return
+		end
+		f.b = bit32.bor(f.b, bit)
+		if f.q then
+			return
+		end
+		if quiet then
+			sk.f = (sk.f or 0) + 1
+		else
+			feudBeat(s, log, n, x, now)
+		end
+	end
+	local live = {}
+	for _, x in ipairs(liveFeuds(s, now)) do
+		local k, pk = tostring(x.a) .. "_" .. tostring(x.b) .. "_" .. tostring(x["end"]), tostring(x.a) .. "_" .. tostring(x.b)
+		live[k] = true
+		local f = r.feud[k]
+		if type(f) ~= "table" then
+			f = { d0 = day, b = 0, st = 0, a = x.a, bb = x.b }
+			r.feud[k] = f
+			if (r.cd[pk] or 0) > day then
+				f.q = 1
+			else
+				r.cd[pk] = day + 30
+			end
+		end
+		f.b = tonumber(f.b) or 0
+		local hp = feudPair(s, x)
+		local st = hp and stageOf(s, hp[1], hp[2]) or 0
+		fire(f, 1, x)
+		if day >= (f.d0 or 0) + 2 then
+			fire(f, 2, x)
+		end
+		if st > math.max(f.st or 0, 0) and st >= 1 and st <= 2 then
+			fire(f, 3, x)
+		end
+		f.st = math.max(f.st or 0, st)
+		if (hp and atWar4(s, hp[1], hp[2])) or x["end"] - now <= DAY then
+			fire(f, 4, x)
+		end
+	end
+	for k, f in pairs(r.feud) do
+		if not live[k] and type(f) == "table" then
+			f.b = tonumber(f.b) or 0
+			if bit32.band(f.b, 32) == 0 then -- F5: the feud ended
+				f.b = bit32.bor(f.b, 32)
+				if quiet then
+					if not f.q then
+						sk.f = (sk.f or 0) + 1
+					end
+				elseif Retail.RIVALS[f.a] and (f.bb == -1 or Retail.RIVALS[f.bb]) then
+					feudEnd(s, log, f)
+				end
+			end
+			if bit32.band(f.b, 32) ~= 0 or (f.d0 or 0) < day - 20 then
+				r.feud[k] = nil
+			end
+		elseif type(f) ~= "table" then
+			r.feud[k] = nil
+		end
+	end
+	for k, d in pairs(r.cd) do
+		if (tonumber(d) or 0) <= day then
+			r.cd[k] = nil
+		end
+	end
+end
+-- web stHour, stepped once per game day; at most 24 missed steps catch up quietly
+function B.StoryStep(s, log, now)
+	local st = stS(s)
+	now = now or os.time()
+	if type(st.t) ~= "number" then
+		st.t = now
+		return
+	end
+	local n = 0
+	while now - st.t >= DAY and n < 24 do
+		st.t += DAY
+		n += 1
+		local quiet = now - st.t >= DAY
+		for _, f in ipairs({ B.StRv, B.YsStep, B.StSeen }) do
+			local ok, e = pcall(f, s, quiet, log, now)
+			if not ok then
+				warn("story", e)
+			end
+		end
+	end
+	if now - st.t >= DAY then
+		st.t = now
+	end
+end
+local function storyTick(s, log, ctx)
+	local st = stS(s)
+	B.StoryStep(s, log, ctx and ctx.now)
 	for _, c in ipairs(B.STORY) do
 		if st.u[c.id] == nil then
 			local ok, r = pcall(c.w, s, ctx)
@@ -846,6 +1397,18 @@ local function storyUI(body, kit)
 			txt(c.x, T.ink)
 		else
 			txt("🔒 " .. c.t:match("^[^:]+") .. ": not yet reached")
+		end
+	end
+	-- web storyApp journal: the last 30 story lines
+	kit.section(body, "Journal", nx())
+	local j = type(st.j) == "table" and st.j or {}
+	if #j == 0 then
+		txt("No story lines yet. They appear as the world moves.")
+	end
+	for i = 1, math.min(30, #j) do
+		local x = j[i]
+		if type(x) == "table" and type(x.t) == "string" then
+			txt((x.f and (x.f .. ": ") or "") .. x.t .. ("  · Day %d"):format(tonumber(x.d) or 0), T.ink)
 		end
 	end
 end

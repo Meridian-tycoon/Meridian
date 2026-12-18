@@ -164,6 +164,7 @@ local function load(player)
 		end
 	end
 	s.fleet = s.fleet or {}
+	Fleet.Mig(s) -- web fupMig: old fleet-wide upgrade levels move onto each vehicle once
 	-- drop anything no longer on Roblox (alcohol and drug items were removed 2026-12-16)
 	do
 		local keep = {}
@@ -590,15 +591,22 @@ function handlers.stoproute(player, s, id)
 	v.route = nil
 	return true, "Route stopped"
 end
+-- web vSellOk / vSellP (index.html 11798): only a parked, empty, idle vehicle; price worked out here, never taken from the client
 function handlers.sellveh(player, s, id)
-	local v, i = vehById(s, tonumber(id))
-	if not v or v.arr then
-		return false, "Vehicle is on the road"
+	return Fleet.Sell(s, id)
+end
+-- web fupBuy / fupMax (index.html 1543-1548): per-vehicle Engine tuning / Reinforced chassis
+function handlers.vup(player, s, id, k)
+	if k ~= "spd" and k ~= "cap" then
+		return false, "Unknown upgrade"
 	end
-	local val = math.floor((v.paid or Fleet.ByKey[v.type].cost) * 0.6)
-	s.cash += val
-	table.remove(s.fleet, i)
-	return true, ("Sold for $%d"):format(val)
+	return Fleet.UpBuy(s, id, k)
+end
+function handlers.vupmax(player, s, id, k)
+	if k ~= "spd" and k ~= "cap" then
+		return false, "Unknown upgrade"
+	end
+	return Fleet.UpMax(s, id, k)
 end
 
 -- Companies (coNew / coWithdraw / coMove / coClose / rename).

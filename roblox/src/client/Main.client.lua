@@ -1287,7 +1287,7 @@ local function fleetSection(parent, ci, order)
 			if v.arr then
 				text(r, ("%s #%d · arriving in %.1f h%s"):format(V.name, v.id, math.max(0, v.arr - os.time()) / 3600, v.cargo and (" with " .. math.floor(v.cargo.q) .. " " .. Data.Goods[v.cargo.g].name) or ""), 14, T.muted, BOLD, 1)
 			else
-				text(r, ("%s #%d · %s t%s"):format(V.name, v.id, V.cap, v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, T.ink, BOLD, 1)
+				text(r, ("%s #%d · %s t · %d km/day%s"):format(V.name, v.id, math.floor(V.cap * Fleet.M(v, "cap")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, T.ink, BOLD, 1)
 				local br = buttonRow(r, 2)
 				pill(br, sendVeh == v.id and "Cancel" or "Ship", "solid", function()
 					sendVeh = sendVeh ~= v.id and v.id or nil
@@ -1299,9 +1299,36 @@ local function fleetSection(parent, ci, order)
 						act("stoproute", v.id)
 					end)
 				end
-				pill(br, "Sell " .. money((v.paid or V.cost) * 0.6), "ghost", function()
-					act("sellveh", v.id)
-				end)
+				-- web vsell: only when parked, empty and idle; tap twice to sell (the server re-checks and prices it)
+				if Fleet.SellOk(v) then
+					local armed = false
+					local sb
+					sb = pill(br, "Sell " .. money(Fleet.SellP(v)), "ghost", function()
+						if not armed then
+							armed = true
+							sb.Text = "Tap again: sell " .. money(Fleet.SellP(v))
+							return
+						end
+						act("sellveh", v.id)
+					end)
+				end
+				-- web fupCell: Engine tuning and Reinforced chassis, one level or Max (as many as the cash covers)
+				for ui, k in ipairs(Fleet.FUPK) do
+					local F, l = Fleet.FUP[k], Fleet.Lv(v, k)
+					local mx = l >= F.max
+					text(r, ("%s · Lv %d/%d · +%d%%%s"):format(F.n, l, F.max, math.floor(F.per * l * 100 + 0.5), mx and "" or (", next +" .. math.floor(F.per * (l + 1) * 100 + 0.5) .. "%")), 12, T.muted, BOLD, 9 + ui * 2)
+					if not mx then
+						local ur = buttonRow(r, 10 + ui * 2)
+						pill(ur, "Upgrade · " .. money(Fleet.UpCost(v, k)), "chip", function()
+							act("vup", v.id, k)
+						end)
+						if F.max - l > 1 then
+							pill(ur, "Max · " .. money(Fleet.UpMaxCost(v, k)), "chip", function()
+								act("vupmax", v.id, k)
+							end)
+						end
+					end
+				end
 				if sendVeh == v.id then
 					text(r, "Destination", 12, T.muted, BOLD, 3)
 					local list = {}

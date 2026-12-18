@@ -415,6 +415,46 @@ function W.poll(body, ctx)
 	B.b(it, "Run ads" .. (cost > 0 and (" " .. money(cost)) or ""), function()
 		ctx.act("pres", "ad")
 	end, nil, false, true)
+	W.elect(body, ctx)
+end
+-- Election campaign for the next office (web elHtml, index.html 7201): ads, rallies, debates; the server prices and rolls them
+function W.elect(body, ctx)
+	local s = ctx.state
+	local r, n = Office.Race(s)
+	local O = Office.O[r]
+	if not (O and n) then
+		return
+	end
+	local c, now, E = Office.Camp(s, false), os.time(), Office.EL
+	local here = Office.Here(s) == n and not s.trip
+	local nw = 0
+	pcall(function()
+		nw = game:GetService("Players").LocalPlayer.leaderstats["Net worth"].Value
+	end)
+	local it = B.it(body)
+	B.txt(it, ("🗳 Election campaign · %s of %s"):format(O.n, n), 13, C.ink, BOLD)
+	B.pk(it, "Support", ("%d/100"):format(math.floor((c.sup or 0) + 0.5)), C.blue)
+	local bar = rnd(mk("Frame", { BackgroundColor3 = H("1f2937"), Size = UDim2.new(1, 0, 0, 8), LayoutOrder = nxt() }, it), 4)
+	rnd(mk("Frame", { BackgroundColor3 = H("3b82f6"), BorderSizePixel = 0, Size = UDim2.new(math.clamp((c.sup or 0) / 100, 0, 1), 0, 1, 0) }, bar), 4)
+	B.pk(it, "Win chance from support", ("+%d%%"):format(math.floor(Office.ElBonus(s, r, n) * 100 + 0.5)), C.good)
+	B.pk(it, "Debate win odds", ("%d%%"):format(math.floor(Office.DebateChance(s, nw) * 100 + 0.5)))
+	local ac, rc, dc = Office.ElCost("ad", c), Office.ElCost("ra", c), Office.ElCost("db", c)
+	local rw, dw = math.max(0, (c.rcd or 0) - now), math.max(0, (c.dcd or 0) - now)
+	local full = (c.sup or 0) >= 100
+	local row = B.row(it)
+	B.b(row, ("Ads %s · %d/%d"):format(money(ac), c.ad or 0, E.ad.max), function()
+		ctx.act("office", "camp", "ad")
+	end, nil, not here or full or (c.ad or 0) >= E.ad.max or s.cash < ac)
+	B.b(row, ("Rally %s%s"):format(money(rc), rw > 0 and (" · " .. dur(rw)) or ""), function()
+		ctx.act("office", "camp", "ra")
+	end, nil, not here or full or rw > 0 or s.cash < rc)
+	B.b(row, ("Debate %s%s"):format(money(dc), dw > 0 and (" · " .. dur(dw)) or ""), function()
+		ctx.act("office", "camp", "db")
+	end, nil, not here or full or dw > 0 or s.cash < dc)
+	if not here then
+		B.m(it, ("Travel to %s to campaign."):format(n))
+	end
+	B.m(it, "Support is spent when you run the race and resets if you switch to a different race.")
 end
 
 function W.dip(body, ctx)
