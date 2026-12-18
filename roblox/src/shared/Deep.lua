@@ -4,7 +4,8 @@
 --           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt, tech = {k = species}, rt = {"a|b" = runs}}; ship fields from, rp, rt; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
 -- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
 -- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on your city costs cash, not your life.
--- The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
+-- Before the bunker roll, an ICBM on the city you're in asks Travel.Evac (Air One Evacuation, web evLand in bunkPlayer): if Air One gets
+-- you out, the strike costs you nothing. The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
 -- Alien techs (web ALTK/ALTKX, alTechGive): a species gives up its tech on defeat or once Allied (tribute and gifts get you there);
 -- jump drives/warp drives speed ships up, fuel synthesis/matter forge cut fuel, shields/deflectors cut raid chance and raid losses.
 -- Known routes (web RTS/rtMul): every completed jump on a route cuts its risk 10% (to 40% of base, counted up to 99 runs). Roblox has no
@@ -436,9 +437,21 @@ function D.Tick(s, log, ctx)
 		if ci ~= here or ctx.dev then
 			return
 		end
+		if type(s.trip) == "table" and s.trip.ev then
+			return -- already flying out on an Air One evacuation
+		end
 		local b = D.Bunk(s)
 		local kk = k == "gas" and "nuke" or k
 		local inb = b.inb and b.city == here and b.lv > 0
+		-- web bunkPlayer -> evLand: Air One Evacuation gets you out first (not when your bunker is sure to hold, web evAlert)
+		if not (inb and ((D.BUNK.surv[b.lv] or {})[kk] or 0) >= 1) then
+			local okT, Travel = pcall(function()
+				return require(Shared:WaitForChild("Travel"))
+			end)
+			if okT and type(Travel) == "table" and Travel.Evac and Travel.Evac(s, k, ci, now, log) then
+				return
+			end
+		end
 		if inb and math.random() < ((D.BUNK.surv[b.lv] or {})[kk] or 0) then
 			table.insert(log, ("🛡 Your bunker held: the strike on %s did not reach you"):format(Data.Cities[ci].name))
 			return

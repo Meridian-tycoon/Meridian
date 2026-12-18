@@ -185,6 +185,86 @@ do
 	check("no bunker is fine", (go(s3, LON, "plane")))
 end
 
+-- ---------- Air One Evacuation (web AIRCFG.tiers, evBuy, evLand, evTick, airLose) ----------
+check("evacuation API exists", type(T.Evac) == "function" and type(T.EV) == "table" and #T.EV.tiers == 3)
+if type(T.Evac) == "function" then
+	local function gsave(cash)
+		local s = save({ cash = cash or 20e9, pol = { r = 1, c = "USA" } })
+		T.GovSt(s)
+		return s
+	end
+	do
+		local s = gsave()
+		local ok, msg = T.GovAct(s, "evbuy")
+		check("evbuy needs Air One", not ok and msg == "Requires Air One" and s.cash == 20e9, msg)
+		s.a1.own = true
+		ok = T.GovAct(s, "evbuy")
+		check("tier 1 bought with cash", ok and s.a1.ev == 1 and s.cash == 20e9 - 1.5e9)
+		T.GovAct(s, "evbuy")
+		T.GovAct(s, "evbuy")
+		check("tiers 2 and 3 paid on top", s.a1.ev == 3 and s.cash == 20e9 - 9e9)
+		ok, msg = T.GovAct(s, "evbuy")
+		check("max tier refused", not ok and s.cash == 20e9 - 9e9, msg)
+		local p = gsave(1e9)
+		p.a1.own = true
+		ok = T.GovAct(p, "evbuy")
+		check("short of cash: refused, nothing paid", not ok and p.a1.ev == 0 and p.cash == 1e9)
+		local o = save({ cash = 20e9, a1 = { own = true, tl = 1 } })
+		ok = T.GovAct(o, "evbuy")
+		check("out of office: refused", not ok and o.cash == 20e9)
+		local old = { cash = 1, a1 = { own = true, tl = 2 } }
+		T.GovSt(old)
+		check("old save defaults", old.a1.ev == 0 and old.a1.cd == 0 and old.a1.n == 0)
+	end
+	local never = function()
+		return 0.99
+	end
+	do
+		local s = gsave()
+		s.a1.own, s.a1.ev = true, 1
+		local log = {}
+		check("a missile is not an ICBM: no evacuation", not T.Evac(s, "msl", NY, clock, log, never) and s.trip == nil)
+		check("a strike on another city: no evacuation", not T.Evac(s, "icbm", CHI, clock, log, never))
+		s.unh = { [tostring(PIT)] = clock + 1e6 }
+		local cash = s.cash
+		local ok = T.Evac(s, "icbm", NY, clock, log, never)
+		check("ICBM on your city: Air One gets you out", ok and s.trip and s.trip.ev and s.trip.a1 and s.trip.from == NY and s.trip.to ~= NY and s.cash == cash)
+		check("flies to the nearest habitable city", s.trip and s.trip.to ~= PIT and Data.Cities[s.trip.to] ~= nil)
+		check("cooldown of tier days (game day = 1 h)", s.a1.cd == clock + 10 * 3600 and s.a1.n == 1)
+		check("flight 60-600 s", s.trip and s.trip.arr - s.trip.dep >= 60 and s.trip.arr - s.trip.dep <= 600)
+		check("already flying: no second evacuation", not T.Evac(s, "icbm", NY, clock, log, never))
+		s.trip = nil
+		check("on cooldown: no evacuation", not T.Evac(s, "icbm", NY, clock + 3600, log, never))
+		check("after the cooldown it works again", T.Evac(s, "icbm", NY, clock + 10 * 3600, log, never))
+	end
+	do
+		-- at war: enemy fighters may shoot Air One up; it is written off and the upgrade is lost
+		local s = gsave()
+		s.a1.own, s.a1.ev = true, 1
+		s.pol.mil = { wars = { China = {} } }
+		local seq = { 0.1, 0.99 } -- attacked; escort (2 jets = 30%) fails
+		local log = {}
+		local ok = T.Evac(s, "icbm", NY, clock, log, function()
+			return table.remove(seq, 1) or 0.99
+		end)
+		check("shot up: you still got out", ok and s.trip ~= nil)
+		check("Air One written off, upgrade lost", s.a1.own == false and s.a1.ev == 0)
+	end
+	do
+		local s = gsave()
+		s.a1.own, s.a1.ev = true, 2
+		s.pol.r = -1
+		check("out of office: no evacuation", not T.Evac(s, "icbm", NY, clock, {}, never))
+		local log = {}
+		T.Tick(s, log)
+		check("leaving office wipes the upgrade (airLose)", s.a1.ev == 0 and log[1] and log[1]:find("lost your office") ~= nil)
+		s.pol.r = 1
+		s.a1.ev, s.a1.own = 1, false
+		T.Tick(s, {})
+		check("losing Air One wipes the upgrade", s.a1.ev == 0)
+	end
+end
+
 print(("travel: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")
