@@ -5366,8 +5366,11 @@ return {
 	DataStoreName = "MeridiaSave_v1",
 	-- Roblox user ids allowed to import a web save ("Copy save for Roblox" in the web game's Dev tab).
 	-- Find yours on your Roblox profile URL: roblox.com/users/<id>/profile
+	-- Mark's UserId goes here (it is not written anywhere in the repo yet). Until it is, the server also counts the place's owner
+	-- (game.CreatorId when a user, not a group, owns the place: Mark's Vanzmtl account for Meridia Tycoon) as a dev at once, so dev ids
+	-- never depend on the username lookup alone.
 	DevUserIds = {},
-	-- Usernames work too; the server looks up their user id when it starts.
+	-- Usernames work too; the server looks up their user id when it starts and retries until the lookup works.
 	DevUsernames = { "Vanzmtl" },
 	-- Testing switch: true = dev accounts are treated as normal players by antitrust probes, fines and lobbying only
 	-- (all other dev powers stay). Mark turned it on 2026-12-17 to test the probe card; set it back to false when done.
@@ -11947,7 +11950,7 @@ return I
 --   st = { get(key) -> ok, v|nil ; update(key, fn) -> ok, v|nil (atomic UpdateAsync: fn(old) returns the new value or nil = refused) ;
 --          remove(key) -> ok }   one MemoryStore sorted map shared by every server:
 --     "ipo:<uid>-<GUID>"  a listing (kind "ipo"; one per listing, a relisting gets a new key) =
---        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt, rq,
+--        {u, tk, name, N, pub, pool, E, E72, bk, ref, fAt, sent, sentAt, soAt, st = live|halt|delisted, outPx, at, dps, dpsAt, rq, ra,
 --         h = {[holderUid] = {q, i, a, v, x, t, ot, d0, dq, dps, n}}}
 --        h is the hold docs: the listing, not the save, is the record of who holds what (q), their 24 h window (d0, dq), last trade
 --        (t, for the 1-minute rule) and last collected dividend marker (dps). i = the id of the holder's last order on this listing with
@@ -11956,7 +11959,10 @@ return I
 --        never pays anything: an order is paid once, from the pending record in the save).
 --        rq: shares held by players when the founder published the listing again after it expired (pub - pool then). Its holder
 --        entries were lost with it, so each holder restores its own entry from its save (order "rst", once, no cash moves), at most
---        rq shares in all: a stale save can't create shares (or the cash a sale of them would pay).
+--        rq shares in all: a stale save can't create shares (or the cash a sale of them would pay). ra: when it was published again.
+--        Once HKEEP has passed since ra, what is left of rq goes back to the pool (rq = 0): an empty entry is dropped only HKEEP
+--        after its last order (always after ra), so a save from before the drop can never restore shares the holder sold, and rq
+--        counted too high (trades after the founder's last mirror) is reconciled with the pool.
 --     "tk:<TICKER>"       the ticker reservation {u, k = listing key} (web ipotk)
 --   ctx = { uid, name, now, dev, syncing (Online.JOIN window), id() -> "<uid>-<GUID>", save() -> ok, real(tk) -> true for a real stock,
 --           all = {key = clean listing} (the server's board cache, refreshed every 30 s), full (the cache holds every listing) }
@@ -12064,6 +12070,7 @@ function T.Clean(v, id)
 		dps = n0(v.dps),
 		dpsAt = n0(v.dpsAt),
 		rq = math.floor(n0(v.rq)),
+		ra = n0(v.ra ~= nil and v.ra or v.at), -- listings republished before ra existed: at is the republish time
 		h = {},
 	}
 	if type(v.h) == "table" then
@@ -12260,8 +12267,18 @@ function T.Forget(uid)
 	busy[uid] = nil
 end
 
+-- rq left HKEEP after the republish goes back to the pool (see the header); runs on every write before the holder entries are
+-- pruned, so it always ends no later than an empty entry of this listing can be dropped
+local function rqEnd(l, now)
+	if l.rq > 0 and now - l.ra >= T.HKEEP then
+		l.pool = math.min(l.pub, l.pool + l.rq)
+		l.rq = 0
+	end
+end
+T._rqEnd = rqEnd
 -- the listing side of an order (runs inside UpdateAsync on a fresh copy l; checks everything again). true, or false + reason
 local function prune(l, now)
+	rqEnd(l, now)
 	local n = 0
 	for k, e in pairs(l.h) do
 		if e.q <= 0 and now - math.max(e.t, e.ot) >= T.HKEEP then
@@ -12803,6 +12820,7 @@ local function newDoc(s, ctx, o, now, pool, dps, sent, rq)
 		dps = dps,
 		dpsAt = now,
 		rq = rq or 0,
+		ra = now,
 		h = {},
 	}
 end
@@ -12876,13 +12894,17 @@ local function founder(s, ctx, st, A, log)
 	end
 	if not d then -- expired (nobody touched it for 45 days) or the first write was lost: publish it again. The holder entries went
 		-- with it: the shares players held then (pub - pool) stay out of the pool as rq, and each holder restores its own entry from
-		-- its save (holdings, order "rst")
-		local pool = math.max(0, math.min(o.pool or o.pub, o.pub))
+		-- its save (holdings, order "rst"). held is the last mirrored count (pub - pool on the listing, which bb / so leave alone);
+		-- o.pool is only the fallback before the first mirror. Trades after that mirror can't be seen here: rq left over HKEEP
+		-- after the republish goes back to the pool (rqEnd)
+		local held = tonumber(o.held) or (o.pub - (o.pool or o.pub))
+		held = math.max(0, math.min(math.floor(held), o.pub))
+		local pool = o.pub - held
 		st.update(key, function(old)
 			if old ~= nil then
 				return nil
 			end
-			return newDoc(s, ctx, o, now, pool, o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25), o.pub - pool)
+			return newDoc(s, ctx, o, now, pool, o.pdps or 0, cl(I.Sent(o, now), 0.8, 1.25), held)
 		end)
 		return
 	end
@@ -12902,6 +12924,7 @@ local function founder(s, ctx, st, A, log)
 			if not l or l.st == "delisted" then
 				return nil
 			end
+			rqEnd(l, now)
 			local sec = math.max(0, now - l.fAt - 5)
 			local mx = math.min(l.E + 990 + l.E * sec / 36000 * 0.98, l.E * 1.5 + 990)
 			l.E = math.floor(math.max(0, math.min(o.E or 0, mx)) * 100 + 0.5) / 100
@@ -20716,7 +20739,9 @@ return OS
 --         failed save or crash is replayed exactly once and nothing is paid twice.
 -- Rules and flow only here; no Roblox services are touched at load, storage is injected (roblox/tools/test_online.luau):
 --   st  = { qget(uid) -> ok, box|nil ; qupdate(uid, fn) -> ok }   fn(oldBox) returns the new box, or nil to leave it
---   ctx = { uid, name, dev, now, save() -> ok, id() -> unique string, devUid(uid) -> bool }
+--   ctx = { uid, name, dev, now, save() -> ok, id() -> unique string, devUid(uid) -> bool, devPending() -> bool (optional) }
+--   devPending: true while the server is still looking up the dev UserIds (Config.DevUsernames). Sweep then leaves entries above O.CAP
+--   in the inbox instead of dropping them unpaid, because their sender may be the dev (paid up to O.DEVCAP once the ids are known).
 -- Business auctions between players live in Shared/PAuction.lua (phone Biz Auctions).
 -- The player goods exchange lives in Shared/PMarket.lua (phone Player Market). Not ported: fuel market, ore exchange, shared wars and cabinets
 -- (a Roblox server holds separate worlds per player; those need a shared world first).
@@ -20730,6 +20755,7 @@ O.HIST = 10 -- web xfLog keeps 10
 O.busy, O.pend, O.sweeping, O.flushing = {}, {}, {}, {}
 O.JOIN = 20 -- seconds after joining before sends and sweeps run (the last server's leave-save may still land)
 O.SYNC = "Your bank is syncing, try again in a few seconds"
+O.UIDMAX = 2 ^ 53 -- Roblox UserIds are whole numbers below this (inf / 1e300 are refused)
 
 -- whole-dollar amount like web Math.floor(+XF.amt||0): NaN (tonumber("nan"), a NaN remote arg) becomes 0; ±inf stays and is refused by Check
 local function whole(v)
@@ -20841,7 +20867,7 @@ function O.Send(s, ctx, st, to, toName, amt, note)
 	O.S(s)
 	to = tonumber(to)
 	amt = whole(amt)
-	if not to or to <= 0 or to ~= math.floor(to) then
+	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to send to"
 	end
 	if to == ctx.uid then
@@ -20912,7 +20938,7 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	end
 	to = tonumber(to)
 	amt = whole(amt)
-	if not to or to <= 0 or to ~= math.floor(to) then
+	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
 	end
 	if to == ctx.uid then
@@ -20951,15 +20977,20 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 		if not okD then
 			r = "err"
 		end
+		-- dev-side history row (g = grant: nothing was taken from the dev); q = still on its way, fail = not sent
+		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = e.n, g = 1 }
+		hist(s, ent)
 		if r == "ok" then
 			s.xfo[id] = nil
 			ctx.save()
 			return true, ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
 		elseif r == "full" then
 			s.xfo[id] = nil
+			ent.fail = true
 			ctx.save()
 			return false, ("%s has too many transfers waiting. Grant not sent"):format(toName), r
 		end
+		ent.q = true
 		return true, ("💰 Grant of %s to %s is on its way (the bank is slow right now)"):format(money(amt), toName), r
 	end)
 end
@@ -20986,18 +21017,28 @@ function O._flush(s, ctx, st, log)
 			s.xfo[id] = nil
 		else
 			local r = O.Deliver(st, e)
+			local ev = whole(e.v) -- a corrupted entry (v not a number) must not make money() error and stall this Flush every minute
 			if e.g and (r == "ok" or r == "full") then
 				-- a dev grant (O.Grant): nothing was taken, so nothing is refunded
 				s.xfo[id] = nil
-				table.insert(log, r == "ok" and ("💰 Your grant of %s to %s was delivered"):format(money(e.v), tostring(e.tn)) or ("💰 %s had too many transfers waiting. Grant not sent"):format(tostring(e.tn)))
+				for _, h in ipairs(s.xf) do
+					if h.to and h.g and h.u == e.to and h.v == e.v and h.t == e.t then
+						h.q = nil
+						if r == "full" then
+							h.fail = true
+						end
+					end
+				end
+				table.insert(log, r == "ok" and ("💰 Your grant of %s to %s was delivered"):format(money(ev), tostring(e.tn)) or ("💰 %s had too many transfers waiting. Grant not sent"):format(tostring(e.tn)))
 			elseif r == "ok" then
 				s.xfo[id] = nil
+				-- sent rows only (h.to, not a grant): a received row with the same player, amount and second is not this transfer
 				for _, h in ipairs(s.xf) do
-					if h.u == e.to and h.v == e.v and h.t == e.t then
+					if h.to and not h.g and h.u == e.to and h.v == e.v and h.t == e.t then
 						h.q = nil
 					end
 				end
-				table.insert(log, ("💸 Your %s to %s was delivered"):format(money(e.v), tostring(e.tn)))
+				table.insert(log, ("💸 Your %s to %s was delivered"):format(money(ev), tostring(e.tn)))
 			elseif r == "full" then
 				s.xfo[id] = nil
 				local v = whole(e.v)
@@ -21007,7 +21048,7 @@ function O._flush(s, ctx, st, log)
 				-- mark the original "on its way" row as failed; add a row only if it has scrolled out of the history
 				local row
 				for _, h in ipairs(s.xf) do
-					if h.u == e.to and h.v == e.v and h.t == e.t and not h.fail then
+					if h.to and not h.g and h.u == e.to and h.v == e.v and h.t == e.t and not h.fail then
 						row = h
 						break
 					end
@@ -21017,7 +21058,7 @@ function O._flush(s, ctx, st, log)
 				else
 					hist(s, { to = tostring(e.tn), u = e.to, v = e.v, t = ctx.now, fail = true })
 				end
-				table.insert(log, ("💸 %s had too many transfers waiting. Refunded %s"):format(tostring(e.tn), money(e.v)))
+				table.insert(log, ("💸 %s had too many transfers waiting. Refunded %s"):format(tostring(e.tn), money(finite(v) and v > 0 and v or 0)))
 			end
 		end
 	end
@@ -21043,12 +21084,26 @@ function O._sweep(s, ctx, st, log)
 	end
 	local q = type(box) == "table" and type(box.q) == "table" and box.q or {}
 	local inq, claim, any = {}, {}, false
+	-- while the dev UserIds are still being looked up a dev sender looks like a normal player: leave entries above O.CAP (up to
+	-- O.DEVCAP) in the inbox for a later sweep instead of tombstoning them unpaid
+	local pend = type(ctx.devPending) == "function" and ctx.devPending() == true
 	for _, e in ipairs(q) do
 		if type(e) == "table" and type(e.id) == "string" then
 			inq[e.id] = true
+			local amt = whole(e.v)
+			local f = tonumber(e.f)
+			if
+				pend
+				and not s.xfd[e.id]
+				and tonumber(e.to) == ctx.uid
+				and finite(amt)
+				and amt > O.CAP
+				and amt <= O.DEVCAP
+				and not (f and ctx.devUid(f))
+			then
+				continue -- kept for later: not paid, not claimed, not tombstoned
+			end
 			if not s.xfd[e.id] then
-				local amt = whole(e.v)
-				local f = tonumber(e.f)
 				-- same check as xfClaim: addressed to me, $1 up to the sender's cap (NaN and ±inf are never paid)
 				if tonumber(e.to) == ctx.uid and finite(amt) and amt >= O.MIN and amt <= ((f and ctx.devUid(f)) and O.DEVCAP or O.CAP) then
 					s.cash += amt
@@ -21314,7 +21369,12 @@ local function sendUI(body, kit)
 		n += 1
 		kit.section(body, "Recent transfers", n)
 		for _, x in ipairs(s.xf) do
-			local line = x.to and ("−%s to %s"):format(kit.money(x.v), esc(x.to)) or ("+%s from %s"):format(kit.money(x.v), esc(tostring(x.from)))
+			local v = tonumber(x.v) or 0
+			local line = x.to and (x.g and ("💰 granted %s to %s"):format(kit.money(v), esc(x.to)) or ("−%s to %s"):format(kit.money(v), esc(x.to)))
+				or ("+%s from %s"):format(kit.money(v), esc(tostring(x.from)))
+			if x.q then
+				line ..= " · on its way"
+			end
 			if x.fail then
 				line ..= " · failed"
 			end
@@ -21345,6 +21405,10 @@ return O
 --          remove(id) -> ok
 --          qget(uid) -> ok, {payout}                  each seller's payout queue lives in a DataStore (durable)
 --          qupdate(uid, fn) -> ok }                   atomic: fn(oldList) returns the new list, or nil to leave it
+--   The seller's queue also holds one tombstone per auction that had a winner: {tb = listing id, st = "sold"|"back", t, ...}
+--   (no `id`, so it is never taken for a payout). It outlives the listing's TTL (kept P.TOMB, pruned by age only) and the first
+--   one written decides the auction: the winner writes "sold" before the listing can become "sold"; the seller writes "back"
+--   before a listing with bids can become "back". So a listing that is gone was sold only if a "sold" tombstone says so.
 --   ctx = { uid, name, dev, now, save() -> ok, value(shop) -> game sale value, block(k, city) -> "" | why, unh(city) -> bool,
 --           bizName(k), cityName(city) }
 -- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at}: st "open" -> "sold" (winner claimed) | "back" (seller took it back).
@@ -21364,6 +21428,7 @@ P.LFEE, P.LMIN, P.LMAX = 0.01, 50, 25e4 -- BAC.lfee / lmin / lmax
 P.CAP = 5e11 -- BAC.cap (same as a player transfer)
 P.TTL = P.LEN + P.GRACE + 7 * 86400 -- MemoryStore expiry for a listing (reset on every write): the auction, the claim window and a week
 P.KEEP = 60 * 86400 -- collected payout ids are remembered at least this long, and until the payout queue no longer holds them (so one can't be collected twice)
+P.TOMB = 365 * 86400 -- tombstones in the seller's queue are kept this long (by age only, never by count)
 P.ESCMAX = 10 -- escrowed bids checked per sweep (the rest wait for the next sweeps, in turn)
 P.DOWN = "Business auctions are unavailable here (they need a live Roblox server with API services on)"
 P.BUSY = "The auction service didn't answer. Nothing is lost: it's put right within a minute"
@@ -21409,6 +21474,45 @@ function P.Id(uid, shopId)
 end
 function P.PayId(a)
 	return tostring(a.id) .. "_" .. tostring(a.e)
+end
+-- the seller's uid from a listing id (P.Id): whose queue holds the auction's tombstone
+function P.Seller(id)
+	return tonumber(tostring(id):match("^(%-?%d+)_"))
+end
+-- the tombstone for listing id in a queue (nil if none)
+function P.FindTomb(q, id)
+	for _, y in ipairs(type(q) == "table" and q or {}) do
+		if type(y) == "table" and y.id == nil and y.tb == id then
+			return y
+		end
+	end
+	return nil
+end
+-- write rec into the seller's queue unless a tombstone for that listing is already there (first writer wins).
+-- Returns ok, the tombstone that stands (rec, or the earlier one)
+local function tomb(st, su, rec)
+	if not su then
+		return false, nil
+	end
+	local have
+	local ok = st.qupdate(su, function(q)
+		q = type(q) == "table" and q or {}
+		have = P.FindTomb(q, rec.tb)
+		if have then
+			return nil
+		end
+		have = rec
+		table.insert(q, rec)
+		return q
+	end)
+	if not ok or not have then
+		return false, nil
+	end
+	return true, have
+end
+-- a listing rebuilt from a "sold" tombstone (once the listing record has expired)
+local function fromTomb(id, t)
+	return { id = id, uid = t.uid, k = t.k, c = t.c, lv = t.lv, menu = t.menu, hi = t.hi, hb = t.w, hn = t.wn, e = t.e, ts = t.t, st = "sold" }
 end
 function P.Count(s)
 	local n = 0
@@ -21668,10 +21772,15 @@ local function drain(s, ctx, st, A, log)
 	-- queue no longer holds it, so a replay is cleared and never paid twice. A payout older than KEEP is only paid while
 	-- A.mine still holds its listing (Collect, drain and the sold branch clear it), so a replay after its A.done id was
 	-- pruned is cleared from the queue but not paid again
-	local inq, drop = {}, {}
+	local inq, drop, tombs = {}, {}, {}
 	local added, n0, clear = {}, #log, false
 	for _, p in ipairs(q) do
-		if type(p) == "table" and p.id then
+		if type(p) == "table" and p.id == nil and p.tb then
+			tombs[p.tb] = p
+			if ctx.now - (tonumber(p.t) or 0) > P.TOMB then
+				clear = true -- an old tombstone to prune
+			end
+		elseif type(p) == "table" and p.id then
 			inq[p.id] = true
 			if not A.pay[p.id] and not A.done[p.id] and ctx.now - (tonumber(p.t) or 0) > P.KEEP and not A.mine[p.a] then
 				drop[p.id] = true
@@ -21708,7 +21817,8 @@ local function drain(s, ctx, st, A, log)
 			end
 			local keep = {}
 			for _, p in ipairs(cur) do
-				if not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id] or drop[p.id])) then
+				local oldT = type(p) == "table" and p.id == nil and p.tb and ctx.now - (tonumber(p.t) or 0) > P.TOMB
+				if not oldT and not (type(p) == "table" and p.id and (A.pay[p.id] or A.done[p.id] or drop[p.id])) then
 					table.insert(keep, p)
 					if type(p) == "table" and p.id then
 						left[p.id] = true
@@ -21732,17 +21842,32 @@ local function drain(s, ctx, st, A, log)
 			ch = true
 		end
 	end
-	return true, ch
+	return true, ch, tombs
 end
 
 -- a listing that is no longer in the auction house: sold (the payout is in the queue) or never written / expired (take it back)
 local function settleGone(s, ctx, st, A, id, m, log)
-	if not drain(s, ctx, st, A, log) then
+	local okD, _, tombs = drain(s, ctx, st, A, log)
+	if not okD then
 		return false
 	end
 	if not A.mine[id] then
 		return true
 	end
+	local t = tombs and tombs[id]
+	if t and t.st == "sold" then
+		-- sold (the winner wrote this before the listing became "sold") and the record has expired since: the business stays
+		-- sold and the payout is booked from the tombstone (same payout id as the winner's, so never twice)
+		local pid = P.PayId({ id = id, e = t.e })
+		if not A.pay[pid] and not A.done[pid] then
+			A.pay[pid] = { id = pid, a = id, to = ctx.uid, from = t.w, fn = t.wn, amt = t.hi, k = t.k, c = t.c, lv = t.lv, t = tonumber(t.t) or ctx.now }
+			local bn, cn = nm(ctx, t.k, t.c)
+			table.insert(log, ("🔨 %s won your %s in %s. Collect %s in Biz Auctions"):format(tostring(t.wn), bn, cn, money(P.Net(t.hi))))
+		end
+		A.mine[id] = nil
+		return true
+	end
+	-- no "sold" tombstone: never sold (never listed, taken back, or ended unclaimed)
 	local bn, cn = nm(ctx, m.x.k, m.x.city)
 	giveBack(s, A, id, m, m.pend)
 	table.insert(log, ("🔨 %s in %s is back with you%s"):format(bn, cn, m.pend and (" (listing fee " .. money(m.fee or 0) .. " refunded)") or ""))
@@ -21784,7 +21909,7 @@ local function finish(s, ctx, st, A, id, a, e, log)
 	local x = { id = nid, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu }
 	table.insert(s.shops, x)
 	s.nextId += 1
-	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
+	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = tonumber(a.ts) or ctx.now }
 	A.out[p.id] = p
 	local bn, cn = nm(ctx, a.k, a.c)
 	table.insert(log, ("🔨 You won the auction: %s Lv %d in %s for %s"):format(bn, a.lv or 1, cn, money(hi)))
@@ -21813,20 +21938,30 @@ end
 
 -- seller takes the business back (st "back"): before any bid, after an end with no bids, or 7 days after an unclaimed end
 local function takeBack(s, ctx, st, A, id, m, log)
-	if m.pend then
-		-- the listing may have landed: if it is open, the save must stop saying "listing…" before "back" is written
-		-- (a reload would otherwise refund the fee); if it never landed, the update below finds it gone and refunds
-		local okG, cur = st.get(id)
-		if not okG then
+	local okG, cur = st.get(id)
+	if not okG then
+		return false, P.BUSY
+	end
+	if m.pend and cur and cur.st == "open" then
+		-- the listing landed: the save must stop saying "listing…" before "back" is written (a reload would otherwise
+		-- refund the fee); if it never landed, the update below finds it gone and refunds
+		m.pend = nil
+		if not ctx.save() then
+			m.pend = true
 			return false, P.BUSY
 		end
-		if cur and cur.st == "open" then
-			m.pend = nil
-			if not ctx.save() then
-				m.pend = true
-				return false, P.BUSY
-			end
+	end
+	-- a listing with a winner: the "back" tombstone goes in first, unless the winner's "sold" one is already there
+	local tombed = false
+	if cur and cur.st == "open" and (cur.hb or 0) ~= 0 and ctx.now >= (cur.e or 0) + P.GRACE then
+		local okT, t = tomb(st, ctx.uid, { tb = id, st = "back", t = ctx.now, e = cur.e, w = cur.hb })
+		if not okT then
+			return false, P.BUSY
 		end
+		if t.st ~= "back" then
+			return false, "It has been sold: the payout appears here shortly"
+		end
+		tombed = true
 	end
 	local why
 	local okU, v = st.update(id, function(a)
@@ -21841,6 +21976,10 @@ local function takeBack(s, ctx, st, A, id, m, log)
 		end
 		if (a.hb or 0) ~= 0 and ctx.now < (a.e or 0) + P.GRACE then
 			why = "bids"
+			return nil
+		end
+		if (a.hb or 0) ~= 0 and not tombed then
+			why = "busy" -- it has a winner: the "back" tombstone must go in first (next try)
 			return nil
 		end
 		a.st = "back"
@@ -21864,6 +22003,8 @@ local function takeBack(s, ctx, st, A, id, m, log)
 		return false, P.BUSY
 	elseif why == "bids" then
 		return false, "It already has bids: it sells when the auction ends"
+	elseif why == "busy" then
+		return false, P.BUSY
 	end
 	return false, "It has been sold: the payout appears here shortly"
 end
@@ -22004,14 +22145,28 @@ function P.Sweep(s, ctx, st, opts)
 			if e and okG and A.esc[id] == e then
 				local top = a and a.hb == ctx.uid
 				local bn, cn = nm(ctx, e.k, e.c)
-				if not a and e.claim and ctx.now >= math.max(tonumber(e.e) or 0, tonumber(e.claim) or 0) + P.TTL then
-					-- I started claiming it (the flag is saved before "sold" is written) and the record has expired since: it may
-					-- have been sold to me before a crash lost my claim (the seller was paid from it). Refunding could pay twice,
-					-- so the escrow is settled as spent. A missing record I never claimed was never sold to me: refunded below.
+				local t, okT = nil, true
+				if not a and e.claim then
+					-- I started claiming it and the record is gone: the seller's tombstone says whether it was sold to me
+					local okQ, q = st.qget(P.Seller(id) or 0)
+					okT = okQ and true or false
+					t = okQ and P.FindTomb(q, id) or nil
+				end
+				local claimT = tonumber(e.claim) or 0
+				if not okT then
+					-- the tombstone can't be read now: try again next sweep
+				elseif t and t.st == "sold" and t.w == ctx.uid then
+					-- sold to me, but a crash or a failed call stopped my claim and the record has expired since: finish it
+					finish(s, ctx, st, A, id, fromTomb(id, t), e, log)
+				elseif not a and e.claim and not t and ctx.now >= (e.tb and (claimT + P.TOMB) or (math.max(tonumber(e.e) or 0, claimT) + P.TTL)) then
+					-- no tombstone and too old to tell (a claim from before tombstones, or one past P.TOMB): it may have been
+					-- sold to me before a crash lost my claim (the seller was paid from it). Refunding could pay twice, so the
+					-- escrow is settled as spent. A missing record I never claimed was never sold to me: refunded below.
 					A.esc[id] = nil
 					table.insert(log, ("🔨 The auction for %s in %s ended long ago and its record has expired: the %s escrow can't be returned"):format(bn, cn, money(tonumber(e.amt) or 0)))
 					ch = true
 				elseif not a or a.st == "back" or not top then
+					-- (a missing record with no "sold" tombstone for me was never sold to me: "sold" is written only after it)
 					local amt = tonumber(e.amt) or 0
 					A.esc[id] = nil
 					s.cash += amt
@@ -22032,23 +22187,41 @@ function P.Sweep(s, ctx, st, opts)
 					end
 					local claim = ctx.now >= (a.e or 0)
 					if claim and not e.claim then
-						-- the claim flag (when I first tried) is in the saved game before "sold" can be written
-						e.claim = ctx.now
+						-- the claim flag (when I first tried) is in the saved game before "sold" can be written; tb: this claim
+						-- writes a "sold" tombstone first, so a missing record without one was never sold to me
+						e.claim, e.tb = ctx.now, true
 						if not ctx.save() then
-							e.claim = nil
+							e.claim, e.tb = nil, nil
 							claim = false
 						end
 					end
 					if claim then
-						local okU, v = st.update(id, function(cur)
-							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
-								return nil
+						-- the "sold" tombstone goes in the seller's queue first (unless the seller's "back" one is there)
+						local okW, tw = tomb(st, P.Seller(id), { tb = id, st = "sold", w = ctx.uid, wn = ctx.name, uid = a.uid, hi = a.hi, k = a.k, c = a.c, lv = a.lv, menu = a.menu, e = a.e, t = ctx.now })
+						if okW and tw.st == "back" then
+							-- the seller took it back first: it can't be sold now
+							local amt = tonumber(e.amt) or 0
+							A.esc[id] = nil
+							s.cash += amt
+							table.insert(log, ("🔨 Auction for %s in %s closed: %s back from escrow"):format(bn, cn, money(amt)))
+							ch = true
+						elseif okW and tw.w == ctx.uid then
+							local seen
+							local okU, v = st.update(id, function(cur)
+								seen = cur
+								if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
+									return nil
+								end
+								cur.st, cur.ts = "sold", tw.t
+								return cur
+							end)
+							if okU and v then
+								finish(s, ctx, st, A, id, v, e, log)
+							elseif okU and seen == nil then
+								finish(s, ctx, st, A, id, fromTomb(id, tw), e, log) -- the record expired meanwhile
+							elseif okU and seen.st == "sold" and seen.hb == ctx.uid then
+								finish(s, ctx, st, A, id, seen, e, log)
 							end
-							cur.st = "sold"
-							return cur
-						end)
-						if okU and v then
-							finish(s, ctx, st, A, id, v, e, log)
 						end
 					end
 				end
@@ -31714,20 +31887,42 @@ local function b64decode(data)
 	end))
 end
 
+-- Dev ids: Config.DevUserIds, the place owner (a user-owned place: game.CreatorId), and Config.DevUsernames looked up here. A failed
+-- lookup is retried (5 s, doubling up to 5 min) instead of once per server; until every name is found Economy.DevPending() is true
+-- and Send Money sweeps keep entries above Online.CAP in the inbox (a dev's grant or Send) instead of dropping them unpaid.
 local devIds = table.clone(Config.DevUserIds)
-for _, name in ipairs(Config.DevUsernames or {}) do
-	task.spawn(function()
-		local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
-		if ok and id then
-			table.insert(devIds, id)
-			local p = Players:GetPlayerByUserId(id)
-			if p then
-				push(p)
-			end
-		else
-			warn("Meridia: couldn't find Roblox user", name)
+do
+	pcall(function()
+		if game.CreatorType == Enum.CreatorType.User and game.CreatorId > 0 and not table.find(devIds, game.CreatorId) then
+			table.insert(devIds, game.CreatorId)
 		end
 	end)
+	local left = #(Config.DevUsernames or {})
+	function Economy.DevPending()
+		return left > 0
+	end
+	for _, name in ipairs(Config.DevUsernames or {}) do
+		task.spawn(function()
+			local wait = 5
+			while true do
+				local ok, id = pcall(Players.GetUserIdFromNameAsync, Players, name)
+				if ok and tonumber(id) then
+					if not table.find(devIds, id) then
+						table.insert(devIds, id)
+					end
+					left -= 1
+					local p = Players:GetPlayerByUserId(id)
+					if p then
+						push(p)
+					end
+					return
+				end
+				warn("Meridia: couldn't find Roblox user", name, "- retrying in", wait, "s")
+				task.wait(wait)
+				wait = math.min(wait * 2, 300)
+			end
+		end)
+	end
 end
 
 function Economy.IsDev(player)
@@ -33054,6 +33249,7 @@ do
 			devUid = function(uid)
 				return Economy.IsDev({ UserId = uid })
 			end,
+			devPending = Economy.DevPending,
 			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
 			save = function()
 				if not store or states[player] ~= s then
@@ -33097,6 +33293,8 @@ do
 			warn("Meridia: transfer sweep failed for", player.Name, l2)
 		end
 	end
+	-- the dev grant block below sweeps a recipient in this server at once (kept on Economy: no new top-level local)
+	Economy.XfSweep = sweep
 	local function ping(uid)
 		pcall(function()
 			game:GetService("MessagingService"):PublishAsync("meridia_xf", uid)
@@ -33838,7 +34036,8 @@ end)
 -- into the recipient's Send Money inbox (DataStore "meridia_xfer_v1", same key, UpdateAsync, idempotent id); only a server-verified dev
 -- (Economy.IsDev) can send one, and the recipient's server pays it on its normal sweep (join after the Online.JOIN window / 60 s / ping),
 -- capped at Online.DEVCAP because the entry's sender is the dev UserId. An undelivered grant stays in the dev's s.xfo and the Send Money
--- 60 s flush retries it (no refund: nothing was taken). Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
+-- 60 s flush retries it (no refund: nothing was taken). The dev gets a history row (g = 1, "granted"); a recipient in this server is
+-- swept at once (Economy.XfSweep); a failed grant save warns. Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
 -- cash, Shared/Deep.lua), so there is nobody to bring back.
 do
 	local GO = require(Shared:WaitForChild("Online"))
@@ -33915,18 +34114,28 @@ do
 			devUid = function(uid)
 				return Economy.IsDev({ UserId = uid })
 			end,
+			devPending = Economy.DevPending,
 			save = function()
 				if not store or states[player] ~= s then
+					warn("Meridia: grant save skipped for", player.Name, "(no DataStore or the save is no longer loaded)")
 					return false
 				end
-				return (pcall(function()
+				local okS, err = pcall(function()
 					store:SetAsync("u" .. player.UserId, s)
-				end))
+				end)
+				if not okS then
+					warn("Meridia: grant save failed for", player.Name, err)
+				end
+				return okS
 			end,
 		}
 		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, y, type(z) == "string" and z or "")
 		if ok and r == "ok" then
-			-- the recipient's server sweeps at once on this ping (this server included); every 60 s anyway
+			-- a recipient in this server is swept at once; other servers sweep on this ping (every 60 s anyway)
+			local rp = Players:GetPlayerByUserId(to)
+			if rp and Economy.XfSweep then
+				task.spawn(Economy.XfSweep, rp)
+			end
 			task.spawn(function()
 				pcall(function()
 					game:GetService("MessagingService"):PublishAsync("meridia_xf", to)
