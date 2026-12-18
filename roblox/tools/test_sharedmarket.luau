@@ -113,6 +113,15 @@ local function samePx(a, b)
 	end
 	return true
 end
+-- a random Market.Step shock can add its own news line, so look through all of them
+local function hasLine(list, txt)
+	for _, l in ipairs(list or {}) do
+		if l:find("Lumen Devices surges 5%", 1, true) and l:find(txt, 1, true) then
+			return true
+		end
+	end
+	return false
+end
 local function dkLen(MKT, s)
 	return #(MKT.dk[s or "LUMN"] or {})
 end
@@ -213,12 +222,12 @@ do
 	tick(A, now)
 	check("A writes after WRITE s", st.sets == s0 + 1 and st.val.seq == 2, st.val.seq)
 	check("the write renews the lease", st.val.lease.t == now)
-	check("the news rides along", st.val.nw[1] and st.val.nw[1]:find("Lumen", 1, true) ~= nil)
+	check("the news rides along", hasLine(st.val.nw, "strong earnings"))
 	check("A's news queue is cleared after the write", #A.sm.news == 0)
 	check("B still on the old price before its read", not samePx(A.MKT, B.MKT))
 	local _, news = tick(B, now + 2) -- B read at T0+1, 21 s ago
 	check("B copies the new price", samePx(A.MKT, B.MKT))
-	check("B logs the runner's news", news[1] and news[1]:find("Lumen", 1, true) ~= nil)
+	check("B logs the runner's news", hasLine(news, "strong earnings"))
 	local _, again = tick(B, now + 2 + SMod.READ)
 	check("the same record isn't adopted twice (no repeat news)", #again == 0)
 	check("B never wrote", B.v.sets == 0)
@@ -372,6 +381,29 @@ do
 	F4.sm.lastR = -math.huge
 	F4.sm:Tick(T0 + SMod.LEASE + 100)
 	check("follower release: never claims an expired lease while closing", F4.v.gets == g0 and F4.v.sets == 0 and s4.val.lease.id == "R4")
+end
+
+-- ---------- clock skew: a lease renewed "in the future" is held ----------
+do
+	local r = SMod.Clean({ v = 1, day = Market.DayOf(T0), ut = T0, lease = { id = "Z", t = T0 + 600 } }, T0)
+	check("skew: a future lease time counts as now", r.lease and r.lease.id == "Z" and r.lease.t == T0)
+	check("skew: a junk lease time (hours ahead) is dropped", SMod.Clean({ v = 1, lease = { id = "Z", t = T0 + 4000 } }, T0).lease == nil)
+	-- runner Fast's clock is 10 minutes ahead; Slow reads its record and must follow, not claim
+	local s = newStore()
+	local Fast = server(s, "Fast", T0 + 600)
+	Fast.sm:Tick(T0 + 600)
+	check("skew: fast runner holds the market", Fast.sm.mode == "run" and s.val.lease.t == T0 + 600)
+	local Slow = server(s, "Slow", T0)
+	Slow.sm:Tick(T0)
+	check("skew: slow server follows (lease held)", Slow.sm.mode == "follow" and s.val.lease.id == "Fast", Slow.sm.mode)
+	-- no ping-pong: a write by the slow server (if it ever thought it ran) is refused
+	Slow.sm.lastR = -math.huge
+	tick(Slow, T0 + 20)
+	tick(Fast, T0 + 620)
+	Slow.sm.lastR = -math.huge
+	tick(Slow, T0 + 40)
+	check("skew: still one runner after several ticks", Fast.sm.mode == "run" and Slow.sm.mode == "follow" and s.val.lease.id == "Fast")
+	check("skew: the slow server never wrote", Slow.v.sets == 0)
 end
 
 -- ---------- two servers racing for an empty market ----------

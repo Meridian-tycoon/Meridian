@@ -71,8 +71,10 @@ function S.Clean(raw, now)
 	end
 	r.stale = r.day == nil or r.day < today - 1 or now - r.ut > 86400 or r.ut > now + 3600
 	local l = raw.lease
-	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + 300 then
-		r.lease = { id = l.id, t = l.t }
+	-- a renewal time ahead of our clock (the holder's clock runs fast) counts as renewed now: the lease is held, not free, so two
+	-- servers with skewed clocks don't take the market from each other in turn. Over an hour ahead is junk and dropped.
+	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + 3600 then
+		r.lease = { id = l.id, t = math.min(l.t, now) }
 	end
 	local px, op, dd, dk = type(raw.px) == "table" and raw.px or {}, type(raw.open) == "table" and raw.open or {}, type(raw.dd) == "table" and raw.dd or {}, type(raw.dk) == "table" and raw.dk or {}
 	for _, a in ipairs(Market.ASSETS) do
