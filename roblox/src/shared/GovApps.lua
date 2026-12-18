@@ -762,29 +762,75 @@ function W.mba(body, ctx)
 		return
 	end
 	if not m then
-		B.m(right, ("Site ONE base on open land in %s. Barracks, airfield, missile silo, radar, Patriot site, depot and a research lab. Effects work only while you govern %s."):format(p.c, p.c))
-		B.pk(right, "Building plots", tostring(Office.MB.cap))
-		B.pk(right, "Max level", tostring(Office.MB.lvMax))
+		-- web mbaPlace: pick a spot of open land; here from the candidate plots around each city of your country
+		B.m(right, ("Site ONE base on open land in %s, at least %d km from any city. The farther from the nearest city, the bigger the land and the more building plots. Effects work only while you govern %s."):format(p.c, Office.MB.minKm, p.c))
+		for i, z in ipairs(Office.MB.sz) do
+			B.pk(right, z[2] .. " land", ("%d%s km → %d plots"):format(i > 1 and Office.MB.sz[i - 1][1] or Office.MB.minKm, z[1] < 1e8 and ("–" .. z[1]) or "+", z[3]))
+		end
 		B.pk(right, "Siting fee", money(Office.MB.fee))
-		B.b(right, "📍 Found the base", function()
-			ctx.act("office", "mbase")
-		end, nil, not lead(s))
+		B.txt(right, "Country · " .. p.c, 13, C.ink, BOLD)
+		local sites = Office.Sites(p.c)
+		local byCity, order = {}, {}
+		for _, x in ipairs(sites) do
+			if not byCity[x.ci] then
+				byCity[x.ci] = {}
+				table.insert(order, x.ci)
+			end
+			table.insert(byCity[x.ci], x)
+		end
+		for _, ci in ipairs(order) do
+			local it = B.it(right)
+			B.txt(it, "Near " .. Data.Cities[ci].name, 12, C.ink, BOLD)
+			local r = B.row(it)
+			for _, x in ipairs(byCity[ci]) do
+				B.b(r, ("📍 %s · %d km · %d plots"):format(x.sz, x.km, x.cap), function()
+					ctx.act("office", "mbase", x.id)
+				end, nil, not lead(s) or (s.cash or 0) < Office.MB.fee)
+			end
+		end
+		if #order == 0 then
+			B.m(right, "No open land found in " .. p.c .. ".")
+		end
 		return
+	end
+	local pl, cap = tonumber(m.pl) or 0, tonumber(m.cap) or Office.MB.cap
+	if type(m.cap) ~= "number" then
+		pl = 0
+		for k in pairs(m.b or {}) do
+			if Office.MB.b[k] then
+				pl += 1
+			end
+		end
+	end
+	local used = 0
+	for k in pairs(m.b or {}) do
+		if Office.MB.b[k] then
+			used += 1
+		end
 	end
 	B.txt(right, ("🏰 %s base"):format(m.cty), 14, C.ink, BOLD)
 	B.m(right, p.c == m.cty and "Your base is active." or ("Inactive: you no longer govern %s."):format(m.cty))
+	B.pk(right, "Land", ("%s%s · %d/%d plots cleared · %d built"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or "", pl, cap, used))
+	if pl < cap then
+		local pc = math.floor(Office.MB.plot.c * Office.MB.plot.g ^ pl + 0.5)
+		B.b(right, ("🚧 Clear plot %d · %s"):format(pl + 1, money(pc)), function()
+			ctx.act("office", "mplot")
+		end, nil, not lead(s) or (s.cash or 0) < pc)
+	else
+		B.m(right, ("%s land: all %d plots are cleared."):format(m.sz or "Medium", cap))
+	end
 	for _, k in ipairs(Office.MB.order) do
 		local Bd, cur = Office.MB.b[k], m.b[k]
 		local lv = cur and cur.lv or 0
 		local it = B.it(right)
 		B.head(it, ("%s %s"):format(Bd.i, Bd.n), "L" .. lv)
-		B.txt(it, Bd.fx:format(Bd.k * math.max(1, lv)), 12, C.mut)
+		B.txt(it, Bd.fx:format(Bd.k * math.max(1, lv), (Bd.k2 or 0) * math.max(1, lv)), 12, C.mut)
 		if cur and cur.to then
 			B.tag(it, "building · " .. dur(cur.to - os.time()))
 		elseif lv < Office.MB.lvMax then
 			B.b(it, (lv == 0 and "Build · " or "Upgrade · ") .. money(Office.BCost(k, lv)), function()
 				ctx.act("office", "mbuild", k)
-			end, nil, not lead(s) or s.cash < Office.BCost(k, lv))
+			end, nil, not lead(s) or s.cash < Office.BCost(k, lv) or (not cur and used >= pl))
 		end
 	end
 end

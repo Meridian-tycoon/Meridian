@@ -30,7 +30,7 @@ local fakeMath = setmetatable({
 	end,
 }, { __index = math })
 local GovStub = { SCALE = { Canada = 1, Japan = 2 } }
-local Stubs = { GameData = Data, Gov = GovStub }
+local Stubs = { GameData = Data, Gov = GovStub, Borders = require("../src/shared/Borders") }
 local Shared = {
 	WaitForChild = function(_, n)
 		return n
@@ -185,6 +185,61 @@ do
 	local ok2 = Off.Act(s, "run", "Canada", 1e7, false)
 	check("won race clears camp", ok2 and s.pol.camp == nil and s.pol.r == 1)
 	roll = 0.5
+end
+
+-- ---------- military base plot (web MBACFG 15687, mbaLv 15699, mbaNear 15705, mbaPlace 15706, mbaPlot 15712, mbaBuild 15713) ----------
+do
+	check("base API", type(Off.Sites) == "function" and type(Off.Site) == "function" and type(Off.PlotCost) == "function" and type(Off.MBase) == "function")
+	if type(Off.Sites) == "function" then
+		local sites = Off.Sites("Canada")
+		check("Canada has candidate sites", #sites > 0, #sites)
+		local okAll = true
+		for _, x in ipairs(sites) do
+			local _, km = Off.Near(x.lat, x.lon)
+			local z = Off.Sz(km)
+			if km < 40 or z[2] ~= x.sz or z[3] ~= x.cap or Data.Cities[x.ci].country ~= "Canada" or not Off.InLand("Canada", x.lat, x.lon) then
+				okAll = false
+			end
+		end
+		check("every site: 40+ km from any city, in Canada, size from the distance", okAll)
+		check("size bands", Off.Sz(50)[2] == "Small" and Off.Sz(80)[2] == "Medium" and Off.Sz(149)[3] == 8 and Off.Sz(249)[2] == "Large" and Off.Sz(5000)[3] == 20)
+		check("open sea is not land", not Off.InLand("Canada", 45, -40))
+		-- site the base: Leader only, server-side site, fee
+		local s = S(1e12, { pol = { r = 3, c = "Canada", appr = 50, cd = 0 } })
+		local ok, m1 = Off.Act(s, "mbase", "999|Vast", 0, false)
+		check("unknown site refused", not ok, m1)
+		local ok2, m2 = Off.Act(s, "mbase", sites[1].id, 0, false)
+		check("base sited", ok2 and s.mbase and s.mbase.cap == sites[1].cap and s.mbase.pl == 0 and s.cash == 1e12 - 500e6, m2)
+		local ok3 = Off.Act(s, "mbuild", "bar", 0, false)
+		check("no plot: build refused", not ok3)
+		local c0 = s.cash
+		local ok4, m4 = Off.Act(s, "mplot", nil, 0, false)
+		check("plot 1 costs 150M", ok4 and c0 - s.cash == 150e6 and s.mbase.pl == 1, m4)
+		c0 = s.cash
+		Off.Act(s, "mplot", nil, 0, false)
+		check("plot 2 costs 150M x 1.35", c0 - s.cash == math.floor(150e6 * 1.35 + 0.5))
+		local ok5 = Off.Act(s, "mbuild", "bar", 0, false)
+		check("build on a cleared plot", ok5)
+		s.mbase.pl = s.mbase.cap
+		local ok6, m6 = Off.Act(s, "mplot", nil, 0, false)
+		check("plot cap", not ok6 and string.find(m6, "plots are cleared", 1, true) ~= nil, m6)
+		local poor = S(10, { pol = { r = 3, c = "Canada", appr = 50, cd = 0 } })
+		check("fee needed", not Off.Act(poor, "mbase", sites[1].id, 0, false) and poor.mbase == nil)
+		local minister = S(1e12, { pol = { r = 2, c = "Canada", appr = 50, cd = 0 } })
+		check("Leader only", not Off.Act(minister, "mbase", sites[1].id, 0, false))
+		-- old save: fixed 8 plots, the buildings it has count as cleared plots, nothing more
+		local o = S(1e12, { pol = { r = 3, c = "Canada", appr = 50, cd = 0 }, mbase = { cty = "Canada", b = { bar = { lv = 2 }, air = { lv = 1 } } } })
+		Off.MBase(o)
+		check("old save: cap 8, plots = buildings", o.mbase.cap == 8 and o.mbase.pl == 2 and o.mbase.sz == "Medium")
+		check("old save: no free plot for a third building", not Off.Act(o, "mbuild", "rad", 0, false))
+		check("old save: upgrade still works", (Off.Act(o, "mbuild", "bar", 0, false)))
+		-- mbaLv: whole levels 0..10, only while you govern the base's country
+		o.mbase.b.air = { lv = 0 / 0 }
+		o.mbase.b.sil = { lv = 55.7 }
+		check("BLv sanitised", Off.BLv(o, "air") == 0 and Off.BLv(o, "sil") == 10)
+		o.pol.c = "Japan"
+		check("BLv 0 outside the base's country", Off.BLv(o, "bar") == 0)
+	end
 end
 
 print(("office: %d passed, %d failed"):format(pass, fail))

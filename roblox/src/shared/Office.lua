@@ -2,7 +2,11 @@
 -- polIncome salary part; MBACFG, mbase, mbaCost, mbaTime, buildings). Roblox has no cabinet of other players, so seats are never full.
 -- Election campaigns for the next office (web ELCFG, elCamp, elCost, elBonus, elDebateChance, elAct): ads, rallies and debates build
 -- support 0-100 in that country, worth up to +35% win chance in Off.Chance; support is spent when the race is run.
--- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd, camp = {c, r, sup, ad, ra, db, rcd, dcd}}; s.mbase = {cty, sz, b = {[k] = {lv, to}}, rp}.
+-- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd, camp = {c, r, sup, ad, ra, db, rcd, dcd}};
+-- s.mbase = {cty, lat, lon, km, near, sz, cap, pl, b = {[k] = {lv, to}}, at}. The base is sited from a list of candidate plots around
+-- each city of your country (Off.Sites, instead of the web map pick in mbaPlace): land size and plot cap come from the distance to the
+-- nearest city (web MBACFG.sz, mbaNear), plots are cleared one at a time (web mbaPlot, mbaPlotC). Barracks / Airfield / Patriot effects
+-- are read in Army.lua (Off.BLv); Radar stays stored (Roblox strikes have no flight time). Not ported: the map pick and the base map.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -17,15 +21,19 @@ Off.MB = {
 	fee = 500e6, lvMax = 10, lvG = 1.6,
 	order = { "bar", "air", "sil", "rad", "pat", "dep", "lab" },
 	b = {
-		bar = { n = "Barracks", i = "🪖", c = 400e6, h = 2, fx = "+%d%% army strength (stored until the army is ported)", k = 3 },
-		air = { n = "Airfield & Hangar", i = "✈", c = 900e6, h = 4, fx = "−%d%% weapon production time (stored)", k = 4 },
+		bar = { n = "Barracks", i = "🪖", c = 400e6, h = 2, fx = "+%d%% army strength, −%d%% army upkeep", k = 3, k2 = 2 },
+		air = { n = "Airfield & Hangar", i = "✈", c = 900e6, h = 4, fx = "−%d%% weapon production time", k = 4 },
 		sil = { n = "Missile Silo", i = "🚀", c = 1.2e9, h = 6, fx = "%d missile bays (stored)", k = 2 },
 		rad = { n = "Radar", i = "📡", c = 600e6, h = 3, fx = "+%ds warning on incoming strikes (stored)", k = 3 },
-		pat = { n = "Patriot Site", i = "🛡", c = 1.5e9, h = 5, fx = "+%d%% Patriot intercept at home (stored)", k = 3 },
+		pat = { n = "Patriot Site", i = "🛡", c = 1.5e9, h = 5, fx = "+%d%% Patriot intercept at home", k = 3 },
 		dep = { n = "Depot", i = "⛽", c = 300e6, h = 2, fx = "%d fuel & ammo stock (stored)", k = 500 },
 		lab = { n = "Research Lab", i = "🔬", c = 2e9, h = 8, fx = "%d research points a day", k = 1 },
 	},
-	cap = 8,
+	cap = 8, -- old Roblox saves (before plots) keep this cap
+	-- web MBACFG minKm/maxKm/plot/sz: nearest-city distance (km) -> land size, plot cap
+	minKm = 40, maxKm = 600,
+	plot = { c = 150e6, g = 1.35 },
+	sz = { { 80, "Small", 4 }, { 150, "Medium", 8 }, { 250, "Large", 14 }, { 1e9, "Vast", 20 } },
 }
 local function money(n)
 	n = math.floor(n + 0.5)
@@ -245,15 +253,149 @@ end
 function Off.BTime(k, lv)
 	return math.floor(Off.MB.b[k].h * (1 + 0.5 * lv) * 3600)
 end
+-- web mbaLv: level of a finished building, only while you hold office in the base's country (whole number 0..10)
 function Off.BLv(s, k)
-	local m, p = s.mbase, s.pol
-	if not (m and m.b and m.b[k] and p and p.r >= 1 and p.c == m.cty) then
+	local m, p = s and s.mbase, s and s.pol
+	if not (type(m) == "table" and type(m.b) == "table" and type(m.b[k]) == "table" and type(p) == "table" and (tonumber(p.r) or -1) >= 1 and p.c == m.cty) then
 		return 0
 	end
-	return math.clamp(m.b[k].lv or 0, 0, 10)
+	local v = math.floor(tonumber(m.b[k].lv) or 0)
+	if v ~= v then
+		return 0
+	end
+	return math.clamp(v, 0, Off.MB.lvMax)
+end
+-- web mbaSz / mbaPlotC / mbaUsed
+function Off.Sz(km)
+	for _, z in ipairs(Off.MB.sz) do
+		if km < z[1] then
+			return z
+		end
+	end
+	return Off.MB.sz[#Off.MB.sz]
+end
+function Off.Used(m)
+	local n = 0
+	for k in pairs(type(m) == "table" and type(m.b) == "table" and m.b or {}) do
+		if Off.MB.b[k] then
+			n += 1
+		end
+	end
+	return n
+end
+-- old saves (fixed 8 plots, no plot count): the plots already built on count as cleared, nothing more
+function Off.MBase(s)
+	local m = s.mbase
+	if type(m) ~= "table" then
+		return nil
+	end
+	m.b = type(m.b) == "table" and m.b or {}
+	if type(m.cap) ~= "number" then
+		m.cap, m.sz = Off.MB.cap, m.sz or "Medium"
+		m.pl = Off.Used(m)
+	end
+	local pl = math.floor(tonumber(m.pl) or 0)
+	m.pl = pl == pl and math.clamp(pl, 0, m.cap) or 0
+	return m
+end
+function Off.PlotCost(m)
+	return math.floor(Off.MB.plot.c * Off.MB.plot.g ^ (tonumber(m and m.pl) or 0) + 0.5)
+end
+-- web distKm / mbaNear (nearest city of any country)
+local function distKm(la1, lo1, la2, lo2)
+	local r = math.pi / 180
+	local h = math.sin((la2 - la1) * r / 2) ^ 2 + math.cos(la1 * r) * math.cos(la2 * r) * math.sin((lo2 - lo1) * r / 2) ^ 2
+	return 12742 * math.asin(math.min(1, math.sqrt(h)))
+end
+function Off.Near(lat, lon)
+	local best, d = nil, 1e9
+	for i, c in ipairs(Data.Cities) do
+		local x = distKm(c.lat, c.lon, lat, lon)
+		if x < d then
+			best, d = i, x
+		end
+	end
+	return best, d
+end
+-- point on land inside a country (web wtLand), from the exported country outlines
+local function inRing(r, x, y)
+	local inside, n = false, #r // 2
+	local j = n
+	for i = 1, n do
+		local xi, yi, xj, yj = r[2 * i - 1], r[2 * i], r[2 * j - 1], r[2 * j]
+		if (yi > y) ~= (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi then
+			inside = not inside
+		end
+		j = i
+	end
+	return inside
+end
+function Off.InLand(cty, lat, lon)
+	local ok, Bd = pcall(require, Shared:WaitForChild("Borders"))
+	local rings = ok and type(Bd) == "table" and Bd[cty] or nil
+	if not rings then
+		-- no outline: accept only spots whose nearest city is in that country
+		local ci = Off.Near(lat, lon)
+		return ci ~= nil and Data.Cities[ci].country == cty
+	end
+	for _, r in ipairs(rings) do
+		if inRing(r, lon, lat) then
+			return true
+		end
+	end
+	return false
+end
+-- candidate plots: around each city of the country, 8 bearings x a few distances; for each land size the first spot that lies in
+-- the country, is at least minKm from every city and at most maxKm. Same list on client and server (the server never takes a km).
+Off.SITE_KM = { 45, 60, 90, 120, 160, 200, 260, 330, 420, 520 }
+local siteCache = {}
+function Off.Sites(cty)
+	if siteCache[cty] then
+		return siteCache[cty]
+	end
+	local out, r = {}, math.pi / 180
+	for ci, c in ipairs(Data.Cities) do
+		if c.country == cty then
+			local got = {}
+			for _, dk in ipairs(Off.SITE_KM) do
+				for b = 0, 7 do
+					local th, dl, p1, l1 = b * math.pi / 4, dk / 6371, c.lat * r, c.lon * r
+					local p2 = math.asin(math.sin(p1) * math.cos(dl) + math.cos(p1) * math.sin(dl) * math.cos(th))
+					local l2 = l1 + math.atan2(math.sin(th) * math.sin(dl) * math.cos(p1), math.cos(dl) - math.sin(p1) * math.sin(p2))
+					local lat, lon = p2 / r, ((l2 / r + 540) % 360) - 180
+					local near, km = Off.Near(lat, lon)
+					if km >= Off.MB.minKm and km <= Off.MB.maxKm then
+						local z = Off.Sz(km)
+						if not got[z[2]] and Off.InLand(cty, lat, lon) then
+							got[z[2]] = { ci = ci, lat = math.floor(lat * 1000 + 0.5) / 1000, lon = math.floor(lon * 1000 + 0.5) / 1000, km = math.floor(km + 0.5), near = near, sz = z[2], cap = z[3] }
+						end
+					end
+				end
+			end
+			for _, z in ipairs(Off.MB.sz) do
+				if got[z[2]] then
+					got[z[2]].id = ("%d|%s"):format(ci, z[2])
+					table.insert(out, got[z[2]])
+				end
+			end
+		end
+	end
+	siteCache[cty] = out
+	return out
+end
+function Off.Site(cty, id)
+	if type(id) ~= "string" then
+		return nil
+	end
+	for _, x in ipairs(Off.Sites(cty)) do
+		if x.id == id then
+			return x
+		end
+	end
+	return nil
 end
 function Off.BaseTick(s, log)
-	local m = s.mbase
+	local m = Off.MBase(s)
 	if not m then
 		return
 	end
@@ -360,14 +502,34 @@ function Off.Act(s, a, x, nw, isDev)
 		if s.mbase then
 			return false, "You already have a base"
 		end
+		local st = Off.Site(p.c, x)
+		if not st then
+			return false, "Pick a site in " .. tostring(p.c)
+		end
 		if s.cash < Off.MB.fee then
-			return false, "Need " .. money(Off.MB.fee)
+			return false, "Siting a base costs " .. money(Off.MB.fee)
 		end
 		s.cash -= Off.MB.fee
-		s.mbase = { cty = p.c, b = {} }
-		return true, "Military base founded in " .. p.c
+		s.mbase = { cty = p.c, lat = st.lat, lon = st.lon, km = st.km, near = st.near, sz = st.sz, cap = st.cap, pl = 0, b = {}, at = now }
+		return true, ("🏰 Command Post established %d km from %s · %s land, %d plots"):format(st.km, Data.Cities[st.near].name, st.sz, st.cap)
+	elseif a == "mplot" then
+		-- web mbaPlot: clear the next plot, price 150M x 1.35^plots cleared, up to the land's cap
+		local m = Off.MBase(s)
+		if not m or not Off.Leader(s) then
+			return false, "Only a Leader can fund the base"
+		end
+		if m.pl >= m.cap then
+			return false, ("%s land: all %d plots are cleared. The land can't take more"):format(m.sz, m.cap)
+		end
+		local c = Off.PlotCost(m)
+		if s.cash < c then
+			return false, "The next plot costs " .. money(c)
+		end
+		s.cash -= c
+		m.pl += 1
+		return true, ("🚧 Plot %d/%d cleared"):format(m.pl, m.cap)
 	elseif a == "mbuild" then
-		local m, B = s.mbase, Off.MB.b[x]
+		local m, B = Off.MBase(s), Off.MB.b[x]
 		if not (m and B) then
 			return false, "No base"
 		end
@@ -375,14 +537,8 @@ function Off.Act(s, a, x, nw, isDev)
 			return false, "Only the Leader of " .. m.cty .. " can build here"
 		end
 		local cur = m.b[x]
-		if not cur then
-			local used = 0
-			for _ in pairs(m.b) do
-				used += 1
-			end
-			if used >= Off.MB.cap then
-				return false, "No free plots"
-			end
+		if not cur and Off.Used(m) >= m.pl then
+			return false, "Clear a free plot first"
 		end
 		local lv = cur and cur.lv or 0
 		if cur and cur.to then
