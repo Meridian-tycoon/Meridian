@@ -642,8 +642,15 @@ function CO.MgrBuyAt(s, c, g, now)
 		return Data.Cities[w] ~= nil and not Cv.Unh(s, w, now) and px(w, g) > 0
 	end
 	local fee, far = CO.MgrFees(s)
+	-- Roblox guard: the unit price never goes below 0.95 x the Buy button (Economy.BuyPrice) or below the best sell price in any
+	-- city, so a manager buy then a sale anywhere can never make a profit (the Space head only trims the fee down to that floor).
+	local E = mod("Economy")
+	local lo = E.BuyPrice(g) * 0.95
+	for _, city in ipairs(Data.Cities) do
+		lo = math.max(lo, E.SellPrice(g, city))
+	end
 	if ok(c) then
-		return { w = c, u = px(c, g) * (1 + fee) }
+		return { w = c, u = math.max(px(c, g) * (1 + fee), lo) }
 	end
 	local best, bd
 	for k in pairs(type(s.wh) == "table" and s.wh or {}) do
@@ -658,7 +665,7 @@ function CO.MgrBuyAt(s, c, g, now)
 	if not best then
 		return nil
 	end
-	return { w = best, u = math.max(px(best, g), px(c, g)) * (1 + far) }
+	return { w = best, u = math.max(math.max(px(best, g), px(c, g)) * (1 + far), lo) }
 end
 -- web colMgr: 1 sell ore stacks over sellAt to the broker (if sell), 2 stock the launch depots, 3 send crews and supply runs (max maxPerTick)
 function CO.Mgr(s, now, invOf, out)
@@ -756,9 +763,16 @@ function CO.Mgr(s, now, invOf, out)
 					if not b then
 						CO.MgrLog(m, ("Can't buy %s for %s: no market sells it"):format(string.lower(gname(k)), Data.Cities[c].name), now)
 					elseif fin(b.u) and b.u > 0 then
-						local q = math.min(want, math.floor(math.max(0, s.cash - m.keep) / b.u))
-						if q < want then
+						-- like the Buy button: never more than the depot has room for (Fleet.Room, tonnes / Fleet.Tpu)
+						local F = mod("Fleet")
+						local room = math.floor(math.max(0, F.Room(s, c)) / F.Tpu(k) + 1e-9)
+						local cq = math.floor(math.max(0, s.cash - m.keep) / b.u)
+						local q = math.min(want, cq, room)
+						if cq < math.min(want, room) then
 							poor = true
+						end
+						if room < want then
+							CO.MgrLog(m, ("Depot full in %s: can't stock %s"):format(Data.Cities[c].name, string.lower(gname(k))), now)
 						end
 						if q >= 1 then
 							local v = q * b.u
@@ -840,14 +854,15 @@ function CO.MgrAct(s, k, v)
 		m[k] = want
 		if k == "on" then
 			local now = os.time()
-			m.last = 0
 			m.st = want == 1 and "Starting…" or "Off"
-			if want == 1 then
+			-- keep m.last: switching off and on again never runs it more often than every CO.MGR.every s (the tick runs it when due)
+			local last = tonumber(m.last) or 0
+			if want == 1 and (last ~= last or now - last >= CO.MGR.every or last > now) then
+				m.last = now
 				local ok, err = pcall(CO.Mgr, s, now)
 				if not ok and warn then
 					warn("colMgr", err)
 				end
-				m.last = now
 			end
 			return true, "🤖 Space manager " .. (want == 1 and "on" or "off")
 		end

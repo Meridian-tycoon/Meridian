@@ -40,6 +40,17 @@ local Stubs = {
 			end
 			return 1
 		end,
+		BuyPrice = function(g) -- Config.BuyMarkup 1.15
+			return Data.Goods[g].price * 1.15
+		end,
+		SellPrice = function(g, city) -- Config.SellSpread 1.0 x CityF
+			for i, c in ipairs(Data.Cities) do
+				if c == city then
+					return Data.Goods[g].price * (CITYF[i] or 1)
+				end
+			end
+			return Data.Goods[g].price
+		end,
 	},
 	Civil = {
 		Unh = function(s, ci, now)
@@ -57,6 +68,13 @@ local Stubs = {
 			s.inv = s.inv or {}
 			s.inv[tostring(ci)] = s.inv[tostring(ci)] or {}
 			return s.inv[tostring(ci)]
+		end,
+		Room = function(s, ci)
+			return s.room or 1e12
+		end,
+		Tpu = function(g)
+			local t = Data.Tpu and Data.Tpu[g]
+			return (t and t > 0) and t or 1
 		end,
 	},
 }
@@ -184,7 +202,59 @@ do
 	s.off = { d = { space = { nm = "A B", at = clock } } }
 	CO.MgrS(s).on = 1
 	CO.Mgr(s, clock)
-	check("Space head buys at +5%", near(1e9 - s.cash, need * 1.05), 1e9 - s.cash)
+	check("Space head +5% floored at 0.95 x the Buy button", near(1e9 - s.cash, need * 1.15 * 0.95), 1e9 - s.cash)
+end
+
+-- price floor: never below 0.95 x Buy button, never below the best sell price anywhere (no buy-then-resell loop)
+do
+	local s = save(1e9, { colony(1, 5) })
+	s.off = { d = { space = { nm = "A B", at = clock - 4 * 24 * 3600 } } } -- level 5 head: fee 0
+	CO.MgrS(s).on = 1
+	CO.Mgr(s, clock)
+	check("fee 0 still pays 0.95 x Buy button", near(1e9 - s.cash, need * 1.15 * 0.95), 1e9 - s.cash)
+	CITYF[3] = 1.3 -- a big city that pays 1.3x for these goods
+	local profit = false
+	for _, g in ipairs({ "bread", "medicine", "fuel" }) do
+		local b = CO.MgrBuyAt(s, 1, g, clock)
+		local best = 0
+		for _, city in ipairs(Data.Cities) do
+			best = math.max(best, Stubs.Economy.SellPrice(g, city))
+		end
+		check("unit price >= 0.95 x Buy button (" .. g .. ")", b.u >= Stubs.Economy.BuyPrice(g) * 0.95 - 1e-9, b.u)
+		check("unit price >= sell price here (" .. g .. ")", b.u >= Stubs.Economy.SellPrice(g, Data.Cities[1]) - 1e-9, b.u)
+		if best - b.u > 1e-9 then
+			profit = true
+		end
+	end
+	check("loop: manager buy then sell at the best city never profits", not profit)
+	-- the same through a full run: what the stock is worth at the best city never exceeds what was paid
+	local s2 = save(1e9, { colony(1, 5) })
+	CO.MgrS(s2).on = 1
+	CO.Mgr(s2, clock)
+	local paid, worth = 1e9 - s2.cash, 0
+	for _, g in ipairs({ "bread", "medicine", "fuel" }) do
+		worth += 2 * ({ bread = 60, medicine = 30, fuel = 250 })[g] * P[g].price * 1.3
+	end
+	check("loop through Mgr: resale at 1.3x city <= paid", worth <= paid + 1e-6, paid - worth)
+	CITYF[3] = nil
+end
+
+-- depot room: the manager buys no more than fits, like the Buy button
+do
+	local s = save(1e9, { colony(1, 5) })
+	s.room = 10
+	CO.MgrS(s).on = 1
+	CO.Mgr(s, clock)
+	local inv = s.inv["1"]
+	for _, g in ipairs({ "bread", "medicine", "fuel" }) do
+		check("depot room caps " .. g, (inv[g] or 0) * Stubs.Fleet.Tpu(g) <= 10 + 1e-9, inv[g])
+	end
+	check("room-capped: spent less than the full stock", 1e9 - s.cash < need * 1.1 - 1)
+	s.room = 0
+	local c1 = s.cash
+	s.inv["1"].bread = 0
+	CO.Mgr(s, clock + 20)
+	check("full depot: nothing bought", s.cash == c1)
 end
 
 -- cash reserve: never spends below keep
@@ -303,6 +373,16 @@ do
 		return Stubs.Fleet.Inv(s, ci)
 	end)
 	check("tick after 20 s: runs", s.cash < c1)
+	-- toggling off and on again within 20 s does not run it again
+	local c2 = s.cash
+	s.inv["1"].bread = 0
+	CO.MgrAct(s, "on", 0)
+	CO.MgrAct(s, "on", 1)
+	check("re-toggle within 20 s: no extra run", s.cash == c2 and s.col.mgr.on == 1, c2 - s.cash)
+	clock += 21
+	CO.MgrAct(s, "on", 0)
+	CO.MgrAct(s, "on", 1)
+	check("re-toggle after 20 s: runs", s.cash < c2)
 end
 
 print(("spacemgr: %d passed, %d failed"):format(pass, fail))

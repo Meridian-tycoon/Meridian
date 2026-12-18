@@ -3624,7 +3624,7 @@ local function renderPhone(target, appKey, plain)
 						Size = UDim2.new(0, 130, 0, 30),
 					}, kbr), 6)
 					pill(kbr, "Set", "ghost", function()
-						act("colony", "send", nil, "mgr", nil, "keep", tonumber(kb.Text))
+						act("colony", "send", nil, "mgr", nil, "keep", tonumber((string.gsub(kb.Text, "[,%$%s]", ""))))
 					end)
 					n += 1
 					local hr = row(body, n)
