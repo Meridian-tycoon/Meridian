@@ -1593,7 +1593,7 @@ task.spawn(function()
 					Supermarket.Hour(s, smLog)
 					RealEstate.Day(s, smLog)
 					Gov.Hour(s, smLog)
-					Antitrust.Hour(s, smLog, Economy.IsDev(player))
+					Antitrust.Hour(s, smLog, Economy.IsDev(player) and not Config.AntitrustTestNoImmunity)
 					War.Hour(s, smLog)
 					Army.Hour(s, smLog)
 					Office.Hour(s, smLog)
@@ -1767,7 +1767,7 @@ end
 -- answer an antitrust probe from the city Business tab: "sell" | "fine" | "lobby"
 function handlers.antitrust(player, s, a)
 	local log = {}
-	local ok, msg = Antitrust.Act(s, a, Economy.IsDev(player), log)
+	local ok, msg = Antitrust.Act(s, a, Economy.IsDev(player) and not Config.AntitrustTestNoImmunity, log)
 	for _, line in ipairs(log) do
 		logLine(s, line)
 	end

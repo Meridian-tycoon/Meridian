@@ -12,6 +12,9 @@ return {
 	DevUserIds = {},
 	-- Usernames work too; the server looks up their user id when it starts.
 	DevUsernames = { "Vanzmtl" },
+	-- Testing switch: true = dev accounts are treated as normal players by antitrust probes, fines and lobbying only
+	-- (all other dev powers stay). Mark turned it on 2026-12-17 to test the probe card; set it back to false when done.
+	AntitrustTestNoImmunity = true,
 	-- Coming soon gate: while true, only dev accounts can play; everyone else sees a Coming soon screen.
 	ComingSoon = true,
 	ImportURL = "https://us-central1-meridian-world-players.cloudfunctions.net/rbxImport",
