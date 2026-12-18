@@ -1,8 +1,9 @@
 -- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoSweep, cfoBrief)
 -- and HR schedules and pay (web HRCFG, hrOut, hrPay, hrDay, hrAct).
 -- s.off = {d = {key = {nm, at}}, camp = until, sw = keep-in-cash level, swT, le, rp}; shops carry x.sch (0 Day, 1 Extended, 2 24h) and x.wadj (-3..3).
--- Heads on Roblox: Marketing, HR, Finance, R&D, Security, Real Estate, Legal, Trucking. Each one's perk is wired into the game.
--- Not ported: Logistics, Space, Airline, Energy, Depot, Campaign, Warehouse and Exchange heads (their systems have no matching hook here),
+-- Heads on Roblox: Marketing, HR, Finance, R&D, Security, Real Estate, Legal, Trucking, Space. Each one's perk is wired into the game
+-- (Space: S.SpFee, read by the Space manager in Shared/Colony.lua).
+-- Not ported: Logistics, Airline, Energy, Depot, Campaign, Warehouse and Exchange heads (their systems have no matching hook here),
 -- loan interest and credit perks of the CFO, the stock tip, desks and people in the 3D office, raises and poaching.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -17,6 +18,7 @@ S.OFD = {
 	{ "re", "🏘️", "Real Estate", 3000, "Property rent pays 8% more." },
 	{ "law", "⚖️", "Legal", 4000, "Lawsuits from rivals are 25% less likely." },
 	{ "truck", "🚚", "Trucking", 3000, "Delivered trucking contracts pay 8% more." },
+	{ "space", "🚀", "Space", 8000, "Space manager buys cargo at +5% (space freight +15%) instead of +10% / +25%." },
 }
 S.BY = {}
 for _, d in ipairs(S.OFD) do
@@ -86,6 +88,11 @@ function S.WageMult(x)
 		return 1
 	end
 	return (S.HR.sched[(x.sch or 0) + 1] or S.HR.sched[1])[3] * (1 + S.HR.step * math.clamp(x.wadj or 0, -S.HR.maxDn, S.HR.maxUp))
+end
+-- web ofSpFee: the Space head cuts a Space manager surcharge f (0.1 -> 0.05, 0.25 -> 0.15 at level 1; grows with level, never below 0)
+function S.SpFee(s, f)
+	local p = S.P(s, "space")
+	return p > 0 and math.max(0, f - (f / 2 - (f > 0.2 and 0.025 or 0)) * p) or f
 end
 function S.TaxK(s)
 	return S.Has(s, "cfo") and math.max(0.5, 1 - 0.1 * S.P(s, "cfo")) or 1
