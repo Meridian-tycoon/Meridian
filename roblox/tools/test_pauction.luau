@@ -23,26 +23,40 @@ local function deep(v)
 	return o
 end
 
--- storage stub: values are deep-copied in and out (like the real services, which serialise them)
+local clock = 1e6
+-- storage stub: values are deep-copied in and out (like the real services, which serialise them); every listing write
+-- lives P.RTTL (like the server's UpdateAsync expiration), S.stale[id] makes the next get return an old copy (stale read)
 local function newStore()
-	local S = { map = {}, q = {}, down = false, lose = false, calls = 0 }
+	local S = { map = {}, q = {}, exp = {}, stale = {}, down = false, lose = false, qdown = false, calls = 0 }
+	local function live(id)
+		if S.exp[id] and clock >= S.exp[id] then
+			S.map[id], S.exp[id] = nil, nil
+		end
+		return S.map[id]
+	end
 	S.st = {
 		get = function(id)
 			S.calls += 1
 			if S.down then
 				return false, "down"
 			end
-			return true, deep(S.map[id])
+			if S.stale[id] ~= nil then
+				local v = S.stale[id]
+				S.stale[id] = nil
+				return true, deep(v or nil)
+			end
+			return true, deep(live(id))
 		end,
 		update = function(id, fn)
 			if S.down then
 				return false, "down"
 			end
-			local v = fn(deep(S.map[id]))
+			local v = fn(deep(live(id)))
 			if v == nil then
 				return true, nil
 			end
 			S.map[id] = deep(v)
+			S.exp[id] = clock + P.RTTL
 			if S.lose then -- the write lands but the answer is lost
 				return false, "timeout"
 			end
@@ -62,7 +76,7 @@ local function newStore()
 			return true, deep(S.q[uid])
 		end,
 		qupdate = function(uid, fn)
-			if S.down then
+			if S.down or S.qdown then
 				return false
 			end
 			local v = fn(deep(S.q[uid]))
@@ -75,7 +89,6 @@ local function newStore()
 	return S
 end
 
-local clock = 1e6
 local function player(uid, cash, dev)
 	local s = { cash = cash, shops = {}, nextId = 1 }
 	local p = { s = s, saved = nil, failSave = false, saves = 0 }
@@ -182,7 +195,7 @@ do
 	check("winner gets the business", #b1.s.shops == 1 and b1.s.shops[1].k == "hotel" and b1.s.shops[1].level == 3, #b1.s.shops)
 	check("escrow spent", P.Held(b1.s) == 0 and b1.s.cash == 8e6)
 	check("payout queued for seller", S.q[1] and #S.q[1] == 1 and S.q[1][1].amt == 2e6)
-	check("sold listing removed after payout queued", S.map[id] == nil)
+	check("sold record kept (it settles both sides)", S.map[id] and S.map[id].st == "sold" and S.map[id].rt == clock)
 	check("winner log", log[1] and log[1]:find("You won the auction") ~= nil, log[1])
 	P.Sweep(sel.s, sel.ctx(), S.st)
 	local pid
@@ -213,7 +226,7 @@ do
 	check("still listed before the end", #sel.s.shops == 0)
 	clock += P.LEN
 	P.Sweep(sel.s, sel.ctx(), S.st)
-	check("no bids -> back at the end", #sel.s.shops == 1 and next(sel.s.pauc.mine) == nil and S.map["10_1"] == nil)
+	check("no bids -> back at the end", #sel.s.shops == 1 and next(sel.s.pauc.mine) == nil and S.map["10_1"].st == "back")
 	P.List(sel.s, sel.ctx(), S.st, x.id, 5e6)
 	local c0 = sel.s.cash
 	check("cancel before bids", (P.Cancel(sel.s, sel.ctx(), S.st, "10_1")))
@@ -349,17 +362,17 @@ do
 	S.st.update = realU
 	check("claim with failed final save: listing sold", S.map["50_1"] and S.map["50_1"].st == "sold")
 	check("claim with failed final save: undone", #b.s.shops == 0 and P.Held(b.s) == 1e6 and next(b.s.pauc.out) == nil)
-	check("claim with failed save: no payout queued", S.q[50] == nil)
+	check("claim with failed save: payout already queued (same id, before the business)", S.q[50] and #S.q[50] == 1)
 	-- crash, reload, the sweep claims again
 	b.s = deep(b.saved)
 	b.failSave = false
 	P.Sweep(b.s, b.ctx(), S.st)
 	check("claim after crash: business", #b.s.shops == 1 and P.Held(b.s) == 0 and b.s.cash == 9e6)
-	check("claim after crash: payout queued once", S.q[50] and #S.q[50] == 1 and S.map["50_1"] == nil)
+	check("claim after crash: payout queued once", S.q[50] and #S.q[50] == 1 and S.map["50_1"].st == "sold")
 	-- seller's save fails while draining: the queue keeps the payout
 	sel.failSave = true
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
-	check("drain with failed save: queue kept", #S.q[50] == 1 and next(sel.s.pauc.pay) == nil and sel.s.pauc.mine["50_1"] ~= nil)
+	check("drain with failed save: queue kept", #S.q[50] == 1 and next(sel.saved.pauc.pay) == nil and sel.saved.pauc.mine["50_1"] ~= nil)
 	sel.s = deep(sel.saved)
 	sel.failSave = false
 	P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
@@ -383,7 +396,7 @@ do
 	local log = P.Sweep(b.s, b.ctx(), S.st)
 	check("claimed escrow, record missing: spent, no refund", b.s.cash == 0 and P.Held(b.s) == 0 and #log == 1)
 	-- ... a claimed one whose record vanished before a "sold" write could expire was never sold: refunded
-	b.s.pauc.esc["9_6"] = { amt = 3e5, k = "cafe", c = 3, e = clock - P.TTL - 10, claim = clock - 3600 }
+	b.s.pauc.esc["9_6"] = { amt = 3e5, k = "cafe", c = 3, e = clock - 10 * 86400, claim = clock - 10 * 86400 + 3600 }
 	P.Sweep(b.s, b.ctx(), S.st)
 	check("claimed escrow, record missing too soon: refund", b.s.cash == 3e5 and P.Held(b.s) == 0, b.s.cash)
 	b.s.cash = 0
@@ -426,7 +439,7 @@ do
 	S.down = false
 	S.map["62_1"] = { id = "62_1", uid = 62, st = "back", e = clock - 5 }
 	P.Sweep(c.s, c.ctx(), S.st)
-	check("stale back record: business and fee back", #c.s.shops == 1 and c.s.cash == 1e6 and S.map["62_1"] == nil, c.s.cash)
+	check("stale back record: business and fee back", #c.s.shops == 1 and c.s.cash == 1e6 and S.map["62_1"].st == "back", c.s.cash)
 	-- escrow checks are capped per sweep and taken in turn
 	local d = player(63, 0)
 	d.s.pauc = { esc = {} }
@@ -459,9 +472,8 @@ do
 	-- b2 never claims; the seller takes it back after the grace; b1 (outbid) is away 20 days
 	clock += P.LEN + P.GRACE
 	check("seller takes back unclaimed", (P.Cancel(sel.s, sel.ctx(), S.st, "80_1")))
-	check("record gone", S.map["80_1"] == nil)
+	check("back record kept", S.map["80_1"].st == "back")
 	clock += 20 * 86400
-	check("past e + TTL", clock >= b1.s.pauc.esc["80_1"].e + P.TTL)
 	P.Sweep(b1.s, b1.ctx(), S.st)
 	check("outbid bidder away 20 days refunded", b1.s.cash == 1e7 and P.Held(b1.s) == 0, b1.s.cash)
 	P.Sweep(b2.s, b2.ctx(), S.st)
@@ -514,8 +526,205 @@ do
 		S.st.update = realU
 		local tag = viaCancel and "cancel" or "sweep"
 		check("pend cleared in save before back (" .. tag .. ")", savedPend == nil)
-		check("taken back, fee not refunded (" .. tag .. ")", #s3.s.shops == 1 and s3.s.cash == c0 and S.map[lid] == nil)
+		check("taken back, fee not refunded (" .. tag .. ")", #s3.s.shops == 1 and s3.s.cash == c0 and S.map[lid].st == "back")
 	end
+end
+
+-- ---------- 10. one result per listing: claim vs take-back interleavings (TODO 96 a/b) ----------
+do
+	local function setup(su, wu)
+		local S = newStore()
+		local sel, w = player(su, 1e6), player(wu, 1e7)
+		local x = addShop(sel, "cafe", 1)
+		P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
+		local id = P.Id(su, x.id)
+		P.Bid(w.s, w.ctx(), S.st, id, 2e6)
+		return S, sel, w, id
+	end
+	local realU
+	local function paid(sel)
+		local n = 0
+		for _ in pairs(sel.s.pauc.pay) do
+			n += 1
+		end
+		return n
+	end
+	-- exactly one side ends with the business, and money only moves escrow -> payout
+	local function settled(tag, S, sel, w, id)
+		P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+		P.Sweep(w.s, w.ctx(), S.st)
+		P.Sweep(sel.s, sel.ctx(), S.st, { queue = true })
+		local shops = #sel.s.shops + #w.s.shops
+		local st = S.map[id] and S.map[id].st
+		check(tag .. ": one business", shops == 1, shops)
+		check(tag .. ": nothing left pending", next(sel.s.pauc.mine) == nil and P.Held(w.s) == 0)
+		if #w.s.shops == 1 then
+			check(tag .. ": sold -> seller paid once, winner charged", st == "sold" and paid(sel) == 1 and w.s.cash == 8e6, w.s.cash)
+		else
+			check(tag .. ": back -> no payout, winner refunded", (st == "back" or st == nil) and paid(sel) == 0 and w.s.cash == 1e7, w.s.cash)
+		end
+	end
+
+	-- winner first sweeps after the claim window: the auction goes back (winner refunded, seller gets the business)
+	local S, sel, w, id = setup(200, 201)
+	clock += P.LEN + P.GRACE + 60
+	local log = P.Sweep(w.s, w.ctx(), S.st)
+	check("late winner: record back", S.map[id].st == "back" and S.map[id].rt == clock)
+	check("late winner: refunded at once", w.s.cash == 1e7 and P.Held(w.s) == 0 and log[1] and log[1]:find("within 7 days") ~= nil, log[1])
+	settled("late winner", S, sel, w, id)
+
+	-- (b) winner's claim attempt fails (service error) and they stay away 30 days while the seller takes it back: refunded
+	S, sel, w, id = setup(202, 203)
+	clock += P.LEN + 3600
+	realU = S.st.update
+	S.st.update = function()
+		return false, "down"
+	end
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.st.update = realU
+	check("claim errored: flag saved, still open", w.saved.pauc.esc[id].claim ~= nil and S.map[id].st == "open")
+	clock += P.GRACE
+	check("seller takes back after the window", (P.Cancel(sel.s, sel.ctx(), S.st, id)))
+	clock += 30 * 86400
+	settled("errored claim, away 30 d", S, sel, w, id)
+	-- ... even past the back record's life (it expired: before e + RTTL - SKEW a missing record was never sold)
+	S, sel, w, id = setup(204, 205)
+	clock += P.LEN + 3600
+	realU = S.st.update
+	S.st.update = function()
+		return false, "down"
+	end
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.st.update = realU
+	clock += P.GRACE
+	P.Cancel(sel.s, sel.ctx(), S.st, id)
+	S.map[id] = nil -- evicted early (worst case)
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("errored claim, record gone early: refunded", w.s.cash == 1e7 and P.Held(w.s) == 0, w.s.cash)
+
+	-- simultaneous: winner's claim and seller's take-back race at the end of the window (servers' clocks 2 s apart)
+	for _, wFirst in ipairs({ true, false }) do
+		local tag = wFirst and "race, claim lands first" or "race, take-back lands first"
+		S, sel, w, id = setup(wFirst and 206 or 208, wFirst and 207 or 209)
+		clock += P.LEN + P.GRACE - 1 -- winner's server: still inside the window
+		local wctx = w.ctx()
+		clock += 2 -- seller's server: past it
+		local sctx = sel.ctx()
+		if wFirst then
+			P.Sweep(w.s, wctx, S.st)
+			check(tag .. ": take-back refused", not P.Cancel(sel.s, sctx, S.st, id))
+		else
+			check(tag .. ": take-back ok", (P.Cancel(sel.s, sctx, S.st, id)))
+			P.Sweep(w.s, wctx, S.st)
+		end
+		settled(tag, S, sel, w, id)
+	end
+	-- simultaneous inside one update: the seller's take-back runs while the winner's claim is mid-flight (stale read for both)
+	S, sel, w, id = setup(210, 211)
+	clock += P.LEN + P.GRACE + 5
+	S.stale[id] = deep(S.map[id]) -- seller's get sees "open" ...
+	local inner = S.st.update
+	local once = true
+	S.st.update = function(lid, fn)
+		if once then
+			once = false
+			-- ... and the winner's late "back" lands just before the seller's update
+			P.Sweep(w.s, w.ctx(), S.st)
+		end
+		return inner(lid, fn)
+	end
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	S.st.update = inner
+	settled("stale read, both write back", S, sel, w, id)
+
+	-- retry after service errors: lost answer on the sold write, then the payout queue down, then fine
+	S, sel, w, id = setup(212, 213)
+	clock += P.LEN + 60
+	S.lose = true
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.lose = false
+	check("lost sold answer: sold, nothing applied yet", S.map[id].st == "sold" and #w.s.shops == 0 and P.Held(w.s) == 2e6)
+	S.qdown = true
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("queue down: no business before the payout is queued", #w.s.shops == 0 and P.Held(w.s) == 2e6 and S.q[212] == nil)
+	S.qdown = false
+	P.Sweep(w.s, w.ctx(), S.st)
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("retry: business once, payout queued once", #w.s.shops == 1 and S.q[212] and #S.q[212] == 1)
+	settled("retries", S, sel, w, id)
+
+	-- stale read for the seller: get says "open" past the window, the record is really "sold": take-back refused by the update
+	S, sel, w, id = setup(214, 215)
+	clock += P.LEN + P.GRACE - 10
+	P.Sweep(w.s, w.ctx(), S.st)
+	clock += 20
+	local op = deep(S.map[id])
+	op.st = "open"
+	S.stale[id] = op
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	check("stale open read: seller not given the business", #sel.s.shops == 0)
+	settled("stale seller read", S, sel, w, id)
+
+	-- (a) seller away past the old 15-day TTL after a sale: the sold record (45 d) or the queued payout settles it, never a give-back
+	S, sel, w, id = setup(216, 217)
+	clock += P.LEN + 60
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.q[216] = nil -- payout lost from the queue (worst case): the record alone must settle the seller
+	clock += 30 * 86400
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	check("seller away 30 d: paid from the sold record", paid(sel) == 1 and #sel.s.shops == 0)
+	S, sel, w, id = setup(218, 219)
+	clock += P.LEN + 60
+	P.Sweep(w.s, w.ctx(), S.st)
+	clock += P.RTTL + 86400 -- the sold record has expired
+	check("sold record expired", S.st.get(id) and select(2, S.st.get(id)) == nil)
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	check("seller away 46 d: paid from the queue, no give-back", paid(sel) == 1 and #sel.s.shops == 0)
+
+	-- winner crashed after the sold write and comes back after the record expired: spent (the seller may have been paid)
+	S, sel, w, id = setup(220, 221)
+	clock += P.LEN + 60
+	local snap
+	realU = S.st.update
+	S.st.update = function(lid, fn)
+		snap = deep(w.saved)
+		return realU(lid, fn)
+	end
+	P.Sweep(w.s, w.ctx(), S.st) -- the claim flag is in snap; then "crash"
+	S.st.update = realU
+	w.s = snap
+	P.Sweep(sel.s, sel.ctx(), S.st) -- seller sees "sold" and books the payout from the record
+	check("seller booked from record", paid(sel) == 1)
+	clock += P.RTTL
+	local c0 = w.s.cash
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("crashed winner after expiry: escrow spent, no business, no refund", w.s.cash == c0 and P.Held(w.s) == 0 and #w.s.shops == 0)
+	-- ... and if the seller never saw it either, the seller gets the business back: never more money or businesses than before
+	S, sel, w, id = setup(222, 223)
+	clock += P.LEN + 60
+	realU = S.st.update
+	S.st.update = function(lid, fn)
+		snap = deep(w.saved)
+		return realU(lid, fn)
+	end
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.st.update = realU
+	w.s = snap
+	S.q[222] = nil
+	clock += P.RTTL + 86400
+	P.Sweep(sel.s, sel.ctx(), S.st)
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("both away past expiry: one business, escrow not refunded", #sel.s.shops + #w.s.shops == 1 and w.s.cash == 8e6 and P.Held(w.s) == 0, w.s.cash)
+	-- a sold record about to expire: the winner doesn't take the business (spent), so a seller finding it gone can't double up
+	S, sel, w, id = setup(224, 225)
+	clock += P.LEN + 60
+	S.qdown = true
+	P.Sweep(w.s, w.ctx(), S.st)
+	S.qdown = false
+	clock += P.RTTL - P.SKEW
+	P.Sweep(w.s, w.ctx(), S.st)
+	check("sold near expiry: no business, no refund", #w.s.shops == 0 and P.Held(w.s) == 0 and w.s.cash == 8e6)
+	check("helpers", P.Late(clock - P.RTTL + P.SKEW, clock) and not P.Late(clock - P.RTTL + P.SKEW + 1, clock))
 end
 
 -- ---------- 9. old saves and helpers ----------

@@ -2262,7 +2262,7 @@ do
 					end
 					-- sort key: the end time while open, 0 once settled, so the open list can skip ended and dead listings
 					return v, (v.st == "open" and tonumber(v.e)) or 0
-				end, PA.R.TTL)
+				end, PA.R.RTTL) -- every write lives 45 days (MemoryStore maximum): a sold/back result outlives both claims
 			end)
 		end,
 		remove = function(id)

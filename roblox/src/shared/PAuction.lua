@@ -7,12 +7,23 @@
 -- (roblox/tools/test_pauction.luau). On Roblox the server passes:
 --   st = { get(id) -> ok, listing|nil                 listings live in a MemoryStore sorted map (shared by every server)
 --          update(id, fn) -> ok, listing|nil          atomic: fn(old) returns the new listing, or nil to leave it (= refused)
---          remove(id) -> ok
+--          remove(id) -> ok                          (not used any more: result records expire on their own, RTTL)
 --          qget(uid) -> ok, {payout}                  each seller's payout queue lives in a DataStore (durable)
 --          qupdate(uid, fn) -> ok }                   atomic: fn(oldList) returns the new list, or nil to leave it
 --   ctx = { uid, name, dev, now, save() -> ok, value(shop) -> game sale value, block(k, city) -> "" | why, unh(city) -> bool,
 --           bizName(k), cityName(city) }
--- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at}: st "open" -> "sold" (winner claimed) | "back" (seller took it back).
+-- Listing {id, uid, name, c, k, lv, menu, min, hi, hb, hn, e, st, at, rt}: st "open" -> "sold" (winner claimed) | "back" (taken back).
+-- The result is decided ONCE, on the listing record itself, by one atomic update that checks the current state:
+--   sold: only the top bidder, only while open and e <= now < e + GRACE (the claim window);
+--   back: only while open, by the seller before any bid or after an end with no bids, or by anyone once e + GRACE has passed.
+-- So claim and take-back can never both win. A result record is never removed: it is written with RTTL (45 days, the
+-- MemoryStore maximum, rt = the writer's time) and expires on its own, so the seller and the winner both settle from that one
+-- record. A missing record is read with a margin (SKEW, 1 day, far above server clock skew): a sold record can't expire before
+-- e - SKEW + RTTL, so before e + RTTL - SKEW a missing record was never sold (seller: business back; bidder: refund). After that
+-- the bidder refunds only if it never tried to claim (the claim flag is saved before "sold" can be written); the seller drains
+-- its payout queue first, and the winner delivers the payout to that queue (durable, idempotent by payout id) BEFORE the business
+-- is saved as theirs, and only while the sold record is more than SKEW from expiring, so a seller who finds the record gone and
+-- no payout queued knows the winner never got the business.
 -- Save: s.pauc = { mine = {id = {x = shop, min, e, fee, pend, hi, hb, hn}},  -- my listings (the business is held here while listed)
 --                  esc = {id = {amt, k, c, lv, e, sn, claim}},                -- my bids: cash held in escrow (claim: when I first tried to claim it)
 --                  pay = {pid = payout}, out = {pid = payout}, done = {pid = t} } -- payouts to collect / to deliver / collected
@@ -27,7 +38,13 @@ P.MAXOPEN = 3 -- BAC.maxOpen
 P.GRACE = 7 * 24 * 3600 -- BAC.grace
 P.LFEE, P.LMIN, P.LMAX = 0.01, 50, 25e4 -- BAC.lfee / lmin / lmax
 P.CAP = 5e11 -- BAC.cap (same as a player transfer)
-P.TTL = P.LEN + P.GRACE + 7 * 86400 -- MemoryStore expiry for a listing (reset on every write): the auction, the claim window and a week
+P.RTTL = 45 * 86400 -- MemoryStore expiry of every listing write (the maximum): a sold/back result is written once, never removed early
+P.TTL = P.RTTL -- (old name)
+P.SKEW = 86400 -- margin on every time rule that reads a missing record (far above any server clock skew)
+-- a missing record past this time may be an expired "sold" result (before it, it was never sold)
+function P.Late(e, now)
+	return now >= (tonumber(e) or 0) + P.RTTL - P.SKEW
+end
 P.KEEP = 60 * 86400 -- collected payout ids are remembered at least this long, and until the payout queue no longer holds them (so one can't be collected twice)
 P.ESCMAX = 10 -- escrowed bids checked per sweep (the rest wait for the next sweeps, in turn)
 P.DOWN = "Business auctions are unavailable here (they need a live Roblox server with API services on)"
@@ -414,7 +431,7 @@ local function settleGone(s, ctx, st, A, id, m, log)
 	return true
 end
 
--- deliver payouts the winner owes (kept in the winner's save until the seller's queue has them); then the sold listing can go
+-- deliver payouts the winner owes (old saves only: A.out held them until the seller's queue had them; the sold record is kept)
 local function pushOut(s, ctx, st, A)
 	local any = false
 	for pid, p in pairs(A.out) do
@@ -431,16 +448,29 @@ local function pushOut(s, ctx, st, A)
 		if okQ then
 			A.out[pid] = nil
 			any = true
-			st.remove(p.a)
 		end
 	end
 	return any
 end
 
--- winner: the listing is "sold" to me; take the business, the escrow becomes the seller's payout
+-- winner: the listing is "sold" to me; the payout goes into the seller's queue first (idempotent by id), then the business is mine
 local function finish(s, ctx, st, A, id, a, e, log)
 	local paid = tonumber(e.amt) or 0
 	local hi = tonumber(a.hi) or 0
+	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
+	local okQ = st.qupdate(a.uid, function(q)
+		q = type(q) == "table" and q or {}
+		for _, y in ipairs(q) do
+			if type(y) == "table" and y.id == p.id then
+				return nil
+			end
+		end
+		table.insert(q, p)
+		return q
+	end)
+	if not okQ then
+		return false -- the record stays "sold" to me: the next sweep tries again
+	end
 	s.cash += paid - hi -- any extra escrow comes back (and a shortfall is charged)
 	A.esc[id] = nil
 	s.shops = s.shops or {}
@@ -449,12 +479,10 @@ local function finish(s, ctx, st, A, id, a, e, log)
 	local x = { id = nid, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu }
 	table.insert(s.shops, x)
 	s.nextId += 1
-	local p = { id = P.PayId(a), a = id, to = a.uid, from = ctx.uid, fn = ctx.name, amt = hi, k = a.k, c = a.c, lv = a.lv, t = ctx.now }
-	A.out[p.id] = p
 	local bn, cn = nm(ctx, a.k, a.c)
 	table.insert(log, ("🔨 You won the auction: %s Lv %d in %s for %s"):format(bn, a.lv or 1, cn, money(hi)))
 	if not ctx.save() then
-		-- not durable: undo (the listing stays "sold" to me, so the next sweep claims it again) and don't deliver the payout
+		-- not durable: undo (the listing stays "sold" to me, so the next sweep claims it again; the queued payout is the same id)
 		s.cash -= paid - hi
 		A.esc[id] = e
 		for i = #s.shops, 1, -1 do
@@ -466,12 +494,8 @@ local function finish(s, ctx, st, A, id, a, e, log)
 		if s.nextId == nid + 1 then
 			s.nextId = nid
 		end
-		A.out[p.id] = nil
 		log[#log] = nil
 		return false
-	end
-	if pushOut(s, ctx, st, A) then
-		ctx.save()
 	end
 	return true
 end
@@ -508,7 +532,7 @@ local function takeBack(s, ctx, st, A, id, m, log)
 			why = "bids"
 			return nil
 		end
-		a.st = "back"
+		a.st, a.rt = "back", ctx.now
 		return a
 	end)
 	if not okU then
@@ -517,9 +541,7 @@ local function takeBack(s, ctx, st, A, id, m, log)
 	local bn, cn = nm(ctx, m.x.k, m.x.city)
 	if v then
 		giveBack(s, A, id, m, false)
-		if ctx.save() then -- else the "back" record stays and settles the next sweep after a reload
-			st.remove(id)
-		end
+		ctx.save() -- if this fails, the "back" record settles the next sweep after a reload
 		table.insert(log, ("🔨 %s in %s is back with you"):format(bn, cn))
 		return true, log[#log]
 	elseif why == "gone" then
@@ -624,9 +646,7 @@ function P.Sweep(s, ctx, st, opts)
 					local bn, cn = nm(ctx, m.x.k, m.x.city)
 					giveBack(s, A, id, m, m.pend)
 					table.insert(log, ("🔨 %s in %s is back with you%s"):format(bn, cn, m.pend and (" (listing fee " .. money(m.fee or 0) .. " refunded)") or ""))
-					if ctx.save() then
-						st.remove(id)
-					else
+					if not ctx.save() then
 						ch = true
 					end
 				else
@@ -669,10 +689,12 @@ function P.Sweep(s, ctx, st, opts)
 			if e and okG and A.esc[id] == e then
 				local top = a and a.hb == ctx.uid
 				local bn, cn = nm(ctx, e.k, e.c)
-				if not a and e.claim and ctx.now >= math.max(tonumber(e.e) or 0, tonumber(e.claim) or 0) + P.TTL then
-					-- I started claiming it (the flag is saved before "sold" is written) and the record has expired since: it may
-					-- have been sold to me before a crash lost my claim (the seller was paid from it). Refunding could pay twice,
-					-- so the escrow is settled as spent. A missing record I never claimed was never sold to me: refunded below.
+				local sold = a and a.st == "sold" and top
+				if (not a and e.claim and P.Late(e.e, ctx.now)) or (sold and ctx.now >= (tonumber(a.rt) or tonumber(a.e) or 0) + P.RTTL - P.SKEW) then
+					-- I tried to claim it (the flag is saved before "sold" can be written) and the record is gone past the margin,
+					-- or my "sold" record is about to expire: it may have been sold to me and the seller paid from the record or
+					-- given the business back. Refunding could pay twice, so the escrow is settled as spent. A missing record I
+					-- never claimed, or one gone before e + RTTL - SKEW, was never sold: refunded below.
 					A.esc[id] = nil
 					table.insert(log, ("🔨 The auction for %s in %s ended long ago and its record has expired: the %s escrow can't be returned"):format(bn, cn, money(tonumber(e.amt) or 0)))
 					ch = true
@@ -682,7 +704,7 @@ function P.Sweep(s, ctx, st, opts)
 					s.cash += amt
 					table.insert(log, (a and a.st == "open") and ("🔨 Outbid on %s in %s: %s back from escrow"):format(bn, cn, money(amt)) or ("🔨 Auction for %s in %s closed: %s back from escrow"):format(bn, cn, money(amt)))
 					ch = true
-				elseif a.st == "sold" then
+				elseif sold then
 					finish(s, ctx, st, A, id, a, e, log)
 				else
 					if (tonumber(e.amt) or 0) > (a.hi or 0) then
@@ -695,7 +717,25 @@ function P.Sweep(s, ctx, st, opts)
 						e.e = a.e
 						ch = true
 					end
-					local claim = ctx.now >= (a.e or 0)
+					local late = ctx.now >= (a.e or 0) + P.GRACE
+					local claim = ctx.now >= (a.e or 0) and not late
+					if late then
+						-- the claim window is over: the auction goes back (the seller gets the business, I get my escrow)
+						local okU, v = st.update(id, function(cur)
+							if not cur or cur.st ~= "open" or (cur.hb or 0) == 0 or ctx.now < (cur.e or 0) + P.GRACE then
+								return nil
+							end
+							cur.st, cur.rt = "back", ctx.now
+							return cur
+						end)
+						if okU and v then
+							local amt = tonumber(e.amt) or 0
+							A.esc[id] = nil
+							s.cash += amt
+							table.insert(log, ("🔨 Your win on %s in %s wasn't claimed within 7 days: %s back from escrow"):format(bn, cn, money(amt)))
+							ch = true
+						end
+					end
 					if claim and not e.claim then
 						-- the claim flag (when I first tried) is in the saved game before "sold" can be written
 						e.claim = ctx.now
@@ -706,10 +746,10 @@ function P.Sweep(s, ctx, st, opts)
 					end
 					if claim then
 						local okU, v = st.update(id, function(cur)
-							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) then
+							if not cur or cur.st ~= "open" or cur.hb ~= ctx.uid or ctx.now < (cur.e or 0) or ctx.now >= (cur.e or 0) + P.GRACE then
 								return nil
 							end
-							cur.st = "sold"
+							cur.st, cur.rt = "sold", ctx.now
 							return cur
 						end)
 						if okU and v then
