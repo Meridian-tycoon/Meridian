@@ -3802,7 +3802,8 @@ function C.BizMult(s, k)
 	return math.clamp(C.PAND_HOS[k] and P.hos or C.PAND_HL[k] and P.hl or k == "shop" and 1 + (P.hl - 1) / 3 or P.ret, 0.7, 1.2)
 end
 local RANK = { msl = 1, clu = 2, gas = 3, emp = 3, nuke = 4, hbomb = 5, icbm = 6 }
-local function strike(s, x, now, log)
+-- dev = the dev account (no losses on its developments, web skyHit GOV_IMMUNE)
+local function strike(s, x, now, log, dev)
 	local ci, k = x.city, x.k
 	local c = Data.Cities[ci]
 	if not (c and C.WPN[k]) then
@@ -3817,6 +3818,10 @@ local function strike(s, x, now, log)
 	local pk = (o and cur > 0 and (RANK[o.k] or 0) > (RANK[k] or 0)) and o.k or k
 	if l > 0 then
 		s.dmg[key] = { l0 = math.floor(l * 1e4 + 0.5) / 1e4, t = now, own = (mine and (not o or cur <= 0 or o.own)) or nil, k = pk }
+	end
+	-- web dmgStrike -> skyHit(c, add): unfinished developments in the city are set back
+	if s.sky then
+		require(Shared:WaitForChild("RealEstate")).Hit(s, ci, add, dev, log)
 	end
 	if s.rb and s.rb[key] then
 		s.rb[key] = nil
@@ -4367,7 +4372,7 @@ function C.Tick(s, log, ctx)
 		for _, x in ipairs(M.strikes) do
 			if not x.cv then
 				x.cv = true
-				strike(s, x, now, log)
+				strike(s, x, now, log, ctx.dev)
 			end
 		end
 	end
@@ -19137,6 +19142,293 @@ return Market
       </Item>
       <Item class="ModuleScript" referent="50">
         <Properties>
+          <string name="Name">Marketing</string>
+          <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
+-- mktHtml, index.html 2081-2107) and burnout (web burnout 3011). Paid, timed pushes that multiply business gross inside Retail.Profit.
+-- Cost = min x PRICE[size] (flat 1 for global) + boost x days x P x 0.75, where P = the city's (or every city's) profit per game day
+-- without campaigns. Fatigue per place (city id, or "all" for global): boost / (1 + f); each launch adds +1, decays 0.25 per game day.
+-- One campaign at a time per city, one global at a time. A More.lua module with its own phone app (Marketing).
+-- s.mkc = {camps = {{k, city (nil = global), b, ["end"]}}, fat = {[ci or "all"] = f}, dt = last fatigue decay (os.time)}.
+-- Roblox: one game day = one real hour (3600 s); profit is per real hour.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local MK = { KEY = "mktc", APP = { "ads", "Marketing", "be185d", "📣" } }
+local PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
+local DAY = 3600
+MK.DAY = DAY
+-- web MKT
+MK.T = {
+	{ k = "blitz", n = "Billboard blitz", e = "🪧", days = 5 / 24, b = 0.40, min = 1500 },
+	{ k = "flyer", n = "Flyers", e = "📄", days = 1, b = 0.12, min = 300 },
+	{ k = "radio", n = "Radio spots", e = "📻", days = 2, b = 0.20, min = 2500 },
+	{ k = "tv", n = "TV campaign", e = "📺", days = 4, b = 0.30, min = 20000 },
+	{ k = "global", n = "Global campaign", e = "🌍", days = 3, b = 0.08, min = 60000, g = true },
+}
+MK.TK = {}
+for _, t in ipairs(MK.T) do
+	MK.TK[t.k] = t
+end
+
+local function round(x)
+	return math.floor(x + 0.5)
+end
+-- web mkc: campaign state, defaulted for old saves
+function MK.S(s)
+	local a = type(s.mkc) == "table" and s.mkc or {}
+	s.mkc = a
+	if type(a.camps) ~= "table" then
+		a.camps = {}
+	end
+	if type(a.fat) ~= "table" then
+		a.fat = {}
+	end
+	return a
+end
+-- web mcLive: campaigns still running at now (read-only: works on the client's copy too)
+function MK.Live(s, now)
+	now = now or os.time()
+	local out = {}
+	local a = type(s) == "table" and type(s.mkc) == "table" and s.mkc.camps
+	for _, x in ipairs(type(a) == "table" and a or {}) do
+		if type(x) == "table" and (x["end"] or 0) > now then
+			table.insert(out, x)
+		end
+	end
+	return out
+end
+-- web mktMult: sales multiplier for city ci (used by Retail.Profit)
+function MK.Mult(s, ci, now)
+	if not (s and s.mkc) then
+		return 1
+	end
+	local m = 1
+	for _, x in ipairs(MK.Live(s, now)) do
+		if x.city == nil or x.city == ci then
+			m *= 1 + (tonumber(x.b) or 0)
+		end
+	end
+	return m
+end
+-- web burnout: a player whose mood need is under 15 sells 10% less
+function MK.Burnout(s)
+	local n = s and s.need
+	return (type(n) == "table" and type(n.m) == "number" and n.m < 15) and 0.9 or 1
+end
+local function cityProfit(s, ci)
+	local HQ = require(Shared:WaitForChild("HQ"))
+	local t = 0
+	for _, x in ipairs(s.shops or {}) do
+		if x.city == ci then
+			t += HQ.ShopProfit(s, x)
+		end
+	end
+	return t
+end
+local function ownCities(s)
+	local seen, out = {}, {}
+	for _, x in ipairs(s.shops or {}) do
+		if Data.Cities[x.city] and not seen[x.city] then
+			seen[x.city] = true
+			table.insert(out, x.city)
+		end
+	end
+	table.sort(out)
+	return out
+end
+MK.Cities = ownCities
+-- web mktBase: profit per game day without campaigns, of city ci (or every city you own in when ci is nil)
+function MK.Base(s, ci, now)
+	if ci then
+		return math.max(0, cityProfit(s, ci) / MK.Mult(s, ci, now))
+	end
+	local t = 0
+	for _, id in ipairs(ownCities(s)) do
+		t += math.max(0, cityProfit(s, id) / MK.Mult(s, id, now))
+	end
+	return t
+end
+-- web mktCost
+function MK.Cost(s, t, ci, now)
+	local c = Data.Cities[ci]
+	return round(t.min * (t.g and 1 or PRICE[(c and c.size) or 3]) + t.b * t.days * MK.Base(s, (not t.g) and ci or nil, now) * 0.75)
+end
+local function fkey(t, ci)
+	return t.g and "all" or tostring(ci)
+end
+-- web mktBoost
+function MK.Boost(s, t, ci)
+	local f = type(s.mkc) == "table" and type(s.mkc.fat) == "table" and s.mkc.fat[fkey(t, ci)] or 0
+	return t.b / (1 + (tonumber(f) or 0))
+end
+-- web mktDur / mktLeft
+function MK.Dur(t)
+	if t.days < 1 then
+		return round(t.days * 24) .. " hours"
+	end
+	return t.days .. " day" .. (t.days > 1 and "s" or "")
+end
+function MK.Left(x, now)
+	local d = ((x["end"] or 0) - (now or os.time())) / DAY
+	return d >= 1 and ("%.1f days"):format(d) or (math.max(1, round(d * 24)) .. "h")
+end
+-- why a campaign can't run now (nil = it can)
+function MK.Busy(s, t, ci, now)
+	for _, x in ipairs(MK.Live(s, now)) do
+		if t.g and x.city == nil then
+			return "A global campaign is already running"
+		end
+		if not t.g and x.city == ci then
+			return "A campaign is already running in " .. Data.Cities[ci].name
+		end
+	end
+	return nil
+end
+-- web mktDay: fatigue decays 0.25 a game day, finished campaigns are dropped (by age only)
+function MK.Day(s, now)
+	local a = MK.S(s)
+	for k, f in pairs(a.fat) do
+		local v = math.max(0, (tonumber(f) or 0) - 0.25)
+		a.fat[k] = v > 0 and v or nil
+	end
+	a.camps = MK.Live(s, now)
+end
+function MK.Tick(s, log, ctx)
+	if type(s.mkc) ~= "table" then
+		return
+	end
+	local now = ctx.now
+	local a = MK.S(s)
+	a.dt = tonumber(a.dt) or now
+	if a.dt > now then
+		a.dt = now
+	end
+	local n = 0
+	while now - a.dt >= DAY and n < 48 do
+		a.dt += DAY
+		n += 1
+		MK.Day(s, now)
+	end
+	if n >= 48 then
+		a.dt = now
+	end
+end
+
+-- web mktLaunch: the server prices and checks everything; the client only sends the tier and the city
+function MK.Act(s, ctx, a, k, ci)
+	if a ~= "launch" then
+		return false, "Unknown action"
+	end
+	local now = ctx.now or os.time()
+	local t = type(k) == "string" and MK.TK[k]
+	if not t then
+		return false, "Unknown campaign"
+	end
+	ci = tonumber(ci)
+	local c = ci and Data.Cities[ci]
+	if not t.g then
+		if not c or ci ~= math.floor(ci) then
+			return false, "Unknown city"
+		end
+		local own = false
+		for _, x in ipairs(s.shops or {}) do
+			own = own or x.city == ci
+		end
+		if not own then
+			return false, "You have no businesses in " .. c.name
+		end
+	elseif #ownCities(s) == 0 then
+		return false, "You have no businesses yet"
+	end
+	local busy = MK.Busy(s, t, ci, now)
+	if busy then
+		return false, busy
+	end
+	local p = MK.Cost(s, t, ci, now)
+	if not (p > 0) or (s.cash or 0) < p then
+		return false, "Not enough cash"
+	end
+	local b = MK.Boost(s, t, ci)
+	local M = MK.S(s)
+	M.dt = M.dt or now
+	s.cash -= p
+	table.insert(M.camps, { k = t.k, city = (not t.g) and ci or nil, b = b, ["end"] = now + t.days * DAY })
+	local key = fkey(t, ci)
+	M.fat[key] = (tonumber(M.fat[key]) or 0) + 1
+	return true, ("%s %s%s launched: −$%s, +%d%% sales for %s"):format(t.e, t.n, t.g and "" or (" in " .. c.name), tostring(p), round(b * 100), MK.Dur(t))
+end
+
+-- phone app (web mktHtml, one city at a time)
+local sel = nil
+function MK.UI(body, kit)
+	local s, T = kit.state, kit.T
+	local now = os.time()
+	local list = ownCities(s)
+	local o = 0
+	local function nx()
+		o += 1
+		return o
+	end
+	kit.text(body, "Paid ads lift sales of every business in a city. Repeating too soon wears out the audience: each launch halves the next boost there, recovering a quarter a game day.", 12, T.muted, kit.SANS, nx())
+	if #list == 0 then
+		kit.text(body, "Open a business first: campaigns run in cities where you trade.", 13, T.muted, kit.SANS, nx())
+		return
+	end
+	local here = s.loc and s.loc.city
+	local ok = false
+	for _, id in ipairs(list) do
+		ok = ok or id == sel
+	end
+	if not ok then
+		sel = nil
+		for _, id in ipairs(list) do
+			if id == here then
+				sel = id
+			end
+		end
+		sel = sel or list[1]
+	end
+	local tr = kit.buttons(body, nx())
+	for _, id in ipairs(list) do
+		kit.pill(tr, Data.Cities[id].name, id == sel and "chipOn" or "chip", function()
+			sel = id
+			kit.repaint()
+		end)
+	end
+	local c = Data.Cities[sel]
+	local live = MK.Live(s, now)
+	local lines = {}
+	for _, x in ipairs(live) do
+		local t = MK.TK[x.k]
+		if t and (x.city == sel or x.city == nil) then
+			table.insert(lines, ("%s %s <font color=\"#4ade80\">+%d%%</font> · %s left"):format(t.e, t.n, round((x.b or 0) * 100), MK.Left(x, now)))
+		end
+	end
+	kit.section(body, "Marketing in " .. c.name, nx())
+	kit.text(body, #lines > 0 and table.concat(lines, "\n") or "No campaign running here.", 13, T.ink, kit.SANS, nx())
+	for _, t in ipairs(MK.T) do
+		local busy = MK.Busy(s, t, sel, now) ~= nil
+		local p, b = MK.Cost(s, t, sel, now), MK.Boost(s, t, sel)
+		local r = kit.row(body, nx())
+		kit.text(r, t.e .. " " .. t.n, 14, T.ink, kit.BOLD, 1)
+		kit.text(r, ("+%d%% sales %s for %s%s"):format(round(b * 100), t.g and "in all your cities" or "here", MK.Dur(t), b < t.b - 0.001 and (" <font color=\"#f87171\">(audience tired: was +%d%%)</font>"):format(round(t.b * 100)) or ""), 12, T.muted, kit.SANS, 2)
+		local running = false
+		for _, x in ipairs(live) do
+			running = running or (x.k == t.k and (t.g or x.city == sel))
+		end
+		kit.pill(kit.buttons(r, 3), busy and (running and "Running" or "Wait") or ("Run " .. kit.money(p)), (busy or (s.cash or 0) < p) and "ghost" or "solid", function()
+			if not busy then
+				kit.act("more", MK.KEY, "launch", t.k, sel)
+			end
+		end)
+	end
+end
+
+return MK
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="51">
+        <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
 -- Needs the "marsciv" tech and an office. A crew ship (4 orbital launches, 2,000 fuel, $2B) lands after 7 game days (7 real hours);
@@ -19368,7 +19660,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -19494,7 +19786,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -19502,7 +19794,7 @@ return X
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {} }
-M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade" }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -19576,7 +19868,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -19590,12 +19882,15 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
 -- profit account, obMgr). One bank month = 15 real minutes. s.ob = owned bank, s.econ = economy cycle.
--- Credit cards (phase 3) and collections (phase 4) included. Margin lending (web OBMG, obMargin) included: o.mg = {on, book, r, ix, int, tot, loss, n}; the stock index comes from OB.IX (set by the server). Not ported yet: payment history dots, auto-pricing.
+-- Credit cards (phase 3) and collections (phase 4) included. Margin lending (web OBMG, obMargin) included: o.mg = {on, book, r, ix, int, tot, loss, n}; the stock index comes from OB.IX (set by the server).
+-- Manager auto-pricing (web OBMAP, OBMAPMIN, obMgrPrice: o.map 0 off / 1 match market / 2 keep customers), deposit auto-tracker
+-- (o.at = 0 or one of BANKCFG.atR) applied at the start of each bank month (web obMonth), and payment-history dots per customer
+-- (web obPH: c.ph = {ok, late, def, h}, h = last BANKCFG.phKeep payments, 1 ok / 0 late / -1 default). Loans and cards carry cid.
 local OB = {}
 OB.C = {
 	unlockNW = 15e6, license = 8e6, minCapital = 2e6, monthS = 15 * 60, maxCatchup = 24, histKeep = 36, sampleCap = 200, baseRate = 0.04,
@@ -19619,7 +19914,7 @@ OB.C = {
 	mgrPay = 60000, mgrBuf = 1.25, mgrCollX = 2, mgrSetP = 0.15,
 	cappBase = 4, cappRate = 0.006, cappCap = 20, cardBase = 0.10, cardPrem = 0.12, cmMin = -0.05, cmMax = 0.10, cmFair = 0.03,
 	cardLim = { 0.04, 0.20 }, cardMaxLim = { 25000, 100000, 500000 }, cardSpend = { 0.05, 0.35 }, cardMin = 0.03, cardMinAbs = 25, cardFull = 0.35,
-	cardMissMul = 1.3, cardMissDef = 3, cardIx = 0.012,
+	cardMissMul = 1.3, cardMissDef = 3, cardIx = 0.012, phKeep = 24, atR = { 0.4, 0.5, 0.6, 0.75 },
 	collCap = 100, collBase = 0.45, collRisk = 0.6, collShare = 0.6, collDecay = 0.65, collFee = 0.04, collFeeMin = 250, setPct = 0.3, setBonus = 0.3,
 }
 local C = OB.C
@@ -19676,8 +19971,56 @@ end
 local function fix(o)
 	o.cards, o.capps, o.coll = o.cards or {}, o.capps or {}, o.coll or {}
 	o.cm, o.rcv, o.cfee = o.cm or 0, o.rcv or 0, o.cfee or 0
+	o.map, o.at = tonumber(o.map) or 0, tonumber(o.at) or 0
 end
 OB.Fix = fix
+-- web OBMAP / OBMAPMIN / obMgrPrice: manager auto-pricing, needs a hired manager
+OB.MAP = { "Off", "Match market", "Keep customers" }
+OB.MAPMIN = 0.015 -- Keep customers never prices loans or cards below +1.5% margin, so the bank stays profitable
+local function r4(x)
+	return math.floor(x * 1e4 + 0.5) / 1e4
+end
+function OB.MgrPrice(s, o)
+	if not (o and o.mgr and (o.map or 0) > 0) then
+		return
+	end
+	local mk = r4(OB.Econ(s).base * C.rateRef)
+	if o.map == 1 then
+		o.lm, o.cm = C.lmFair, C.cmFair
+		if not ((o.at or 0) > 0) then
+			o.depRate = mk
+		end
+	else
+		o.lm = math.max(OB.MAPMIN, math.min(o.lm, C.lmFair))
+		o.cm = math.max(OB.MAPMIN, math.min(o.cm or 0, C.cmFair))
+		if not ((o.at or 0) > 0) then
+			o.depRate = math.max(o.depRate, mk)
+		end
+	end
+	o.depRate = math.clamp(o.depRate, 0, 0.15)
+end
+-- web obPH: record a payment (k = "ok" | "late" | "def") on customer c's history
+function OB.PH(c, k)
+	if type(c) ~= "table" then
+		return
+	end
+	local p = type(c.ph) == "table" and c.ph or { ok = 0, late = 0 }
+	c.ph = p
+	p[k] = (p[k] or 0) + 1
+	p.h = type(p.h) == "table" and p.h or {}
+	table.insert(p.h, k == "ok" and 1 or k == "late" and 0 or -1)
+	while #p.h > C.phKeep do
+		table.remove(p.h, 1)
+	end
+end
+local function custMap(o)
+	local m = {}
+	for _, c in ipairs(o.customers or {}) do
+		m[c.id] = c
+	end
+	return m
+end
+OB.CustMap = custMap
 function OB.Equity(o)
 	return o.reserves + OB.LoanBal(o) + (o.mg and o.mg.book or 0) - o.deposits - o.emerg
 end
@@ -19772,15 +20115,18 @@ function OB.Approve(o, id)
 			end
 			o.reserves -= a.amt
 			table.remove(o.apps, i)
-			table.insert(o.loans, { id = a.id, n = a.n, ty = a.ty, cr = a.cr, risk = a.risk, amt = a.amt, term = a.term, rate = a.rate, pay = math.floor(payment(a.amt, a.rate, a.term) * 100 + 0.5) / 100, bal = a.amt, st = "active", miss = 0 })
+			table.insert(o.loans, { id = a.id, cid = a.cid, n = a.n, ty = a.ty, cr = a.cr, risk = a.risk, amt = a.amt, term = a.term, rate = a.rate, pay = math.floor(payment(a.amt, a.rate, a.term) * 100 + 0.5) / 100, bal = a.amt, st = "active", miss = 0 })
 			o.nl = (o.nl or 0) + a.amt
 			return true, ("Loan approved: %s to %s"):format(money(a.amt), a.n)
 		end
 	end
 	return false, "Application gone"
 end
-local function default(s, o, x, src)
+local function default(s, o, x, src, cm)
 	x.st = "defaulted"
+	if x.cid then
+		OB.PH((cm or custMap(o))[x.cid], "def")
+	end
 	o.wo = (o.wo or 0) + x.bal
 	o.nd = (o.nd or 0) + 1
 	o.dtot = (o.dtot or 0) + x.bal
@@ -19849,7 +20195,7 @@ local function genCApps(s, o)
 			local lim = math.floor(math.min(C.cardMaxLim[o.tier], c.inc * (C.cardLim[1] + math.random() * (C.cardLim[2] - C.cardLim[1]))) / 100) * 100
 			if lim >= 500 then
 				o.cid += 1
-				table.insert(o.capps, { id = o.cid, n = c.n, cr = c.cr, risk = c.risk, lim = lim, rate = math.floor((OB.Econ(s).base + C.cardBase + o.cm + c.risk * C.cardPrem) * 1e4 + 0.5) / 1e4, exp = o.m + C.appLife })
+				table.insert(o.capps, { id = o.cid, cid = c.id, n = c.n, cr = c.cr, risk = c.risk, lim = lim, rate = math.floor((OB.Econ(s).base + C.cardBase + o.cm + c.risk * C.cardPrem) * 1e4 + 0.5) / 1e4, exp = o.m + C.appLife })
 			end
 		end
 	end
@@ -19867,7 +20213,7 @@ function OB.CApprove(o, id)
 				return false, "Reserves too low to back this card"
 			end
 			table.remove(o.capps, i)
-			table.insert(o.cards, { id = a.id, n = a.n, cr = a.cr, risk = a.risk, lim = a.lim, rate = a.rate, bal = 0, sp = 0, min = 0, st = "active", miss = 0, full = math.random() < C.cardFull * (1 - a.risk) * 1.5 })
+			table.insert(o.cards, { id = a.id, cid = a.cid, n = a.n, cr = a.cr, risk = a.risk, lim = a.lim, rate = a.rate, bal = 0, sp = 0, min = 0, st = "active", miss = 0, full = math.random() < C.cardFull * (1 - a.risk) * 1.5 })
 			return true, ("Card approved: %s limit for %s"):format(money(a.lim), a.n)
 		end
 	end
@@ -19875,6 +20221,7 @@ function OB.CApprove(o, id)
 end
 local function cardMonth(s, o)
 	local ci, ix = 0, 0
+	local cm = custMap(o)
 	local keep = {}
 	for _, c in ipairs(o.cards) do
 		local i = c.bal * c.rate / 12
@@ -19893,8 +20240,9 @@ local function cardMonth(s, o)
 		elseif math.random() < OB.Miss(s, c.risk, c.rate) * C.cardMissMul then
 			c.miss += 1
 			c.st = "late"
+			OB.PH(cm[c.cid], "late")
 			if c.miss >= C.cardMissDef then
-				default(s, o, c, "card")
+				default(s, o, c, "card", cm)
 				gone = true
 			end
 		else
@@ -19902,6 +20250,7 @@ local function cardMonth(s, o)
 			c.bal -= pay
 			o.reserves += pay
 			c.st = "active"
+			OB.PH(cm[c.cid], "ok")
 		end
 		if not gone then
 			table.insert(keep, c)
@@ -19912,16 +20261,19 @@ local function cardMonth(s, o)
 end
 local function loanMonth(s, o)
 	local li = 0
+	local cm = custMap(o)
 	local keep = {}
 	for _, x in ipairs(o.loans) do
 		local i = x.bal * x.rate / 12
 		if math.random() < OB.Miss(s, x.risk, x.rate) then
 			x.miss += 1
 			x.st = "late"
+			OB.PH(cm[x.cid], "late")
 			if x.miss >= C.missDef then
-				default(s, o, x, "loan")
+				default(s, o, x, "loan", cm)
 			end
 		else
+			OB.PH(cm[x.cid], "ok")
 			local pr = math.min(x.bal, x.pay - i)
 			x.bal -= pr
 			li += i
@@ -20057,6 +20409,12 @@ end
 function OB.Month(s, log)
 	local o = s.ob
 	econMonth(s, log)
+	fix(o)
+	-- web obMonth: manager auto-pricing, then the deposit auto-tracker wins for the deposit rate
+	OB.MgrPrice(s, o)
+	if o.at > 0 then
+		o.depRate = math.clamp(r4(OB.Econ(s).base * o.at), 0, 0.15)
+	end
 	o.nd, o.wo = 0, 0
 	local t, b, a, E = T(o), OB.Econ(s).base, OB.Appeal(s, o), ph(s)
 	local add = math.max(0, math.floor((C.growBase + o.nc * C.growRate) * a * (1 - o.nc / t.cap) + 0.5))
@@ -20309,7 +20667,7 @@ function OB.Act(s, a, x, y, nw, cityName)
 		local g = OB.MgS(o)
 		g.on = not g.on
 		return true, g.on and "Margin desk open: the book fills over the next months" or "Margin desk closed: loans are called in next month"
-	elseif a == "mgr" then
+	elseif a == "mgrate" then
 		local g = OB.MgS(o)
 		g.r = g.r % 3 + 1
 		return true, ("Margin rate %d%% a year"):format(OB.MG.rates[g.r] * 100)
@@ -20324,6 +20682,31 @@ function OB.Act(s, a, x, y, nw, cityName)
 	elseif a == "mgr" then
 		o.mgr = not o.mgr
 		return true, o.mgr and ("Manager hired (%s a month)"):format(money(C.mgrPay)) or "Manager let go"
+	elseif a == "obmap" then
+		-- web obmap: 0 off, 1 match market, 2 keep customers; applied now and at the start of each month (needs a manager)
+		local v = tonumber(x)
+		if not v or v ~= math.floor(v) or v < 0 or v > 2 then
+			return false, "Unknown setting"
+		end
+		o.map = v
+		OB.MgrPrice(s, o)
+		return true, "Auto-pricing: " .. OB.MAP[v + 1] .. ((v > 0 and not o.mgr) and " (hire a manager to use it)" or "")
+	elseif a == "obat" then
+		-- web obat: deposit rate = base x ratio every month (0 = manual)
+		local v = tonumber(x)
+		local ok = v == 0
+		for _, r in ipairs(C.atR) do
+			ok = ok or v == r
+		end
+		if not ok then
+			return false, "Unknown ratio"
+		end
+		o.at = v
+		if v > 0 then
+			o.depRate = math.clamp(r4(OB.Econ(s).base * v), 0, 0.15)
+			return true, ("Deposit rate tracks the base rate × %s: %.2f%%"):format(tostring(v), o.depRate * 100)
+		end
+		return true, "Deposit rate is manual again"
 	end
 	return false, "Unknown action"
 end
@@ -20331,7 +20714,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -20600,7 +20983,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -20991,7 +21374,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -21674,7 +22057,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -22591,7 +22974,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -24293,7 +24676,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -24651,7 +25034,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -25005,7 +25388,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -25652,12 +26035,15 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">RealEstate</string>
-          <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyStep, skyTick, skyDay, skyRent, skyVal, skyUpCost, skySettle).
--- s.sky = {acc (game hours to run), l = {{id, city, k, s (stage), p (0..1), f (stage funded), paid, sk (strike game-hours left), u, up, done}}}.
+          <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
+-- s.sky = {acc (game hours to run), l = {{id, city, k, s (stage), p (0..1), f (stage funded), paid, sk (strike game-hours left), u, up, done,
+--   dh = {s = strike hours, w = storm hours, x = war hours lost}}}}.
 -- Each stage needs labour cash plus building materials from your depot in that city. Finished buildings earn rent.
+-- Work halts in an uninhabitable city ("rad"), outdoor stages stop under a storm (WorldExtras.StormAt), war damage slows work
+-- and a strike on the city sets the current stage back (RE.Hit, called from Civil's strike path).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Economy = require(Shared:WaitForChild("Economy"))
@@ -25681,8 +26067,9 @@ RE.TK = {}
 for _, t in ipairs(RE.T) do
 	RE.TK[t.k] = t
 end
-RE.ST = { { n = "Foundations", c = 0.2 }, { n = "Steel frame", c = 0.35 }, { n = "Facade", c = 0.25 }, { n = "Fit-out", c = 0.2 } }
-RE.ML = { { n = "Site works", c = 0.2 }, { n = "Structure", c = 0.35 }, { n = "Roof and atrium", c = 0.2 }, { n = "Shop fit-out", c = 0.25 } }
+-- out = outdoor stage (stopped by storms, web SKY.st / SKY.ml)
+RE.ST = { { n = "Foundations", out = true, c = 0.2 }, { n = "Steel frame", out = true, c = 0.35 }, { n = "Facade", out = true, c = 0.25 }, { n = "Fit-out", out = false, c = 0.2 } }
+RE.ML = { { n = "Site works", out = true, c = 0.2 }, { n = "Structure", out = true, c = 0.35 }, { n = "Roof and atrium", out = true, c = 0.2 }, { n = "Shop fit-out", out = false, c = 0.25 } }
 RE.MX = { { concrete = 0.75, lumber = 0.25 }, { steel = 0.7, concrete = 0.3 }, { glass = 0.8, steel = 0.2 }, { glass = 0.5, electronics = 0.5 } }
 RE.U = { max = 18, c = 0.1, g = 1.22, r = 1.08 }
 RE.DEMAND = { 0.75, 0.9, 1, 1.15, 1.3 }
@@ -25755,9 +26142,23 @@ function RE.Assets(s)
 	end
 	return t
 end
-function RE.Why(s, pj)
+-- old saves: delay tracker
+local function dh(pj)
+	if type(pj.dh) ~= "table" then
+		pj.dh = { s = 0, w = 0, x = 0 }
+	end
+	pj.dh.s, pj.dh.w, pj.dh.x = pj.dh.s or 0, pj.dh.w or 0, pj.dh.x or 0
+	return pj.dh
+end
+RE.Dh = dh
+-- web skyWhy: why a site is not moving at time t ("" = working)
+function RE.Why(s, pj, t)
 	if pj.done then
 		return ""
+	end
+	t = t or os.time()
+	if require(Shared:WaitForChild("Civil")).Unh(s, pj.city, t) then
+		return "rad"
 	end
 	if not pj.f then
 		return RE.Quote(s, pj).ok and "funds" or "mats"
@@ -25765,12 +26166,51 @@ function RE.Why(s, pj)
 	if (pj.sk or 0) > 0 then
 		return "strike"
 	end
+	local st = RE.Stages(pj)[pj.s]
+	if st and st.out and require(Shared:WaitForChild("WorldExtras")).StormAt(city(pj), t) then
+		return "storm"
+	end
 	return ""
 end
+-- web skyLeft: game days of work left
+function RE.Left(pj)
+	local T = RE.TK[pj.k]
+	local d = (1 - pj.p) * T.d[pj.s]
+	for i = pj.s + 1, #RE.Stages(pj) do
+		d += T.d[i]
+	end
+	return d
+end
+-- web skyHit: a strike on city ci with added damage l sets each unfinished site there back by max(5%, 60% x l) of the stage,
+-- never below 0. The dev account loses nothing (dev = s.devp / Economy.IsDev, web GOV_IMMUNE).
+function RE.Hit(s, ci, l, dev, log)
+	local sk = s.sky
+	if dev or type(sk) ~= "table" or type(sk.l) ~= "table" then
+		return
+	end
+	local c = Data.Cities[ci]
+	if not c then
+		return
+	end
+	for _, pj in ipairs(sk.l) do
+		if pj.city == ci and not pj.done then
+			local T = RE.TK[pj.k]
+			local lost = math.min(pj.p or 0, math.max(0.05, 0.6 * math.min(1, l or 0)))
+			if T and lost > 0 then
+				pj.p -= lost
+				dh(pj).x += lost * T.d[pj.s] * 24
+				if log then
+					table.insert(log, ("💥 A strike on %s damaged your %s site: %s set back %d%%."):format(c.name, T.shop and "mall" or "tower", string.lower(RE.Stages(pj)[pj.s].n), math.floor(lost * 100 + 0.5)))
+				end
+			end
+		end
+	end
+end
 
-local function step(s, pj, log)
+-- web skyStep: one game hour of work at time t
+local function step(s, pj, log, t)
 	local T, c = RE.TK[pj.k], city(pj)
-	if pj.done then
+	if pj.done or not (T and c) then
 		return
 	end
 	if not pj.f then
@@ -25790,34 +26230,54 @@ local function step(s, pj, log)
 			return
 		end
 	end
-	if (pj.sk or 0) > 0 then
+	local d = dh(pj)
+	local w = RE.Why(s, pj, t)
+	if w == "strike" then
 		pj.sk -= 1
+		d.s += 1
 		return
 	end
-	pj.p += 1 / (T.d[pj.s] * 24)
+	if w == "storm" then
+		d.w += 1
+		return
+	end
+	if w ~= "" then
+		return
+	end
+	local war = require(Shared:WaitForChild("Civil")).DmgLvl(s, pj.city, t)
+	local r = math.max(0.1, 1 - war)
+	if war > 0.005 then
+		d.x += 1 - r
+	end
+	pj.p += r / (T.d[pj.s] * 24)
 	if pj.p >= 1 then
 		pj.p = 0
 		pj.s += 1
 		pj.f = false
 		if pj.s > #RE.Stages(pj) then
 			pj.done, pj.s, pj.p, pj.f = true, #RE.Stages(pj), 1, true
-			table.insert(log, ("%s Your %s in %s is finished. Tenants are moving in."):format(T.i, string.lower(T.n), c.name))
+			local dl = math.floor(d.w + d.s + d.x + 0.5)
+			table.insert(log, ("%s Your %s in %s is finished%s. Tenants are moving in."):format(T.i, string.lower(T.n), c.name, dl >= 1 and (" after %d hours of delays"):format(dl) or ""))
 		else
 			table.insert(log, ("%s %s: %s done, %s next."):format(T.i, c.name, string.lower(RE.Stages(pj)[pj.s - 1].n), string.lower(RE.Stages(pj)[pj.s].n)))
 		end
 	end
 end
--- run game hours (24 per real hour)
-function RE.Tick(s, gameHours, log)
+-- run game hours (24 per real hour, so one game hour = 150 s); now = real time at the end of the run, each step is checked
+-- (fallout, storm, damage) at its own time like web skyTick
+function RE.Tick(s, gameHours, log, now)
 	local sk = s.sky
 	if not sk or #sk.l == 0 then
 		return
 	end
+	now = now or os.time()
 	sk.acc = (sk.acc or 0) + gameHours
-	while sk.acc >= 1 do
+	local n = math.floor(sk.acc)
+	for i = 1, n do
 		sk.acc -= 1
+		local t = now - (n - i) * 150
 		for _, pj in ipairs(sk.l) do
-			step(s, pj, log)
+			step(s, pj, log, t)
 		end
 	end
 end
@@ -25844,7 +26304,7 @@ function RE.Act(s, a, x, y)
 			return false, ("Needs a size %d+ city"):format(T.min)
 		end
 		sk.nid = (sk.nid or 1)
-		table.insert(sk.l, { id = sk.nid, city = y, k = x, s = 1, p = 0, f = false, paid = 0, sk = 0, u = 0, up = 0 })
+		table.insert(sk.l, { id = sk.nid, city = y, k = x, s = 1, p = 0, f = false, paid = 0, sk = 0, u = 0, up = 0, dh = { s = 0, w = 0, x = 0 } })
 		sk.nid += 1
 		return true, ("%s site started in %s. Deliver materials to your depot there."):format(T.n, c.name)
 	end
@@ -25890,7 +26350,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -26056,12 +26516,13 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
--- A Luau copy of index.html cost(), upCost(), uVal(), bonus(), profit() and bizWage().
--- Not ported yet: menus, supplies, managers, staff hiring, rivals, events, laws, licences.
+-- A Luau copy of index.html cost(), upCost(), uVal(), bonus(), profit() / _profitM() and bizWage(), with menus (MENUS, menuG), city
+-- managers, rivals (compMult, buyouts), depot supplies, events (World.EvMult), laws (Gov.Mult), pandemics (Civil.BizMult),
+-- marketing campaigns and burnout (Marketing.Mult / Marketing.Burnout, web mktMult / burnout).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local World = require(Shared:WaitForChild("World"))
@@ -26387,6 +26848,11 @@ function Retail.Profit(x, s, hqMult)
 	end
 	local mgr = ((s and s.mgr or {})[tostring(x.city)] and 1.2 or 1) * (x.opf or 1) * Retail.CompMult(s, x.city)
 	local m = b.gross * (x.gm or 1) * require(Shared:WaitForChild("Civil")).BizMult(s, x.k) * require(Shared:WaitForChild("Bazaar")).ShopMult(s, x.k, x.city) * require(Shared:WaitForChild("Staff")).ShopMult(s, x) * Retail.MenuG(x, c, s) * 0.85 * Retail.Bonus(b, c, s) * Retail.DEMAND[c.size or 3] * World.EvMult(s or {}, x.city) * mgr * Retail.DepotF(x) * (s and Research.Biz(s, x.k) or 1) * (x.k == "smkt" and s and Supermarket.Mult(s, x.city) or 1) * (s and WX.Mult(s, x.city, x.k) * Gov.Mult(s, c, x.k) * (1 + math.min(0.5, (s.sats or 0) * 0.005)) or 1) * (hqMult or 1) * (s and require(Shared:WaitForChild("Council")).Biz(s, x.k) or 1) * (s and require(Shared:WaitForChild("Antitrust")).Mult(s, x.city) or 1)
+	-- web mktMult (marketing campaigns) and burnout (mood need under 15)
+	if s then
+		local MK = require(Shared:WaitForChild("Marketing"))
+		m *= MK.Mult(s, x.city) * MK.Burnout(s)
+	end
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) * (x.um or 1) * require(Shared:WaitForChild("Staff")).WageMult(x) - (x.k == "smkt" and s and Supermarket.Wage(s, x.city) or 0) + 0.5)
 end
 -- Why this business can't be opened here ("" if it can).
@@ -26420,7 +26886,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -27074,7 +27540,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -27296,7 +27762,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -27411,7 +27877,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spAcc, spLaunch, spDeorbit, AI launch registry).
@@ -27573,7 +28039,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoSweep, cfoBrief)
@@ -27932,7 +28398,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -28555,7 +29021,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -28962,7 +29428,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -29238,7 +29704,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -29506,7 +29972,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -30329,7 +30795,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -30440,7 +30906,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -31082,7 +31548,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -31274,11 +31740,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="79">
+  <Item class="ServerScriptService" referent="80">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="80">
+    <Item class="Script" referent="81">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -34771,7 +35237,7 @@ end
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="81">
+    <Item class="ModuleScript" referent="82">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -35122,15 +35588,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="82">
+  <Item class="StarterPlayer" referent="83">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="83">
+    <Item class="StarterPlayerScripts" referent="84">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="84">
+      <Item class="LocalScript" referent="85">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -38231,7 +38697,7 @@ local function renderPhone(target, appKey, plain)
 			end)
 			if o.mg and o.mg.on then
 				pill(br, "Margin rate", "ghost", function()
-					act("ob", "mgr")
+					act("ob", "mgrate")
 				end)
 			end
 			pill(br, "Dividend · " .. money(OB.Free(o)), "ghost", function()
@@ -38271,11 +38737,33 @@ local function renderPhone(target, appKey, plain)
 					act("ob", "emerg", -1)
 				end)
 			end
-			section(body, ("Loan applications (%d)"):format(#o.apps), 8)
-			pill(buttonRow(body, 9), "Approve all eligible", "solid", function()
+			-- web obMgrPrice / OBMAP (needs a manager) and the deposit auto-tracker (o.at, BANKCFG.atR)
+			if o.mgr then
+				text(body, ("Auto-pricing: %s · Match market sets loan and card margins to the fair %+.1f%% and the deposit rate to the market rate; Keep customers keeps margins between +1.5%% and fair and the deposit rate at or above market. Applied at the start of each bank month."):format(OB.MAP[(o.map or 0) + 1], OB.C.lmFair * 100), 12, T.muted, SANS, 8)
+				local ar = buttonRow(body, 9)
+				for i, nm in ipairs(OB.MAP) do
+					pill(ar, nm, (o.map or 0) == i - 1 and "chipOn" or "chip", function()
+						act("ob", "obmap", i - 1)
+					end)
+				end
+			end
+			text(body, (o.at or 0) > 0 and ("Deposit rate auto-tracks: base × %s = %.2f%%, reset every month"):format(tostring(o.at), E.base * o.at * 100) or "Deposit rate auto-track: off (manual)", 12, T.muted, SANS, 10)
+			do
+				local tr = buttonRow(body, 11)
+				pill(tr, "Off", (o.at or 0) == 0 and "chipOn" or "chip", function()
+					act("ob", "obat", 0)
+				end)
+				for _, r in ipairs(OB.C.atR) do
+					pill(tr, "×" .. tostring(r), o.at == r and "chipOn" or "chip", function()
+						act("ob", "obat", r)
+					end)
+				end
+			end
+			section(body, ("Loan applications (%d)"):format(#o.apps), 12)
+			pill(buttonRow(body, 13), "Approve all eligible", "solid", function()
 				act("ob", "approveall")
 			end)
-			local n = 9
+			local n = 13
 			for i, a in ipairs(o.apps) do
 				if i > 15 then
 					break
@@ -38351,13 +38839,19 @@ local function renderPhone(target, appKey, plain)
 				end)
 			end
 			n += 1
-			section(body, ("Loan book (%d / %d)"):format(#o.loans, t.lcap), n)
+			section(body, ("Loan book (%d / %d) · recent payments oldest → newest"):format(#o.loans, t.lcap), n)
+			local cmap = OB.CustMap(o)
 			for i, x in ipairs(o.loans) do
 				if i > 12 then
 					break
 				end
 				n += 1
-				text(body, ("%s · %s left · %.2f%%%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
+				-- web obPH dots: green paid, amber late, red default
+				local ph, dots = cmap[x.cid] and cmap[x.cid].ph, {}
+				for _, v in ipairs(ph and ph.h or {}) do
+					table.insert(dots, ('<font color="#%s">▮</font>'):format(v > 0 and "4ade80" or v == 0 and "fbbf24" or "f87171"))
+				end
+				text(body, ("%s · %s left · %.2f%%%s%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or "", #dots > 0 and ("  " .. table.concat(dots)) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
 			end
 		end
 	elseif app == "ug" then
@@ -41748,12 +42242,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="85">
+  <Item class="Workspace" referent="86">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="86">
+    <Item class="Part" referent="87">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -41780,7 +42274,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="87">
+    <Item class="SpawnLocation" referent="88">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
