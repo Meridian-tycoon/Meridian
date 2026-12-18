@@ -225,3 +225,6 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [x] [meridian-roblox-porter] (medium, roblox/world-events) Freight network card fuel index now uses Fleet.FuelM (matches Hire tab) - done 2026-12-18
 - [x] [meridian-roblox-porter] (low, roblox/carriers) logiauto toggle on old saves (auto nil = on) now turns off on first click - done 2026-12-18
 - [ ] [meridian-roblox-porter] (low, roblox/carriers) LogiCenter.lua:124 LC.Mkt lists pend (unconfirmed) escrow entries; skip x.pend
+- [ ] [meridian-roblox-porter] (low, roblox/rigs) Main.client.lua:2255 and Dash.lua:338 call Rigs.CapU(r)/Rigs.Full(r) without s: with an Energy head rig % full shows up to 120%; pass state
+- [ ] [meridian-roblox-porter] (low, roblox/head-office) Staff.lua:60 S.Pay lacks web WAGECUT 0.95, head wages 5% above web
+- [ ] [meridian-roblox-porter] (low, roblox/head-office) Staff.lua:217 Depot head services once per game hour; web services on every park
