@@ -283,6 +283,33 @@ do
 	check("same seq isn't adopted", (B.sm:adopt(SMod.Clean(copy(st.val), d1 + 31), d1 + 31, false)) == false)
 end
 
+-- ---------- split brain: same day, different candles -> Days / Open are resent ----------
+do
+	local s = newStore()
+	local R = server(s, "R", T0)
+	R.sm:Tick(T0)
+	local F = server(s, "F", T0 + 1)
+	F.sm:Tick(T0 + 1)
+	local d = F.MKT.day
+	-- the record (another brain's market) has the same day but a different closed history and opens
+	local r = SMod.Clean(copy(s.val), T0 + 2)
+	r.dk.LUMN = { { o = 200, h = 240, l = 190, c = 230 } }
+	r.open.LUMN = 230
+	r.seq += 1
+	check("split brain: force adopt on the same day resends", (F.sm:adopt(r, T0 + 2, true)) == true and F.MKT.day == d and dkLen(F.MKT) == 1)
+	local r2 = SMod.Clean(copy(s.val), T0 + 3) -- back to R's (empty) history, same day, newer seq
+	r2.seq = F.sm.rseq + 1
+	check("same day, different candles (no force): resends", (F.sm:adopt(r2, T0 + 3, false)) == true and dkLen(F.MKT) == 0)
+	local r3 = SMod.Clean(copy(s.val), T0 + 4)
+	r3.seq = F.sm.rseq + 1
+	r3.px.LUMN = 321
+	check("same day, same candles and opens: no resend", (F.sm:adopt(r3, T0 + 4, false)) == false and F.MKT.px.LUMN == 321)
+	local r4 = SMod.Clean(copy(s.val), T0 + 5)
+	r4.seq = F.sm.rseq + 1
+	r4.open.MCRS = r4.open.MCRS * 1.1
+	check("same day, a different open: resends", (F.sm:adopt(r4, T0 + 5, false)) == true)
+end
+
 -- ---------- lease expiry and takeover ----------
 do
 	-- A goes quiet (server froze / lost DataStore); B reads past LEASE and takes the market

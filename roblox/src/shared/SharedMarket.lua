@@ -209,7 +209,7 @@ function SM:fallback(now)
 end
 
 -- copies a cleaned record into MKT (in place). force = takeover / demotion (any valid record); else only newer, fresh records.
--- Returns true when the closed candles changed (resend Days attributes), plus the news lines to log.
+-- Returns true when the closed candles or opens may have changed (resend Days / Open attributes), plus the news lines to log.
 function SM:adopt(rec, now, force)
 	local MK = self.MKT
 	if not force then
@@ -219,8 +219,15 @@ function SM:adopt(rec, now, force)
 			return false, {}
 		end
 	end
-	local first = self.rseq < 0 or self.filled
-	local dayCh = first or rec.day ~= MK.day
+	-- resend the Days / Open attributes on a new day, a takeover / demotion (force: after a split brain the record's candles can
+	-- differ on the same day) or whenever the stored candles or opens differ from ours
+	local dayCh = self.rseq < 0 or self.filled or force or rec.day ~= MK.day
+	for _, a in ipairs(dayCh and {} or Market.ASSETS) do
+		if (MK.open or {})[a.s] ~= rec.open[a.s] or Market.Enc((MK.dk or {})[a.s] or {}) ~= Market.Enc(rec.dk[a.s]) then
+			dayCh = true
+			break
+		end
+	end
 	MK.px, MK.open, MK.dd, MK.dk, MK.hist = MK.px or {}, MK.open or {}, MK.dd or {}, MK.dk or {}, MK.hist or {}
 	for _, a in ipairs(Market.ASSETS) do
 		MK.px[a.s] = rec.px[a.s]
