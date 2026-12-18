@@ -1,0 +1,1122 @@
+-- Exchange stock: players trading shares through the stock exchange owner's stock (web index.html "Exchange stock" 6867-6968:
+-- EXFEE / PUBFEE / fee 6702, MKT_LIM / mktBuyRoom / mktBuyFit / mktBuyLog / mktCapErr 6708-6716, prodBlock 6572, EXSBB, exiOwner,
+-- exiQty, exiMax, exiAcctPub (exacct), exiOwed, exiPool, exiAcctHtml, exiSellMax, exiSellable, exiRound, exiCollect (exfill),
+-- exiTx (world/exinv), exiHold, exiPx, exiDo, exiHtml, exiAmtTxt; and the trade routing S.exVia / exOnTrade / excom 14175-14231,
+-- exViaHtml / exApp "Where your trades go" 14276-14294).
+-- Mark (owner), 2026-12-18: "I buy the shares, post them on my exchange and players can buy or sell." Web rules mirrored here:
+--   * The game market is closed to players: only the exchange owner (and the dev save) buys stocks and coins there (prodBlock);
+--     anyone may still sell what they hold. Everyone else buys from the exchange's stock.
+--   * The owner stocks the exchange: Stock up (buys new shares at the market price, no fee), Move my shares in (from the owner's
+--     portfolio, no fee), Unstock (exchange shares back into the owner's portfolio, cost basis = today's price, like exiDo).
+--   * Other players Buy from that stock or Sell back to it at the market price with the 0.4% exchange fee (EXFEE); the whole fee goes
+--     to the owner's cash. The game market fee is 1% (PUBFEE). Buys count against MKT_LIM (5B a company, 20B in all, 1B of a company
+--     a day; dev exempt) and the 800B per-trade cap (MKT_TRADE_CAP; dev exempt).
+--   * A buyer's purchase is held in their exchange account (s.exb = shares bought from the exchange); they can sell back only those.
+--   * The owner's account pool (s.expool): every buy adds its price (shares x price), every sell-back takes the sale value out, and the
+--     game adds a sell-back bonus of EXSBB (50%, Mark 2026-11-04; was 25%) of each sale back to the pool and to s.exbn. The pool can go
+--     negative: sellers are always paid by the game. The owner can Withdraw (up to what the pool holds) or Deposit any time.
+--   * "Where your trades go" (s.exVia): "" public market (1%), "me" your own exchange (0.4%, you keep it in the exchange account) or
+--     "ny" the exchange of the player who owns it (0.4%, paid to that owner's exchange account as a commission, at most $50M a trade).
+--     Public market buying is off while you trade on an exchange.
+-- Roblox: one exchange for every server (owner = world_nyse, Main.server.lua NYSE). Storage is injected (tools/test_exchange.luau):
+--   st = { get(key) -> ok, v ; update(key, fn) -> ok      DataStore "meridia_exch_v1": key "inv" = the exchange stock, key "acct" =
+--                                                          the published accounts (web exacct)
+--          qget(uid) -> ok, box ; qupdate(uid, fn) -> ok }  the owner's fill inbox, key "f<uid>" (Online.Deliver format)
+--   ctx = { uid, name, dev, now, owner (exchange owner's UserId or nil), syncing (Online.JOIN window), id() -> unique id,
+--           save() -> ok (true only if the save was written), px(sym) -> server price, pxAll (sym -> price, for Market.Room),
+--           stock(sym) -> cached exchange stock (optional, only for a friendlier early refusal) }
+-- Stock doc "inv" = { uid, at, nm, on, inv = {SYM = qty}, p = {[uid] = {t, a = {id, prev id}}}, cut, n }:
+--   uid/at = owner and their exchange's founding time: a newer exchange (s.exch.at) takes the stock over and starts it empty
+--   (web exiListen resets world/exinv for a new owner); a doc made by a player's sell-back before the owner wrote it gets at = now.
+--   p = per player, the last two trade ids that landed (idempotency); kept KEEP days, at most PMAX players (oldest dropped). cut = the
+--   newest time dropped: a pending trade older than cut that is not in p can't be told apart, so it is settled by E.Expire.
+-- Flow (same order as Send Money and the player markets): check, take (cash or shares), keep the trade in s.exq and write the save
+-- (undone if the save fails), then one UpdateAsync on "inv" (checks the owner, the stock, the trade id). Landed -> give (shares or
+-- cash), the owner's fill goes to the outbox s.exo and is delivered to the owner's inbox (idempotent by id). Refused -> undo. Unknown
+-- (DataStore error) -> stays in s.exq and every sweep retries the same id; a new trade waits until it is settled (one open trade a
+-- player, so the last two ids always cover it). The owner's sweep credits each fill once (s.exfd), saves, then tombstones the inbox.
+local O = script and require(script.Parent:WaitForChild("Online")) or require("./Online")
+local Market = script and require(script.Parent:WaitForChild("Market")) or require("./Market")
+local Exchange = script and require(script.Parent:WaitForChild("Exchange")) or require("./Exchange")
+
+local E = {}
+E.EXFEE, E.PUBFEE = 0.004, 0.01 -- web EXFEE / PUBFEE
+E.EXSBB = 0.5 -- web EXSBB (Mark 2026-11-04: 50% of each sale back)
+E.AMTMAX = 1e15 -- web fill amounts are clamped to 1e15
+E.COMMAX = 5e7 -- web exOnTrade: a commission is at most $50M
+E.KEEP = 30 * 86400 -- landed trade ids per player and collected fill ids are kept this long
+E.PMAX = 3000 -- players kept in the stock doc's trade-id ledger (oldest dropped first; see cut)
+E.QMAX = 1000 -- fills waiting in an owner's inbox before new ones wait in the senders' outboxes
+E.OUTMAX = 50 -- fills a player may have waiting to be delivered before new exchange trades wait
+E.ACCTMAX = 2000 -- accounts kept in the published account list (oldest dropped)
+E.DONEMAX = 5000 -- inbox tombstones kept
+E.SYNC = "Your exchange account is syncing, try again in a few seconds"
+E.busy = {}
+E.ui = { sel = nil, amt = "", pamt = "", sm = nil, smT = 0 }
+
+local money = O.money
+local function finite(n)
+	return type(n) == "number" and n == n and n > -math.huge and n < math.huge
+end
+E.finite = finite
+local function num(v)
+	v = tonumber(v)
+	return finite(v) and v or 0
+end
+local function count(t)
+	local n = 0
+	for _ in pairs(t) do
+		n += 1
+	end
+	return n
+end
+local function guarded(tbl, key, f, ...)
+	tbl[key] = true
+	local r = table.pack(pcall(f, ...))
+	tbl[key] = nil
+	if not r[1] then
+		error(r[2], 0)
+	end
+	return table.unpack(r, 2, r.n)
+end
+
+-- web fq: share / coin amounts
+local function fq(q)
+	q = num(q)
+	if q >= 10 then
+		return (("%.0f"):format(q):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+	elseif q >= 1 then
+		return (("%.3f"):format(q):gsub("0+$", ""):gsub("%.$", ""))
+	elseif q <= 0 then
+		return "0"
+	end
+	return ("%.3g"):format(q)
+end
+E.fq = fq
+
+-- web exiRound: whole shares, coins to 6 decimals (rounded down); Snap rounds a sum of two such amounts back onto that grid
+function E.Round(a, q)
+	q = num(q)
+	if a and a.t == "c" then
+		return math.floor(q * 1e6 + 1e-9) / 1e6
+	end
+	return math.floor(q + 1e-9)
+end
+local function snap(a, q)
+	if a and a.t == "c" then
+		return math.max(0, math.floor(q * 1e6 + 0.5) / 1e6)
+	end
+	return math.max(0, math.floor(q + 0.5))
+end
+
+-- save defaults (old saves have none of these)
+function E.S(s)
+	s.exb = type(s.exb) == "table" and s.exb or {} -- web S.exb: shares bought from the exchange, still sellable back
+	for k, v in pairs(s.exb) do
+		if not Market.ByS[k] or not finite(v) or v <= 1e-9 then
+			s.exb[k] = nil
+		end
+	end
+	s.expool = finite(s.expool) and s.expool or 0 -- web S.expool: the owner's account pool
+	s.exbn = finite(s.exbn) and s.exbn or 0 -- web S.exbn: sell-back bonuses so far
+	s.exq = type(s.exq) == "table" and s.exq or {} -- my exchange trades not settled yet (id -> op)
+	s.exo = type(s.exo) == "table" and s.exo or {} -- fills / commissions not delivered to the owner's inbox yet (id -> entry)
+	s.exfd = type(s.exfd) == "table" and s.exfd or {} -- owner: collected fill ids -> time
+	if s.exVia ~= "me" and s.exVia ~= "ny" then
+		s.exVia = ""
+	end
+	return s
+end
+
+-- web exiOwner: you own the exchange (save and the server-wide owner agree)
+function E.IsOwner(s, owner, uid)
+	return Exchange.Own(s) and owner ~= nil and owner == uid
+end
+-- web prodBlock: the game market is closed to players; only the exchange owner (or the dev save) buys there
+function E.PubBlock(s, owner, uid, dev, sym)
+	if dev or E.IsOwner(s, owner, uid) then
+		return nil
+	end
+	return ("Only the exchange owner buys %s on the game market. Buy it from the exchange's stock."):format(sym or "stocks")
+end
+-- the route in use: "me" only while you own the exchange, "ny" only while someone else owns it (web exTick resets a stale exVia)
+function E.Via(s, owner, uid)
+	local v = type(s) == "table" and s.exVia or ""
+	if v == "me" then
+		return E.IsOwner(s, owner, uid) and "me" or ""
+	elseif v == "ny" then
+		return (owner ~= nil and owner ~= 0 and owner ~= uid) and "ny" or ""
+	end
+	return ""
+end
+-- web fee(): 0.4% through an exchange, 1% on the public market
+function E.Fee(s, owner, uid)
+	return E.Via(s, owner, uid) ~= "" and E.EXFEE or E.PUBFEE
+end
+-- web exiSellable: only what you bought from the exchange and still hold
+function E.Sellable(s, sym)
+	local h = s.mkt and s.mkt.hold and s.mkt.hold[sym]
+	return math.max(0, math.min(h and num(h.q) or 0, s.exb and num(s.exb[sym]) or 0))
+end
+
+-- web exSetVia (exPhone "exvia"): k = "" | "me" | "ny"
+function E.SetVia(s, ctx, k, exName)
+	E.S(s)
+	if k == "me" then
+		if not E.IsOwner(s, ctx.owner, ctx.uid) then
+			return false, "You don't own the exchange"
+		end
+		s.exVia = "me"
+		return true, ("Your trades now go through %s"):format(s.exch.name)
+	elseif k == "ny" then
+		if not ctx.owner or ctx.owner == ctx.uid then
+			return false, "No other player owns the exchange"
+		end
+		s.exVia = "ny"
+		return true, ("Your trades now go through %s"):format(tostring(exName or "the stock exchange"))
+	end
+	s.exVia = ""
+	return true, "Your trades now go to the public market"
+end
+
+-- web exOnTrade: called after every public market trade of value v. "me": the fee lands in your own exchange account;
+-- "ny": a commission entry for the owner goes into the outbox (u = 1: not saved yet, so the flush saves before delivering it)
+function E.OnTrade(s, ctx, v)
+	E.S(s)
+	local via = E.Via(s, ctx.owner, ctx.uid)
+	if via == "" or not (finite(v) and v > 0) then
+		return
+	end
+	local c = v * E.EXFEE
+	if via == "me" then
+		local x = s.exch
+		x.cap = num(x.cap) + c
+		x.tot = num(x.tot) + c
+		return
+	end
+	local amt = math.floor(c)
+	if amt < 1 then
+		return
+	end
+	local id = ctx.id()
+	s.exo[id] = { id = id, to = ctx.owner, k = "c", by = ctx.uid, bn = string.sub(tostring(ctx.name or "Player"), 1, 20), amt = math.min(E.COMMAX, amt), vol = math.min(E.AMTMAX, math.max(amt * 250, math.floor(v))), t = ctx.now, u = 1 }
+end
+
+-------------------------------------------------------------------------------------------------------------------------------
+-- The stock doc
+local OWNERK = { stock = true, movein = true, unstock = true }
+local function norm(old)
+	local d = type(old) == "table" and old or {}
+	local o = { uid = math.floor(num(d.uid)), at = num(d.at), inv = {}, p = {}, cut = num(d.cut), n = math.floor(num(d.n)) }
+	if type(d.nm) == "string" then
+		o.nm = d.nm:sub(1, 30)
+	end
+	if type(d.on) == "string" then
+		o.on = d.on:sub(1, 20)
+	end
+	for k, v in pairs(type(d.inv) == "table" and d.inv or {}) do
+		local q = num(v)
+		if Market.ByS[k] and q > 0 then
+			o.inv[k] = q
+		end
+	end
+	for k, v in pairs(type(d.p) == "table" and d.p or {}) do
+		if type(v) == "table" and type(v.a) == "table" then
+			local a = {}
+			for i = 1, 2 do
+				if type(v.a[i]) == "string" then
+					table.insert(a, v.a[i])
+				end
+			end
+			o.p[tostring(k)] = { t = num(v.t), a = a }
+		end
+	end
+	return o
+end
+E.Norm = norm
+local function prune(d, now)
+	local all = {}
+	for k, v in pairs(d.p) do
+		if now - v.t > E.KEEP then
+			d.p[k] = nil
+			d.cut = math.max(d.cut, v.t)
+		else
+			table.insert(all, { k, v.t })
+		end
+	end
+	if #all > E.PMAX then
+		table.sort(all, function(x, y)
+			return x[2] > y[2]
+		end)
+		for i = E.PMAX + 1, #all do
+			d.p[all[i][1]] = nil
+			d.cut = math.max(d.cut, all[i][2])
+		end
+	end
+end
+-- the stock of the current owner (an old owner's leftover stock counts as none, web exiQty)
+function E.Inv(doc, owner)
+	local d = norm(doc)
+	if not owner or d.uid ~= owner then
+		return {}
+	end
+	return d.inv
+end
+-- one trade against the stock doc (web exiTx): returns newDoc|nil, res ("ok" | "dup" | "no" | "exp"), why
+function E.Apply(old, op, now)
+	local d = norm(old)
+	local by = tostring(op.by)
+	local pe = d.p[by]
+	if pe and (pe.a[1] == op.id or pe.a[2] == op.id) then
+		return nil, "dup"
+	end
+	if num(op.t) <= d.cut + 300 then
+		-- older than the ledger remembers: it may have landed, and its id may have been dropped
+		return nil, "exp"
+	end
+	local a = Market.ByS[op.s]
+	if not a or not (num(op.q) > 0) then
+		return nil, "no", "Pick a stock"
+	end
+	if d.uid ~= op.o then
+		if OWNERK[op.k] then
+			if d.uid ~= 0 and d.at >= num(op.oat) then
+				return nil, "no", "The exchange changed hands"
+			end
+			d.uid, d.at, d.inv = op.o, num(op.oat), {} -- a newer exchange starts with empty stock (web exiListen reset)
+		elseif d.uid == 0 and op.k == "sell" then
+			d.uid, d.at, d.inv = op.o, now, {}
+		elseif d.uid == 0 then
+			return nil, "no", ("The exchange only has 0 %s"):format(op.s)
+		else
+			return nil, "no", "The exchange changed hands. Try again in a minute"
+		end
+	end
+	local c = num(d.inv[op.s])
+	local nq
+	if op.k == "buy" or op.k == "unstock" then
+		if c < op.q - 1e-9 then
+			return nil, "no", ("The exchange only has %s %s"):format(fq(c), op.s)
+		end
+		nq = snap(a, c - op.q)
+	else
+		nq = snap(a, c + op.q)
+	end
+	d.inv[op.s] = nq > 0 and nq or nil
+	d.p[by] = { t = now, a = { op.id, pe and pe.a[1] or nil } }
+	prune(d, now)
+	d.n += 1
+	if OWNERK[op.k] then
+		d.nm, d.on = type(op.nm) == "string" and op.nm:sub(1, 30) or d.nm, type(op.bn) == "string" and op.bn:sub(1, 20) or d.on
+	end
+	return d, "ok"
+end
+local function send(st, op, now)
+	local res, why = "err", nil
+	local ok = st.update("inv", function(old)
+		local nd, r, w = E.Apply(old, op, now)
+		res, why = r, w
+		return nd
+	end)
+	if not ok then
+		return "err"
+	end
+	return res, why
+end
+
+-- web exiHold
+local function holdAdd(s, sym, q, p)
+	s.mkt = type(s.mkt) == "table" and s.mkt or { hold = {}, realized = 0 }
+	s.mkt.hold = s.mkt.hold or {}
+	local h = s.mkt.hold[sym] or { q = 0, avg = 0 }
+	h.avg = (num(h.avg) * num(h.q) + p * q) / (num(h.q) + q)
+	h.q = num(h.q) + q
+	s.mkt.hold[sym] = h
+end
+local function holdSub(s, sym, q)
+	local h = s.mkt.hold[sym]
+	h.q -= q
+	if h.q < 1e-9 then
+		s.mkt.hold[sym] = nil
+	end
+end
+local function exbAdd(s, sym, q)
+	local v = num(s.exb[sym]) + q
+	s.exb[sym] = v > 1e-9 and v or nil
+	s.exbp = 1
+end
+-- take what the trade costs (before the save), undo it, or give what it brings
+local function take(s, op)
+	if op.k == "buy" or op.k == "stock" then
+		s.cash -= op.c
+	elseif op.k == "sell" then
+		holdSub(s, op.s, op.q)
+		exbAdd(s, op.s, -op.q)
+	elseif op.k == "movein" then
+		holdSub(s, op.s, op.q)
+	end
+end
+local function untake(s, op)
+	if op.k == "buy" or op.k == "stock" then
+		s.cash += op.c
+	elseif op.k == "sell" or op.k == "movein" then
+		holdAdd(s, op.s, op.q, num(op.avg))
+		if op.k == "sell" then
+			exbAdd(s, op.s, op.q)
+		end
+	end
+end
+local function fillOf(op)
+	local v = op.p * op.q
+	return { id = op.id, to = op.o, by = op.by, bn = op.bn, s = op.s, q = op.q, amt = math.min(E.AMTMAX, math.floor(v * E.EXFEE + 0.5)), pr = (op.k == "sell" and -1 or 1) * math.min(E.AMTMAX, math.floor(v + 0.5)), t = op.t }
+end
+local function give(s, op, nofill)
+	if op.k == "buy" then
+		holdAdd(s, op.s, op.q, op.p)
+		if not op.dev then -- web mktBuyLog
+			local m = s.mkt
+			local d = os.date("!%j")
+			if not m.bd or m.bd.d ~= d then
+				m.bd = { d = d, s = {} }
+			end
+			m.bd.s[op.s] = (m.bd.s[op.s] or 0) + op.p * op.q
+		end
+		exbAdd(s, op.s, op.q)
+	elseif op.k == "sell" then
+		s.cash += op.v
+		s.mkt = type(s.mkt) == "table" and s.mkt or { hold = {}, realized = 0 }
+		s.mkt.realized = num(s.mkt.realized) + (op.p - num(op.avg)) * op.q
+	elseif op.k == "unstock" then
+		holdAdd(s, op.s, op.q, op.p)
+	end
+	if (op.k == "buy" or op.k == "sell") and not nofill then
+		s.exo[op.id] = fillOf(op)
+	end
+end
+local function done(op)
+	if op.k == "buy" then
+		return ("Bought %s %s from the exchange"):format(fq(op.q), op.s)
+	elseif op.k == "sell" then
+		return ("Sold %s %s to the exchange for %s"):format(fq(op.q), op.s, money(op.v))
+	elseif op.k == "stock" then
+		return ("Stocked %s %s on the exchange for %s"):format(fq(op.q), op.s, money(op.c))
+	elseif op.k == "movein" then
+		return ("Moved %s %s from your portfolio into the exchange"):format(fq(op.q), op.s)
+	end
+	return ("Moved %s %s from the exchange into your portfolio"):format(fq(op.q), op.s)
+end
+-- a trade the ledger can no longer vouch for: never hand back what may already be on the exchange (no shares or cash made twice).
+-- buy -> refunded; unstock -> nothing; sell -> paid (the game pays sellers), no fill; stock / move-in -> counted as stocked
+function E.Expire(s, op)
+	if op.k == "buy" then
+		untake(s, op)
+		return ("Your exchange buy of %s %s timed out: refunded %s"):format(fq(op.q), op.s, money(op.c))
+	elseif op.k == "sell" then
+		give(s, op, true)
+		return ("Your exchange sale of %s %s was settled: %s"):format(fq(op.q), op.s, money(op.v))
+	elseif op.k == "unstock" then
+		return ("Your unstock of %s %s timed out. Try again"):format(fq(op.q), op.s)
+	end
+	return done(op)
+end
+
+-- settle one open trade (send its id again); returns "ok" | "no" | "err", message
+local function settle(s, ctx, st, op)
+	local res, why = send(st, op, ctx.now)
+	if res == "ok" or res == "dup" then
+		s.exq[op.id] = nil
+		give(s, op)
+		return "ok", done(op)
+	elseif res == "no" then
+		s.exq[op.id] = nil
+		untake(s, op)
+		return "no", why
+	elseif res == "exp" then
+		s.exq[op.id] = nil
+		return "ok", E.Expire(s, op)
+	end
+	return "err"
+end
+
+-- deliver one entry to the owner's inbox (Online.Deliver, with this inbox's own cap)
+function E.Deliver(st, e)
+	local res = "err"
+	local ok = st.qupdate(e.to, function(old)
+		local box = type(old) == "table" and old or {}
+		box.q = type(box.q) == "table" and box.q or {}
+		box.done = type(box.done) == "table" and box.done or {}
+		if box.done[e.id] then
+			res = "ok"
+			return nil
+		end
+		for _, x in ipairs(box.q) do
+			if type(x) == "table" and x.id == e.id then
+				res = "ok"
+				return nil
+			end
+		end
+		if #box.q >= E.QMAX then
+			res = "full"
+			return nil
+		end
+		local c = table.clone(e)
+		c.u = nil
+		table.insert(box.q, c)
+		res = "ok"
+		return box
+	end)
+	return ok and res or "err"
+end
+-- deliver the outbox; entries made outside a save-first step (u = 1) are saved first
+local function flush(s, ctx, st)
+	if not next(s.exo) then
+		return
+	end
+	local uns = false
+	for _, e in pairs(s.exo) do
+		if e.u then
+			uns = true
+		end
+	end
+	if uns then
+		if not ctx.save() then
+			return
+		end
+		for _, e in pairs(s.exo) do
+			e.u = nil
+		end
+	end
+	local ids = {}
+	for id in pairs(s.exo) do
+		table.insert(ids, id)
+	end
+	for _, id in ipairs(ids) do
+		local e = s.exo[id]
+		if type(e) ~= "table" or not tonumber(e.to) then
+			s.exo[id] = nil
+		elseif E.Deliver(st, e) == "ok" then
+			s.exo[id] = nil
+		end
+	end
+end
+-- publish my exchange account (web exiAcctPub: exacct/{uid} {name, h}) so the owner can list it
+local function pubAcct(s, ctx, st)
+	if not s.exbp then
+		return
+	end
+	local h = {}
+	for k, v in pairs(s.exb) do
+		if v > 0 then
+			h[k] = v
+		end
+	end
+	local key = tostring(ctx.uid)
+	local ok = st.update("acct", function(old)
+		local d = type(old) == "table" and old or {}
+		d.a = type(d.a) == "table" and d.a or {}
+		if next(h) then
+			d.a[key] = { n = string.sub(tostring(ctx.name or "Player"), 1, 20), h = h, t = ctx.now }
+		else
+			d.a[key] = nil
+		end
+		local all = {}
+		for k, v in pairs(d.a) do
+			table.insert(all, { k, type(v) == "table" and num(v.t) or 0 })
+		end
+		if #all > E.ACCTMAX then
+			table.sort(all, function(x, y)
+				return x[2] > y[2]
+			end)
+			for i = E.ACCTMAX + 1, #all do
+				d.a[all[i][1]] = nil
+			end
+		end
+		return d
+	end)
+	if ok then
+		s.exbp = nil
+	end
+end
+
+-- web exiDo: kind = "buy" | "sell" (players) | "stock" | "movein" | "unstock" (owner); amt = shares (coins: up to 6 decimals)
+function E.Trade(s, ctx, st, kind, sym, amt)
+	E.S(s)
+	if ctx.syncing then
+		return false, E.SYNC
+	end
+	if E.busy[ctx.uid] then
+		return false, "An exchange trade is already going through"
+	end
+	return guarded(E.busy, ctx.uid, E._trade, s, ctx, st, kind, sym, amt)
+end
+function E._trade(s, ctx, st, kind, sym, amt)
+	local a = type(sym) == "string" and Market.ByS[sym]
+	if not a then
+		return false, "Pick a stock"
+	end
+	if not (kind == "buy" or kind == "sell" or OWNERK[kind]) then
+		return false, "Unknown action"
+	end
+	local q = E.Round(a, amt)
+	if not (q > 0) then
+		return false, a.t == "c" and "Enter an amount above 0" or "Enter a whole number of shares"
+	end
+	if not ctx.owner or ctx.owner == 0 then
+		return false, "No one owns the exchange yet"
+	end
+	local own = E.IsOwner(s, ctx.owner, ctx.uid)
+	if not own and ctx.owner == ctx.uid then
+		return false, "Open your exchange to stock it"
+	end
+	if own and not OWNERK[kind] then
+		return false, "It's your exchange: use Stock up, Move my shares in or Unstock"
+	elseif not own and OWNERK[kind] then
+		return false, "Only the exchange owner can stock the exchange"
+	end
+	local p = ctx.px(sym)
+	if not (finite(p) and p > 0) then
+		return false, ("%s has no market price yet"):format(sym)
+	end
+	-- one open trade a player: settle the last one first
+	for _, op in pairs(s.exq) do
+		if type(op) ~= "table" or not op.id then
+			s.exq = {}
+			break
+		end
+		local r, msg = settle(s, ctx, st, op)
+		if r == "err" then
+			return false, "Your last exchange trade is still going through. Try again in a moment"
+		end
+		ctx.save()
+		if msg then
+			table.insert(E.pending(s), msg)
+		end
+	end
+	if count(s.exo) >= E.OUTMAX then
+		flush(s, ctx, st)
+		if count(s.exo) >= E.OUTMAX then
+			return false, "Your last exchange trades are still being sent to the owner. Try again in a minute"
+		end
+	end
+	local hold = (s.mkt and s.mkt.hold) or {}
+	local h = hold[sym]
+	local note = ""
+	local op = { k = kind, s = sym, p = p }
+	if (kind == "buy" or kind == "sell") and not ctx.dev and p * q > Market.CAP then
+		return false, ("Trade limit is %s per trade"):format(money(Market.CAP)) -- web mktCapErr
+	end
+	if kind == "buy" then
+		local room, why = Market.Room(s, sym, ctx.pxAll or {}, ctx.dev) -- web mktBuyFit
+		if p * q > room then
+			local n = E.Round(a, room / p)
+			if not (n > 0) then
+				return false, why
+			end
+			note = ("%s: buying %s instead. "):format(why, fq(n))
+			q = n
+		end
+		op.c = p * q * (1 + E.EXFEE)
+		if s.cash < op.c then
+			return false, ("Need %s"):format(money(op.c))
+		end
+		local have = ctx.stock and ctx.stock(sym)
+		if have and have < q - 1e-9 then
+			return false, ("The exchange only has %s %s"):format(fq(have), sym)
+		end
+		op.dev = ctx.dev or nil
+	elseif kind == "sell" then
+		if not h or num(h.q) < q - 1e-9 then
+			return false, ("You own %s %s"):format(h and fq(h.q) or "0", sym)
+		end
+		local sb = E.Sellable(s, sym)
+		if sb < q - 1e-9 then
+			return false, sb > 0 and ("You can only sell back the %s %s you bought from this exchange"):format(fq(sb), sym) or "You can only sell the exchange shares you bought from it"
+		end
+		op.v = p * q * (1 - E.EXFEE)
+		op.avg = num(h.avg)
+	elseif kind == "stock" then
+		op.c = p * q -- owner stock-up pays no exchange fee
+		if s.cash < op.c then
+			return false, ("Need %s"):format(money(op.c))
+		end
+	elseif kind == "movein" then
+		if not h or num(h.q) < q - 1e-9 then
+			return false, ("You own %s %s"):format(h and fq(h.q) or "0", sym)
+		end
+		op.avg = num(h.avg)
+	else -- unstock
+		local have = ctx.stock and ctx.stock(sym)
+		if have and have < q - 1e-9 then
+			return false, ("The exchange only has %s %s"):format(fq(have), sym)
+		end
+	end
+	op.q = q
+	op.id, op.o, op.by, op.t = ctx.id(), ctx.owner, ctx.uid, ctx.now
+	op.bn = string.sub(tostring(ctx.name or "Player"), 1, 20)
+	if own then
+		op.oat, op.nm = num(s.exch.at), tostring(s.exch.name)
+	end
+	-- 1. take and keep the trade in the save; stop and undo if the save fails
+	take(s, op)
+	s.exq[op.id] = op
+	local okS, saved = pcall(ctx.save)
+	if not (okS and saved) then
+		s.exq[op.id] = nil
+		untake(s, op)
+		return false, "The exchange trade didn't go through (your game couldn't be saved). Try again in a moment"
+	end
+	-- 2. the stock doc
+	local r, msg = settle(s, ctx, st, op)
+	if r == "err" then
+		return true, note .. "Your exchange trade is on its way (the exchange is slow right now)"
+	end
+	ctx.save()
+	if r == "no" then
+		return false, msg
+	end
+	-- 3. the owner's fill, and my published account
+	flush(s, ctx, st)
+	pubAcct(s, ctx, st)
+	return true, note .. msg
+end
+-- log lines from trades settled inside an action (shown by the next sweep)
+function E.pending(s)
+	s.exlg = type(s.exlg) == "table" and s.exlg or {}
+	return s.exlg
+end
+
+-- web exiPool: owner withdraws from / deposits into the account pool
+function E.Pool(s, ctx, kind, amt)
+	E.S(s)
+	if not E.IsOwner(s, ctx.owner, ctx.uid) then
+		return false, "You don't own the exchange"
+	end
+	local v = math.floor(num(amt) + 0.5)
+	if not (v > 0) then
+		return false, "Enter an amount above 0"
+	end
+	if kind == "dep" then
+		if s.cash < v then
+			return false, ("Need %s"):format(money(v))
+		end
+		s.cash -= v
+		s.expool += v
+		return true, ("Deposited %s into the exchange accounts"):format(money(v))
+	elseif kind == "wd" then
+		if s.expool < v then
+			return false, ("The accounts only hold %s"):format(money(math.max(0, s.expool)))
+		end
+		s.expool -= v
+		s.cash += v
+		return true, ("Withdrew %s from the exchange accounts"):format(money(v))
+	end
+	return false, "Unknown action"
+end
+
+-- owner: credit the fills and commissions in my inbox once (web exiCollect / exCollect), save, then tombstone them
+local function collect(s, ctx, st, log)
+	local okQ, box = st.qget(ctx.uid)
+	if not okQ then
+		return
+	end
+	local q = type(box) == "table" and type(box.q) == "table" and box.q or {}
+	local inq, claim, any = {}, {}, false
+	local x = s.exch
+	for _, e in ipairs(q) do
+		if type(e) == "table" and type(e.id) == "string" then
+			inq[e.id] = true
+			if not s.exfd[e.id] then
+				if tonumber(e.to) == ctx.uid then
+					local who = string.sub(tostring(e.bn or "A player"), 1, 20)
+					if e.k == "c" then
+						local v = math.clamp(math.floor(num(e.amt)), 0, E.COMMAX)
+						x.cap = num(x.cap) + v
+						x.tot = num(x.tot) + v
+						if v > 0 then
+							table.insert(log, ("🏛 %s commission added to the exchange account from %s"):format(money(v), who))
+						end
+					else
+						local pr = math.clamp(math.floor(num(e.pr) + 0.5), -E.AMTMAX, E.AMTMAX)
+						local v = math.clamp(math.floor(num(e.amt) + 0.5), 0, math.floor(math.abs(pr) * E.EXFEE + 1))
+						s.expool += pr -- the buyer's purchase money goes into (a sale comes out of) the account pool
+						local bn = 0
+						if pr < 0 then
+							bn = math.floor(-pr * E.EXSBB + 0.5) -- the game's sell-back bonus
+							s.expool += bn
+							s.exbn += bn
+						end
+						s.cash += v
+						x.sold = num(x.sold) + v
+						local sym = Market.ByS[e.s] and e.s or "?"
+						table.insert(log, ("🏛 %s traded %s %s on your exchange: +%s fee%s"):format(who, fq(e.q), sym, money(v), bn > 0 and (", +%s sell-back bonus to your accounts"):format(money(bn)) or ""))
+					end
+				end
+				s.exfd[e.id] = ctx.now
+			end
+			claim[e.id] = true
+			any = true
+		end
+	end
+	if any and ctx.save() then
+		local left
+		local okU = st.qupdate(ctx.uid, function(old)
+			left = {}
+			local b = type(old) == "table" and old or {}
+			local keep = {}
+			b.done = type(b.done) == "table" and b.done or {}
+			for _, e in ipairs(type(b.q) == "table" and b.q or {}) do
+				if type(e) == "table" and type(e.id) == "string" and claim[e.id] then
+					b.done[e.id] = ctx.now
+				elseif type(e) == "table" and type(e.id) == "string" then
+					table.insert(keep, e)
+					left[e.id] = true
+				end
+			end
+			b.q = keep
+			local all = {}
+			for id, t in pairs(b.done) do
+				if ctx.now - num(t) > E.KEEP * 2 then
+					b.done[id] = nil
+				else
+					table.insert(all, { id, num(t) })
+				end
+			end
+			if #all > E.DONEMAX then
+				table.sort(all, function(p1, p2)
+					return p1[2] > p2[2]
+				end)
+				for i = E.DONEMAX + 1, #all do
+					b.done[all[i][1]] = nil
+				end
+			end
+			return b
+		end)
+		if okU and left then
+			inq = left
+		end
+	end
+	for id, t in pairs(s.exfd) do
+		if ctx.now - num(t) > E.KEEP and not inq[id] then
+			s.exfd[id] = nil
+		end
+	end
+end
+
+-- every 30 s (and on join after the join window): settle my open trade, send waiting fills, publish my account, and as owner
+-- collect my fills. Returns log lines.
+function E.Sweep(s, ctx, st)
+	E.S(s)
+	local log = {}
+	if ctx.syncing or E.busy[ctx.uid] then
+		return log
+	end
+	return guarded(E.busy, ctx.uid, function()
+		for _, line in ipairs(E.pending(s)) do
+			table.insert(log, line)
+		end
+		s.exlg = nil
+		local any = false
+		for id, op in pairs(s.exq) do
+			if type(op) ~= "table" or op.id ~= id then
+				s.exq[id] = nil
+			else
+				local r, msg = settle(s, ctx, st, op)
+				if r ~= "err" then
+					any = true
+					table.insert(log, r == "no" and ("Your exchange trade didn't go through: %s"):format(tostring(msg)) or msg)
+				end
+			end
+		end
+		if any then
+			ctx.save()
+		end
+		flush(s, ctx, st)
+		pubAcct(s, ctx, st)
+		if E.IsOwner(s, ctx.owner, ctx.uid) then
+			collect(s, ctx, st, log)
+		end
+		return log
+	end)
+end
+-- does this player need a sweep (open trade, waiting fills, unpublished account, or they own the exchange)?
+function E.Due(s, owner, uid)
+	return type(s) == "table" and ((type(s.exq) == "table" and next(s.exq) ~= nil) or (type(s.exo) == "table" and next(s.exo) ~= nil) or s.exbp ~= nil or (type(s.exlg) == "table" and #s.exlg > 0) or E.IsOwner(s, owner, uid))
+end
+
+-- web exiOwed: every account's shares at today's prices
+function E.Owed(accts, px)
+	local t = 0
+	for _, a in ipairs(accts or {}) do
+		for k, q in pairs(type(a.h) == "table" and a.h or {}) do
+			if Market.ByS[k] and num(px[k]) > 0 then
+				t += num(px[k]) * num(q)
+			end
+		end
+	end
+	return t
+end
+-- the published accounts as a list (web exiAcctSub: everyone else's non-empty accounts)
+function E.Accts(doc, me)
+	local out = {}
+	local a = type(doc) == "table" and type(doc.a) == "table" and doc.a or {}
+	for k, v in pairs(a) do
+		if tostring(k) ~= tostring(me) and type(v) == "table" and type(v.h) == "table" and next(v.h) then
+			local h = {}
+			for sym, q in pairs(v.h) do
+				if Market.ByS[sym] and num(q) > 0 then
+					h[sym] = num(q)
+				end
+			end
+			if next(h) then
+				table.insert(out, { n = string.sub(tostring(v.n or "Player"), 1, 20), h = h })
+			end
+		end
+	end
+	table.sort(out, function(x, y)
+		return x.n < y.n
+	end)
+	return out
+end
+
+-------------------------------------------------------------------------------------------------------------------------------
+-- Phone Exchange app: the exchange stock (web exiHtml + exiAcctHtml + exiAmtTxt) and "Where your trades go" (exApp / exViaHtml).
+-- Client side only shows and sends; every rule above runs on the server. Data: ReplicatedStorage attributes ExInv (JSON
+-- {u = owner, nm = name, on = owner's name, i = {SYM = qty}}) and ExAcct (JSON list of {n, h}, from the owner's server).
+local function esc(t)
+	return (tostring(t):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+local function attr(name, def)
+	local ok, v = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(game:GetService("ReplicatedStorage"):GetAttribute(name) or def)
+	end)
+	return ok and type(v) == "table" and v or {}
+end
+function E.Board()
+	local b = attr("ExInv", "{}")
+	b.i = type(b.i) == "table" and b.i or {}
+	return b
+end
+-- web exiAmtTxt
+function E.AmtTxt(own, a, q, p)
+	if not a or not (q > 0) then
+		return own and "Stock up buys new shares at the market price (no fee). Move my shares in moves shares you own into the exchange (no fee). Unstock moves exchange shares back into your portfolio." or "Pick an asset, type an amount, then buy or sell."
+	end
+	if own then
+		return ("Stock up costs %s (no fee) · moving shares in or out is free"):format(money(p * q))
+	end
+	return ("Buy costs %s · sell pays %s (fee %s%%)"):format(money(p * q * (1 + E.EXFEE)), money(p * q * (1 - E.EXFEE)), tostring(E.EXFEE * 100))
+end
+local function box(kit, parent, order, placeholder, value, onChange)
+	local T = kit.T
+	local b = kit.make("TextBox", {
+		Text = value,
+		PlaceholderText = placeholder,
+		ClearTextOnFocus = false,
+		TextSize = 14,
+		Font = kit.SANS,
+		TextColor3 = T.ink,
+		PlaceholderColor3 = T.muted,
+		BackgroundColor3 = T.chip,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.new(1, 0, 0, 32),
+		LayoutOrder = order,
+	}, parent)
+	kit.make("UICorner", { CornerRadius = UDim.new(0, 8) }, b)
+	kit.make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, b)
+	b:GetPropertyChangedSignal("Text"):Connect(function()
+		onChange(b.Text)
+	end)
+	return b
+end
+local function parseAmt(str)
+	return num((tostring(str or ""):gsub(",", ""):gsub("^%s+", ""):gsub("%s+$", "")))
+end
+
+function E.UI(body, kit, order)
+	local s, T, U = kit.state, kit.T, E.ui
+	local n = order or 10
+	local function nx()
+		n += 1
+		return n
+	end
+	local owner = kit.owner ~= 0 and kit.owner or nil
+	local own = E.IsOwner(s, owner, kit.uid)
+	local bd = E.Board()
+	local inv = owner and tonumber(bd.u) == owner and bd.i or {}
+	local px = kit.px
+	local hold = (s.mkt and s.mkt.hold) or {}
+	local exName = own and s.exch.name or (type(bd.nm) == "string" and bd.nm) or "Stock exchange"
+	kit.section(body, "Exchange stock", nx())
+	if not owner then
+		kit.text(body, "No one owns the stock exchange yet. Open it in New York to stock it.", 12, T.muted, kit.SANS, nx())
+	else
+		local tot, held = 0, 0
+		for _, a in ipairs(Market.ASSETS) do
+			local q = num(inv[a.s])
+			if q > 0 then
+				tot += q * num(px[a.s])
+				held += 1
+			end
+		end
+		kit.text(body, ("🏛 <b>%s</b>"):format(esc(exName)), 14, T.ink, kit.BOLD, nx())
+		kit.text(body, ("Owned by %s · holding %d assets worth %s at market prices%s"):format(own and "you" or esc(type(bd.on) == "string" and bd.on or "a player"), held, kit.money(tot), own and " · players buy from this stock and sell back from their exchange account; you earn the 0.4% fee on every trade" or " · buy from what the exchange holds, or sell your shares to it, at the market price"), 12, T.muted, kit.SANS, nx())
+		local any = false
+		U.sel = Market.ByS[U.sel or ""] and U.sel or Market.ASSETS[1].s
+		for _, a in ipairs(Market.ASSETS) do
+			local q = num(inv[a.s])
+			local h = hold[a.s]
+			if own or q > 0 or h then
+				any = true
+				local r = kit.row(body, nx())
+				local p = num(px[a.s])
+				kit.text(r, ("<b>%s</b> %s · %s · in stock %s%s · you own %s"):format(a.s, esc(a.n), kit.money(p < 10 and math.floor(p * 1000) / 1000 or p), q > 0 and fq(q) or '<font color="#f87171">none</font>', q > 0 and (" (" .. kit.money(q * p) .. ")") or "", h and fq(h.q) or "—"), 12, T.ink, kit.MONO, 1)
+				local sym = a.s
+				kit.pill(kit.buttons(r, 2), U.sel == sym and "Selected" or "Trade " .. sym, U.sel == sym and "chipOn" or "chip", function()
+					U.sel, U.amt, U.sm = sym, "", nil
+					kit.repaint()
+				end)
+			end
+		end
+		if not any then
+			kit.text(body, "The exchange has nothing in stock yet.", 12, T.muted, kit.SANS, nx())
+		end
+		-- the trade card
+		local a = Market.ByS[U.sel]
+		local p, sq, h = num(px[a.s]), num(inv[a.s]), hold[a.s]
+		kit.section(body, ("%s · %s"):format(own and "Stock your exchange" or "Trade with the exchange", a.s), nx())
+		local rows = { ("Price %s"):format(kit.money(p < 10 and math.floor(p * 1000) / 1000 or p)), ("Exchange has %s"):format(fq(sq)), ("You own %s"):format(h and fq(h.q) or "0") }
+		if not own then
+			table.insert(rows, ("Your exchange account %s"):format(kit.money(E.Sellable(s, a.s) * p)))
+		end
+		table.insert(rows, ("Cash %s"):format(kit.money(s.cash or 0)))
+		table.insert(rows, "Exchange fee 0.4% per trade, paid to the owner")
+		kit.text(body, table.concat(rows, " · "), 12, T.ink, kit.MONO, nx())
+		local hint
+		box(kit, body, nx(), a.t == "c" and ("Amount of " .. a.s) or "Number of shares", U.amt, function(v)
+			U.amt = v
+			if hint then
+				hint.Text = E.AmtTxt(own, a, E.Round(a, parseAmt(v)), p)
+			end
+		end)
+		local br = kit.buttons(body, nx())
+		local function qv()
+			return E.Round(a, parseAmt(U.amt))
+		end
+		local sym = a.s
+		kit.pill(br, "Buy max", "chip", function()
+			-- web exiMax: the most you can afford (buyers pay the fee and are capped by the exchange's stock)
+			local k = own and 1 or (1 + E.EXFEE)
+			local m = E.Round(a, math.max(0, s.cash or 0) / (p * k))
+			if not own then
+				m = math.min(m, E.Round(a, sq))
+			end
+			while m > 0 and p * m * k > (s.cash or 0) do
+				m = E.Round(a, a.t == "c" and m - 1e-6 or m - 1)
+			end
+			U.amt = m > 0 and tostring(m) or ""
+			kit.repaint()
+		end)
+		if own then
+			kit.pill(br, "Stock up", "solid", function()
+				kit.act("exstk", "stock", sym, qv())
+			end)
+			kit.pill(br, "Move my shares in", "ghost", function()
+				kit.act("exstk", "movein", sym, qv())
+			end)
+			kit.pill(br, "Unstock", "ghost", function()
+				kit.act("exstk", "unstock", sym, qv())
+			end)
+		else
+			kit.pill(br, "Buy", "solid", function()
+				kit.act("exstk", "buy", sym, qv())
+			end)
+			kit.pill(br, "Sell", "ghost", function()
+				kit.act("exstk", "sell", sym, qv())
+			end)
+			-- web exiSellMax: first tap arms it for 5 s, second tap sells the whole sellable holding
+			local all = E.Round(a, E.Sellable(s, sym))
+			local armed = U.sm == sym and os.clock() - U.smT < 5
+			kit.pill(br, armed and ("Tap again to sell all " .. fq(all)) or "Sell max", armed and "solid" or "ghost", function()
+				if not (all > 0) then
+					U.sm = nil
+					kit.act("exstk", "sell", sym, 0)
+					return
+				end
+				if not (U.sm == sym and os.clock() - U.smT < 5) then
+					U.sm, U.smT = sym, os.clock()
+					kit.repaint()
+					return
+				end
+				U.sm = nil
+				kit.act("exstk", "sell", sym, all)
+			end)
+		end
+		hint = kit.text(body, E.AmtTxt(own, a, qv(), p), 12, T.muted, kit.SANS, nx())
+		if own then
+			-- web exiAcctHtml
+			local pool = num(s.expool)
+			local accts = attr("ExAcct", "[]")
+			local owed = E.Owed(accts, px)
+			local pct = owed > 0 and math.clamp(pool / owed * 100, 0, 100) or 100
+			local col = pool >= owed and Color3.fromHex("16a34a") or pct >= 50 and Color3.fromHex("d97706") or Color3.fromHex("dc2626")
+			kit.section(body, "💼 Player exchange accounts", nx())
+			kit.text(body, ("Accounts hold %s · Sell-back bonuses %s · Owed back to players %s · %s %s"):format(kit.money(pool), kit.money(num(s.exbn)), kit.money(owed), pool >= owed and "Spare" or "Short by", kit.money(math.abs(pool - owed))), 12, T.ink, kit.MONO, nx())
+			local bar = kit.make("Frame", { BackgroundColor3 = Color3.fromHex("94a3b8"), BackgroundTransparency = 0.8, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 10), LayoutOrder = nx() }, body)
+			kit.make("UICorner", { CornerRadius = UDim.new(0, 5) }, bar)
+			kit.make("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, Size = UDim2.new(pct / 100, 0, 1, 0) }, bar)
+			kit.text(body, (owed > 0 and ("The accounts can pay back %d%% of what players are owed."):format(math.floor(pct + 0.5)) or "No player holds shares from your exchange yet.") .. " Players are paid when they sell back, even if the accounts are short, so keep them topped up. Each time a player sells back, you get a 50% bonus on the sale added to the accounts, which you can withdraw any time.", 12, T.muted, kit.SANS, nx())
+			box(kit, body, nx(), "Amount", U.pamt, function(v)
+				U.pamt = v
+			end)
+			local pb = kit.buttons(body, nx())
+			kit.pill(pb, "Withdraw", "ghost", function()
+				kit.act("exstk", "wd", parseAmt(U.pamt))
+			end)
+			kit.pill(pb, "Deposit", "solid", function()
+				kit.act("exstk", "dep", parseAmt(U.pamt))
+			end)
+			for _, ac in ipairs(accts) do
+				local w, hs = 0, {}
+				for k, q in pairs(type(ac.h) == "table" and ac.h or {}) do
+					w += num(px[k]) * num(q)
+					table.insert(hs, fq(q) .. " " .. tostring(k))
+				end
+				table.sort(hs)
+				kit.text(body, ("<b>%s</b> · %s · worth %s"):format(esc(tostring(ac.n or "Player")), esc(table.concat(hs, ", ")), kit.money(w)), 12, T.ink, kit.SANS, nx())
+			end
+		end
+	end
+	-- web exApp "Where your trades go"
+	local v = E.Via(s, owner, kit.uid)
+	kit.section(body, "Where your trades go", nx())
+	kit.text(body, "Pick the exchange your Stocks app trades on. The public market charges 1% per trade; a player's exchange charges 0.4%, all paid to its owner.", 12, T.muted, kit.SANS, nx())
+	local vb = kit.buttons(body, nx())
+	kit.pill(vb, v == "" and "✓ Public market" or "Public market", v == "" and "chipOn" or "chip", function()
+		kit.act("exstk", "via", "")
+	end)
+	if own then
+		kit.pill(vb, (v == "me" and "✓ " or "") .. s.exch.name .. " (yours)", v == "me" and "chipOn" or "chip", function()
+			kit.act("exstk", "via", "me")
+		end)
+	elseif owner then
+		kit.pill(vb, (v == "ny" and "✓ " or "") .. exName, v == "ny" and "chipOn" or "chip", function()
+			kit.act("exstk", "via", "ny")
+		end)
+	else
+		kit.text(body, "No other player runs an exchange yet.", 12, T.muted, kit.SANS, nx())
+	end
+	return n
+end
+-- web exViaHtml (Stocks app line)
+function E.ViaLine(s, owner, uid)
+	local v = E.Via(s, owner, uid)
+	if v == "me" then
+		return ("🏛 Trading on %s · 0.4%% fee per trade, and you keep it"):format(esc(s.exch.name))
+	elseif v == "ny" then
+		local bd = E.Board()
+		return ("🏛 Trading on %s · 0.4%% fee per trade, paid to its owner"):format(esc(type(bd.nm) == "string" and bd.nm or "the stock exchange"))
+	end
+	return "🏛 Trading on the public market · 1% fee per trade (change it in the Exchange app)"
+end
+
+return E
