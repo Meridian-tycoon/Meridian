@@ -1,6 +1,8 @@
 -- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
 -- polIncome salary part; MBACFG, mbase, mbaCost, mbaTime, buildings). Roblox has no cabinet of other players, so seats are never full.
--- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd}; s.mbase = {cty, sz, b = {[k] = {lv, to}}, rp}.
+-- Election campaigns for the next office (web ELCFG, elCamp, elCost, elBonus, elDebateChance, elAct): ads, rallies and debates build
+-- support 0-100 in that country, worth up to +35% win chance in Off.Chance; support is spent when the race is run.
+-- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd, camp = {c, r, sup, ad, ra, db, rcd, dcd}}; s.mbase = {cty, sz, b = {[k] = {lv, to}}, rp}.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -48,10 +50,125 @@ end
 function Off.Cost(r, n)
 	return math.floor(Off.O[r].cost * G().SCALE[n] + 0.5)
 end
+-- web ELCFG (index.html 7186); cooldowns in hours become seconds (one game day = one real hour)
+Off.EL = { ad = { c = 0.04, g = 5, max = 8 }, ra = { c = 0.06, g = 9, cd = 2 }, db = { c = 0.03, win = 10, lose = -6, cd = 6 }, maxWin = 0.35 }
+-- web polHere: the country you are standing in
+function Off.Here(s)
+	local ci = s.loc and tonumber(s.loc.city)
+	local c = ci and Data.Cities[ci]
+	return c and c.country or nil
+end
+-- the race the campaign is for: next office, in your office's country or (no office yet) the country you are in
+function Off.Race(s)
+	local p = s.pol or {}
+	local pr = tonumber(p.r) or -1
+	local r = pr < 1 and 1 or pr + 1
+	local n = pr >= 1 and p.c or Off.Here(s)
+	return r, n
+end
+local function sup(c)
+	local v = tonumber(c and c.sup) or 0
+	return v ~= v and 0 or math.clamp(v, 0, 100)
+end
+-- web elCamp. keep=true stores a fresh campaign when the race changed (server only); otherwise returns a read-only view.
+function Off.Camp(s, keep)
+	local r, n = Off.Race(s)
+	local p = keep and Off.P(s) or (s.pol or {})
+	local c = p.camp
+	if type(c) ~= "table" or c.c ~= n or c.r ~= r then
+		c = { c = n, r = r, sup = 0, ad = 0, ra = 0, db = 0, rcd = 0, dcd = 0 }
+		if keep then
+			p.camp = c
+		end
+	end
+	if keep then
+		c.sup = sup(c)
+		c.ad, c.ra, c.db = tonumber(c.ad) or 0, tonumber(c.ra) or 0, tonumber(c.db) or 0
+		c.rcd, c.dcd = tonumber(c.rcd) or 0, tonumber(c.dcd) or 0
+	end
+	return c
+end
+-- web elCost
+function Off.ElCost(k, c)
+	return math.floor(Off.Cost(c.r, c.c) * Off.EL[k].c + 0.5)
+end
+-- web elBonus: support / 100 x 35%, only for the race it was built for
+function Off.ElBonus(s, r, n)
+	local c = s.pol and s.pol.camp
+	if type(c) ~= "table" or c.c ~= n or c.r ~= r then
+		return 0
+	end
+	return sup(c) / 100 * Off.EL.maxWin
+end
+-- web elDebateChance
+function Off.DebateChance(s, nw)
+	local p, r = s.pol or {}, Off.Race(s)
+	local O = Off.O[r] or Off.O[#Off.O]
+	return math.clamp(0.45 + math.min(0.15, math.log10(math.max(1, (tonumber(nw) or 0) / O.nw)) * 0.06) + ((tonumber(p.r) or -1) >= 1 and ((p.appr or 0) - 50) / 300 or 0), 0.25, 0.8)
+end
+-- web elAct: k = "ad" | "ra" | "db"
+function Off.Campaign(s, k, nw, now)
+	local p, E = Off.P(s), Off.EL[k]
+	if not E or (k ~= "ad" and k ~= "ra" and k ~= "db") then
+		return false, "Unknown campaign action"
+	end
+	local r, n = Off.Race(s)
+	if not Off.O[r] then
+		return false, "You already hold the top office"
+	end
+	if s.trip then
+		return false, "Finish your trip first"
+	end
+	if not (n and G().SCALE[n]) then
+		return false, "Travel to a country to campaign"
+	end
+	if Off.Here(s) ~= n then
+		return false, ("You must be in %s to campaign"):format(n)
+	end
+	now = now or os.time()
+	local c = Off.Camp(s, true)
+	if c.sup >= 100 then
+		return false, "Support is already at 100"
+	end
+	local cost = Off.ElCost(k, c)
+	if s.cash < cost then
+		return false, "Costs " .. money(cost)
+	end
+	if k == "ad" and c.ad >= E.max then
+		return false, "No more ad slots this race"
+	end
+	if k == "ra" and now < c.rcd then
+		return false, ("Next rally in %d min"):format(math.ceil((c.rcd - now) / 60))
+	end
+	if k == "db" and now < c.dcd then
+		return false, ("Next debate in %d min"):format(math.ceil((c.dcd - now) / 60))
+	end
+	s.cash -= cost
+	if k == "ad" then
+		c.ad += 1
+		c.sup = math.min(100, c.sup + E.g)
+		return true, ("Ad campaign aired · support %d"):format(math.floor(c.sup + 0.5))
+	elseif k == "ra" then
+		c.ra += 1
+		c.rcd = now + E.cd * 3600
+		local g = E.g * (p.r >= 1 and 0.6 + (p.appr or 0) / 125 or 1)
+		c.sup = math.min(100, c.sup + g)
+		return true, ("Rally in %s · support +%d"):format(c.c, math.floor(g + 0.5))
+	end
+	c.db += 1
+	c.dcd = now + E.cd * 3600
+	if math.random() < Off.DebateChance(s, nw) then
+		c.sup = math.min(100, c.sup + E.win)
+		return true, ("You won the debate! Support +%d"):format(E.win)
+	end
+	c.sup = math.max(0, c.sup + E.lose)
+	return true, ("You lost the debate. Support %d"):format(E.lose)
+end
+-- web polChance, with the campaign bonus (elBonus, at most +35%) inside the 5-90% clamp
 function Off.Chance(s, r, n, nw)
 	local p, O = Off.P(s), Off.O[r]
 	local g = (s.gov or {})[n]
-	return math.clamp(O.win + ((g and g.ctrl and not g.polCtrl) and Off.C.ctrlWin or 0) + math.min(0.15, math.log10(math.max(1, nw / O.nw)) * 0.08) + (p.r >= 1 and (p.appr - 50) / 250 or 0), 0.05, 0.9)
+	return math.clamp(O.win + ((g and g.ctrl and not g.polCtrl) and Off.C.ctrlWin or 0) + math.min(0.15, math.log10(math.max(1, nw / O.nw)) * 0.08) + (p.r >= 1 and (p.appr - 50) / 250 or 0) + Off.ElBonus(s, r, n), 0.05, 0.9)
 end
 function Off.Pay(s)
 	local p = s.pol
@@ -163,10 +280,16 @@ function Off.Act(s, a, x, nw, isDev)
 		end
 		local ch = isDev and 1 or Off.Chance(s, r, n, nw)
 		s.cash -= cost
+		-- web polRun: campaign support is spent on the race (cleared on a win, zeroed on a loss)
+		local camp = type(p.camp) == "table" and p.camp.c == n and p.camp.r == r and p.camp or nil
 		if math.random() < ch then
+			p.camp = nil
 			p.r, p.c, p.since = r, n, now
 			p.appr = math.max(r > 1 and p.appr or 0, Off.C.apprStart)
 			return true, ("You won! You are now %s of %s"):format(O.n, n)
+		end
+		if camp then
+			camp.sup = 0
 		end
 		if p.r < 1 then
 			p.cd = now + Off.C.loseCd
@@ -174,6 +297,8 @@ function Off.Act(s, a, x, nw, isDev)
 			p.appr = math.max(0, p.appr - 5)
 		end
 		return false, ("You lost the race for %s of %s (%d%% chance)"):format(O.n, n, math.floor(ch * 100 + 0.5))
+	elseif a == "camp" then
+		return Off.Campaign(s, x, nw, now)
 	elseif a == "pr" then
 		if p.r < 1 then
 			return false, "You hold no office"
