@@ -12,7 +12,7 @@
 --   st  = { qget(uid) -> ok, box|nil ; qupdate(uid, fn) -> ok }   fn(oldBox) returns the new box, or nil to leave it
 --   ctx = { uid, name, dev, now, save() -> ok, id() -> unique string, devUid(uid) -> bool }
 -- Business auctions between players live in Shared/PAuction.lua (phone Biz Auctions).
--- Not ported: the player goods market, fuel market, ore exchange, shared wars and cabinets
+-- The player goods exchange lives in Shared/PMarket.lua (phone Player Market). Not ported: fuel market, ore exchange, shared wars and cabinets
 -- (a Roblox server holds separate worlds per player; those need a shared world first).
 local O = { KEY = "online" }
 O.MIN, O.CAP, O.DEVCAP = 1, 5e11, 1e14 -- XF_MIN, XF_CAP, XF_DEV_CAP
