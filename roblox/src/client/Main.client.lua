@@ -4140,13 +4140,15 @@ local function renderPhone(target, appKey, plain)
 				act("mktdev", "end")
 			end)
 		end
+		-- web MKD daily candles / line chart (7-28 days) and the RPL rally banner: drawn by Shared/Market.lua (state in Market.ui)
+		Market.ChartUI(body, 3, { make = make, pill = pill, buttons = buttonRow, text = text, T = T, MONO = MONO, SANS = SANS, BOLD = BOLD, repaint = render, mf = mf })
 		for i, a in ipairs(Market.ASSETS) do
 			local v = mf and mf:FindFirstChild(a.s)
 			local open = v and v:GetAttribute("Open") or a.p0
 			local p = px[a.s]
 			local ch = (p / open - 1) * 100
 			local h = ((state.mkt and state.mkt.hold) or {})[a.s]
-			local r = row(body, 2 + i)
+			local r = row(body, 3 + i)
 			do
 				local hs = v and v:GetAttribute("Hist") or ""
 				local pts = {}
@@ -4183,6 +4185,10 @@ local function renderPhone(target, appKey, plain)
 					act("trade", a.s, amt)
 				end)
 			end
+			pill(br, "Chart", Market.ui.sel == a.s and "chipOn" or "chip", function()
+				Market.ui.sel = a.s
+				render()
+			end)
 			if h then
 				pill(br, "Sell all", "solid", function()
 					act("trade", a.s, -1)

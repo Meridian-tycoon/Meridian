@@ -7,6 +7,7 @@
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
 -- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes (so no peacetime barrage), the shared online strike feed, the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
+-- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
 -- A.Kill is web milKill for War.WlDay when the side you govern takes losses. AI missiles (Intel) and test misfires don't call it yet.
 -- Garrisons abroad: the ally pays 50% of their upkeep and relations rise each hour; Diplomacy.Day pulls your army into a war on a garrisoned ally (agDefend).
@@ -511,6 +512,12 @@ local function wpnLand(s, n, k, ci, log)
 	logm(m, t)
 	table.insert(log, "Government: " .. t)
 end
+-- A government used a WMD: the server sets A.OnWmd (the RPL rally, Market.RplGo); nil on the client and in tests. Never fails the strike.
+function A.Wmd(by)
+	if A.OnWmd then
+		pcall(A.OnWmd, by)
+	end
+end
 local function retal(s, n, w, log)
 	local m, p = A.M(s)
 	local C = A.WC.ret
@@ -543,6 +550,9 @@ local function retal(s, n, w, log)
 		return
 	end
 	w.rcd = now + C.cd[k] * H
+	if k ~= "msl" then
+		A.Wmd(n) -- web wmdStrike -> xrpBoomGo: an AI government used a WMD
+	end
 	wpnLand(s, n, k, cs[math.random(1, #cs)], log)
 end
 -- every real hour
@@ -997,6 +1007,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 				w.nk = true
 			end
 			sanction(m, x)
+			A.Wmd(p.c) -- web wpnFire -> xrpBoomGo
 		end
 		local kl = math.max(0, math.min(w.enemyMax * W.enemy, w.enemyStr - w.enemyMax * A.WC.strFloor))
 		local f0 = w.front

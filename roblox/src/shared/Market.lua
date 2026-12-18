@@ -1,6 +1,12 @@
 -- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
 -- player on the server, like the web's shared world/mkt. Company and coin names are invented
 -- versions of the web list (same sector, start price and volatility): no real brands on Roblox.
+-- Daily candles (web mkdHist, mkdTick 6769, mkdClose 6770, mkdCandles; MKD chart): 65 closed days per asset plus today's live
+-- candle, a back-filled 60-day history at server start, a day is 24 game days (24 real hours, web 24*DAYMS). Kept per server, like
+-- the prices themselves: Roblox has no cross-server price store, so each server has its own prices and its own candles.
+-- RPL rally (web XRPB 6591, xrpBoomF, xrpBoomGo, xrpBoomStep): a 5-minute rally on Ripplet (the invented XRP), up to 1000x (~100 s
+-- up, ~55 s hold, ~140 s down), started when any government uses a WMD (Army.Wmd); a running rally is not restarted. It only moves
+-- the RPL price through the same multiplier as the web and ends back at the normal walk; holdings are worth what the price says.
 local Market = {}
 Market.FEE = 0.01
 Market.LIM = { one = 5e9, all = 20e9, day = 1e9 }
@@ -74,6 +80,218 @@ function Market.Step(px, hist)
 	end
 	return news
 end
+-- ===== Daily candles =====
+Market.DKEEP, Market.DFILL = 65, 60
+function Market.DayOf(t)
+	return math.floor((t or os.time()) / 86400)
+end
+-- web mkdHist: today's running candle (dd) and the closed days (dk), back-filled to 60 days from the asset's volatility
+function Market.Hist(MK, rnd)
+	rnd = rnd or math.random
+	MK.dk, MK.dd, MK.open = MK.dk or {}, MK.dd or {}, MK.open or {}
+	for _, a in ipairs(Market.ASSETS) do
+		local px = MK.px[a.s] or a.p0
+		local op = MK.open[a.s] or px
+		if not MK.dd[a.s] then
+			MK.dd[a.s] = { o = op, h = math.max(px, op), l = math.min(px, op) }
+		end
+		local d = MK.dk[a.s]
+		if not d or #d < Market.DFILL then
+			d = d or {}
+			local c = #d > 0 and d[1].o or MK.dd[a.s].o
+			while #d < Market.DFILL do
+				local o = math.max(a.p0 * 0.05, c / math.exp((rnd() - 0.5) * 2 * a.vol * 1.2))
+				local s1, s2 = math.exp(rnd() * a.vol * 0.6), math.exp(rnd() * a.vol * 0.6)
+				table.insert(d, 1, { o = o, h = math.max(o, c) * s1, l = math.min(o, c) / s2, c = c })
+				c = o
+			end
+			MK.dk[a.s] = d
+		end
+	end
+	return MK.dk
+end
+-- web mkdTick: today's high / low follow the price
+function Market.DTick(MK)
+	Market.Hist(MK)
+	for _, a in ipairs(Market.ASSETS) do
+		local t, p = MK.dd[a.s], MK.px[a.s]
+		if p then
+			t.h = math.max(t.h, p)
+			t.l = math.min(t.l, p)
+		end
+	end
+end
+-- web mkdClose: today's candle joins the history (65 kept, oldest dropped by age), a new day opens at the price
+function Market.DClose(MK)
+	local dk = Market.Hist(MK)
+	for _, a in ipairs(Market.ASSETS) do
+		local t, d, p = MK.dd[a.s], dk[a.s], MK.px[a.s] or a.p0
+		table.insert(d, { o = t.o, h = math.max(t.h, p), l = math.min(t.l, p), c = p })
+		while #d > Market.DKEEP do
+			table.remove(d, 1)
+		end
+		MK.dd[a.s] = { o = p, h = p, l = p }
+	end
+end
+-- web mktStep day roll: returns true when a day closed (the open prices moved)
+function Market.DayStep(MK, now)
+	local d = Market.DayOf(now)
+	if MK.day ~= nil and d <= MK.day then
+		return false -- same day, or the clock went back: nothing closes, the day is kept
+	end
+	local closed = MK.day ~= nil and d > MK.day
+	if closed then
+		Market.DClose(MK)
+	end
+	MK.day = d
+	MK.open = MK.open or {}
+	for _, a in ipairs(Market.ASSETS) do
+		MK.open[a.s] = MK.px[a.s] or a.p0
+	end
+	return closed
+end
+-- web mkdCandles: the last n closed days plus today's live candle
+function Market.Candles(MK, sym, n)
+	local dk = Market.Hist(MK)
+	local d, t, p = dk[sym] or {}, MK.dd[sym], MK.px[sym]
+	local out = {}
+	for i = math.max(1, #d - n + 1), #d do
+		table.insert(out, d[i])
+	end
+	if t and p then
+		table.insert(out, { o = t.o, h = math.max(t.h, p), l = math.min(t.l, p), c = p, now = true })
+	end
+	return out
+end
+-- candles as text for a replicated attribute ("o,h,l,c;...") and back
+function Market.Enc(list)
+	local parts = {}
+	for _, x in ipairs(list) do
+		table.insert(parts, ("%.6g,%.6g,%.6g,%.6g"):format(x.o, x.h, x.l, x.c))
+	end
+	return table.concat(parts, ";")
+end
+function Market.Dec(str)
+	local out = {}
+	for chunk in string.gmatch(type(str) == "string" and str or "", "[^;]+") do
+		local o, h, l, c = string.match(chunk, "^([^,]+),([^,]+),([^,]+),([^,]+)$")
+		o, h, l, c = tonumber(o), tonumber(h), tonumber(l), tonumber(c)
+		if o and h and l and c then
+			table.insert(out, { o = o, h = h, l = l, c = c })
+		end
+	end
+	return out
+end
+
+-- ===== RPL rally (web XRPB) =====
+Market.XRPB = { dur = 300, peak = 999, sym = "RPL" }
+-- web xrpBoomF: the price multiplier at now (1 outside the 5 minutes)
+function Market.RplF(b, now)
+	if type(b) ~= "table" or not tonumber(b.t0) then
+		return 1
+	end
+	local t = (now - b.t0) / Market.XRPB.dur
+	if t <= 0 or t >= 1 then
+		return 1
+	end
+	local function ease(x)
+		return x * x * (3 - 2 * x)
+	end
+	return 1 + Market.XRPB.peak * (t < 1 / 3 and ease(t * 3) or t < 0.53 and 1 or ease((1 - t) / 0.47))
+end
+function Market.RplOn(MK, now)
+	local b = MK.xb2
+	return b ~= nil and not b["end"] and now - b.t0 < Market.XRPB.dur
+end
+-- web xrpBoomGo (t0 = now) and mkwAdopt (t0 from another server, only while it still runs). A running rally is not restarted.
+function Market.RplGo(MK, now, t0)
+	t0 = tonumber(t0) or now
+	if t0 ~= t0 or t0 > now + 30 or now - t0 >= Market.XRPB.dur or Market.RplOn(MK, now) then
+		return false
+	end
+	MK.xb2 = { t0 = math.min(t0, now), lf = 1 }
+	return true
+end
+-- web xrpBoomStep: the RPL price carries f / (last f); returns a news line when the rally ends
+function Market.RplStep(MK, now)
+	local b = MK.xb2
+	if not b or b["end"] then
+		return nil
+	end
+	local a = Market.ByS[Market.XRPB.sym]
+	local f = Market.RplF(b, now)
+	MK.px[a.s] = math.max(a.p0 * 0.05, (MK.px[a.s] or a.p0) * f / (b.lf or 1))
+	b.lf = f
+	if f == 1 and now - b.t0 >= Market.XRPB.dur then
+		b["end"] = true
+		return "Markets: the RPL spike cools off as traders take profits"
+	end
+	return nil
+end
+
+-- Stocks app chart (web MKD: candle or line chart, 7/14/21/28-day filters), drawn on the client from the replicated attributes.
+-- k = {make, pill, buttons, text, T, MONO, SANS, repaint, mf}. The chosen asset, range and type live in Market.ui (client only).
+Market.ui = { sel = nil, rng = 7, ct = "candle" }
+function Market.ChartUI(body, order, k)
+	local U, T = Market.ui, k.T
+	local sel = Market.ByS[U.sel or ""] or Market.ASSETS[1]
+	local v = k.mf and k.mf:FindFirstChild(sel.s)
+	local days = Market.Dec(v and v:GetAttribute("Days"))
+	local n = math.clamp(tonumber(U.rng) or 7, 7, 28)
+	local list = {}
+	for i = math.max(1, #days - n + 1), #days do
+		table.insert(list, days[i])
+	end
+	local today = Market.Dec(v and v:GetAttribute("Day"))[1]
+	local p = v and v.Value
+	if today and p then
+		table.insert(list, { o = today.o, h = math.max(today.h, p), l = math.min(today.l, p), c = p })
+	end
+	local box = k.make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, body)
+	k.make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, box)
+	local t0 = k.mf and tonumber(k.mf:GetAttribute("Rally")) or 0
+	local f = Market.RplF({ t0 = t0 }, os.time())
+	if f > 1 then
+		k.text(box, ("🚀 RPL rally: x%.0f after a WMD strike (5 minutes, then back down)"):format(f), 13, T.good, k.BOLD or k.SANS, 0)
+	end
+	k.text(box, ("%s %s · last %d days%s"):format(sel.s, sel.n, n, #list > 0 and (" · close %s"):format(("%.4g"):format(list[#list].c)) or ""), 13, T.ink, k.MONO, 1)
+	local br = k.buttons(box, 2)
+	for _, r in ipairs({ 7, 14, 21, 28 }) do
+		k.pill(br, r .. "D", r == n and "chipOn" or "chip", function()
+			U.rng = r
+			k.repaint()
+		end)
+	end
+	k.pill(br, U.ct == "line" and "Line" or "Candles", "chip", function()
+		U.ct = U.ct == "line" and "candle" or "line"
+		k.repaint()
+	end)
+	if #list < 2 then
+		k.text(box, "No price history yet.", 12, T.muted, k.SANS, 3)
+		return
+	end
+	local lo, hi = math.huge, -math.huge
+	for _, x in ipairs(list) do
+		lo, hi = math.min(lo, x.l, x.c), math.max(hi, x.h, x.c)
+	end
+	local span = hi > lo and hi - lo or 1
+	local function y(val)
+		return 1 - (val - lo) / span
+	end
+	local chart = k.make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 120), LayoutOrder = 3 }, box)
+	local w = 1 / #list
+	for i, x in ipairs(list) do
+		local up = x.c >= x.o
+		local col = up and T.good or T.bad
+		if U.ct == "line" then
+			k.make("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new((i - 0.5) * w, 0, y(x.c), 0), Size = UDim2.new(0, 4, 0, 4) }, chart)
+		else
+			k.make("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new((i - 0.5) * w, 0, y(x.h), 0), Size = UDim2.new(0, 1, math.max(0.005, (x.h - x.l) / span), 0) }, chart)
+			k.make("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new((i - 0.5) * w, 0, y(math.max(x.o, x.c)), 0), Size = UDim2.new(w * 0.7, 0, math.max(0.01, math.abs(x.c - x.o) / span), 0) }, chart)
+		end
+	end
+end
+
 function Market.HoldVal(s, px)
 	local v = 0
 	for k, h in pairs((s.mkt and s.mkt.hold) or {}) do
