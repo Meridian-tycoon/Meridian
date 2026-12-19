@@ -3,7 +3,8 @@
 -- sends nothing to the server. The compound is built locally at its own ORIGIN (far from the globe, the Interior rooms
 -- and the CityWorld districts), the character walks in like an Interior room, and Exit destroys everything.
 -- PR 1 of 4 (roblox-plan/military-units.md): ground, ring road, access road, fence, gate, 4 watchtowers, Command Post.
--- Base buildings (PR 2), unit models (PR 3) and the globe pin (PR 4) come later; part budget 1,500 for all four.
+-- PR 2: the seven base buildings (BaseModels.lua) on their pads, scaffolding and countdown labels while being built,
+-- rebuilt only when BV.Sig changes. Unit models (PR 3) and the globe pin (PR 4) come later; part budget 1,500 for all four.
 local BV = {}
 
 -- web MBA_HALF: half-width of the fenced compound in metres, by land size (web default 80)
@@ -198,6 +199,18 @@ function BV.Spawn(sz)
 	return { 0, 0, H - 12 }, { 0, 0, 0 }
 end
 
+-- Server time for the build timers and finish checks, so the view agrees with the server's Office.BaseTick
+-- (workspace:GetServerTimeNow(), as Main.client uses for server time); os.time() if it is unavailable (tests inject a clock).
+function BV.Now()
+	local ok, t = pcall(function()
+		return workspace:GetServerTimeNow()
+	end)
+	if ok and type(t) == "number" and t == t then
+		return t
+	end
+	return os.time()
+end
+
 -- Can the player visit right now? Pure apart from BV.Busy (another Interior room open).
 BV.Busy = function()
 	local ok, I = pcall(function()
@@ -211,7 +224,7 @@ function BV.Can(s, now)
 		return false, "You have no military base yet"
 	end
 	local tr = s.trip
-	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or os.time()) then
+	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or BV.Now()) then
 		return false, "You're travelling. Visit the base once you land"
 	end
 	if BV.Busy() then
@@ -220,13 +233,106 @@ function BV.Can(s, now)
 	return true
 end
 
-local cur = nil -- { model, back, light, zoom }
+local cur = nil -- { model, back, light, zoom, s, sig, sz, bld, labels, th }
 function BV.Active()
 	return cur ~= nil
 end
 
--- Builds the compound into a new Model (not parented). Returns model, spawn position, part count.
-function BV.Build(s)
+-- One part tuple (web metres, see BV.Layout / BaseModels) -> an anchored Part under parent.
+local function mk(p, parent, O, SC)
+	local part = Instance.new("Part")
+	part.Anchored = true
+	part.CanTouch = false
+	part.CanQuery = false
+	part.CastShadow = false
+	part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	part.Size = Vector3.new(p[1] * SC, p[2] * SC, p[3] * SC)
+	local pos = O + Vector3.new(p[4] * SC, (p[5] + p[2] / 2) * SC, p[6] * SC)
+	local cf = CFrame.new(pos)
+	if p[10] then
+		cf = cf * CFrame.Angles(p[10][1], p[10][2], p[10][3])
+	end
+	if p[9] == "cyl" then
+		part.Shape = Enum.PartType.Cylinder
+		part.Size = Vector3.new(p[2] * SC, p[1] * SC, p[1] * SC)
+		cf = cf * CFrame.Angles(0, 0, math.pi / 2)
+	elseif p[9] == "xcyl" then
+		part.Shape = Enum.PartType.Cylinder -- Roblox cylinders lie along x already
+	elseif p[9] == "ball" then
+		part.Shape = Enum.PartType.Ball
+	end
+	part.CFrame = cf
+	part.Color = Color3.fromHex(p[7])
+	part.Material = p[9] == "neon" and Enum.Material.Neon or (p[7] == COL.D and Enum.Material.Grass or Enum.Material.SmoothPlastic)
+	part.Transparency = p[9] == "wall" and 1 or (p[9] == "glass" and 0.75 or 0)
+	part.CanCollide = p[8]
+	part.Parent = parent
+	return part
+end
+
+-- The seven base buildings (PR 2; models and pad layout in BaseModels.lua, web build.mbase B{}).
+local BMmod = nil
+local function BM()
+	BMmod = BMmod or require(script.Parent:WaitForChild("BaseModels"))
+	return BMmod
+end
+BV.CAPB = 700 -- parts the buildings may add at most (all seven at level 10, Vast, full detail)
+
+-- Rebuild key (web mbaSig): land size, graphics trim, each building's shown level and whether it is being built.
+function BV.Sig(s, now)
+	local m = type(s) == "table" and s.mbase
+	if type(m) ~= "table" then
+		return ""
+	end
+	return BM().Sig(m, now or BV.Now(), BV.Low(s))
+end
+
+-- Builds the buildings into a new Model "Buildings" (not parented). Returns model, part count and the timer labels
+-- { k, label } of the builds in progress (a BillboardGui over the scaffolding, counting down from b.to; no server calls),
+-- and the part tuples (web metres, for BV.Unstick).
+function BV.Buildings(s, now)
+	now = now or BV.Now()
+	local m = s.mbase
+	local low = BV.Low(s)
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	local P, L = BM().Layout(m, BV.Half(m.sz), now, low)
+	local model = Instance.new("Model")
+	model.Name = "Buildings"
+	for _, p in ipairs(P) do
+		mk(p, model, O, SC)
+	end
+	local labels = {}
+	for _, l in ipairs(L) do
+		local a = Instance.new("Part")
+		a.Name = "Timer"
+		a.Anchored, a.CanCollide, a.CanQuery, a.CanTouch = true, false, false, false
+		a.Transparency = 1
+		a.Size = Vector3.new(1, 1, 1)
+		a.CFrame = CFrame.new(O + Vector3.new(l[2] * SC, l[3] * SC, l[4] * SC))
+		local g = Instance.new("BillboardGui")
+		g.Size = UDim2.fromOffset(200, 46)
+		g.AlwaysOnTop = true
+		g.MaxDistance = 400
+		g.Adornee = a
+		local t = Instance.new("TextLabel")
+		t.Size = UDim2.fromScale(1, 1)
+		t.BackgroundColor3 = Color3.fromHex("111b2e")
+		t.BackgroundTransparency = 0.2
+		t.TextColor3 = Color3.fromHex("f59e0b")
+		t.Font = Enum.Font.GothamBold
+		t.TextSize = 15
+		t.Text = BM().Timer(l[1], m.b[l[1]], now)
+		t.Parent = g
+		g.Parent = a
+		a.Parent = model
+		table.insert(labels, { k = l[1], label = t })
+	end
+	return model, #P + #L, labels, P
+end
+
+-- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count,
+-- the Buildings model and the timer labels.
+function BV.Build(s, now)
 	local m = s.mbase
 	local low = BV.Low(s)
 	local L = BV.Layout(m.sz, low)
@@ -235,28 +341,12 @@ function BV.Build(s)
 	model.Name = "MeridiaBase"
 	local cnt = 0
 	for _, p in ipairs(L) do
-		local part = Instance.new("Part")
-		part.Anchored = true
-		part.CanTouch = false
-		part.CanQuery = false
-		part.CastShadow = false
-		part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
-		part.Size = Vector3.new(p[1] * SC, p[2] * SC, p[3] * SC)
-		local pos = O + Vector3.new(p[4] * SC, (p[5] + p[2] / 2) * SC, p[6] * SC)
-		if p[9] == "cyl" then
-			part.Shape = Enum.PartType.Cylinder
-			part.Size = Vector3.new(p[2] * SC, p[1] * SC, p[1] * SC)
-			part.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.pi / 2)
-		else
-			part.CFrame = CFrame.new(pos)
-		end
-		part.Color = Color3.fromHex(p[7])
-		part.Material = p[9] == "neon" and Enum.Material.Neon or (p[7] == COL.D and Enum.Material.Grass or Enum.Material.SmoothPlastic)
-		part.Transparency = p[9] == "wall" and 1 or (p[9] == "glass" and 0.75 or 0)
-		part.CanCollide = p[8]
-		part.Parent = model
+		mk(p, model, O, SC)
 		cnt += 1
 	end
+	local bld, nb, labels = BV.Buildings(s, now)
+	bld.Parent = model
+	cnt += nb
 	-- "Leave the base" at the gate: the client's room handler (Interior.OnUse "exit") takes the player back
 	local H = BV.Half(m.sz)
 	local a = Instance.new("Part")
@@ -274,20 +364,28 @@ function BV.Build(s)
 	pp.MaxActivationDistance = 12
 	pp.Parent = a
 	pp.Triggered:Connect(function()
-		local ok, I = pcall(function()
-			return require(script.Parent:WaitForChild("Interior"))
-		end)
-		if ok and I.OnUse then
-			I.OnUse("exit", "🚪 Leave the base")
-		else
-			BV.Exit()
-		end
+		BV.Leave()
 	end)
 	a.Parent = model
 	cnt += 1
 	local sp = BV.Spawn(m.sz)
-	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt
+	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt, bld, labels
 end
+
+-- Leave through the client's room handler (Interior.OnUse "exit": Interior.Exit, the room bar hidden, the HUD back), or
+-- straight through BV.Exit if the client has not set one (or its handler left the base open).
+function BV.Leave()
+	local ok, I = pcall(function()
+		return require(script.Parent:WaitForChild("Interior"))
+	end)
+	if ok and type(I) == "table" and I.OnUse then
+		I.OnUse("exit", "🚪 Leave the base")
+	end
+	if cur then
+		BV.Exit()
+	end
+end
+BV.Toast = nil -- set by the client: function(msg) shows a short toast
 
 local function controls(on)
 	pcall(function()
@@ -318,14 +416,31 @@ function BV.Enter(s)
 	if not (hrp and hum) then
 		return false, "Your character hasn't loaded yet. Try again in a moment"
 	end
-	local model, spawn = BV.Build(s)
+	local now = BV.Now()
+	local model, spawn, _, bld, labels = BV.Build(s, now)
 	model.Parent = workspace
 	cur = {
 		model = model,
 		back = hrp.CFrame,
 		light = { Lighting.Ambient, Lighting.OutdoorAmbient, Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd },
 		zoom = { plr.CameraMaxZoomDistance, plr.CameraMinZoomDistance },
+		s = s,
+		sig = BV.Sig(s, now),
+		sz = s.mbase.sz,
+		bld = bld,
+		labels = labels,
 	}
+	-- one loop while inside: once a second, count the timers down and swap a finished build to its model (no per-frame work)
+	local c = cur
+	c.th = task.spawn(function()
+		while cur == c do
+			task.wait(1)
+			if cur ~= c then
+				break
+			end
+			pcall(BV.Tick, BV.Now()) -- an error in one tick must not kill the timer thread
+		end
+	end)
 	Lighting.Ambient = Color3.fromRGB(150, 150, 150)
 	Lighting.OutdoorAmbient = Color3.fromRGB(170, 170, 170)
 	Lighting.Brightness = 2
@@ -355,6 +470,10 @@ function BV.Exit()
 	end
 	local c = cur
 	cur = nil
+	if c.th then
+		pcall(task.cancel, c.th)
+		c.th = nil
+	end
 	local plr = game:GetService("Players").LocalPlayer
 	local Lighting = game:GetService("Lighting")
 	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
@@ -367,6 +486,138 @@ function BV.Exit()
 	c.model:Destroy()
 	workspace.CurrentCamera.CameraType = Enum.CameraType.Scriptable
 	controls(false)
+end
+
+-- The character's HumanoidRootPart, or nil.
+local function root()
+	local ch = game:GetService("Players").LocalPlayer.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+-- Puts the character at BV.Spawn the way Enter does: 4 studs up, facing the Command Post.
+local function toSpawn(sz)
+	local hrp = root()
+	if not hrp then
+		return
+	end
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	local sp = BV.Spawn(sz)
+	local p = O + Vector3.new(sp[1] * SC, 4, sp[3] * SC)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.lookAt(p, p + Vector3.new(0, 0, -10))
+end
+
+-- The character's body around the HumanoidRootPart centre, in studs: half-width (plus a small margin) and how far the
+-- body reaches down (feet: R15 hip height + half the root) and up. A part counts only if it cuts into this box, so
+-- standing on top of a part (feet at its top) or brushing a wall that did not move does not count.
+BV.BODY = { r = 0.4, margin = 0.1, down = 2.5, up = 2 }
+BV.LIFT = 3 -- studs from a top surface up to the root centre when the character is lifted onto it
+
+-- Pure: is a character whose root is at pos (studs, world) inside a solid part of P (part tuples in web metres, relative
+-- to the compound centre, as BaseModels.Layout returns them)? Returns nil if it is clear; else the free root position,
+-- lifted onto the tallest solid part it is in (+ BV.LIFT), again while that spot is inside another part; or "spawn" if
+-- no free spot is found within 6 lifts.
+function BV.Unstick(P, pos)
+	local SC, O = BV.SC, BV.O
+	local B = BV.BODY
+	local r = B.r + B.margin
+	local function over(x, y, z)
+		local top = nil
+		for _, p in ipairs(P) do
+			if p[8] then
+				local x0, x1, y0, y1, z0, z1 = BM().PartBox(p)
+				x0, x1 = O[1] + x0 * SC, O[1] + x1 * SC
+				y0, y1 = O[2] + y0 * SC, O[2] + y1 * SC
+				z0, z1 = O[3] + z0 * SC, O[3] + z1 * SC
+				if x + r > x0 and x - r < x1 and z + r > z0 and z - r < z1 and y - B.down < y1 - 0.05 and y + B.up > y0 then
+					top = math.max(top or -math.huge, y1)
+				end
+			end
+		end
+		return top
+	end
+	local x, y, z = pos.X, pos.Y, pos.Z
+	local top = over(x, y, z)
+	if not top then
+		return nil
+	end
+	for _ = 1, 6 do
+		y = top + BV.LIFT
+		top = over(x, y, z)
+		if not top then
+			return Vector3.new(x, y, z)
+		end
+	end
+	return "spawn"
+end
+
+-- After the buildings were rebuilt: move the character out if it now stands inside one of the new solid parts.
+local function unstick(P, sz)
+	local hrp = root()
+	if not hrp then
+		return
+	end
+	local to = BV.Unstick(P, hrp.CFrame.Position)
+	if to == "spawn" then
+		toSpawn(sz)
+	elseif to then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = CFrame.new(to) * hrp.CFrame.Rotation
+	end
+end
+
+-- New state from the server (Main.client's State handler) or the 1-second loop: rebuild only if BV.Sig changed. Only the
+-- buildings are rebuilt; a different land size rebuilds the whole compound in place and moves the character to the new
+-- spawn. After a rebuild a character caught inside a new solid part is lifted out (BV.Unstick). If the base is gone from
+-- the save, the visit ends (BV.Leave) with a toast. Returns true if anything was rebuilt.
+function BV.Sync(s, now)
+	if not cur or type(s) ~= "table" then
+		return false
+	end
+	if type(s.mbase) ~= "table" then
+		BV.Leave()
+		if BV.Toast then
+			pcall(BV.Toast, "Your military base is gone, so you've left it")
+		end
+		return false
+	end
+	now = now or BV.Now()
+	cur.s = s
+	local sig = BV.Sig(s, now)
+	if sig == cur.sig then
+		return false
+	end
+	cur.sig = sig
+	if s.mbase.sz ~= cur.sz then
+		local model, _, _, bld, labels = BV.Build(s, now)
+		model.Parent = workspace
+		cur.model:Destroy()
+		cur.model, cur.bld, cur.labels, cur.sz = model, bld, labels, s.mbase.sz
+		toSpawn(s.mbase.sz)
+	else
+		cur.bld:Destroy()
+		local bld, _, labels, P = BV.Buildings(s, now)
+		bld.Parent = cur.model
+		cur.bld, cur.labels = bld, labels
+		unstick(P, s.mbase.sz)
+	end
+	return true
+end
+
+-- Once a second while inside: rebuild if a build finished (Sync), then refresh every timer label from the saved b.to.
+function BV.Tick(now)
+	if not cur then
+		return
+	end
+	now = now or BV.Now()
+	BV.Sync(cur.s, now)
+	if not cur then
+		return
+	end
+	local b = cur.s.mbase.b or {}
+	for _, l in ipairs(cur.labels) do
+		l.label.Text = BM().Timer(l.k, b[l.k], now)
+	end
 end
 
 return BV

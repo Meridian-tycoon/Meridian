@@ -3928,13 +3928,456 @@ return Bank
       </Item>
       <Item class="ModuleScript" referent="9">
         <Properties>
+          <string name="Name">BaseModels</string>
+          <string name="Source"><![CDATA[-- The seven military base buildings for the 3D compound (web build.mbase B{} and pad layout, index.html ~3177-3230;
+-- mbaModel 15744 decides what is shown; MBACFG 15687-15695 names the buildings).
+-- Pure and view only: no Roblox globals, never writes the save. BaseView.lua turns the part tuples into Parts.
+-- PR 2 of 4 (roblox-plan/military-units.md). Part tuples are the same as BV.Layout, in web metres, relative to the
+-- compound centre: { w, h, d, x, y (bottom), z, colour, solid, kind, rot }. kind: nil box, "cyl" upright cylinder (w =
+-- diameter), "xcyl" cylinder lying along x (w = length, h = d = diameter), "ball", "neon"; rot = { rx, ry, rz } radians.
+-- Content rules: plain olive / grey / concrete paint, no insignia; the Silo is a CLOSED HATCH only (never a missile);
+-- the Radar and the Lab are simple box / dish shapes.
+local BM = {}
+
+BM.KEYS = { "air", "bar", "sil", "rad", "pat", "dep", "lab" } -- web build order: the airfield first, then the pad grid
+BM.NAME = { bar = "Barracks", air = "Airfield & Hangar", sil = "Missile Silo", rad = "Radar", pat = "Patriot Site", dep = "Depot", lab = "Research Lab" }
+BM.LVMAX = 10
+-- web GR: the six pads either side of the access road, as fractions of the half-width H
+BM.GR = { { -0.6, -0.4 }, { 0.6, -0.4 }, { -0.6, 0.15 }, { 0.6, 0.15 }, { -0.6, 0.65 }, { 0.6, 0.65 } }
+
+-- web build.mbase colours (plain only)
+local C = {
+	fe = "9aa3ad", con = "a8a29e", ol = "4d5d3a", dk = "2f3640", wh = "e5e7eb", sc = "f59e0b", tar = "3f4247", sand = "c8b27a",
+	pav = "7d8086", rf = "55606b", camo = "56683f", win = "5d7a96", door = "3b3f45", lamp = "fff6d6", beac = "ff3b30",
+	olv = "5a6b45", grey = "6b7280", tank = "7c8a6a", navy = "1e3a5f", dish = "f0f1f3", arm = "9ca3af",
+}
+BM.COL = C
+
+-- web scale per level: q.scale.setScalar(1 + .04 * lv)
+function BM.Scale(lv)
+	return 1 + 0.04 * lv
+end
+
+-- What the view shows for one saved building b = { lv, to } at time now (web mbaModel bl[k] = { lv, up }).
+-- A build whose finish time has passed counts as done at lv + 1 (the same as Office.BaseTick), so the view swaps from
+-- scaffolding to the finished model as soon as the timer runs out, without waiting for the server.
+function BM.Eff(b, now)
+	if type(b) ~= "table" then
+		return 0, false, 0
+	end
+	local lv = math.floor(tonumber(b.lv) or 0)
+	if lv ~= lv then
+		lv = 0
+	end
+	lv = math.clamp(lv, 0, BM.LVMAX)
+	local to = tonumber(b.to)
+	if to and to == to then
+		if now >= to then
+			return math.min(BM.LVMAX, lv + 1), false, 0
+		end
+		return lv, true, to - now
+	end
+	return lv, false, 0
+end
+
+-- ---------- the seven models (local metres, unscaled; web B.bar .. B.lab) ----------
+local function maker()
+	local P = {}
+	local function bx(w, h, d, x, y, z, c, solid, kind, rot)
+		table.insert(P, { w, h, d, x, y, z, c, solid == true, kind, rot })
+	end
+	return P, bx
+end
+
+-- web bldg(x,z,w,d,h,wall,roof): walls, roof slab, windows per floor (both sides; front only in low), door, canopy, lamp, vents
+local function bldg(bx, low, x, z, w, d, h, wall, roof)
+	roof = roof or C.rf
+	bx(w, h, d, x, 0, z, wall, true)
+	bx(w + 0.6, 0.5, d + 0.6, x, h, z, roof)
+	local nf, n = math.max(1, math.floor(h / 3.4 + 0.5)), math.max(1, math.floor(w / 3.6))
+	for f = 0, nf - 1 do
+		for j = 0, n - 1 do
+			local wx = x - w / 2 + (j + 0.5) * w / n
+			if not (f == 0 and math.abs(wx - x) < 1.8) then
+				for _, s in ipairs(low and { 1 } or { 1, -1 }) do
+					bx(1.4, 1.1, 0.15, wx, f * 3.4 + 1.1, z + s * (d / 2 + 0.05), C.win)
+				end
+			end
+		end
+	end
+	bx(1.8, 2.3, 0.15, x, 0, z + d / 2 + 0.06, C.door)
+	bx(2.8, 0.2, 1.3, x, 2.5, z + d / 2 + 0.65, roof)
+	bx(0.4, 0.4, 0.3, x, 2.75, z + d / 2 + 0.2, C.lamp, false, "neon")
+	if not low then
+		bx(1.8, 0.9, 1.3, x - w / 4, h + 0.5, z, C.fe)
+		bx(0.6, 1.3, 0.6, x + w / 4, h + 0.5, z - d / 5, C.fe)
+		bx(0.5, 0.3, 0.5, x + w / 4, h + 1.8, z - d / 5, C.dk)
+	end
+end
+-- web quon: a half-round hut (a cylinder half sunk into the ground), end walls and a door
+local function quon(bx, x, z, r, len, c)
+	bx(len, 2 * r, 2 * r, x, -r, z, c, true, "xcyl")
+	for _, s in ipairs({ -1, 1 }) do
+		bx(0.2, r * 0.95, 2 * r * 0.9, x + s * len / 2, 0, z, C.con)
+	end
+	bx(0.25, r * 0.7, r, x + len / 2 + 0.05, 0, z, C.door)
+end
+-- web veh: a plain truck (body, cab, cargo box, 4 wheels); ry 0 or pi/2 only (then x/z swap)
+local function veh(bx, x, z, side, t)
+	local c = t and C.olv or C.ol
+	local function q(w, h, d, a, y, b, col)
+		if side then
+			bx(d, h, w, x + b, y, z - a, col)
+		else
+			bx(w, h, d, x + a, y, z + b, col)
+		end
+	end
+	q(2.2, 1.1, 5.2, 0, 0.5, 0, c)
+	q(2.1, 1.1, 1.6, 0, 1.6, 1.6, c)
+	q(2.2, 1.5, 3.2, 0, 1.6, -0.8, t and C.camo or C.dk)
+	for _, w in ipairs({ { -1.1, -1.6 }, { 1.1, -1.6 }, { -1.1, 1.6 }, { 1.1, 1.6 } }) do
+		q(0.3, 0.9, 0.9, w[1], 0, w[2], C.dk)
+	end
+end
+-- sandbag arc (web sbag: 8 bags x 2 layers; one layer of 6, or 4 in low, like BV.Layout)
+local function sbag(bx, low, x, z, r, a0, a1)
+	local k = low and 3 or 5
+	for i = 0, k do
+		local a = a0 + (a1 - a0) * i / k
+		bx(1.6, 0.9, 0.55, x + math.sin(a) * r, 0, z + math.cos(a) * r, C.sand, true, nil, { 0, a, 0 })
+	end
+end
+
+local B = {}
+function B.bar(bx, low)
+	for _, z in ipairs({ -7, 0, 7 }) do
+		bldg(bx, low, 0, z, 24, 4.6, 4.5, C.ol, C.dk)
+	end
+	bx(26, 0.2, 2, 0, 0, 10.5, C.pav)
+	if not low then
+		for _, x in ipairs({ -10, 10 }) do
+			bx(2, 1.2, 1, x, 0, 11.5, C.dk)
+		end
+	end
+end
+function B.air(bx, low)
+	bx(74, 0.25, 10, 0, 0, 0, C.tar)
+	for i = -30, 30, 10 do
+		bx(4, 0.06, 0.6, i, 0.25, 0, C.wh)
+	end
+	for _, s in ipairs({ -1, 1 }) do
+		for j = -3, 3 do
+			bx(0.25, 0.06, 3, s * 34, 0.25, j * 1.2, C.wh)
+		end
+	end
+	if not low then
+		for i = -36, 36, 8 do
+			for _, s in ipairs({ -1, 1 }) do
+				bx(0.35, 0.35, 0.35, i, 0.25, s * 5.2, C.lamp, false, "neon")
+			end
+		end
+	end
+	bx(24, 0.22, 16, 10, 0, 13, C.pav)
+	quon(bx, 10, 15, 7, 18, C.fe)
+	bx(0.2, 6, 0.2, -14, 0, -8, C.fe) -- windsock pole
+	if not low then
+		bx(0.8, 0.6, 2.2, -14, 5, -7, C.sc, false, nil, { 0.3, 0, 0 })
+	end
+	-- control tower
+	bx(4, 7, 4, -8, 0, 13, C.con, true)
+	bx(5, 2.4, 5, -8, 7, 13, C.win)
+	bx(5.6, 0.4, 5.6, -8, 9.4, 13, C.rf)
+	bx(0.2, 3, 0.2, -8, 9.8, 13, C.fe)
+	bx(0.4, 0.4, 0.4, -8, 12.8, 13, C.beac, false, "neon")
+end
+-- a closed hatch on a concrete pad: no missile is ever modelled
+function B.sil(bx, low)
+	bx(16, 0.6, 16, 0, 0, 0, C.con, true)
+	bx(8, 0.8, 8, 0, 0.6, 0, C.dk, true, "cyl")
+	bx(6.4, 0.2, 6.4, 0, 1.4, 0, C.grey, false, "cyl")
+	for _, s in ipairs({ -1, 1 }) do
+		bx(16, 0.05, 0.8, 0, 0.6, s * 7.4, C.sc)
+	end
+	if not low then
+		bx(1.4, 3, 1.4, 5.6, 0, 5.6, C.ol, true)
+		for _, q in ipairs({ { -6, -6 }, { -6, 6 }, { 6, -6 } }) do
+			bx(0.5, 2.2, 0.5, q[1], 0.6, q[2], C.fe, false, "cyl")
+		end
+		for i = -8, 8, 4 do
+			for _, q in ipairs({ { i, -9 }, { i, 9 }, { -9, i }, { 9, i } }) do
+				bx(0.15, 2, 0.15, q[1], 0, q[2], C.fe)
+			end
+		end
+	end
+end
+-- a small hut, a mast and a tilted dish
+function B.rad(bx, low)
+	bldg(bx, low, 0, 0, 6, 5, 4, C.wh, C.rf)
+	bx(1.2, 7, 1.2, 0, 4, 0, C.fe, false, "cyl")
+	bx(9, 0.4, 9, 0, 11.3, 0, C.dish, false, "cyl", { 0.47, 0, 0 })
+	bx(0.2, 0.2, 3.4, 0, 12.2, 1.8, C.arm, false, nil, { 0.47, 0, 0 })
+	bx(0.4, 0.4, 0.4, 0, 10.6, 0, C.beac, false, "neon")
+end
+function B.pat(bx, low)
+	for _, x in ipairs({ -5, 5 }) do
+		bx(4, 1.4, 7, x, 0, 0, C.ol, true)
+		bx(3, 3, 5, x, 1.9, 0, C.ol, false, nil, { -0.6, 0, 0 })
+		for _, c in ipairs({ -0.8, 0.8 }) do
+			bx(0.9, 0.05, 0.9, x + c, 5.4, 1.6, C.dk)
+		end
+	end
+	if not low then
+		bx(3, 2.4, 3, 0, 0, -7, C.dk, true)
+		bx(2.4, 0.4, 2.4, 0, 2.4, -7, C.camo)
+		bx(2.4, 1.4, 3, -7, 0, -7, C.olv, true)
+		sbag(bx, low, 0, 0, 9.5, -2.4, 2.4)
+		for _, q in ipairs({ { -9, -8 }, { 9, -8 }, { -9, 8 }, { 9, 8 } }) do
+			bx(0.2, 4, 0.2, q[1], 0, q[2], C.fe)
+		end
+		bx(19, 0.12, 17, 0, 4, 0, C.camo, false, nil, { 0, 0, 0.04 })
+	end
+end
+function B.dep(bx, low)
+	local P = { { -6, -4 }, { 0, -4 }, { 6, -4 }, { -6, 4 }, { 0, 4 }, { 6, 4 } }
+	for i = 1, low and 3 or 6 do
+		local x, z = P[i][1], P[i][2]
+		bx(4.8, 5, 4.8, x, 0, z, z < 0 and C.wh or C.tank, true, "cyl")
+		if not low then
+			bx(4.9, 0.4, 4.9, x, 3.6, z, C.sc, false, "cyl")
+			bx(4.2, 0.6, 4.2, x, 5, z, C.fe, false, "cyl")
+		end
+	end
+	if not low then
+		bx(16, 0.3, 0.3, 0, 3, 0, C.fe)
+		for _, x in ipairs({ -8, 8 }) do
+			bx(0.3, 3, 0.3, x, 0, 0, C.fe)
+		end
+		bx(18, 0.2, 6, 0, 0, 10, C.pav)
+		veh(bx, -4, 10, true, false)
+		veh(bx, 4, 10, true, false)
+	end
+end
+-- a plain white block with a round dome
+function B.lab(bx, low)
+	bldg(bx, low, 0, 0, 16, 10, 6, C.wh, C.navy)
+	bx(6, 2, 6, 4, 6.4, 0, C.wh, false, "cyl")
+	bx(6, 6, 6, 4, 5.4, 0, C.wh, false, "ball")
+	if not low then
+		bx(0.15, 5, 0.15, -5, 6.5, -3, C.fe)
+		bx(0.4, 0.4, 0.4, -5, 11.5, -3, C.beac, false, "neon")
+	end
+end
+
+local cache = {}
+-- One building's parts in local metres (unscaled). Cached per key and graphics level; callers must not edit them.
+function BM.Model(k, low)
+	local key = k .. (low and "L" or "F")
+	if not cache[key] then
+		local P, bx = maker()
+		B[k](bx, low)
+		cache[key] = P
+	end
+	return cache[key]
+end
+
+-- axis-aligned bounds of a part tuple (rotated parts get a generous box: their largest side in every direction)
+function BM.PartBox(p)
+	local w, h, d = p[1], p[2], p[3]
+	local y0, y1 = p[5], p[5] + h
+	if p[10] then
+		local m = math.max(w, h, d)
+		w, d = m, m
+		local cy = p[5] + h / 2
+		y0, y1 = cy - m / 2, cy + m / 2
+	end
+	return p[4] - w / 2, p[4] + w / 2, y0, y1, p[6] - d / 2, p[6] + d / 2
+end
+-- local bounds of a building: { x0, x1, z0, z1, top }
+local bcache = {}
+function BM.Bounds(k, low)
+	local key = k .. (low and "L" or "F")
+	if not bcache[key] then
+		local b = { math.huge, -math.huge, math.huge, -math.huge, 0 }
+		for _, p in ipairs(BM.Model(k, low)) do
+			local x0, x1, _, y1, z0, z1 = BM.PartBox(p)
+			b[1], b[2], b[3], b[4], b[5] = math.min(b[1], x0), math.max(b[2], x1), math.min(b[3], z0), math.max(b[4], z1), math.max(b[5], y1)
+		end
+		bcache[key] = b
+	end
+	return bcache[key]
+end
+-- web scaffold while level 0 is being built: an 18 x 14 slab (±9, ±7 plus pole width)
+local SCAF = { -9.2, 9.2, -7.2, 7.2, 8.15 }
+-- the upgrade scaffold tower beside a finished building (web bx(3,10,3,xx+10,0,zz+8,sc)), unscaled
+local TOWER = { 10, 8, 3, 10 }
+
+-- footprint rectangles of a pad in compound metres: { x0, x1, z0, z1 }. The airfield gets two (the runway strip and the
+-- hangar / tower block) because a single box would cover the whole back of the compound.
+local AIRR = { { -37.2, 37.2, -8.3, 5.4 }, { -10.9, 22.2, 5, 22.2 } }
+local function rects(pd, low)
+	local out = {}
+	local s = pd.s
+	local list
+	if pd.lv == 0 then
+		list = { SCAF }
+		s = 1
+	elseif pd.k == "air" then
+		list = AIRR
+	else
+		list = { BM.Bounds(pd.k, low) }
+	end
+	for _, r in ipairs(list) do
+		table.insert(out, { pd.x + r[1] * s, pd.x + r[2] * s, pd.z + r[3] * s, pd.z + r[4] * s })
+	end
+	if pd.up and pd.lv > 0 then
+		local hw = TOWER[3] / 2
+		table.insert(out, { pd.x + TOWER[1] - hw, pd.x + TOWER[1] + hw, pd.z + TOWER[2] - hw, pd.z + TOWER[2] + hw })
+	end
+	return out
+end
+BM.Rects = rects
+local function hit(a, b)
+	return a[1] < b[2] and b[1] < a[2] and a[3] < b[4] and b[3] < a[4]
+end
+BM.Hit = hit
+
+-- Where each shown building stands (web pad layout): the airfield on the back strip (0, -H + 14), the rest fill the 2 x 3
+-- grid GR in web order, skipping buildings that are not shown. Returns a list of
+-- { k, x, z, s, lv, up, left } in compound metres. One change from the web: on small land a level-6+ airfield hangar
+-- would overlap the first right-hand pad, so that pad moves outward (still inside the fence) until they no longer touch.
+function BM.Pads(m, H, now, low)
+	local out, i = {}, 0
+	local b = type(m) == "table" and type(m.b) == "table" and m.b or {}
+	local air
+	for _, k in ipairs(BM.KEYS) do
+		local lv, up, left = BM.Eff(b[k], now)
+		if lv > 0 or up then
+			local x, z = 0, -H + 14
+			if k ~= "air" then
+				i += 1
+				local g = BM.GR[(i - 1) % 6 + 1]
+				x, z = g[1] * H, g[2] * H
+			end
+			local pd = { k = k, x = x, z = z, s = BM.Scale(lv), lv = lv, up = up, left = left }
+			if k == "air" then
+				air = rects(pd, low)
+			elseif air then
+				local sg = x < 0 and -1 or 1
+				for _ = 1, 40 do
+					local mine, clash = rects(pd, low), false
+					for _, r in ipairs(mine) do
+						for _, a in ipairs(air) do
+							clash = clash or hit(r, a)
+						end
+					end
+					local outer = sg > 0 and mine[1][2] or -mine[1][1]
+					for _, r in ipairs(mine) do
+						outer = math.max(outer, sg > 0 and r[2] or -r[1])
+					end
+					if not clash or outer + 1 > H - 1.5 then
+						break
+					end
+					pd.x += sg
+				end
+			end
+			table.insert(out, pd)
+		end
+	end
+	return out
+end
+
+-- All building parts in compound metres, plus one timer label per build in progress: { k, x, y, z }, and the
+-- building key of every part (owner[i] for P[i]; used by the tests).
+function BM.Layout(m, H, now, low)
+	local P, L, owner, ck = {}, {}, {}, nil
+	local function put(w, h, d, x, y, z, c, solid, kind, rot)
+		table.insert(P, { w, h, d, x, y, z, c, solid == true, kind, rot })
+		owner[#P] = ck
+	end
+	for _, pd in ipairs(BM.Pads(m, H, now, low)) do
+		ck = pd.k
+		local xx, zz = pd.x, pd.z
+		if pd.lv > 0 then
+			local s = pd.s
+			for _, p in ipairs(BM.Model(pd.k, low)) do
+				put(p[1] * s, p[2] * s, p[3] * s, xx + p[4] * s, p[5] * s, zz + p[6] * s, p[7], p[8], p[9], p[10])
+			end
+			if pd.up then -- upgrade under way: the web's orange scaffold tower beside the building (kept in low graphics too)
+				put(3, 10, 3, xx + TOWER[1], 0, zz + TOWER[2], C.sc)
+				table.insert(L, { pd.k, xx + TOWER[1], 11.5, zz + TOWER[2] })
+			end
+		else -- level 0 under construction: a slab and an orange scaffold outline (web)
+			put(18, 0.4, 14, xx, 0, zz, C.con, true)
+			for _, q in ipairs({ { -9, -7 }, { 9, -7 }, { -9, 7 }, { 9, 7 } }) do
+				put(0.3, 8, 0.3, xx + q[1], 0, zz + q[2], C.sc)
+			end
+			for _, y in ipairs(low and { 8 } or { 4, 8 }) do
+				put(18, 0.25, 0.25, xx, y, zz - 7, C.sc)
+				put(18, 0.25, 0.25, xx, y, zz + 7, C.sc)
+				put(0.25, 0.25, 14, xx - 9, y, zz, C.sc)
+				put(0.25, 0.25, 14, xx + 9, y, zz, C.sc)
+			end
+			table.insert(L, { pd.k, xx, 9.5, zz })
+		end
+	end
+	return P, L, owner
+end
+
+-- Rebuild key: land size, graphics trim and, per building, the shown level and whether a build is in progress.
+-- Money, plots, the finish time itself and everything else in the save are left out on purpose.
+function BM.Sig(m, now, low)
+	if type(m) ~= "table" then
+		return ""
+	end
+	local b = type(m.b) == "table" and m.b or {}
+	local t = { tostring(m.sz), low and "L" or "F" }
+	for _, k in ipairs(BM.KEYS) do
+		local lv, up = BM.Eff(b[k], now)
+		table.insert(t, k .. lv .. (up and "+" or ""))
+	end
+	return table.concat(t, "|")
+end
+
+BM.CLOCKMAX = 99 * 3600 -- the countdown never shows more than 99 hours (a junk or far-off finish time)
+-- "1:05:09" / "4:07" style countdown
+function BM.Clock(sec)
+	sec = tonumber(sec) or 0
+	if sec ~= sec then
+		sec = 0
+	end
+	sec = math.floor(math.clamp(sec, 0, BM.CLOCKMAX))
+	local h, mi, se = math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60
+	if h > 0 then
+		return ("%d:%02d:%02d"):format(h, mi, se)
+	end
+	return ("%d:%02d"):format(mi, se)
+end
+-- the label over a building under construction (now: server time, BaseView.Now)
+function BM.Timer(k, b, now)
+	local lv, up, left = BM.Eff(b, now)
+	if not up then
+		return ("✅ %s · Lv %d"):format(BM.NAME[k] or k, lv)
+	end
+	if lv >= BM.LVMAX then -- already at the top level: no "→ Lv 11"
+		return ("🏗 %s · Lv %d\n%s left"):format(BM.NAME[k] or k, lv, BM.Clock(left))
+	end
+	return ("🏗 %s → Lv %d\n%s left"):format(BM.NAME[k] or k, lv + 1, BM.Clock(left))
+end
+
+return BM
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="10">
+        <Properties>
           <string name="Name">BaseView</string>
           <string name="Source"><![CDATA[-- Walk-in 3D military base compound (web build.mbase 3177, mbaModel 15744, MBA_HALF 15743).
 -- Client only and view only: it reads s.mbase = {cty, lat, lon, km, near, sz, cap, pl, b, at}, never writes the save and
 -- sends nothing to the server. The compound is built locally at its own ORIGIN (far from the globe, the Interior rooms
 -- and the CityWorld districts), the character walks in like an Interior room, and Exit destroys everything.
 -- PR 1 of 4 (roblox-plan/military-units.md): ground, ring road, access road, fence, gate, 4 watchtowers, Command Post.
--- Base buildings (PR 2), unit models (PR 3) and the globe pin (PR 4) come later; part budget 1,500 for all four.
+-- PR 2: the seven base buildings (BaseModels.lua) on their pads, scaffolding and countdown labels while being built,
+-- rebuilt only when BV.Sig changes. Unit models (PR 3) and the globe pin (PR 4) come later; part budget 1,500 for all four.
 local BV = {}
 
 -- web MBA_HALF: half-width of the fenced compound in metres, by land size (web default 80)
@@ -4129,6 +4572,18 @@ function BV.Spawn(sz)
 	return { 0, 0, H - 12 }, { 0, 0, 0 }
 end
 
+-- Server time for the build timers and finish checks, so the view agrees with the server's Office.BaseTick
+-- (workspace:GetServerTimeNow(), as Main.client uses for server time); os.time() if it is unavailable (tests inject a clock).
+function BV.Now()
+	local ok, t = pcall(function()
+		return workspace:GetServerTimeNow()
+	end)
+	if ok and type(t) == "number" and t == t then
+		return t
+	end
+	return os.time()
+end
+
 -- Can the player visit right now? Pure apart from BV.Busy (another Interior room open).
 BV.Busy = function()
 	local ok, I = pcall(function()
@@ -4142,7 +4597,7 @@ function BV.Can(s, now)
 		return false, "You have no military base yet"
 	end
 	local tr = s.trip
-	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or os.time()) then
+	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or BV.Now()) then
 		return false, "You're travelling. Visit the base once you land"
 	end
 	if BV.Busy() then
@@ -4151,13 +4606,106 @@ function BV.Can(s, now)
 	return true
 end
 
-local cur = nil -- { model, back, light, zoom }
+local cur = nil -- { model, back, light, zoom, s, sig, sz, bld, labels, th }
 function BV.Active()
 	return cur ~= nil
 end
 
--- Builds the compound into a new Model (not parented). Returns model, spawn position, part count.
-function BV.Build(s)
+-- One part tuple (web metres, see BV.Layout / BaseModels) -> an anchored Part under parent.
+local function mk(p, parent, O, SC)
+	local part = Instance.new("Part")
+	part.Anchored = true
+	part.CanTouch = false
+	part.CanQuery = false
+	part.CastShadow = false
+	part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	part.Size = Vector3.new(p[1] * SC, p[2] * SC, p[3] * SC)
+	local pos = O + Vector3.new(p[4] * SC, (p[5] + p[2] / 2) * SC, p[6] * SC)
+	local cf = CFrame.new(pos)
+	if p[10] then
+		cf = cf * CFrame.Angles(p[10][1], p[10][2], p[10][3])
+	end
+	if p[9] == "cyl" then
+		part.Shape = Enum.PartType.Cylinder
+		part.Size = Vector3.new(p[2] * SC, p[1] * SC, p[1] * SC)
+		cf = cf * CFrame.Angles(0, 0, math.pi / 2)
+	elseif p[9] == "xcyl" then
+		part.Shape = Enum.PartType.Cylinder -- Roblox cylinders lie along x already
+	elseif p[9] == "ball" then
+		part.Shape = Enum.PartType.Ball
+	end
+	part.CFrame = cf
+	part.Color = Color3.fromHex(p[7])
+	part.Material = p[9] == "neon" and Enum.Material.Neon or (p[7] == COL.D and Enum.Material.Grass or Enum.Material.SmoothPlastic)
+	part.Transparency = p[9] == "wall" and 1 or (p[9] == "glass" and 0.75 or 0)
+	part.CanCollide = p[8]
+	part.Parent = parent
+	return part
+end
+
+-- The seven base buildings (PR 2; models and pad layout in BaseModels.lua, web build.mbase B{}).
+local BMmod = nil
+local function BM()
+	BMmod = BMmod or require(script.Parent:WaitForChild("BaseModels"))
+	return BMmod
+end
+BV.CAPB = 700 -- parts the buildings may add at most (all seven at level 10, Vast, full detail)
+
+-- Rebuild key (web mbaSig): land size, graphics trim, each building's shown level and whether it is being built.
+function BV.Sig(s, now)
+	local m = type(s) == "table" and s.mbase
+	if type(m) ~= "table" then
+		return ""
+	end
+	return BM().Sig(m, now or BV.Now(), BV.Low(s))
+end
+
+-- Builds the buildings into a new Model "Buildings" (not parented). Returns model, part count and the timer labels
+-- { k, label } of the builds in progress (a BillboardGui over the scaffolding, counting down from b.to; no server calls),
+-- and the part tuples (web metres, for BV.Unstick).
+function BV.Buildings(s, now)
+	now = now or BV.Now()
+	local m = s.mbase
+	local low = BV.Low(s)
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	local P, L = BM().Layout(m, BV.Half(m.sz), now, low)
+	local model = Instance.new("Model")
+	model.Name = "Buildings"
+	for _, p in ipairs(P) do
+		mk(p, model, O, SC)
+	end
+	local labels = {}
+	for _, l in ipairs(L) do
+		local a = Instance.new("Part")
+		a.Name = "Timer"
+		a.Anchored, a.CanCollide, a.CanQuery, a.CanTouch = true, false, false, false
+		a.Transparency = 1
+		a.Size = Vector3.new(1, 1, 1)
+		a.CFrame = CFrame.new(O + Vector3.new(l[2] * SC, l[3] * SC, l[4] * SC))
+		local g = Instance.new("BillboardGui")
+		g.Size = UDim2.fromOffset(200, 46)
+		g.AlwaysOnTop = true
+		g.MaxDistance = 400
+		g.Adornee = a
+		local t = Instance.new("TextLabel")
+		t.Size = UDim2.fromScale(1, 1)
+		t.BackgroundColor3 = Color3.fromHex("111b2e")
+		t.BackgroundTransparency = 0.2
+		t.TextColor3 = Color3.fromHex("f59e0b")
+		t.Font = Enum.Font.GothamBold
+		t.TextSize = 15
+		t.Text = BM().Timer(l[1], m.b[l[1]], now)
+		t.Parent = g
+		g.Parent = a
+		a.Parent = model
+		table.insert(labels, { k = l[1], label = t })
+	end
+	return model, #P + #L, labels, P
+end
+
+-- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count,
+-- the Buildings model and the timer labels.
+function BV.Build(s, now)
 	local m = s.mbase
 	local low = BV.Low(s)
 	local L = BV.Layout(m.sz, low)
@@ -4166,28 +4714,12 @@ function BV.Build(s)
 	model.Name = "MeridiaBase"
 	local cnt = 0
 	for _, p in ipairs(L) do
-		local part = Instance.new("Part")
-		part.Anchored = true
-		part.CanTouch = false
-		part.CanQuery = false
-		part.CastShadow = false
-		part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
-		part.Size = Vector3.new(p[1] * SC, p[2] * SC, p[3] * SC)
-		local pos = O + Vector3.new(p[4] * SC, (p[5] + p[2] / 2) * SC, p[6] * SC)
-		if p[9] == "cyl" then
-			part.Shape = Enum.PartType.Cylinder
-			part.Size = Vector3.new(p[2] * SC, p[1] * SC, p[1] * SC)
-			part.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.pi / 2)
-		else
-			part.CFrame = CFrame.new(pos)
-		end
-		part.Color = Color3.fromHex(p[7])
-		part.Material = p[9] == "neon" and Enum.Material.Neon or (p[7] == COL.D and Enum.Material.Grass or Enum.Material.SmoothPlastic)
-		part.Transparency = p[9] == "wall" and 1 or (p[9] == "glass" and 0.75 or 0)
-		part.CanCollide = p[8]
-		part.Parent = model
+		mk(p, model, O, SC)
 		cnt += 1
 	end
+	local bld, nb, labels = BV.Buildings(s, now)
+	bld.Parent = model
+	cnt += nb
 	-- "Leave the base" at the gate: the client's room handler (Interior.OnUse "exit") takes the player back
 	local H = BV.Half(m.sz)
 	local a = Instance.new("Part")
@@ -4205,20 +4737,28 @@ function BV.Build(s)
 	pp.MaxActivationDistance = 12
 	pp.Parent = a
 	pp.Triggered:Connect(function()
-		local ok, I = pcall(function()
-			return require(script.Parent:WaitForChild("Interior"))
-		end)
-		if ok and I.OnUse then
-			I.OnUse("exit", "🚪 Leave the base")
-		else
-			BV.Exit()
-		end
+		BV.Leave()
 	end)
 	a.Parent = model
 	cnt += 1
 	local sp = BV.Spawn(m.sz)
-	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt
+	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt, bld, labels
 end
+
+-- Leave through the client's room handler (Interior.OnUse "exit": Interior.Exit, the room bar hidden, the HUD back), or
+-- straight through BV.Exit if the client has not set one (or its handler left the base open).
+function BV.Leave()
+	local ok, I = pcall(function()
+		return require(script.Parent:WaitForChild("Interior"))
+	end)
+	if ok and type(I) == "table" and I.OnUse then
+		I.OnUse("exit", "🚪 Leave the base")
+	end
+	if cur then
+		BV.Exit()
+	end
+end
+BV.Toast = nil -- set by the client: function(msg) shows a short toast
 
 local function controls(on)
 	pcall(function()
@@ -4249,14 +4789,31 @@ function BV.Enter(s)
 	if not (hrp and hum) then
 		return false, "Your character hasn't loaded yet. Try again in a moment"
 	end
-	local model, spawn = BV.Build(s)
+	local now = BV.Now()
+	local model, spawn, _, bld, labels = BV.Build(s, now)
 	model.Parent = workspace
 	cur = {
 		model = model,
 		back = hrp.CFrame,
 		light = { Lighting.Ambient, Lighting.OutdoorAmbient, Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd },
 		zoom = { plr.CameraMaxZoomDistance, plr.CameraMinZoomDistance },
+		s = s,
+		sig = BV.Sig(s, now),
+		sz = s.mbase.sz,
+		bld = bld,
+		labels = labels,
 	}
+	-- one loop while inside: once a second, count the timers down and swap a finished build to its model (no per-frame work)
+	local c = cur
+	c.th = task.spawn(function()
+		while cur == c do
+			task.wait(1)
+			if cur ~= c then
+				break
+			end
+			pcall(BV.Tick, BV.Now()) -- an error in one tick must not kill the timer thread
+		end
+	end)
 	Lighting.Ambient = Color3.fromRGB(150, 150, 150)
 	Lighting.OutdoorAmbient = Color3.fromRGB(170, 170, 170)
 	Lighting.Brightness = 2
@@ -4286,6 +4843,10 @@ function BV.Exit()
 	end
 	local c = cur
 	cur = nil
+	if c.th then
+		pcall(task.cancel, c.th)
+		c.th = nil
+	end
 	local plr = game:GetService("Players").LocalPlayer
 	local Lighting = game:GetService("Lighting")
 	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
@@ -4300,11 +4861,143 @@ function BV.Exit()
 	controls(false)
 end
 
+-- The character's HumanoidRootPart, or nil.
+local function root()
+	local ch = game:GetService("Players").LocalPlayer.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+-- Puts the character at BV.Spawn the way Enter does: 4 studs up, facing the Command Post.
+local function toSpawn(sz)
+	local hrp = root()
+	if not hrp then
+		return
+	end
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	local sp = BV.Spawn(sz)
+	local p = O + Vector3.new(sp[1] * SC, 4, sp[3] * SC)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.lookAt(p, p + Vector3.new(0, 0, -10))
+end
+
+-- The character's body around the HumanoidRootPart centre, in studs: half-width (plus a small margin) and how far the
+-- body reaches down (feet: R15 hip height + half the root) and up. A part counts only if it cuts into this box, so
+-- standing on top of a part (feet at its top) or brushing a wall that did not move does not count.
+BV.BODY = { r = 0.4, margin = 0.1, down = 2.5, up = 2 }
+BV.LIFT = 3 -- studs from a top surface up to the root centre when the character is lifted onto it
+
+-- Pure: is a character whose root is at pos (studs, world) inside a solid part of P (part tuples in web metres, relative
+-- to the compound centre, as BaseModels.Layout returns them)? Returns nil if it is clear; else the free root position,
+-- lifted onto the tallest solid part it is in (+ BV.LIFT), again while that spot is inside another part; or "spawn" if
+-- no free spot is found within 6 lifts.
+function BV.Unstick(P, pos)
+	local SC, O = BV.SC, BV.O
+	local B = BV.BODY
+	local r = B.r + B.margin
+	local function over(x, y, z)
+		local top = nil
+		for _, p in ipairs(P) do
+			if p[8] then
+				local x0, x1, y0, y1, z0, z1 = BM().PartBox(p)
+				x0, x1 = O[1] + x0 * SC, O[1] + x1 * SC
+				y0, y1 = O[2] + y0 * SC, O[2] + y1 * SC
+				z0, z1 = O[3] + z0 * SC, O[3] + z1 * SC
+				if x + r > x0 and x - r < x1 and z + r > z0 and z - r < z1 and y - B.down < y1 - 0.05 and y + B.up > y0 then
+					top = math.max(top or -math.huge, y1)
+				end
+			end
+		end
+		return top
+	end
+	local x, y, z = pos.X, pos.Y, pos.Z
+	local top = over(x, y, z)
+	if not top then
+		return nil
+	end
+	for _ = 1, 6 do
+		y = top + BV.LIFT
+		top = over(x, y, z)
+		if not top then
+			return Vector3.new(x, y, z)
+		end
+	end
+	return "spawn"
+end
+
+-- After the buildings were rebuilt: move the character out if it now stands inside one of the new solid parts.
+local function unstick(P, sz)
+	local hrp = root()
+	if not hrp then
+		return
+	end
+	local to = BV.Unstick(P, hrp.CFrame.Position)
+	if to == "spawn" then
+		toSpawn(sz)
+	elseif to then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = CFrame.new(to) * hrp.CFrame.Rotation
+	end
+end
+
+-- New state from the server (Main.client's State handler) or the 1-second loop: rebuild only if BV.Sig changed. Only the
+-- buildings are rebuilt; a different land size rebuilds the whole compound in place and moves the character to the new
+-- spawn. After a rebuild a character caught inside a new solid part is lifted out (BV.Unstick). If the base is gone from
+-- the save, the visit ends (BV.Leave) with a toast. Returns true if anything was rebuilt.
+function BV.Sync(s, now)
+	if not cur or type(s) ~= "table" then
+		return false
+	end
+	if type(s.mbase) ~= "table" then
+		BV.Leave()
+		if BV.Toast then
+			pcall(BV.Toast, "Your military base is gone, so you've left it")
+		end
+		return false
+	end
+	now = now or BV.Now()
+	cur.s = s
+	local sig = BV.Sig(s, now)
+	if sig == cur.sig then
+		return false
+	end
+	cur.sig = sig
+	if s.mbase.sz ~= cur.sz then
+		local model, _, _, bld, labels = BV.Build(s, now)
+		model.Parent = workspace
+		cur.model:Destroy()
+		cur.model, cur.bld, cur.labels, cur.sz = model, bld, labels, s.mbase.sz
+		toSpawn(s.mbase.sz)
+	else
+		cur.bld:Destroy()
+		local bld, _, labels, P = BV.Buildings(s, now)
+		bld.Parent = cur.model
+		cur.bld, cur.labels = bld, labels
+		unstick(P, s.mbase.sz)
+	end
+	return true
+end
+
+-- Once a second while inside: rebuild if a build finished (Sync), then refresh every timer label from the saved b.to.
+function BV.Tick(now)
+	if not cur then
+		return
+	end
+	now = now or BV.Now()
+	BV.Sync(cur.s, now)
+	if not cur then
+		return
+	end
+	local b = cur.s.mbase.b or {}
+	for _, l in ipairs(cur.labels) do
+		l.label.Text = BM().Timer(l.k, b[l.k], now)
+	end
+end
+
 return BV
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">Bazaar</string>
           <string name="Source"><![CDATA[-- Auction house (web AUCL, aucLots, aucBid, aucMult), item shop (web ISH_DEFS, ishE, ishQuote, ishBuy, ishSell),
@@ -5959,7 +6652,7 @@ return B
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">Borders</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_borders.js: country outlines as flat {lon,lat,lon,lat,...} rings
@@ -6008,7 +6701,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">Brands</string>
           <string name="Source"><![CDATA[-- Franchising (web FRC, frStart, frSign, frBuyout, frSell, frEnd, frTick, franIncome) and custom brands (web CB_SIZE, CB_STY, cbEcon, cbFee).
@@ -6501,7 +7194,7 @@ return B
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">CityWorld</string>
           <string name="Source"><![CDATA[-- Walkable 3D cities. Each city gets its own district far from the planet, generated from a
@@ -6653,7 +7346,7 @@ return CityWorld
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Civil</string>
           <string name="Source"><![CDATA[-- Population, pandemics, city damage, uninhabitable cities, reconstruction and the courts.
@@ -7983,7 +8676,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Colony</string>
           <string name="Source"><![CDATA[-- Moon colonies and asteroid mining (web COLCFG, COLT, UPK, COLP.moon, colAi, colRate, colSup, colDefFull, colCost, colWhy, colSend,
@@ -8883,7 +9576,7 @@ return CO
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">Companies</string>
           <string name="Source"><![CDATA[-- Multiple named companies (index.html COCFG / coSt / coHr / coAcc / coNew / coWithdraw / coMove / coClose).
@@ -8973,7 +9666,7 @@ return Companies
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
@@ -9010,7 +9703,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Council</string>
           <string name="Source"><![CDATA[-- World Council (web WCR, wcS, wcW, wcAI, wcTally, wcPass, wcActive, wcBiz, wcUp, wcArms, wcVote, WCLCFG, wclBuy, wclSet, wcCut).
@@ -9187,7 +9880,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">Dash</string>
           <string name="Source"><![CDATA[-- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
@@ -10526,7 +11219,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">Deep</string>
           <string name="Source"><![CDATA[-- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
@@ -12000,7 +12693,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -12672,7 +13365,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -12979,7 +13672,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">ExDash</string>
           <string name="Source"><![CDATA[-- Stock exchange dashboard data (web parts/exchange.js exDraw, exIndex / exIndexOpen, exAct, exAiVol, exGross, exIncome, exCap,
@@ -13466,7 +14159,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">ExStock</string>
           <string name="Source"><![CDATA[-- Exchange stock: players trading shares through the stock exchange owner's stock (web index.html "Exchange stock" 6867-6968:
@@ -15100,7 +15793,7 @@ return E
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -15318,7 +16011,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="26">
+      <Item class="ModuleScript" referent="27">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -15365,7 +16058,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="27">
+      <Item class="ModuleScript" referent="28">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
@@ -15959,7 +16652,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -16274,7 +16967,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -16320,7 +17013,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -16343,7 +17036,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -16724,7 +17417,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
@@ -18522,7 +19215,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -18835,7 +19528,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -19556,7 +20249,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="35">
+      <Item class="ModuleScript" referent="36">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -20937,7 +21630,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="36">
+      <Item class="ModuleScript" referent="37">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -21749,7 +22442,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="37">
+      <Item class="ModuleScript" referent="38">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -22091,11 +22784,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="38">
+      <Item class="Folder" referent="39">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="39">
+        <Item class="ModuleScript" referent="40">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -22355,7 +23048,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="40">
+        <Item class="ModuleScript" referent="41">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -22367,7 +23060,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="41">
+        <Item class="ModuleScript" referent="42">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -22723,7 +23416,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="42">
+        <Item class="ModuleScript" referent="43">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -22738,7 +23431,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="43">
+        <Item class="ModuleScript" referent="44">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -23217,7 +23910,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="44">
+        <Item class="ModuleScript" referent="45">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -23246,7 +23939,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="45">
+        <Item class="ModuleScript" referent="46">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -23276,7 +23969,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="46">
+        <Item class="ModuleScript" referent="47">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -23299,7 +23992,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="47">
+        <Item class="ModuleScript" referent="48">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -23562,7 +24255,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="48">
+        <Item class="ModuleScript" referent="49">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -23578,7 +24271,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -23762,7 +24455,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -24398,7 +25091,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -24598,7 +25291,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -25014,7 +25707,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -26560,7 +27253,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -26954,7 +27647,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -27241,7 +27934,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -27629,7 +28322,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -27755,7 +28448,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -27837,7 +28530,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -27851,7 +28544,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -28687,7 +29380,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -29253,7 +29946,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -29644,7 +30337,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -29807,7 +30500,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -30490,7 +31183,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -31451,7 +32144,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -33171,7 +33864,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -33529,7 +34222,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -33884,7 +34577,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -34546,7 +35239,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -34861,7 +35554,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -35027,7 +35720,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -35398,7 +36091,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -36074,7 +36767,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -36296,7 +36989,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -36411,7 +37104,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -36997,7 +37690,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -37263,7 +37956,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -37741,7 +38434,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -38364,7 +39057,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -38899,7 +39592,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -39175,7 +39868,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -39869,7 +40562,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -40696,7 +41389,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -40807,7 +41500,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -41449,7 +42142,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -41641,11 +42334,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="87">
+  <Item class="ServerScriptService" referent="88">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="88">
+    <Item class="Script" referent="89">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -45743,7 +46436,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="89">
+    <Item class="ModuleScript" referent="90">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -46286,15 +46979,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="90">
+  <Item class="StarterPlayer" referent="91">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="91">
+    <Item class="StarterPlayerScripts" referent="92">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="92">
+      <Item class="LocalScript" referent="93">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -51903,6 +52596,7 @@ do
 			end,
 		})
 	end
+	require(Shared:WaitForChild("BaseView")).Toast = showToast -- e.g. "Your military base is gone" while visiting it
 	Interior.OnUse = function(a, label)
 		if a == "pc" then
 			openPresPC()
@@ -52218,6 +52912,11 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	isDev = dev
 	roomUI.ready = true
 	updateNeeds()
+	if Interior.Key() == "base" then -- at the base: rebuild its buildings only if levels / builds changed (BaseView.Sync)
+		pcall(function() -- an error in the base view must not stop render() below
+			require(Shared:WaitForChild("BaseView")).Sync(s)
+		end)
+	end
 	if light or UIS:GetFocusedTextBox() then
 		cashLabel.Text = money(state.cash)
 		return
@@ -53397,12 +54096,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="93">
+  <Item class="Workspace" referent="94">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="94">
+    <Item class="Part" referent="95">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -53429,7 +54128,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="95">
+    <Item class="SpawnLocation" referent="96">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
