@@ -12,7 +12,9 @@
 -- Known routes (web RTS/rtMul): every completed jump on a route cuts its jump risk 10% (to 40% of base, counted up to 99 runs); jump
 -- fail/drift/loss rolls (web SHPCFG, shpRisk, shpTick) happen when a ship first reaches its target (D.Risk). Repeat runs (web shpRepT/shpRep): a cargo ship with repeat on
 -- sells at its trade target and flies Sol <-> target by itself, paying fuel each leg, until something stops it.
--- Not ported: the 3D galaxy map and hangar, cargo bought from species and sold on Earth (trade is one sale at the species), alien fuel markets,
+-- Alien cargo (web shpArrive/shpTrade): a cargo ship docked at a species buys their export with your cash (+2 standing) and sells it when it docks at Sol;
+-- exotic matter (web alFuelPx/shpFuelBuy) is bought from species in packs of 10/50 and burnt before cash (Roblox keeps cash fuel as the fallback).
+-- Not ported: the 3D galaxy map and hangar,
 -- the Scythe manager queue and watch list, the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -139,14 +141,32 @@ end
 local function gov(s)
 	return s.pol ~= nil and (s.pol.r or -1) >= 0 and s.pol.c ~= nil
 end
+D.ICSDEP = { "he3", "ilm", "lice", "kreep", "anor", "rglass", "hem", "jar", "oliv", "dice", "perc", "mbas" } -- web ICSDEP: ores in your depots count
+-- web icsOre: colony ore + Moon/Mars ores held in any depot (icsDepOre); Roblox has no Mars base ore store (icsMbOre)
 function D.Ore(s)
 	local t = 0
 	for _, c in ipairs(s.col and s.col.list or {}) do
 		t += c.ore or 0
 	end
+	for _, v in pairs(type(s.inv) == "table" and s.inv or {}) do
+		for _, k in ipairs(D.ICSDEP) do
+			t += type(v) == "table" and math.max(0, tonumber(v[k]) or 0) or 0
+		end
+	end
 	return t
 end
+-- web icsTake: depot ores first, then colony ore
 local function takeOre(s, q)
+	for _, v in pairs(type(s.inv) == "table" and s.inv or {}) do
+		for _, k in ipairs(D.ICSDEP) do
+			local h = type(v) == "table" and math.max(0, tonumber(v[k]) or 0) or 0
+			if q > 0 and h > 0 then
+				local u = math.min(q, h)
+				v[k] = h - u
+				q -= u
+			end
+		end
+	end
 	for _, c in ipairs(s.col and s.col.list or {}) do
 		local u = math.min(q, c.ore or 0)
 		c.ore = (c.ore or 0) - u
@@ -166,10 +186,40 @@ function D.Why(s)
 	if not gov(s) then
 		return "Only a government office holder can run a command station"
 	end
-	if #(s.mb and s.mb.b or {}) < D.ICS.needB then
-		return ("Needs a Mars base with %d buildings"):format(D.ICS.needB)
+	local m = type(s.mb) == "table" and s.mb
+	local hab = false
+	for _, b in ipairs(m and type(m.b) == "table" and m.b or {}) do
+		hab = hab or (type(b) == "table" and b.k == "hab")
+	end
+	if not (m and m.crew and #m.b >= D.ICS.needB and hab) then -- web icsReady (Roblox has no level-max Mars colonies, so only the base route)
+		return ("Needs a Mars base with %d+ buildings and a habitat"):format(D.ICS.needB)
 	end
 	return nil
+end
+-- web icsPlaced / icsPlace: the station is a building in your Mars base (s.mb.b, k = "ics"); Roblox has no Mars map, so it takes the next free slot
+function D.Placed(s)
+	for _, b in ipairs(type(s.mb) == "table" and type(s.mb.b) == "table" and s.mb.b or {}) do
+		if type(b) == "table" and b.k == "ics" then
+			return b
+		end
+	end
+	return nil
+end
+local function place(s, lv, now)
+	local m = type(s.mb) == "table" and s.mb
+	if not (m and m.crew and type(m.b) == "table") then
+		return false, "Land a crew on Mars first"
+	end
+	local b = D.Placed(s)
+	if b then
+		b.lv = lv
+		return true
+	end
+	if #m.b >= 500 then -- Mars.C.max
+		return false, "Mars base is full"
+	end
+	table.insert(m.b, { k = "ics", lv = lv, at = now })
+	return true
 end
 function D.St(s, i)
 	local x = D.S(s).sp[tostring(i)]
@@ -294,7 +344,7 @@ function D.Trip(k, a, b, s)
 	local fm, sm = s and D.Fu(s) or 1, s and D.Spd(s) or 1
 	local fu = math.max(1, math.ceil(d * sh.fu * fm)) + (cross and math.ceil(D.GATE.fu * fm) or 0)
 	local sec = (math.max(1, d / (15 * sh.spd)) * HR + (cross and D.GATE.days * DAY or 0)) / sm
-	return fu * D.FUEL, sec
+	return fu * D.FUEL, sec, math.max(1, math.ceil(d / 10 * sh.fu * fm)) + (cross and math.ceil(D.GATE.fu * fm) or 0) -- 3rd: exotic matter units (web shpFuel)
 end
 local repLeg
 local function hostile(s, gi, now)
@@ -314,13 +364,105 @@ local function hasWar(s)
 	end
 	return false
 end
-function D.TradePay(s, sh)
-	local sy = BY[sh.loc]
-	local st = sy and sy.sp and D.St(s, sy.sp)
-	if not (sy and st) then
+-- web AISCFG / aiSt / aiScout: AI Mars governments (s.mbai.g, Mars.AiTick) scout Milky Way systems, one a game day from 10 game days
+-- after landing (40 max; Roblox has 24 systems a galaxy). Display only: returns {system id = {c, t}} (the earliest AI to reach it).
+D.AISC = { st = 10, max = 40, gap = 1, from = 1795064400 }
+local function h32(u) -- FNV-1a 32-bit (web spH), split multiply so it stays exact
+	local h = 2166136261
+	for i = 1, #u do
+		h = bit32.bxor(h, string.byte(u, i))
+		h = (bit32.band(h, 0xffff) * 16777619 + bit32.rshift(h, 16) * 16777619 % 65536 * 65536) % 4294967296
+	end
+	return h
+end
+function D.AiScout(s, now)
+	local m = {}
+	local me = s.pol and (s.pol.r or -1) >= 1 and s.pol.c
+	for _, g in ipairs(type(s.mbai) == "table" and type(s.mbai.g) == "table" and s.mbai.g or {}) do
+		if type(g) == "table" and type(g.c) == "string" and g.c ~= me then
+			local t0 = math.max(D.AISC.from, (tonumber(g.at) or 0) + D.AISC.st * DAY)
+			if now >= t0 then
+				local n = math.min(D.AISC.max, D.NSYS, 1 + math.floor((now - t0) / (D.AISC.gap * DAY)))
+				local got = {}
+				for i = 0, n * 3 - 1 do
+					if #got >= n then
+						break
+					end
+					local id = 100 + 1 + h32(g.c .. ":sc:" .. i) % D.NSYS
+					if not table.find(got, id) then
+						local t = t0 + #got * D.AISC.gap * DAY
+						table.insert(got, id)
+						if not m[id] or m[id].t > t then
+							m[id] = { c = g.c, t = t }
+						end
+					end
+				end
+			end
+		end
+	end
+	return m
+end
+-- web SHPCFG trade and fuel market: sm sale base, st standing per cargo, px cargo price per t, fuel price per unit, packs
+D.SHPC = { sm = 1.3, st = 2, px = 2e8, fuel = 1e10, pack = { 10, 50 } }
+D.PRM = { Low = 0.8, Normal = 1, High = 1.2 }
+function D.Pr(id) -- web prbEcon(id).pr: a fixed price level per system
+	return ({ "Low", "Normal", "High" })[(id * 7919 + 13) % 3 + 1]
+end
+-- web alFuelPx: 0 when not met, below Neutral or hostile; fuel synthesis −20%, Traders −20%, cheaper as standing rises
+function D.FuelPx(s, i, now)
+	local sp, v = D.SP[i], D.St(s, i)
+	if not sp or not v or v < -20 or hostile(s, sp.gi, now or os.time()) == i then
 		return 0
 	end
-	return math.floor(D.SHP[sh.k].cap * D.UNIT * (D.OP.rv[sy.res] or 1) * D.GXT[sy.gi].cv * (1 + st / 200) + 0.5)
+	return math.floor(D.SHPC.fuel * (D.Tech(s, "fu") and 0.8 or 1) * (1.4 - 0.6 * v / 100) * (sp.t == "Traders" and 0.8 or 1) + 0.5)
+end
+-- jump fuel: exotic matter units first (web g.fuel), else cash at D.FUEL per Roblox unit; returns ok, seconds, label
+local function payFuel(s, g, k, a, b)
+	local c, sec, u = D.Trip(k, a, b, s)
+	if (g.fuel or 0) >= u then
+		g.fuel -= u
+		return true, sec, ("%d exotic matter"):format(u)
+	end
+	if s.cash < c then
+		return false, sec, money(c)
+	end
+	s.cash -= c
+	return true, sec, money(c) .. " fuel"
+end
+-- web shpArrive (trade branch): buy their export with cash, q = min(cap, cash / px); the sale value is fixed now from distance and standing
+function D.Buy(s, sh)
+	local sy = BY[sh.loc]
+	local v = sy and sy.sp and D.St(s, sy.sp)
+	if not v or v < -20 then
+		return false, "They won't trade until standing is Neutral or better"
+	end
+	if sh.cg then
+		return false, sh.n .. " is already loaded"
+	end
+	local px = D.SHPC.px * D.PRM[D.Pr(sy.id)]
+	local q = math.min(D.SHP[sh.k].cap, math.floor(math.max(0, s.cash) / px))
+	if q < 1 then
+		return false, ("%s reached the %s but you can't afford any cargo"):format(sh.n, D.SP[sy.sp].n)
+	end
+	local c = math.floor(q * px + 0.5)
+	local dn = math.min(1, dist(sh.loc, 0) / D.PRB.dMax)
+	s.cash -= c
+	bump(s, sy.sp, D.SHPC.st)
+	sh.cg = { g = sy.res, q = q, c = c, v = math.floor(c * (D.SHPC.sm + 0.4 * dn + 0.2 * v / 100) * D.GXT[sy.gi].cv + 0.5) }
+	sh.rt = sh.loc -- web sh.rt: the last trade target, for repeat runs
+	return true, ("👽 %s bought %d t of %s from the %s for %s · standing +%d"):format(sh.n, q, sy.res:lower(), D.SP[sy.sp].n, money(c), D.SHPC.st)
+end
+-- web shpArrive: cargo is sold once, when the ship docks at Sol
+local function sell(s, g, sh, log)
+	local cg = sh.cg
+	if type(cg) ~= "table" or sh.loc ~= 0 then
+		return
+	end
+	sh.cg = nil
+	local v = math.max(0, math.floor(tonumber(cg.v) or 0))
+	s.cash += v
+	g.earn = (g.earn or 0) + v
+	table.insert(log, ("💱 %s sold %d t of alien %s on Earth for %s (profit %s)"):format(sh.n, tonumber(cg.q) or 0, tostring(cg.g or "goods"):lower(), money(v), money(v - (tonumber(cg.c) or 0))))
 end
 
 -- repeat trade runs (web shpRep): at the trade target sell and fly home, at Sol fly back out; anything that stops the run turns repeat off.
@@ -349,35 +491,62 @@ repLeg = function(s, g, sh, dep, now, log)
 		return stop("the route is in a galaxy you can't reach")
 	end
 	if sh.loc == rt then
-		if sh.tr then
-			return stop("raiders took the cargo")
+		local ok, m = D.Buy(s, sh)
+		if not ok then
+			return stop(m)
 		end
-		local v = D.TradePay(s, sh)
-		sh.tr = true
-		s.cash += v
-		bump(s, sy.sp, 1)
-		g.earn = (g.earn or 0) + v
-		table.insert(log, ("💱 %s sold its cargo to the %s for %s"):format(sh.n, D.SP[sy.sp].n, money(v)))
-		local c, sec = D.Trip(sh.k, rt, 0, s)
-		if s.cash < c then
-			return stop(("needs %s fuel to fly home"):format(money(c)))
+		table.insert(log, m)
+		local okf, sec, lbl = payFuel(s, g, sh.k, rt, 0)
+		if not okf then
+			return stop(("needs %s to fly home"):format(lbl))
 		end
-		s.cash -= c
 		sh.from, sh.to, sh.eta = rt, 0, dep + math.floor(sec)
-		table.insert(log, ("🔁 %s heads home to Sol (%s fuel)"):format(sh.n, money(c)))
+		table.insert(log, ("🔁 %s heads home to Sol (%s)"):format(sh.n, lbl))
 		return
 	end
-	local c1, sec = D.Trip(sh.k, 0, rt, s)
-	local c2 = D.Trip(sh.k, rt, 0, s)
-	if s.cash < c1 + c2 then
+	-- web shpRep: fuel for the round trip and at least 1,000 t worth of cash for cargo
+	local c1, sec, u1 = D.Trip(sh.k, 0, rt, s)
+	local c2, _, u2 = D.Trip(sh.k, rt, 0, s)
+	local units = (g.fuel or 0) >= u1 + u2
+	if not units and s.cash < c1 + c2 then
 		return stop(("needs %s fuel for the round trip"):format(money(c1 + c2)))
 	end
-	s.cash -= c1
+	if s.cash < D.SHPC.px * 1e3 + (units and 0 or c1 + c2) then
+		return stop(("needs at least %s cash for cargo"):format(money(D.SHPC.px * 1e3)))
+	end
+	local _, _, lbl = payFuel(s, g, sh.k, 0, rt)
 	sh.from, sh.to, sh.eta = 0, rt, dep + math.floor(sec)
-	table.insert(log, ("🔁 %s heads back to %s (%.1f days)"):format(sh.n, sy.name, sec / DAY))
+	table.insert(log, ("🔁 %s heads back to %s (%.1f days, %s)"):format(sh.n, sy.name, sec / DAY, lbl))
 end
 
 -- God's Scythe
+D.SCYQW = { [0] = 0, [600] = 600, [3600] = 3600, [21600] = 21600, [86400] = 86400 } -- web scyQw waits (seconds)
+D.SCYQA = { reap = "Disaster", nuke = "Orbital strike", plague = "Plague", bs = "Black sun", bless = "Bless", scorch = "Scorch", shel = "Shelter", calm = "Calm" }
+local scyAct
+-- web scyQTick: fire due jobs, drop jobs more than 2 days past their time; dev only
+function D.ScyQTick(s, ctx, log)
+	local z = type(s.scy) == "table" and s.scy
+	if not (ctx.dev and z and type(z.q) == "table" and #z.q > 0 and D.ScyOn(s, ctx.now)) then
+		return
+	end
+	local keep = {}
+	for _, j in ipairs(z.q) do
+		if type(j) ~= "table" or ctx.now > (tonumber(j.at) or 0) + 172800 then -- web 2*DAY ms = 48 real hours
+			continue
+		end
+		if ctx.now < (tonumber(j.at) or 0) then
+			table.insert(keep, j)
+			continue
+		end
+		local ok = scyAct(s, ctx, j.a, j.x, j.y)
+		if ok then
+			table.insert(log, ("⏰ Scheduled %s fired"):format(D.SCYQA[j.a] or tostring(j.a)))
+		else
+			table.insert(keep, j)
+		end
+	end
+	z.q = keep
+end
 function D.Scy(s)
 	local x = type(s.scy) == "table" and s.scy or {}
 	s.scy = x
@@ -464,6 +633,7 @@ function D.Tick(s, log, ctx)
 			struck("msl", tonumber(x.city), x, x.att)
 		end
 	end
+	D.ScyQTick(s, ctx, log)
 	if type(s.scy) == "table" and s.scy.on and (s.scy.till or 0) <= now then
 		s.scy.on = false
 		table.insert(log, "🛰 The Scythe's service life is over: it burns up on re-entry")
@@ -554,13 +724,16 @@ function D.Tick(s, log, ctx)
 					lost = true
 					table.insert(log, ("☠ %s raiders destroyed %s near %s"):format(D.SP[foe].n, sh.n, D.SysName(sh.loc)))
 				else
-					sh.tr = true
+					sh.tr, sh.cg = true, nil
 					table.insert(log, ("⚠ %s raiders stripped the cargo of %s near %s"):format(D.SP[foe].n, sh.n, D.SysName(sh.loc)))
 				end
 			else
 				table.insert(log, ("🚀 %s docked at %s"):format(sh.n, D.SysName(sh.loc)))
 			end
 			D.RtAdd(s, from, sh.loc) -- web shpArrive: rtAdd(sh.from, s.id)
+			if not lost then
+				sell(s, g, sh, log)
+			end
 			if not lost and sh.rp then
 				repLeg(s, g, sh, math.max(arr, now - D.ICS.away * DAY), now, log)
 			end
@@ -595,7 +768,7 @@ function D.Tick(s, log, ctx)
 	end
 end
 
-local function scyAct(s, ctx, a, x, y)
+scyAct = function(s, ctx, a, x, y)
 	local now = ctx.now
 	if not ctx.dev then
 		return false, "The Scythe answers only to the developer"
@@ -615,6 +788,32 @@ local function scyAct(s, ctx, a, x, y)
 	if not D.ScyOn(s, now) then
 		return false, "Launch the Scythe first"
 	end
+	-- web scyQAdd / queue remove: dev scheduler, at most 10 jobs, fire as soon as ready after the wait (D.ScyQTick)
+	if a == "sq" then
+		local j = type(x) == "table" and x or {}
+		local w = tonumber(y)
+		if not (w and D.SCYQW[w]) then
+			return false, "Pick a wait"
+		end
+		if not D.SCYQA[j.a] or type(j.x) ~= "string" and type(j.x) ~= "number" or (j.y ~= nil and type(j.y) ~= "string") then
+			return false, "Pick a power and a target"
+		end
+		z.q = type(z.q) == "table" and z.q or {}
+		if #z.q >= 10 then
+			return false, "Queue is full (10)"
+		end
+		table.insert(z.q, { a = j.a, x = j.x, y = j.y, at = now + D.SCYQW[w], id = now * 100 + #z.q })
+		return true, ("⏰ Queued %s"):format(D.SCYQA[j.a])
+	elseif a == "sqx" then
+		local i = tonumber(x)
+		if not (i and type(z.q) == "table" and z.q[i]) then
+			return false, "No such job"
+		end
+		table.remove(z.q, i)
+		return true, "⏰ Job removed"
+	end
+	-- web scyInf / scyRefill: on the dev Scythe the bays refill and there are no cooldowns (Mark's request 2026-11-04)
+	z.cd, z.bs = {}, nil
 	local function note(t)
 		table.insert(z.log, 1, { t = t, at = now })
 		while #z.log > 12 do
@@ -757,7 +956,7 @@ end
 
 function D.Act(s, ctx, a, x, y)
 	local now = ctx.now
-	if a == "sbuild" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" then
+	if a == "sbuild" or a == "sq" or a == "sqx" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" then
 		return scyAct(s, ctx, a, x, y)
 	end
 	if a == "bbuy" or a == "benter" or a == "bexit" or a == "vin" or a == "vout" then
@@ -782,6 +981,9 @@ function D.Act(s, ctx, a, x, y)
 		if s.cash < c then
 			return false, "Needs " .. money(c) .. " in cash"
 		end
+		if a == "build" and not D.Placed(s) and #s.mb.b >= 500 then
+			return false, "Mars base is full"
+		end
 		if D.Ore(s) < ore then
 			return false, ("Needs %d colony ore (you have %d)"):format(ore, math.floor(D.Ore(s)))
 		end
@@ -789,10 +991,18 @@ function D.Act(s, ctx, a, x, y)
 		takeOre(s, ore)
 		g.lv += 1
 		g.ut = g.ut or now
+		place(s, g.lv, now)
 		return true, g.lv == 1 and "🛰 The Command Station is in orbit: the galaxy map is open" or ("🛰 Command Station upgraded to level %d"):format(g.lv)
 	end
 	if g.lv < 1 then
 		return false, "Needs a Command Station"
+	end
+	if a == "place" then -- web icsPlace for a station that isn't on the Mars map yet: free
+		if D.Placed(s) then
+			return false, "Your Command Station is already on Mars"
+		end
+		local ok, w = place(s, g.lv, now)
+		return ok, ok and "🔴 Command Station placed in your Mars base" or w
 	end
 	if a == "probe" then
 		local id = tonumber(x)
@@ -842,6 +1052,22 @@ function D.Act(s, ctx, a, x, y)
 		table.remove(g.pc, at)
 		g.sp[tostring(i)] = { c = true, st = st }
 		return true, ("👽 Contact with the %s: standing %s"):format(D.SP[i].n, D.Word(st))
+	elseif a == "fbuy" then -- web shpFuelBuy: a pack of exotic matter from a species
+		local i, q = tonumber(x), tonumber(y)
+		if not (q == D.SHPC.pack[1] or q == D.SHPC.pack[2]) then
+			return false, "Pick a fuel pack"
+		end
+		local px = i and D.FuelPx(s, i, now) or 0
+		if px <= 0 then
+			return false, "They won't sell fuel right now"
+		end
+		local c = q * px
+		if not (s.cash >= c) then
+			return false, "Needs " .. money(c) .. " in cash"
+		end
+		s.cash -= c
+		g.fuel = (g.fuel or 0) + q
+		return true, ("👽 Bought %d exotic matter from the %s for %s"):format(q, D.SP[i].n, money(c))
 	elseif a == "gift" or a == "trib" then
 		local i = tonumber(x)
 		local sp = i and g.sp[tostring(i)]
@@ -940,13 +1166,12 @@ function D.Act(s, ctx, a, x, y)
 			if gxOf(to) > g.gx then
 				return false, "Reach this galaxy first"
 			end
-			local c, sec = D.Trip(sh.k, sh.loc, to, s)
-			if s.cash < c then
-				return false, "Fuel costs " .. money(c)
+			local okf, sec, lbl = payFuel(s, g, sh.k, sh.loc, to)
+			if not okf then
+				return false, "Fuel costs " .. lbl
 			end
-			s.cash -= c
 			sh.from, sh.to, sh.eta = sh.loc, to, now + math.floor(sec)
-			return true, ("🚀 %s is under way to %s"):format(sh.n, D.SysName(to))
+			return true, ("🚀 %s is under way to %s · %s"):format(sh.n, D.SysName(to), lbl)
 		end
 		local sy = BY[sh.loc]
 		local st = sy and sy.sp and D.St(s, sy.sp)
@@ -957,19 +1182,10 @@ function D.Act(s, ctx, a, x, y)
 			if D.SHP[sh.k].cap <= 0 then
 				return false, "Warships carry no cargo"
 			end
-			if st < -20 then
+			if hostile(s, sy.gi, now) == sy.sp then
 				return false, "They won't trade until standing is Neutral or better"
 			end
-			if sh.tr then
-				return false, "This cargo is sold: fly another run"
-			end
-			local v = D.TradePay(s, sh)
-			sh.tr = true
-			sh.rt = sh.loc -- web sh.rt: the last trade target, for repeat runs
-			s.cash += v
-			bump(s, sy.sp, 1)
-			g.earn = (g.earn or 0) + v
-			return true, ("💱 %s sold its cargo to the %s for %s"):format(sh.n, D.SP[sy.sp].n, money(v))
+			return D.Buy(s, sh)
 		end
 		if sh.k ~= "w" then
 			return false, "Only warships attack"
@@ -1113,6 +1329,14 @@ local function galaxyUI(body, kit)
 	if ui.tab == "st" then
 		txt(("🛰 Command Station · level %d/%d"):format(lv, D.ICS.lvMax), T.ink, 15, kit.BOLD)
 		txt(("Upkeep %s/day · outposts pay %s/day · probe slots %d · docks %d · outposts %d"):format(kit.money(D.ICS.upk * lv), kit.money(D.OpHr(s)), lv, lv, lv * D.OP.per), T.good, 12, kit.MONO)
+		if not D.Placed(s) then
+			n += 1
+			local r = kit.row(body, n)
+			kit.text(r, "Your station isn't in your Mars base yet. Place it there, no charge.", 12, T.ink, kit.SANS, 1)
+			kit.pill(kit.buttons(r, 2), "🔴 Place on Mars · free", "chip", function()
+				act("place")
+			end)
+		end
 		if lv < D.ICS.lvMax then
 			local c, ore = D.Cost(lv)
 			n += 1
@@ -1177,7 +1401,8 @@ local function galaxyUI(body, kit)
 						local r = kit.row(body, n)
 						local who = st >= 1 and sy.sp and (" · 👽 " .. D.SP[sy.sp].n) or ""
 						local line = st == 0 and ("Unknown system · %d ly"):format(sy.d) or ("%s · %d ly · %s%s%s"):format(sy.name, sy.d, sy.res, who, st >= 2 and (" · " .. kit.money(D.OpDay(sy.id)) .. "/day") or "")
-						kit.text(r, (has and "🏗️ " or "") .. line, 12, st > 0 and T.ink or T.muted, kit.SANS, 1)
+						local ai = gi == 1 and D.AiScout(s, now)[sy.id]
+						kit.text(r, (has and "🏗️ " or "") .. line .. (ai and (" · 🔴 first scouted by %s (AI government)"):format(ai.c) or ""), 12, st > 0 and T.ink or T.muted, kit.SANS, 1)
 						local b = kit.buttons(r, 2)
 						local flying = false
 						for _, p in ipairs(g.pr or {}) do
@@ -1239,6 +1464,14 @@ local function galaxyUI(body, kit)
 				kit.pill(b, "Tribute " .. kit.money(D.ALW.trib), "ghost", function()
 					act("trib", i)
 				end)
+				local fp = D.FuelPx(s, i, now)
+				if fp > 0 then
+					for _, q in ipairs(D.SHPC.pack) do
+						kit.pill(b, ("Buy %d fuel %s"):format(q, kit.money(q * fp)), "chip", function()
+							act("fbuy", i, q)
+						end)
+					end
+				end
 			end
 		end
 		if not any and #(g.pc or {}) == 0 then
@@ -1264,7 +1497,7 @@ local function galaxyUI(body, kit)
 		return
 	end
 	-- fleet
-	txt(("Berths %d/%d · fuel is paid at launch · freighters and scouts sell cargo to species you are Neutral or better with"):format(#ships, lv))
+	txt(("Berths %d/%d · exotic matter %d units (bought from species, used first; else fuel is paid in cash at launch) · freighters and scouts buy cargo from species you are Neutral or better with and sell it when they dock at Sol"):format(#ships, lv, math.floor(g.fuel or 0)))
 	n += 1
 	local r0 = kit.row(body, n)
 	local b0 = kit.buttons(r0, 1)
@@ -1286,12 +1519,12 @@ local function galaxyUI(body, kit)
 				end)
 			end
 		else
-			kit.text(r, "Docked at " .. D.SysName(sh.loc), 12, T.muted, kit.SANS, 2)
+			kit.text(r, "Docked at " .. D.SysName(sh.loc) .. (type(sh.cg) == "table" and (" · %d t %s, sells for %s at Sol"):format(sh.cg.q or 0, tostring(sh.cg.g):lower(), kit.money(sh.cg.v or 0)) or ""), 12, T.muted, kit.SANS, 2)
 			local b = kit.buttons(r, 3)
 			local sy = BY[sh.loc]
 			if sy and sy.sp and D.St(s, sy.sp) then
-				if K.cap > 0 and not sh.tr then
-					kit.pill(b, "Sell cargo " .. kit.money(D.TradePay(s, sh)), "solid", function()
+				if K.cap > 0 and not sh.cg then
+					kit.pill(b, ("Buy %s (%s)"):format(sy.res:lower(), D.Pr(sy.id)), "solid", function()
 						act("trade", sh.id)
 					end)
 				elseif sh.k == "w" then
@@ -1430,6 +1663,36 @@ local function scytheUI(body, kit)
 	end
 	if not any then
 		txt("No army wars right now.")
+	end
+	-- web scyQAdd: the scheduler (fires as soon as ready after the wait, gives up after 48 h)
+	local W = { { 0, "as soon as ready" }, { 600, "in 10 min" }, { 3600, "in 1 hour" }, { 21600, "in 6 hours" }, { 86400, "in 24 hours" } }
+	ui.qw = ui.qw or 1
+	n += 1
+	local rq = kit.row(body, n)
+	kit.text(rq, ("⏰ Schedule on %s · %s"):format(c.name, W[ui.qw][2]), 12, T.ink, kit.SANS, 1)
+	local bq = kit.buttons(rq, 2)
+	kit.pill(bq, "⏱ Wait", "ghost", function()
+		ui.qw = ui.qw % #W + 1
+		kit.repaint()
+	end)
+	for _, j in ipairs({ { "bless", ui.city }, { "scorch", ui.city }, { "shel", c.country }, { "calm", "all" } }) do
+		kit.pill(bq, D.SCYQA[j[1]], "chip", function()
+			act("sq", { a = j[1], x = j[2] }, W[ui.qw][1])
+		end)
+	end
+	for k, K in pairs(GX.DZ.k) do
+		kit.pill(bq, K.n, "chip", function()
+			act("sq", { a = "reap", x = ui.city, y = k }, W[ui.qw][1])
+		end)
+	end
+	for i, j in ipairs(type(z.q) == "table" and z.q or {}) do
+		n += 1
+		local rj = kit.row(body, n)
+		local cj = Data.Cities[tonumber(j.x) or 0]
+		kit.text(rj, ("%s on %s · %s"):format(D.SCYQA[j.a] or "?", cj and cj.name or tostring(j.x), j.at > now and ("in " .. left(j.at - now)) or "waiting to be ready"), 12, T.muted, kit.MONO, 1)
+		kit.pill(kit.buttons(rj, 2), "✕", "ghost", function()
+			act("sqx", i)
+		end)
 	end
 	for _, l in ipairs(z.log or {}) do
 		txt("· " .. l.t)

@@ -3939,8 +3939,8 @@ local function renderPhone(target, appKey, plain)
 										local rb = row(body, n)
 										text(rb, ("   #%d · level %d · built for %s"):format(bi, b.lv or 1, money(Mars.Spent(b))), 11, T.muted, SANS, 1)
 										local bb = buttonRow(rb, 2)
-										pill(bb, "Upgrade", "chip", function() act("mars", "up", bi) end)
-										pill(bb, "Demolish", "chip", function() act("mars", "demo", bi) end)
+										pill(bb, "Upgrade", "chip", function() act("mars", "up", bi .. "@" .. math.floor(tonumber(b.at) or 0)) end)
+										pill(bb, "Demolish", "chip", function() act("mars", "demo", bi .. "@" .. math.floor(tonumber(b.at) or 0)) end)
 									end
 								end
 							end
@@ -4583,6 +4583,7 @@ local function renderPhone(target, appKey, plain)
 			text(body, "A classified facility deep in the Antarctic interior. Only moderators have clearance.", 12, T.muted, SANS, 2)
 		end
 		require(Shared:WaitForChild("Aurora")).UI(body, { text = text, pill = pill, buttons = buttonRow, act = act, T = T, SANS = SANS, BOLD = BOLD, dev = isDev })
+		require(Shared:WaitForChild("Airfield")).UI(body, { state = state, text = text, pill = pill, buttons = buttonRow, row = row, section = section, act = act, repaint = render, T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev })
 	elseif app == "rig" then
 		rigPage(body)
 	elseif app == "bank" then

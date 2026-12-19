@@ -881,6 +881,108 @@ local function news(s, log, t, from)
 	table.insert(log, from and ("📨 " .. from .. ": " .. t) or ("📰 " .. t))
 end
 B.StNews = news -- other modules' story/news lines (Civil court news)
+-- WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, rv.off): Mr Gray delivers backer offers, Dr Amara Nwosu thanks
+-- a player who declined 3, Priya Lindqvist calls about the Ledger on the 3rd taken offer (and when an echo turns to war/conquest),
+-- Ines Barros sometimes leaks after you talk to Priya. Flavour only: no cash or odds change.
+local STMIN = { USA = "Marcus Whitlock", China = "Zhao Yilan", India = "Kavita Menon", Japan = "Shingo Kurata", UK = "Hugh Marlowe", France = "Camille Duvernay", ["Türkiye"] = "Berna Karaca", Brazil = "Tiago Valadares", Canada = "Mark Dev", ["South Korea"] = "Park Ji-hwan", ["Saudi Arabia"] = "Faisal al-Qadri", UAE = "Noor bint Rashed", Iraq = "Hassan Kirkuki", Argentina = "Mariela Quiroga", ["DR Congo"] = "Joseph-Désiré Mbala", Australia = "Kieran Walsh", ["New Zealand"] = "Hana Te Rangi", Germany = "Matthias Brandl", Poland = "Ewa Kowalczyk" }
+local OFFN = { [0] = "Councillor", [1] = "Minister", [2] = "👑 Leader" }
+local function rvOff(s)
+	local r = stS(s).rv
+	local o = type(r.off) == "table" and r.off or {}
+	r.off = o
+	for _, k in ipairs({ "taken", "declined", "last", "pr", "il" }) do
+		o[k] = (type(o[k]) == "number" and o[k] >= 0) and o[k] or 0
+	end
+	r.ech = type(r.ech) == "table" and r.ech or {}
+	if r.pc ~= nil and not (type(r.pc) == "table" and type(r.pc.d) == "number") then
+		r.pc = nil
+	end
+	return r, o
+end
+local function priya(s, log, t)
+	news(s, log, t, "Priya Lindqvist")
+	stS(s).rv.pc = { d = s.days or 0 }
+end
+function B.StOffer(s, o, log)
+	local i
+	for j, x in ipairs(Retail.RIVALS) do
+		if x.n == o.fr then
+			i = j
+		end
+	end
+	local g = tostring(o.fr):sub(15)
+	local who = o.ty == "co" and i and ("%s of %s"):format(STFIG[i], o.fr) or STMIN[g] and ("The office of " .. STMIN[g]) or ("A friend of the " .. tostring(o.fr))
+	local r = s.pol and s.pol.r or 0
+	news(s, log, ("Good afternoon, %s. %s has %s available, should %s %s %s. No names. Six days."):format(OFFN[r] or OFFN[0], who, money(o.amt), o.to, o.k == "w" and "press on against" or "take a firmer line with", o.vs), "Mr Gray")
+end
+function B.StOfferDone(s, o, yes, log)
+	local r, f = rvOff(s)
+	local day = s.days or 0
+	f.last, f.by = day, o.fr
+	if not yes then
+		news(s, log, "A pity. The offer was sincere.", "Mr Gray")
+		f.declined += 1
+		if f.declined >= 3 and f.taken == 0 and not f.nw then
+			f.nw = 1
+			news(s, log, "Thank you to whoever turned down money to start a fight. Our camps noticed the quiet.", "Dr Amara Nwosu")
+		end
+		return
+	end
+	f.taken += 1
+	table.insert(r.ech, { amt = o.amt, to = o.to, vs = o.vs, d = day, b = 0 })
+	while #r.ech > 10 do
+		table.remove(r.ech, 1)
+	end
+	if f.taken == 3 and day >= f.pr then
+		f.pr = day + 10
+		priya(s, log, "I am writing about the Ledger. The same Notary keeps clearing the same kind of transfer. Do you want to comment?")
+	end
+end
+-- web B3/B4 echoes: a taken offer whose pair goes to war (or one rules the other) within 3 days brings Priya's call; an echo lives 3 days
+function B.StEcho(s, log, atWar)
+	local r, f = rvOff(s)
+	local day, keep = s.days or 0, {}
+	for _, e in ipairs(r.ech) do
+		if type(e) == "table" then
+			local ru = type(s.dip) == "table" and type(s.dip.ruler) == "table" and s.dip.ruler or {}
+			local war = atWar(e.to, e.vs) or ru[e.vs] == e.to or ru[e.to] == e.vs
+			if bit32.band(e.b or 0, 1) == 0 and war then
+				e.b = bit32.bor(e.b or 0, 1)
+				news(s, log, ("The Counting House: a transfer of exactly %s cleared the Notary this week"):format(money(e.amt or 0)))
+				if day >= f.pr then
+					f.pr = day + 10
+					priya(s, log, ("I am writing about the Ledger. A transfer tied to %s and %s keeps coming up. Do you want to comment?"):format(tostring(e.to), tostring(e.vs)))
+				end
+			end
+			if day <= (e.d or 0) + 3 then
+				table.insert(keep, e)
+			end
+		end
+	end
+	r.ech = keep
+end
+local LEAK = { "The Ledger keeps two books. The second one lists countries, not people.", "Mr Gray never signs anything. Check who pays his hotel bills.", "They told me the money was for peace. I left when I read the totals." }
+-- web stPriyaAns(ask): answer the waiting call (expires after 3 days)
+function B.StPriyaAns(s, ask, log, rnd)
+	local r, f = rvOff(s)
+	local day = s.days or 0
+	if not r.pc or day > r.pc.d + 3 then
+		r.pc = nil
+		return false, "Nobody is waiting for an answer"
+	end
+	r.pc = nil
+	if not ask then
+		news(s, log, "Understood. The piece runs Friday, with or without a quote.", "Priya Lindqvist")
+		return true, "No comment"
+	end
+	news(s, log, "Only what the Notary shows: transfers, dates, a Counting House stamp. No names. Not yet.", "Priya Lindqvist")
+	rnd = rnd or math.random
+	if day >= f.il and rnd() < 0.35 then
+		f.il = day + 20
+		news(s, log, LEAK[1 + math.floor(rnd() * #LEAK) % #LEAK], "Ines Barros (leak)")
+	end
+	return true, "You talked to Priya"
+end
 local function tens(s)
 	return type(s.wf) == "table" and type(s.wf.tens) == "table" and s.wf.tens or {}
 end
@@ -1361,6 +1463,11 @@ function B.Tick(s, log, ctx)
 end
 function B.Act(s, ctx, a, x, y, z)
 	local now = ctx.now
+	if a == "prya" then
+		local lg = {}
+		local ok, m = B.StPriyaAns(s, x == 1, lg)
+		return ok, ok and (lg[#lg] or m) or m
+	end
 	if a == "bid" and B.ShBid then
 		local r = table.pack(B.ShBid(s, ctx, x, y))
 		if r[1] ~= nil then
@@ -1675,6 +1782,19 @@ local function storyUI(body, kit)
 		else
 			txt("🔒 " .. c.t:match("^[^:]+") .. ": not yet reached")
 		end
+	end
+	-- web stPriyaHtml: Priya's call waits 3 days for an answer
+	local rv = type(st.rv) == "table" and st.rv or {}
+	if type(rv.pc) == "table" and (s.days or 0) <= (tonumber(rv.pc.d) or 0) + 3 then
+		local r = kit.row(body, nx())
+		kit.text(r, "📞 Priya Lindqvist is waiting for an answer · The Ledger story. Do you want to comment?", 12, T.ink, kit.BOLD, 1)
+		local b = kit.buttons(r, 2)
+		kit.pill(b, "No comment", "ghost", function()
+			kit.act("more", "baz", "prya", 0)
+		end)
+		kit.pill(b, "Talk", "solid", function()
+			kit.act("more", "baz", "prya", 1)
+		end)
 	end
 	-- web storyApp journal: the last 30 story lines
 	kit.section(body, "Journal", nx())

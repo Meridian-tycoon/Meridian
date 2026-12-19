@@ -261,11 +261,23 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 			return false, "The Command Station can't be demolished"
 		end
 		local b
+		-- "index@at": the client also sends the building's build time, so a stale index (the list shifted after a quick
+		-- second tap) can't land on another building
+		local want
+		if type(x) == "string" then
+			local i, t = x:match("^(%d+)@(%d+)$")
+			if i then
+				x, want = tonumber(i), tonumber(t)
+			end
+		end
 		local id = tonumber(x)
 		if id then
 			-- web mbUpgrade(id) / mbDemolish(id): a specific building, by its place in the base list
 			b = id == math.floor(id) and m.b[id] or nil
-			if type(b) ~= "table" or not M.K[b.k] then
+			if type(b) == "table" and b.k == "ics" then
+				return false, a == "demo" and "The Command Station can't be demolished" or "Upgrade the Command Station from the Galaxy app"
+			end
+			if type(b) ~= "table" or not M.K[b.k] or (want and want ~= math.floor(tonumber(b.at) or 0)) then
 				return false, "That building is gone"
 			end
 			x = b.k

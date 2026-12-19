@@ -89,6 +89,12 @@ if type(M.Dust) == "function" then
 	check("warning names habitability and colonists", string.find(msg, "Habitability drops to 0%", 1, true) ~= nil and string.find(msg, "colonists lose their homes", 1, true) ~= nil, msg)
 	okD = M.Act(w, "demo", 2, nil, true, true)
 	check("second tap demolishes", okD and #w.mb.b == 4 and w.mb.b[2].k == "food" and w.cash == c0 + M.Spent({ k = "oxy", lv = 1 }) / 2)
+	-- wave 12: index@at checked on the server
+	local v = { cash = 1e15, mb = { crew = { at = 0 }, b = { { k = "solar", lv = 1, at = 111 }, { k = "solar", lv = 1, at = 222 }, { k = "ics", lv = 3, at = 5 } } } }
+	check("index@at: wrong time refused", not M.Act(v, "up", "2@111", nil, true, true) and v.mb.b[2].lv == 1)
+	check("index@at: right time upgrades that one", M.Act(v, "up", "2@222", nil, true, true) and v.mb.b[2].lv == 2 and v.mb.b[1].lv == 1)
+	check("old building without at matches 0", M.Act({ cash = 1e15, mb = { crew = { at = 0 }, b = { { k = "solar", lv = 1 } } } }, "up", "1@0", nil, true, true))
+	check("Command Station row refused", not M.Act(v, "demo", "3@5", nil, true, true) and not M.Act(v, "up", 3, nil, true, true) and #v.mb.b == 3)
 	check("no warning when nothing runs short", M.DemoWarn({ mb = { crew = { at = 0 }, b = { { k = "solar", lv = 1 } } } }, { k = "solar", lv = 1 }) == nil)
 	-- AI governments
 	local a = { cash = 0, pol = { r = 0, c = "A" } }

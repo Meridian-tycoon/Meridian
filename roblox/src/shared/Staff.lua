@@ -62,6 +62,30 @@ function S.P(s, k)
 	local h = s.off.d[k]
 	return 1 + 0.25 * (S.Lv(h) - 1) + ((tonumber(h.deal) or 0) > os.time() and 1 or 0) -- web ofP: a running deal adds 1
 end
+-- web ofSav / ofGain / ofGainY: what a head saved today and yesterday (game days), h.sv = {d, v}, h.svp = yesterday
+function S.Sav(s, k, v, now)
+	if not (S.Has(s, k) and type(v) == "number" and v > 0 and v == v and v < math.huge) then
+		return
+	end
+	local h = s.off.d[k]
+	local d = math.floor((now or os.time()) / DAY)
+	if type(h.sv) ~= "table" or h.sv.d ~= d then
+		h.svp = type(h.sv) == "table" and h.sv.d == d - 1 and (tonumber(h.sv.v) or 0) or 0
+		h.sv = { d = d, v = 0 }
+	end
+	h.sv.v += v
+end
+function S.SavT(s, k, now)
+	local h = S.Has(s, k) and s.off.d[k]
+	local d = math.floor((now or os.time()) / DAY)
+	if not h or type(h.sv) ~= "table" then
+		return 0, 0
+	end
+	if h.sv.d == d then
+		return h.sv.v, tonumber(h.svp) or 0
+	end
+	return 0, h.sv.d == d - 1 and h.sv.v or 0
+end
 function S.Pay(s, k)
 	local d = S.BY[k]
 	if not (d and S.Has(s, k)) then
@@ -505,7 +529,8 @@ local function officeUI(body, kit)
 			kit.text(r, D[5], 12, T.muted, kit.SANS, 2)
 			local b = kit.buttons(r, 3)
 			if h then
-				kit.text(b, kit.money(S.Pay(s, D[1])) .. "/day", 11, T.good, kit.MONO, 1)
+				local sv, svy = S.SavT(s, D[1], now)
+				kit.text(b, kit.money(S.Pay(s, D[1])) .. "/day" .. ((sv > 0 or svy > 0) and (" · saved %s today, %s yesterday"):format(kit.money(sv), kit.money(svy)) or ""), 11, T.good, kit.MONO, 1)
 				if D[1] == "mkt" then
 					kit.pill(b, S.CampOn(s) and "Campaign running" or ("Ad campaign " .. kit.money(S.Pay(s, "mkt") * 5)), S.CampOn(s) and "ghost" or "chip", function()
 						act("camp")

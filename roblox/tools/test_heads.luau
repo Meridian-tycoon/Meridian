@@ -78,7 +78,24 @@ Stubs.Staff = St
 check("new heads exist", St.BY.log and St.BY.air and St.BY.nrg and St.BY.depot and St.BY.wh and St.BY.log[4] == 1000 and St.BY.air[4] == 5000 and St.BY.nrg[4] == 6000 and St.BY.depot[4] == 4000 and St.BY.wh[4] == 6000)
 check("perk helpers exist", type(St.Fee) == "function" and type(St.AirK) == "function" and type(St.NrgK) == "function" and type(St.WhK) == "function" and type(St.CfoCut) == "function" and type(St.CredK) == "function" and type(St.Tip) == "function")
 if type(St.Fee) ~= "function" then
-	print(("heads: %d passed, %d failed"):format(pass, fail))
+	-- wave 12: ofSav tally (today / yesterday per head)
+do
+	local s = { off = { d = { cfo = { at = os.time(), nm = "X" } } } }
+	local d0 = math.floor(os.time() / 3600) * 3600
+	St.Sav(s, "cfo", 100, d0 + 10)
+	St.Sav(s, "cfo", 50, d0 + 20)
+	St.Sav(s, "cfo", -5, d0 + 20)
+	St.Sav(s, "air", 999, d0 + 20)
+	local t, y = St.SavT(s, "cfo", d0 + 30)
+	check("sav today adds, ignores negatives and absent heads", t == 150 and y == 0 and s.off.d.air == nil)
+	St.Sav(s, "cfo", 7, d0 + 3600 + 1)
+	t, y = St.SavT(s, "cfo", d0 + 3601)
+	check("next day: yesterday kept", t == 7 and y == 150)
+	t, y = St.SavT(s, "cfo", d0 + 7300)
+	check("a day later: today 0, yesterday 7", t == 0 and y == 7)
+	check("old head without sv", St.SavT({ off = { d = { log = {} } } }, "log") == 0)
+end
+print(("heads: %d passed, %d failed"):format(pass, fail))
 	error("tests failed")
 end
 
