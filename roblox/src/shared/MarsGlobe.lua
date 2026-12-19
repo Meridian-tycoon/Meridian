@@ -10,7 +10,6 @@
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local RS = game:GetService("ReplicatedStorage")
-local Http = game:GetService("HttpService")
 local Shared = script.Parent
 local Mars = require(Shared:WaitForChild("Mars"))
 
@@ -60,13 +59,26 @@ function M.LL(v)
 	local u = v.Unit
 	return math.deg(math.atan2(u.X, u.Z)), math.deg(math.asin(math.clamp(u.Y, -1, 1)))
 end
--- web mbO list: other players' bases (MARSB) and the AI government bases, each {c, n, b = {{k, lng, lat}}}
+-- web mbO list: other players' bases (capped positions copy MARSP, SpaceNet.MarsPack) and the AI government bases,
+-- each {c, n, b = {{k, lng, lat}}}. The decode is cached and refreshed only when the attribute changes.
+local mpCache
+function M.MarsP()
+	if not mpCache then
+		local ok, l = pcall(function()
+			return require(Shared:WaitForChild("SpaceNet")).MarsUnpack(RS:GetAttribute("MARSP") or "")
+		end)
+		mpCache = ok and l or {}
+		if not M.mpSig then
+			M.mpSig = RS:GetAttributeChangedSignal("MARSP"):Connect(function()
+				mpCache = nil
+			end)
+		end
+	end
+	return mpCache
+end
 function M.Others(s, me)
 	local out = {}
-	local ok, l = pcall(function()
-		return Http:JSONDecode(RS:GetAttribute("MARSB") or "[]")
-	end)
-	for _, r in ipairs(ok and type(l) == "table" and l or {}) do
+	for _, r in ipairs(M.MarsP()) do
 		if type(r) == "table" and r.u ~= me and type(r.p) == "table" then
 			table.insert(out, { c = tostring(r.c or "?"), n = tostring(r.n or ""), b = r.p })
 		end
@@ -260,7 +272,7 @@ local function card(kit)
 	end
 	if bd.k == "ics" then
 		t("🛰️ Interplanetary Command Station", "c4b5fd", 14)
-		t(("Level %d · %.1f°, %.1f°"):format(bd.lv or 1, bd.lat or 0, bd.lng or 0), "cbd5e1")
+		t(("Level %d · %.1f°, %.1f°"):format(bd.lv or 1, tonumber(bd.lat) or 0, tonumber(bd.lng) or 0), "cbd5e1")
 		t("Upgrade it, send probes and open the galaxy map from the Galaxy app.", "cbd5e1")
 		return
 	end
@@ -270,7 +282,7 @@ local function card(kit)
 	end
 	t(K[2] .. " " .. K[1], "ffffff", 14)
 	t(K[4])
-	t(("Built %s · %.1f°, %.1f°"):format(tonumber(bd.at) and os.date("%Y-%m-%d", bd.at) or "long ago", bd.lat or 0, bd.lng or 0), "cbd5e1")
+	t(("Built %s · %.1f°, %.1f°"):format(tonumber(bd.at) and os.date("%Y-%m-%d", bd.at) or "long ago", tonumber(bd.lat) or 0, tonumber(bd.lng) or 0), "cbd5e1")
 	t(("Level %d / %d · output ×%.1f · invested %s · demolish refund %s"):format(bd.lv or 1, Mars.UP.max, Mars.W(bd), kit.money(Mars.Spent(bd)), kit.money(math.floor(Mars.Spent(bd) * Mars.C.refund + 0.5))), "cbd5e1")
 	local id = m.i .. "@" .. math.floor(tonumber(bd.at) or 0)
 	if (bd.lv or 1) < Mars.UP.max then

@@ -149,6 +149,20 @@ do
 	check("bad coordinates refused", not M.Act(s, "build", "hab@nan,1", nil, true, true) and not M.Act(s, "build", "hab@400,1", nil, true, true) and not M.Act(s, "build", "hab@1,85", nil, true, true) and #s.mb.b == 3)
 	M.Others = function() return { { lng = -100, lat = 0 } } end
 	check("other player's building blocks the spot", not M.Act(s, "build", "hab@-100.5,0", nil, true, true))
+	-- no free spot: refused, nothing charged (web); a crowded neighbourhood is found through the grid
+	local crowd = {}
+	for i = -40, 40 do for j = -40, 40 do table.insert(crowd, { lng = s.mb.b[1].lng + j, lat = math.clamp(s.mb.b[1].lat + i, -89, 89) }) end end
+	M.Others = function() return crowd end
+	local c0, n0 = s.cash, #s.mb.b
+	local sp = M.SPOTS
+	M.SPOTS = 50
+	ok, msg = M.Act(s, "build", "oxy", nil, true, true)
+	M.SPOTS = sp
+	check("no free spot refused, no charge", not ok and msg == "No free spot" and s.cash == c0 and #s.mb.b == n0, msg)
+	local far = {}
+	for i = 1, 3000 do far[i] = { lng = 170, lat = (i % 150) - 75 } end
+	local al, aa = M.AutoSpot({ { lng = 0, lat = 0 } }, far, "x")
+	check("auto spot ignores far others", al and M.Spot(al, aa, { { lng = 0, lat = 0 } }, far) == "")
 	M.Others = nil
 	ok = M.Act(s, "build", "oxy", nil, true, true)
 	local ob = s.mb.b[4]

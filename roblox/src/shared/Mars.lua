@@ -275,6 +275,9 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 			end
 		else
 			lng, lat = M.AutoSpot(m.b, others, M.Seed(s))
+			if not lng then
+				return false, "No free spot"
+			end
 		end
 		s.cash -= K[3]
 		table.insert(m.b, { k = x, lv = 1, at = os.time(), lng = lng, lat = lat })
@@ -382,6 +385,9 @@ end
 function M.Seed(s)
 	return tostring(s.uid or s.name or s.co or "base")
 end
+-- others are bucketed into a GAP-degree lat/lng grid so each candidate only checks its neighbourhood; nil when no free
+-- spot is found within M.SPOTS tries (the build is then refused, like the web "No free spot")
+M.SPOTS = 600
 function M.AutoSpot(mine, others, seed)
 	local l0, a0
 	for _, b in ipairs(mine or {}) do
@@ -394,17 +400,36 @@ function M.AutoSpot(mine, others, seed)
 		local h = spH("mb:" .. tostring(seed))
 		l0, a0 = h % 300 - 150, (h // 512) % 100 - 50
 	end
-	for i = 0, 4000 do
-		local r, t = M.GAP * 1.1 * math.sqrt(i), i * 2.4
+	local G, grid = M.GAP, {}
+	for _, b in ipairs(others or {}) do
+		local bl, ba = tonumber(b.lng), tonumber(b.lat)
+		if bl and ba then
+			local key = (ba // G) .. ":" .. (bl // G)
+			grid[key] = grid[key] or {}
+			table.insert(grid[key], b)
+		end
+	end
+	for i = 0, M.SPOTS do
+		local r, t = G * 1.1 * math.sqrt(i), i * 2.4
 		local lat = math.clamp(a0 + r * math.sin(t), -78, 78)
 		local lng = l0 + r * math.cos(t) / math.max(0.3, math.cos(math.rad(lat)))
 		lng = (lng + 180) % 360 - 180
 		lng, lat = M.R3(lng), M.R3(lat)
-		if M.Spot(lng, lat, mine, others) == "" then
+		local near = {}
+		local span = math.ceil(1 / math.max(0.15, math.cos(math.rad(math.abs(lat) + G))))
+		local ci, cj = lat // G, lng // G
+		for di = -1, 1 do
+			for dj = -span, span do
+				for _, b in ipairs(grid[(ci + di) .. ":" .. (cj + dj)] or {}) do
+					table.insert(near, b)
+				end
+			end
+		end
+		if M.Spot(lng, lat, mine, near) == "" then
 			return lng, lat
 		end
 	end
-	return M.R3(l0), M.R3(a0)
+	return nil
 end
 -- old Roblox buildings (and the Command Station placed by Deep) get a spot once; returns true when any changed
 function M.Pos(s)
@@ -412,7 +437,12 @@ function M.Pos(s)
 	local ch = false
 	for _, b in ipairs(m.b) do
 		if type(b) == "table" and not (tonumber(b.lng) and tonumber(b.lat)) then
-			b.lng, b.lat = M.AutoSpot(m.b, nil, M.Seed(s))
+			local l, a = M.AutoSpot(m.b, nil, M.Seed(s))
+			if not l then
+				-- no free spot near the base: keep the building at the base centre (an old save is never left without a spot)
+				l, a = M.AutoSpot({}, nil, M.Seed(s))
+			end
+			b.lng, b.lat = l or 0, a or 0
 			ch = true
 		end
 	end
