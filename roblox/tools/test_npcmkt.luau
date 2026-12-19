@@ -79,6 +79,27 @@ s.mpx[NM.Key(ci, g)].p = 1e9
 check("pmF capped at 2x", math.abs(Eco.CityF(g, c, s) / f0 - 2) < 1e-9)
 s.mpx[NM.Key(ci, g)].p = ref * 0.9
 check("sell price for others (no save) unchanged", Eco.SellPrice(g, c) == Data.Goods[g].price * f0)
+-- pmF price-pump loop: pmF never touches buy prices or the NPC buyer cap
+do
+	local k = NM.Key(ci, g)
+	local m0 = s.mpx[k]
+	local b0 = Eco.BuyPrice(g, c)
+	local cap0 = NM.MaxPay({ px = s.px }, ci, g, 0)
+	s.mpx[k] = { p = 0.01, t = t0 }
+	check("pump: pmF 0.5 does not cut the buy price", Eco.BuyPrice(g, c, s) == b0 and Eco.BuyPrice(g, ci, s) == b0)
+	s.mpx[k] = { p = 1e9, t = t0 }
+	check("pump: pmF 2 does not raise the buy price", Eco.BuyPrice(g, c, s) == b0)
+	check("pump: maxPay ignores pmF (no ratchet)", math.abs(NM.MaxPay(s, ci, g, 0) - cap0) < 1e-9, NM.MaxPay(s, ci, g, 0))
+	-- ratchet: keep selling at the cap and reading the cap back; it must not climb
+	local cap = NM.MaxPay(s, ci, g, 0)
+	for _ = 1, 20 do
+		s.mpx[k] = { p = cap, t = t0 }
+		cap = NM.MaxPay(s, ci, g, 0)
+	end
+	check("pump: cap flat after 20 sales at the cap", math.abs(cap - cap0) < 1e-9, cap / cap0)
+	check("pump: sell price still follows pmF", Eco.SellPrice(g, c, s) > Eco.SellPrice(g, c))
+	s.mpx[k] = m0
+end
 -- a listing over maxPay never sells
 local s2 = { cash = 0, hasLc = true }
 L.inv[g] = 50

@@ -604,6 +604,10 @@ end
 -- ----- hired shipments -----
 -- web lxShArrive: lost = fee refunded (and taken back from the rival), goods back at the source; else delivered (sold for mkt)
 function FX.ShArrive(s, sh, out)
+	if sh.proc then
+		return
+	end
+	sh.proc = true
 	local F, R = req("Fleet"), req("Retail")
 	local rn = R.RIVALS[sh.ri] and R.RIVALS[sh.ri].n or "Carrier"
 	local ok, val, note = true, 0, ""
@@ -674,10 +678,13 @@ function FX.Tick0(s, now, out)
 			end)
 			X.sh = keep
 			for _, sh in ipairs(due) do
-				local ok = pcall(FX.ShArrive, s, sh, out)
-				if not ok and not sh.done then
-					sh.lost = true
-					pcall(FX.ShArrive, s, sh, out)
+				-- processed once only: ShArrive marks sh.proc before any payout, and a shipment that errors is dropped
+				-- (no retry / refund), so a partial payout can never be paid twice
+				if not sh.proc then
+					local ok, err = pcall(FX.ShArrive, s, sh, out)
+					if not ok then
+						(warn or print)("[Freight] shipment " .. tostring(sh.id) .. " dropped after error: " .. tostring(err))
+					end
 				end
 			end
 		end

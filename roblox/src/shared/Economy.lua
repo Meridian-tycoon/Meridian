@@ -129,7 +129,9 @@ function Economy.BuyPrice(good, city, s)
 	if g.gov then
 		return g.price * Config.BuyMarkup
 	end
-	return g.price * Config.BuyMarkup * (city and Economy.CityF(good, city, s) or Economy.EvGoodF(good))
+	-- web cityFb: buy prices leave out the player-sale factor pmF (s is ignored), so pumping a city price with
+	-- cheap player listings can't make buying there cheaper (pmF price-pump loop)
+	return g.price * Config.BuyMarkup * (city and Economy.CityF(good, city) or Economy.EvGoodF(good))
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.

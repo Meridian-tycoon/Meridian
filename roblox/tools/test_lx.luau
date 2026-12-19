@@ -95,6 +95,25 @@ NOW += 1000
 sold = 0
 FX.Tick0(s, NOW, {})
 check("mkt: sold on arrival", sold == 70 and s.inv["2"].steel == 50)
+-- error mid-payout: shipment dropped, never paid twice / refunded
+do
+	local Sites = Mods.Sites
+	local real = Sites.SellGood
+	FX.Act(s, {}, "send", "g", g, 1, 2, 10, "mkt", "hire:1")
+	local sh = s.lx.sh[#s.lx.sh]
+	Sites.SellGood = function(s0, g0, q, ci) local v = q * 7 s0.cash += v error("boom after payout") end
+	warn = function() end -- silence the drop warning
+	local cA, srcA = s.cash, s.inv["1"].steel
+	NOW += 1000
+	FX.Tick0(s, NOW, {})
+	Sites.SellGood = real
+	check("error: paid once only", s.cash == cA + 70, s.cash - cA)
+	check("error: no lost-refund of goods", s.inv["1"].steel == srcA)
+	check("error: shipment dropped", #s.lx.sh == 0 and sh.proc)
+	local cB = s.cash
+	FX.ShArrive(s, sh, {})
+	check("error: re-arrive does nothing", s.cash == cB)
+end
 -- new warehouse
 local okN = FX.Act(s, {}, "send", "g", g, 1, 3, 10, "new", "hire:1")
 check("new: opens a warehouse (paid)", okN and Fleet.HasWh(s, 3))

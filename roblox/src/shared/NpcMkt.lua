@@ -115,8 +115,11 @@ function NM.Level(s, ci, g, now)
 	return m.L
 end
 -- web maxPay: never above the local shop price +15%; the emptier the shelves, the more buyers pay
+-- Both caps use the price WITHOUT pmF (web pxB / cityFb), so selling at the cap can't ratchet the city price up.
 function NM.MaxPay(s, ci, g, lv)
-	return math.min(NM.Px(s, ci, g) * 1.15, NM.Ref(s, ci, g) * (1 + math.max(0, NM.LOW - lv) * 1.5))
+	local p = type(s.px) == "table" and type(s.px[tostring(ci)]) == "table" and s.px[tostring(ci)] or {}
+	local ref = req("Economy").SellPrice(g, city(ci))
+	return math.min(ref * (tonumber(p[g]) or 1) * 1.15, ref * (1 + math.max(0, NM.LOW - lv) * 1.5))
 end
 -- web mState
 function NM.State(lv)
