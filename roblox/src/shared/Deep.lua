@@ -141,14 +141,32 @@ end
 local function gov(s)
 	return s.pol ~= nil and (s.pol.r or -1) >= 0 and s.pol.c ~= nil
 end
+D.ICSDEP = { "he3", "ilm", "lice", "kreep", "anor", "rglass", "hem", "jar", "oliv", "dice", "perc", "mbas" } -- web ICSDEP: ores in your depots count
+-- web icsOre: colony ore + Moon/Mars ores held in any depot (icsDepOre); Roblox has no Mars base ore store (icsMbOre)
 function D.Ore(s)
 	local t = 0
 	for _, c in ipairs(s.col and s.col.list or {}) do
 		t += c.ore or 0
 	end
+	for _, v in pairs(type(s.inv) == "table" and s.inv or {}) do
+		for _, k in ipairs(D.ICSDEP) do
+			t += type(v) == "table" and math.max(0, tonumber(v[k]) or 0) or 0
+		end
+	end
 	return t
 end
+-- web icsTake: depot ores first, then colony ore
 local function takeOre(s, q)
+	for _, v in pairs(type(s.inv) == "table" and s.inv or {}) do
+		for _, k in ipairs(D.ICSDEP) do
+			local h = type(v) == "table" and math.max(0, tonumber(v[k]) or 0) or 0
+			if q > 0 and h > 0 then
+				local u = math.min(q, h)
+				v[k] = h - u
+				q -= u
+			end
+		end
+	end
 	for _, c in ipairs(s.col and s.col.list or {}) do
 		local u = math.min(q, c.ore or 0)
 		c.ore = (c.ore or 0) - u
@@ -168,10 +186,40 @@ function D.Why(s)
 	if not gov(s) then
 		return "Only a government office holder can run a command station"
 	end
-	if #(s.mb and s.mb.b or {}) < D.ICS.needB then
-		return ("Needs a Mars base with %d buildings"):format(D.ICS.needB)
+	local m = type(s.mb) == "table" and s.mb
+	local hab = false
+	for _, b in ipairs(m and type(m.b) == "table" and m.b or {}) do
+		hab = hab or (type(b) == "table" and b.k == "hab")
+	end
+	if not (m and m.crew and #m.b >= D.ICS.needB and hab) then -- web icsReady (Roblox has no level-max Mars colonies, so only the base route)
+		return ("Needs a Mars base with %d+ buildings and a habitat"):format(D.ICS.needB)
 	end
 	return nil
+end
+-- web icsPlaced / icsPlace: the station is a building in your Mars base (s.mb.b, k = "ics"); Roblox has no Mars map, so it takes the next free slot
+function D.Placed(s)
+	for _, b in ipairs(type(s.mb) == "table" and type(s.mb.b) == "table" and s.mb.b or {}) do
+		if type(b) == "table" and b.k == "ics" then
+			return b
+		end
+	end
+	return nil
+end
+local function place(s, lv, now)
+	local m = type(s.mb) == "table" and s.mb
+	if not (m and m.crew and type(m.b) == "table") then
+		return false, "Land a crew on Mars first"
+	end
+	local b = D.Placed(s)
+	if b then
+		b.lv = lv
+		return true
+	end
+	if #m.b >= 500 then -- Mars.C.max
+		return false, "Mars base is full"
+	end
+	table.insert(m.b, { k = "ics", lv = lv, at = now })
+	return true
 end
 function D.St(s, i)
 	local x = D.S(s).sp[tostring(i)]
@@ -895,6 +943,9 @@ function D.Act(s, ctx, a, x, y)
 		if s.cash < c then
 			return false, "Needs " .. money(c) .. " in cash"
 		end
+		if a == "build" and not D.Placed(s) and #s.mb.b >= 500 then
+			return false, "Mars base is full"
+		end
 		if D.Ore(s) < ore then
 			return false, ("Needs %d colony ore (you have %d)"):format(ore, math.floor(D.Ore(s)))
 		end
@@ -902,10 +953,18 @@ function D.Act(s, ctx, a, x, y)
 		takeOre(s, ore)
 		g.lv += 1
 		g.ut = g.ut or now
+		place(s, g.lv, now)
 		return true, g.lv == 1 and "🛰 The Command Station is in orbit: the galaxy map is open" or ("🛰 Command Station upgraded to level %d"):format(g.lv)
 	end
 	if g.lv < 1 then
 		return false, "Needs a Command Station"
+	end
+	if a == "place" then -- web icsPlace for a station that isn't on the Mars map yet: free
+		if D.Placed(s) then
+			return false, "Your Command Station is already on Mars"
+		end
+		local ok, w = place(s, g.lv, now)
+		return ok, ok and "🔴 Command Station placed in your Mars base" or w
 	end
 	if a == "probe" then
 		local id = tonumber(x)
@@ -1232,6 +1291,14 @@ local function galaxyUI(body, kit)
 	if ui.tab == "st" then
 		txt(("🛰 Command Station · level %d/%d"):format(lv, D.ICS.lvMax), T.ink, 15, kit.BOLD)
 		txt(("Upkeep %s/day · outposts pay %s/day · probe slots %d · docks %d · outposts %d"):format(kit.money(D.ICS.upk * lv), kit.money(D.OpHr(s)), lv, lv, lv * D.OP.per), T.good, 12, kit.MONO)
+		if not D.Placed(s) then
+			n += 1
+			local r = kit.row(body, n)
+			kit.text(r, "Your station isn't in your Mars base yet. Place it there, no charge.", 12, T.ink, kit.SANS, 1)
+			kit.pill(kit.buttons(r, 2), "🔴 Place on Mars · free", "chip", function()
+				act("place")
+			end)
+		end
 		if lv < D.ICS.lvMax then
 			local c, ore = D.Cost(lv)
 			n += 1

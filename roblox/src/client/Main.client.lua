@@ -3939,8 +3939,8 @@ local function renderPhone(target, appKey, plain)
 										local rb = row(body, n)
 										text(rb, ("   #%d · level %d · built for %s"):format(bi, b.lv or 1, money(Mars.Spent(b))), 11, T.muted, SANS, 1)
 										local bb = buttonRow(rb, 2)
-										pill(bb, "Upgrade", "chip", function() act("mars", "up", bi) end)
-										pill(bb, "Demolish", "chip", function() act("mars", "demo", bi) end)
+										pill(bb, "Upgrade", "chip", function() act("mars", "up", bi .. "@" .. math.floor(tonumber(b.at) or 0)) end)
+										pill(bb, "Demolish", "chip", function() act("mars", "demo", bi .. "@" .. math.floor(tonumber(b.at) or 0)) end)
 									end
 								end
 							end

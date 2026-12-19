@@ -136,6 +136,31 @@ do
 	check("bless", D.Act(s, dctx, "bless", 1) == true)
 	check("dev: no cooldown", D.Act(s, dctx, "scorch", 2) == true)
 end
+-- wave 12: Command Station as a Mars building (web icsReady, icsPlace, icsOre/icsTake with depot ores)
+do
+	local s = save(1e15)
+	s.pol = { r = 1, c = "Chad" }
+	s.deep = nil
+	s.mb = { crew = true, b = {} }
+	for _ = 1, 10 do
+		table.insert(s.mb.b, { k = "solar", lv = 1 })
+	end
+	s.col = { list = { { ore = 10000 } } }
+	s.inv = { ["3"] = { he3 = 15000, wood = 99 }, ["4"] = { hem = 10000 } }
+	local ok, m = D.Act(s, ctx(), "build")
+	check("no habitat: refused (web icsReady)", ok == false and tostring(m):find("habitat", 1, true) ~= nil, m)
+	s.mb.b[1].k = "hab"
+	check("depot ores count", D.Ore(s) == 35000, D.Ore(s))
+	local okb = D.Act(s, ctx(), "build")
+	check("build places the station in the Mars base", okb and D.Placed(s) ~= nil and D.Placed(s).lv == 1 and #s.mb.b == 11)
+	check("ore taken from depots first", s.inv["3"].he3 == 0 and s.inv["4"].hem == 0 and s.col.list[1].ore == 5000 and s.inv["3"].wood == 99, s.col.list[1].ore)
+	s.col.list[1].ore = 20000
+	local oku = D.Act(s, ctx(), "up")
+	check("upgrade syncs the building level", oku and D.Placed(s).lv == 2, D.Placed(s).lv)
+	check("place twice refused", D.Act(s, ctx(), "place") == false)
+	table.remove(s.mb.b, 11)
+	check("old station off the map: place free", D.Act(s, ctx(), "place") == true and D.Placed(s).lv == 2)
+end
 print(("deep: %d passed, %d failed"):format(pass, fail))
 	error("tests failed")
 end
@@ -553,6 +578,31 @@ do
 	-- dev refill: no mirror cooldown
 	check("bless", D.Act(s, dctx, "bless", 1) == true)
 	check("dev: no cooldown", D.Act(s, dctx, "scorch", 2) == true)
+end
+-- wave 12: Command Station as a Mars building (web icsReady, icsPlace, icsOre/icsTake with depot ores)
+do
+	local s = save(1e15)
+	s.pol = { r = 1, c = "Chad" }
+	s.deep = nil
+	s.mb = { crew = true, b = {} }
+	for _ = 1, 10 do
+		table.insert(s.mb.b, { k = "solar", lv = 1 })
+	end
+	s.col = { list = { { ore = 10000 } } }
+	s.inv = { ["3"] = { he3 = 15000, wood = 99 }, ["4"] = { hem = 10000 } }
+	local ok, m = D.Act(s, ctx(), "build")
+	check("no habitat: refused (web icsReady)", ok == false and tostring(m):find("habitat", 1, true) ~= nil, m)
+	s.mb.b[1].k = "hab"
+	check("depot ores count", D.Ore(s) == 35000, D.Ore(s))
+	local okb = D.Act(s, ctx(), "build")
+	check("build places the station in the Mars base", okb and D.Placed(s) ~= nil and D.Placed(s).lv == 1 and #s.mb.b == 11)
+	check("ore taken from depots first", s.inv["3"].he3 == 0 and s.inv["4"].hem == 0 and s.col.list[1].ore == 5000 and s.inv["3"].wood == 99, s.col.list[1].ore)
+	s.col.list[1].ore = 20000
+	local oku = D.Act(s, ctx(), "up")
+	check("upgrade syncs the building level", oku and D.Placed(s).lv == 2, D.Placed(s).lv)
+	check("place twice refused", D.Act(s, ctx(), "place") == false)
+	table.remove(s.mb.b, 11)
+	check("old station off the map: place free", D.Act(s, ctx(), "place") == true and D.Placed(s).lv == 2)
 end
 print(("deep: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
