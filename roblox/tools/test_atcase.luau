@@ -1159,6 +1159,80 @@ do
 	check("18: aged out even under the cap", few.a ~= nil and few.b == nil)
 end
 
+-- ---------- 19. a stale save with the Leader's probe still open, against a record another save paid (reviewer blocker) ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	-- the Leader opens a probe; server A's save gets it, then B loads that save (probe open, not answered)
+	local function probeCase(sa)
+		clock += D.cd + 10
+		openCase(sa)
+		local id = sa.ml.cs.id
+		Case.Sweep(Ld, ctxL(), ST)
+		Case.Rule(Ld, ctxL(), ST, id, "o", {})
+		Case.Sweep(sa, ctxA(), ST)
+		return id, sa.ml.pr and sa.ml.pr.fine
+	end
+	local sa = player(1e7)
+	local id, fine = probeCase(sa)
+	check("19: probe open with its case id", sa.ml.pr and sa.ml.pr.cid == id and fine and fine > 0)
+	check("19: Needs: an open probe from a Leader's case is swept", Case.Needs(sa, nil))
+	local stale = copy(sa)
+	local cash0, lc0 = sa.cash, Ld.cash
+	AT.Act(sa, "fine", false, {})
+	Case.Sweep(sa, ctxA(), ST) -- A: paid, saved, record paid
+	check("19: A paid and wrote paid", only() and only().st == "paid" and only().fine == fine)
+	-- B sweeps before its player answers: charged the record's fine, probe closed
+	local SB = session(stale)
+	local lg = Case.Sweep(stale, SB.ctx(), ST)
+	check("19: B's stale save charged the record's fine, probe closed", stale.cash == cash0 - fine and stale.ml.pr == nil, cash0 - stale.cash)
+	check("19: charge logged, cooldown set, nothing queued", has(lg, "Antitrust fine of") and stale.ml.cd[tostring(CI)] == clock + D.cd and #stale.ml.ob == 0)
+	check("19: B can't answer the probe again", not AT.Act(stale, "sell", false, {}))
+	local c1 = stale.cash
+	Case.Sweep(stale, SB.ctx(), ST)
+	Case.Sweep(stale, SB.ctx(), ST)
+	check("19: a double sweep charges nothing more", stale.cash == c1)
+	Case.Sweep(Ld, ctxL(), ST)
+	check("19: Leader credited no more than B's surviving save paid", Ld.cash - lc0 <= cash0 - stale.cash and Ld.cash == lc0 + fine)
+	check("19: money conserved (B's save survives)", stale.cash + Ld.cash == cash0 + lc0)
+
+	-- B's player answered first, differently (sold: paid nothing): no charge from the record, the record is lowered to it
+	sa = stale
+	id, fine = probeCase(sa)
+	stale = copy(sa)
+	cash0, lc0 = sa.cash, Ld.cash
+	AT.Act(sa, "fine", false, {})
+	Case.Sweep(sa, ctxA(), ST)
+	check("19s: A paid and wrote paid", only() and only().st == "paid" and only().fine == fine)
+	local shop0 = #stale.shops
+	local ok = AT.Act(stale, "sell", false, {})
+	local sale = stale.cash - cash0
+	check("19s: B sold instead (answer queued, paid 0)", ok and #stale.shops < shop0 and #stale.ml.ob == 1 and stale.ml.ob[1].v == 0)
+	SB = session(stale)
+	Case.Sweep(stale, SB.ctx(), ST)
+	check("19s: queued answer: no charge from the record", stale.cash == cash0 + sale and #stale.ml.ob == 0)
+	check("19s: saved before the record was lowered", SB.saves >= 1 and only() and only().st == "paid" and only().fine == 0, only() and only().fine)
+	Case.Sweep(stale, SB.ctx(), ST)
+	check("19s: a double sweep charges nothing", stale.cash == cash0 + sale)
+	Case.Sweep(Ld, ctxL(), ST)
+	check("19s: Leader credited no more than B paid (0)", Ld.cash == lc0, Ld.cash - lc0)
+	-- a successful lobby (paid only the lobby cost, nobody's credit) is the same: the record goes to 0
+	sa = stale
+	id, fine = probeCase(sa)
+	stale = copy(sa)
+	lc0 = Ld.cash
+	AT.Act(sa, "fine", false, {})
+	Case.Sweep(sa, ctxA(), ST)
+	force(0.99, 0) -- no scandal, lobby works
+	local c2, cost = stale.cash, Gov.LobbyCost(stale, N)
+	ok = AT.Act(stale, "lobby", false, {})
+	check("19l: B's lobby got the probe dropped", ok and stale.ml.pr == nil and stale.ml.ob[1] and stale.ml.ob[1].v == 0)
+	Case.Sweep(stale, ctxA(), ST)
+	Case.Sweep(Ld, ctxL(), ST)
+	check("19l: Leader credited nothing", Ld.cash == lc0 and stale.cash == c2 - cost, Ld.cash - lc0)
+end
+
 print(("atcase: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("atcase tests failed")

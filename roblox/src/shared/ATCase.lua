@@ -18,7 +18,9 @@
 -- only then is the record marked paid / bribed, so a lost write or a crash can only lose the Leader's credit, never charge twice
 -- or credit money nobody paid. Every sweep and ruling stops after each DataStore yield if the player left (ctx.alive: the state is
 -- still states[p] and p is still in the game). A stale save loaded on another server (no session lock) that still has the case
--- sent while the record says paid / bribed was never charged: its sweep charges it from the record. Leader side: s.ml.ib (open cases for the
+-- sent, or the probe opened from it, while the record says paid / bribed was never charged: its sweep charges it from the
+-- record. A save that answered the probe its own way and paid less than the record says writes what it paid once it is
+-- saved, and a settled record is only ever lowered by it, so the Leader is credited no more. Leader side: s.ml.ib (open cases for the
 -- Government app card), s.ml.rl (what this Leader ruled, by case id), s.ml.cr (case ids already credited), s.ml.lc / hb (the
 -- country this save is listed as Leader of, last heartbeat). The credit is min(what the Leader ruled, what the accused paid).
 -- A ruling saves the Leader at once at most every C.SVGAP s (C.Flush); a skipped save is owed and made within C.SVGAP s, by the
@@ -294,6 +296,24 @@ local function cityName(ci)
 	return c and c.name or "a city"
 end
 
+-- a stale save settles a case the record says another save paid (m.cs sent, or m.pr opened from it): charged what the
+-- record says (capped as on the normal path: the fine at this save's own fine, a bribe at 40% of it; auto, so cash never goes
+-- below 0; dev pays nothing) and closed, all in s with no yield. An answer already queued for the case means this save was
+-- charged: never twice.
+local function settle(s, m, d, fine, n, ci, id, ctx, log)
+	local AT = req("Antitrust")
+	local D = AT.D
+	local had = queued(m, id)
+	AT.Done(s, ci)
+	if had then
+		return
+	end
+	local br = d.st == "bribed"
+	local amt = br and math.min(math.max(0, d.bribe or 0), r0(math.max(0, fine) * D.bribe)) or math.min(math.max(0, d.fine), math.max(0, fine))
+	local v = AT.Fine(s, amt, not br and n or nil, true, ctx.dev, log)
+	note(log, (br and "You paid %s to make the %s case go away" or "Antitrust fine of %s for your dominance of %s"):format(req("Gov").Money(v), cityName(ci)))
+end
+
 -- ---------- one player's sweep (every 30 s while they have a case, an answer to write, or lead a country) ----------
 -- ctx = {uid, name, now, dev, lead = country this save leads or nil}. Returns log lines, changed (resend the state).
 function C.Sweep(s, ctx, st)
@@ -398,17 +418,9 @@ function C.Sweep(s, ctx, st)
 				-- a stale save against a settled record: another server charged this case and wrote paid / bribed, then this
 				-- older save was loaded (no session lock) and will overwrite the charged one. A save that holds the charge has
 				-- m.cs == nil (the charge and Done change s together), so this save was never charged: charge it here from the
-				-- record (what the Leader is credited from), capped as on the normal path (40% of the fine / the fine, never
-				-- below 0 cash, dev pays nothing), and close the case. A second sweep finds m.cs == nil: never charged twice.
+				-- record (what the Leader is credited from). A second sweep finds m.cs == nil: never charged twice.
 				ch = true
-				local had = queued(m, cs.id)
-				AT.Done(s, ci)
-				if not had then
-					local br = d.st == "bribed"
-					local amt = br and math.min(math.max(0, d.bribe or 0), r0(math.max(0, cs.fine) * D.bribe)) or math.min(math.max(0, d.fine), math.max(0, cs.fine))
-					local v = AT.Fine(s, amt, not br and n or nil, true, ctx.dev, log)
-					note(log, (br and "You paid %s to make the %s case go away" or "Antitrust fine of %s for your dominance of %s"):format(money(v), cityName(ci)))
-				end
+				settle(s, m, d, cs.fine, n, ci, cs.id, ctx, log)
 			elseif d.st == "p" and now - d.at > D.wait then
 				ch = true
 				m.cs = nil
@@ -418,12 +430,28 @@ function C.Sweep(s, ctx, st)
 				drop(st, n, now, D, cs.id, "u", me, { p = true })
 			end
 		end
+	elseif not cs and type(m.pr) == "table" and str(m.pr.cid, 64) and not queued(m, m.pr.cid) then
+		-- 2b. an open probe from a Leader's case (web mlProbe's cid) on a stale save: another server answered this probe, charged
+		-- it, saved and wrote paid to the record, then this older save was loaded (no session lock). An answer closes the probe
+		-- in the same step that queues it (AT.Owe + Done), so a save that still has the probe open never paid it: charge it here
+		-- from the record, before this save's own answer could pay less (sell, a lobby that works) than the Leader is credited
+		local pr = m.pr
+		local n, ci = AT.Country(pr), tonumber(pr.city)
+		local rec = n and read(st, n, now, D)
+		if not live(ctx) then
+			return log, ch
+		end
+		local d = rec and rec.cs[pr.cid]
+		if d and d.u == me and (d.st == "paid" or d.st == "bribed") and m.pr == pr and not queued(m, pr.cid) then
+			ch = true
+			settle(s, m, d, fin(pr.fine) and pr.fine or 0, n, ci, pr.cid, ctx, log)
+		end
 	end
 
 	-- 3. write my answers back to the cases (web mlAct "paid" / mlSweep "bribed"). The Leader is credited from the record, so
 	-- "paid" / "bribed" is written only once the save holding the charge was written: a failed save or a crash leaves the
 	-- charge and the answer (m.ob) unsaved together, never a credit for money nobody paid. A rewrite finds the case already
-	-- answered and changes nothing.
+	-- answered and changes nothing, unless it paid less than the record says (another save of mine settled it): then it is lowered.
 	if not live(ctx) then
 		return log, ch
 	end
@@ -449,6 +477,14 @@ function C.Sweep(s, ctx, st)
 					x.bribe = math.min(r0(e.v), r0(x.fine * D.bribe))
 				end
 				return true
+			elseif x and x.u == me and x.st == e.st then
+				-- already settled by another save of mine (no session lock): this save paid only e.v, and whichever save survives,
+				-- the Leader's credit (min of the ruling and this amount) must not be more than it paid. Only ever lowered.
+				local k = e.st == "paid" and "fine" or "bribe"
+				if (x[k] or 0) > r0(e.v) then
+					x[k] = r0(e.v)
+					return true
+				end
 			end
 		end)
 		if not live(ctx) then
@@ -728,10 +764,10 @@ function C.Rule(s, ctx, st, id, v, log)
 	return true, "Ruling recorded"
 end
 
--- does this save need a sweep? (a case, an answer to write, a Leader listing, or it leads a country)
+-- does this save need a sweep? (a case, a probe from a Leader's case, an answer to write, a Leader listing, or it leads a country)
 function C.Needs(s, lead)
 	local m = type(s.ml) == "table" and s.ml or nil
-	return lead ~= nil or (m ~= nil and (m.cs ~= nil or (type(m.ob) == "table" and #m.ob > 0) or m.lc ~= nil or m.ib ~= nil))
+	return lead ~= nil or (m ~= nil and (m.cs ~= nil or (type(m.pr) == "table" and m.pr.cid ~= nil) or (type(m.ob) == "table" and #m.ob > 0) or m.lc ~= nil or m.ib ~= nil))
 end
 
 -- ---------- live server wiring (one line in Main.server.lua) ----------
