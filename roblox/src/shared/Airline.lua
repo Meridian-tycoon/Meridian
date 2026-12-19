@@ -203,7 +203,7 @@ function A.Tick(s, isDev)
 				s.cash += net
 				got += net
 				local St = require(script.Parent:WaitForChild("Staff"))
-				local fp = St.P(s, "air")
+				local fp = St.P and St.Sav and St.P(s, "air") or 0
 				if fp > 0 then -- web ofSav("air", e.fuel / (1 - 0.2 fp) x 0.2 fp)
 					St.Sav(s, "air", e.fuel / math.max(0.1, 1 - 0.2 * fp) * 0.2 * fp, now)
 				end
