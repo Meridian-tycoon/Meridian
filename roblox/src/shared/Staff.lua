@@ -311,7 +311,11 @@ function S.Tick(s, log, ctx)
 		end
 		return
 	end
-	pcall(S.AskTick, s, o, log, now, ctx.dev)
+	local okA, eA = pcall(S.AskTick, s, o, log, now, ctx.dev)
+	if not okA and not S.askWarned then
+		S.askWarned = true
+		warn("Staff.AskTick failed: " .. tostring(eA))
+	end
 	-- R&D: 15% on top of the research points earned since the last tick
 	local rp = s.rp or 0
 	if S.Has(s, "rnd") and o.rp and rp > o.rp then

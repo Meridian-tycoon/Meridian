@@ -290,7 +290,7 @@ function AL.Local(s, ci, g)
 			return R.UnitCost(x, Data.Cities[ci]) * R.AUTO_FEE
 		end
 	end
-	return mod("Economy").BuyPrice(g)
+	return mod("Economy").BuyPrice(g, ci)
 end
 -- the market price of g in the needy city (web px), for alWorth
 local function px(ci, g)
@@ -347,7 +347,7 @@ function AL.BuyLocal(s, n, want, bridge)
 			AL.Once(s, mk .. "$r", ("no depot room in %s to buy %s"):format(cname(ci), gname(g)))
 			return -1
 		end
-		local p = mod("Economy").BuyPrice(g)
+		local p = mod("Economy").BuyPrice(g, ci)
 		if s.cash < q * p then
 			short = true
 			q = math.floor(math.max(0, s.cash) / p)

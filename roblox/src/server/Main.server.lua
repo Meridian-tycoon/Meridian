@@ -958,7 +958,7 @@ function handlers.buy(player, s, good, qty, ci)
 	end
 	local Sites = require(Shared:WaitForChild("Sites"))
 	local avg, m1, px = Sites.PxMove(s, ci, good, qty, 1) -- web buyGood: depth moves the city price up
-	local cost = Economy.BuyPrice(good) * avg * qty
+	local cost = Economy.BuyPrice(good, ci) * avg * qty
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end

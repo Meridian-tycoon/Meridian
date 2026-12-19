@@ -408,7 +408,7 @@ local function fill(s, ci, t, g, buy)
 	if left <= 0 then
 		return 0
 	end
-	local unit = Economy.BuyPrice(g) * (1 + SM.CT_FEE)
+	local unit = Economy.BuyPrice(g, ci) * (1 + SM.CT_FEE)
 	local v = unit * q
 	if v > left then
 		q = math.floor(q * left / v)

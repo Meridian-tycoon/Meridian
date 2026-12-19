@@ -286,7 +286,7 @@ function Retail.Alerts(s, now, out)
 							a.n[tier] = now
 							local nm = x.cn or b.name
 							local dur = hrs < 1 and (math.floor(hrs * 60 + 0.5) .. " min") or ("%.1f h"):format(hrs)
-							table.insert(out, tier == "empty" and ("Out of stock: %s in %s has stopped selling"):format(nm, c.name) or tier == "critical" and ("Stock critical: %s in %s runs out in ~%s"):format(nm, c.name, dur) or ("Low stock: %s in %s has ~%s left"):format(nm, c.name, dur))
+							table.insert(out, tier == "empty" and ("Out of stock: %s in %s has stopped selling%s"):format(nm, c.name, (x.auto and not Retail.HasMgr(s, x.city)) and " (auto-restock needs a city manager: hire one in the city's Staff tab)" or "") or tier == "critical" and ("Stock critical: %s in %s runs out in ~%s"):format(nm, c.name, dur) or ("Low stock: %s in %s has ~%s left"):format(nm, c.name, dur))
 						end
 					end
 				end
@@ -363,10 +363,27 @@ local function mgrRestock(s, x, c, rate, now, msgs)
 	return cost
 end
 
+-- Roblox migration: auto-restock used to run without a city manager (and gas stations always took depot fuel). Tell each
+-- player once per city (s.rsMig[city]) where they have auto on but no manager.
+function Retail.MigNote(s, msgs)
+	s.rsMig = type(s.rsMig) == "table" and s.rsMig or {}
+	local gas = {}
+	for _, x in ipairs(s.shops or {}) do
+		local k = tostring(x.city)
+		if x.auto and Retail.SUP[x.k] and Data.Cities[x.city] and not s.rsMig[k] and not Retail.HasMgr(s, x.city) then
+			gas[k] = math.max(gas[k] or 1, x.k == "gasstation" and 2 or 1)
+		end
+	end
+	for k, v in pairs(gas) do
+		s.rsMig[k] = true
+		table.insert(msgs, ("Auto-restock in %s now needs a city manager (hire one in the city's Staff tab)%s"):format(Data.Cities[tonumber(k)].name, v == 2 and "; gas stations no longer take depot fuel without one" or ""))
+	end
+end
 -- returns cash spent and a list of log lines (manager short of cash, stock alerts)
 function Retail.Step(s, h, now)
 	now = now or os.time()
 	local spent, msgs = 0, {}
+	Retail.MigNote(s, msgs)
 	for _, x in ipairs(s.shops or {}) do
 		local c = Data.Cities[x.city]
 		local op = 1
