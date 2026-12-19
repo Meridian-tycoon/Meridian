@@ -1,0 +1,44 @@
+-- Stub tests for Shared/ShopPos.lua (web S.pos map placement of shops: autoPos, pickSpot 40 km, Mercator streets).
+-- Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_shoppos.luau -a "$(cat roblox/src/shared/ShopPos.lua)"
+local src = ...
+assert(type(src) == "string", "pass ShopPos.lua")
+local Data = require("../src/shared/GameData")
+local pass, fail = 0, 0
+local function check(n, c, x)
+	if c then pass += 1 else fail += 1 print("FAIL " .. n .. (x ~= nil and (" :: " .. tostring(x)) or "")) end
+end
+local function fnv01(str) -- web hash01 (Travel.Hash01)
+	local h = 2166136261
+	for i = 1, #str do
+		h = bit32.bxor(h, string.byte(str, i))
+		h = (bit32.band(h, 0xffff) * 16777619 + (bit32.rshift(h, 16) * 16777619) % 65536 * 65536) % 4294967296
+	end
+	return (h % 100000) / 100000
+end
+local Mods = { GameData = Data, Travel = { Hash01 = fnv01 }, Retail = { ByKey = { cart = { name = "Street cart" } } } }
+local f = loadstring(src, "ShopPos")
+setfenv(f, setmetatable({ script = { Parent = { WaitForChild = function(_, n) return n end } }, require = function(n) return Mods[n] end }, { __index = getfenv() }))
+local SP = f()
+local c = Data.Cities[1]
+local s = { shops = { { id = 7, k = "cart", city = 1, level = 2 } } }
+local la, lo, placed = SP.Get(s, s.shops[1])
+local km = SP.Km(c, la, lo)
+check("unplaced shop sits at autoPos 0.3-2.5 km", not placed and km >= 0.29 and km <= 2.51, km)
+local la2 = SP.Get(s, s.shops[1])
+check("autoPos is stable", la2 == la)
+check("refuses a shop you don't own", not SP.Set(s, 8, c.lat, c.lon))
+check("refuses NaN", not SP.Set(s, 7, 0 / 0, c.lon))
+check("refuses a spot 100 km out", not SP.Set(s, 7, c.lat + 1, c.lon))
+local ok = SP.Set(s, 7, c.lat + 0.01, c.lon)
+local _, _, pl = SP.Get(s, s.shops[1])
+check("places within 40 km", ok and pl and s.spos["7"].lat == math.floor((c.lat + 0.01) * 1e6 + 0.5) / 1e6)
+local x, z = SP.XZ(c, c.lat + 0.01, c.lon + 0.01)
+local a, b = SP.LL(c, x, z)
+check("street metres round-trip to lat/lon", math.abs(a - (c.lat + 0.01)) < 1e-7 and math.abs(b - (c.lon + 0.01)) < 1e-7)
+check("north is -z, east is +x, about 1.1 km", z < 0 and x > 0 and math.abs(z) > 900 and math.abs(z) < 1600, z)
+s.shops = {}
+SP.Tidy(s)
+check("sold shops lose their spot", next(s.spos) == nil)
+print(("shoppos: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then error("test_shoppos failed") end

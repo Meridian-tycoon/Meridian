@@ -904,6 +904,9 @@ shopRows = function(parent, filterCity, order)
 			pill(br, "Sell " .. money(Retail.Value(b, c, x.level, x.ls) * (x.cm or 1)), "ghost", function()
 				act("sellshop", x.id)
 			end)
+			pill(br, (type(state.spos) == "table" and state.spos[tostring(x.id)]) and "📍 Move on map" or "📍 Place on map", "chip", function()
+				require(Shared:WaitForChild("ShopPos")).Start(x, act, showToast)
+			end)
 			if x.ls then -- web "Rented · $/hr" tag and data-own (pay the other 80%)
 				pill(br, ("Rented · %s/hr · Own premises %s"):format(money(Retail.Rent(b, c, x.city, state)), money(Retail.Cost(b, c) * (1 - Retail.FIT))), "chip", function()
 					act("ownshop", x.k, x.city)
@@ -4599,6 +4602,15 @@ local function renderPhone(target, appKey, plain)
 		n += 1
 		section(body, "🛩 Luxury: homes, jets, boats, cruise ship", n)
 		n = require(Shared:WaitForChild("TravelUI")).Lux(body, n, { row = row, text = text, pill = pill, buttonRow = buttonRow, section = section, act = act, money = money, T = T, SANS = SANS, state = state })
+	elseif app == "stocks" and require(Shared:WaitForChild("StockTabs")).Other(body, {
+		state = state, act = act, text = text, pill = pill, row = row, section = section, buttons = buttonRow, money = money,
+		T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev, repaint = render, make = make, nw = netWorth, go = openBizDash,
+		open = function(k)
+			phoneApp = k
+			render()
+		end,
+	}) then
+		-- web mktApp tabs Futures / Players / My IPO: drawn by Shared/StockTabs.lua
 	elseif app == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}
@@ -4622,6 +4634,9 @@ local function renderPhone(target, appKey, plain)
 		-- web MKD daily candles / line chart (7-28 days) and the RPL rally banner: drawn by Shared/Market.lua (state in Market.ui)
 		Market.ChartUI(body, 3, { make = make, pill = pill, buttons = buttonRow, text = text, T = T, MONO = MONO, SANS = SANS, BOLD = BOLD, repaint = render, mf = mf })
 		for i, a in ipairs(Market.ASSETS) do
+			if not require(Shared:WaitForChild("StockTabs")).Show(a, state) then
+				continue -- web mkTab: Stocks / Crypto / Portfolio
+			end
 			local v = mf and mf:FindFirstChild(a.s)
 			local open = v and v:GetAttribute("Open") or a.p0
 			local p = px[a.s]
@@ -4674,6 +4689,7 @@ local function renderPhone(target, appKey, plain)
 				end)
 			end
 		end
+		require(Shared:WaitForChild("StockTabs")).After(body, { state = state, text = text, row = row, section = section, money = money, T = T, SANS = SANS, MONO = MONO }, 100 + #Market.ASSETS)
 	elseif app == "ant" then
 		text(body, "❄ Station Aurora", 15, T.ink, BOLD, 1)
 		if isDev then
@@ -6032,6 +6048,12 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 		require(Shared:WaitForChild("BasePin")).Sync(s)
 	end)
 	pcall(Interior.SyncRide, s) -- logistics center: a vehicle change while inside re-applies its speed
+	pcall(function() -- 🏪 pins over your shops in the city district you walk (Shared/ShopPos.lua, web S.pos / renderPins)
+		require(Shared:WaitForChild("ShopPos")).Sync(s)
+	end)
+	pcall(function() -- logistics center: pallets on the racks follow the stock (Shared/LcRacks.lua, web buildRacks)
+		require(Shared:WaitForChild("LcRacks")).Sync(s, Interior.Key() == "lc" and Interior.Model() or nil, Interior.ORIGIN, Interior.lcCity)
+	end)
 	if Interior.Key() == "base" then -- at the base: rebuild its buildings only if levels / builds changed (BaseView.Sync)
 		pcall(function() -- an error in the base view must not stop render() below
 			require(Shared:WaitForChild("BaseView")).Sync(s)

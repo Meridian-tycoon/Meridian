@@ -340,6 +340,12 @@ function Sites.Install(handlers)
 		end
 		return false, "Business not found"
 	end
+	-- web pickSpot / confirmPlace: put one of your shops on the map (Shared/ShopPos.lua checks ownership and the 40 km radius)
+	function handlers.shoppos(player, s, id, lat, lon)
+		local SP = require(script.Parent:WaitForChild("ShopPos"))
+		SP.Tidy(s)
+		return SP.Set(s, id, lat, lon)
+	end
 	function handlers.sellshop(player, s, id)
 		for i, x in ipairs(s.shops or {}) do
 			if x.id == id then
@@ -499,6 +505,7 @@ function Sites.Install(handlers)
 		end
 		s.cash -= k
 		table.remove(r.cities, at)
+		Retail.RboAdd(s, tonumber(idx), ci)
 		Retail.RivalBuyout(r, tonumber(idx), k)
 		return true, ("Bought out %s in %s"):format(Retail.RIVALS[tonumber(idx)].n, c.name)
 	end

@@ -392,7 +392,9 @@ function WF.AI(s, quiet, log)
 		s.story.rv.nd[tostring(i)] = s.days or 0
 	end
 	local seed = round(((req("Retail").RIVALS[i] or {}).cap or 0) * 1e9) -- web rivalSeed
-	r.nw = math.max(seed * 0.35, r.nw - amt)
+	if not (req("Retail").Shared or {})[s] then -- web wfApply: no local cut while the world rivals are mirrored
+		r.nw = math.max(seed * 0.35, r.nw - amt)
+	end
 	return o
 end
 

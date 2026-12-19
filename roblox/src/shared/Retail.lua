@@ -162,8 +162,83 @@ function Retail.RivalFee(s, i, fee)
 		r.nw = math.min(1e14, (tonumber(r.nw) or Retail.RivalSeed(i)) + fee * Retail.Rvk(i))
 	end
 end
+-- Shared world rivals (web wrShared / wrMirror 755): the dev account's server publishes {i, nw, c, cs} to meridia_world_v1 key rivals;
+-- every other save mirrors it (Retail.Shared[s] while this server holds the list) and skips its own rival growth (web simDay 4077, wfApply 5158).
+-- s.rbo[i] = city ids bought out locally, kept out of the mirror until the master drops that branch.
+Retail.Shared = setmetatable({}, { __mode = "k" })
+function Retail.Mirror(s, list, quiet)
+	if type(list) ~= "table" or #list ~= #Retail.RIVALS then
+		return {}
+	end
+	local log = {}
+	local rv = Retail.Rivals(s)
+	s.rbo = type(s.rbo) == "table" and s.rbo or {}
+	local owned = {}
+	for _, x in ipairs(s.shops or {}) do
+		owned[x.city] = true
+	end
+	local any = false
+	for _, x in ipairs(list) do
+		local i = tonumber(type(x) == "table" and x.i)
+		local r = i and rv[i]
+		if r and type(x.cs) == "table" then
+			any = true
+			local nw = tonumber(x.nw)
+			if nw and nw == nw and nw >= Retail.RivalSeed(i) * 0.3 then
+				r.nw = math.min(1e14, nw)
+			end
+			local sh, seen = {}, {}
+			for _, id in ipairs(x.cs) do
+				id = tonumber(id)
+				if id and id % 1 == 0 and Data.Cities[id] and not seen[id] and #sh < Retail.RIVAL_MAXC then
+					seen[id] = true
+					table.insert(sh, id)
+				end
+			end
+			local key = tostring(i)
+			local bo, bset = {}, {}
+			for _, id in ipairs(type(s.rbo[key]) == "table" and s.rbo[key] or {}) do
+				if seen[id] and not bset[id] then
+					bset[id] = true
+					table.insert(bo, id)
+				end
+			end
+			s.rbo[key] = #bo > 0 and bo or nil
+			local had = {}
+			for _, id in ipairs(r.cities) do
+				had[id] = true
+			end
+			local nc = {}
+			for _, id in ipairs(sh) do
+				if not bset[id] then
+					table.insert(nc, id)
+					if not quiet and not had[id] and owned[id] then
+						table.insert(log, ("%s opened in your city %s"):format(Retail.RIVALS[i].n, Data.Cities[id].name))
+					end
+				end
+			end
+			r.cities = nc
+		end
+	end
+	if any then
+		Retail.Shared[s] = true
+	end
+	return log
+end
+-- web buyout 1200: a buy-out under the shared world is remembered in s.rbo
+function Retail.RboAdd(s, i, ci)
+	if Retail.Shared[s] then
+		s.rbo = type(s.rbo) == "table" and s.rbo or {}
+		local key = tostring(i)
+		s.rbo[key] = type(s.rbo[key]) == "table" and s.rbo[key] or {}
+		table.insert(s.rbo[key], ci)
+	end
+end
 function Retail.RivalHour(s)
 	local log = {}
+	if Retail.Shared[s] then
+		return log -- web simDay: no local rival growth while the world rivals are mirrored
+	end
 	local owned = {}
 	for _, x in ipairs(s.shops or {}) do
 		owned[x.city] = true

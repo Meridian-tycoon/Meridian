@@ -468,6 +468,39 @@ do
 	check("bzd up without cash refused, nothing charged", not H.bzd(nil, poor, "up", "cart", C3) and poor.cash == 0 and poor.shops[1].level == 1)
 end
 
+
+-- wave 19: shared world rivals (web wrMirror 755, S.rbo, simDay 4077 no local growth)
+do
+	local s = st(1e12)
+	s.shops = { { id = 1, k = "cart", city = 5, level = 1 } }
+	R.Rivals(s)
+	local list = {}
+	for i = 1, #R.RIVALS do
+		list[i] = { i = i, nw = R.RivalSeed(i) * 2, cs = { 1, 2, 5, 5, 999 } }
+	end
+	list[2].nw = 1 -- below 30% of the seed: keep the local value
+	local nw2 = s.rivals[2].nw
+	check("old list without cs mirrors nothing", #R.Mirror(s, { { i = 1, nw = 5 } }) == 0 and not R.Shared[s])
+	local log = R.Mirror(s, list, false)
+	check("mirror copies cities (deduped, valid only)", R.Shared[s] and #s.rivals[1].cities == 3 and s.rivals[1].cities[3] == 5, #s.rivals[1].cities)
+	check("mirror copies net worth, squeezed value ignored", s.rivals[1].nw == R.RivalSeed(1) * 2 and s.rivals[2].nw == nw2)
+	check("opened-in-your-city log", #log >= 1, #log)
+	local before = s.rivals[1].nw
+	R.RivalHour(s)
+	check("no local growth while mirrored", s.rivals[1].nw == before)
+	local cash = s.cash
+	local ok = H.buyout(nil, s, 5, 1)
+	check("buyout records s.rbo", ok and s.cash < cash and s.rbo["1"] and s.rbo["1"][1] == 5)
+	R.Mirror(s, list, true)
+	check("bought-out branch stays out of the mirror", #s.rivals[1].cities == 2)
+	list[1].cs = { 1, 2 }
+	R.Mirror(s, list, true)
+	check("master dropping the branch clears s.rbo", s.rbo["1"] == nil)
+	list[1].cs = { 1, 2, 5 }
+	R.Mirror(s, list, true)
+	check("branch reopened by the master shows again", #s.rivals[1].cities == 3)
+end
+
 print(("sites: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_sites failed")
