@@ -645,8 +645,13 @@ function WF.Back(s, quiet, log)
 	d.oid = (d.oid or 0) + 1
 	o.id, o.fr, o.ty, o.amt, o.exp = tostring(d.oid), fr, ty, amt, os.time() + B.exp * WF.DAY
 	table.insert(off, o)
-	if log and not quiet then -- web stOffer (story layer) shows a news item; here a plain log line
-		table.insert(log, ("Politics: %s offers %s %s"):format(fr, money(amt), o.k == "w" and ("to fight on against " .. o.vs) or ("to raise tension with " .. o.vs)))
+	if log and not quiet then -- web stOffer: Mr Gray brings the offer as a phone message (story journal + log)
+		local ok = pcall(function()
+			require(script.Parent:WaitForChild("Bazaar")).StOffer(s, o, log)
+		end)
+		if not ok then
+			table.insert(log, ("Politics: %s offers %s %s"):format(fr, money(amt), o.k == "w" and ("to fight on against " .. o.vs) or ("to raise tension with " .. o.vs)))
+		end
 	end
 	return o
 end
@@ -654,6 +659,13 @@ end
 function WF.LocalHour(s, quiet, log)
 	pcall(WF.Feud, s, quiet, log)
 	pcall(WF.Back, s, quiet, log)
+	if not quiet then -- web stRvHour B3/B4 echoes of taken offers
+		pcall(function()
+			require(script.Parent:WaitForChild("Bazaar")).StEcho(s, log, function(a, b)
+				return WF.AtWar(s, a, b)
+			end)
+		end)
+	end
 end
 
 -- web tensCost / tensAmt / TENSX
@@ -821,8 +833,15 @@ function WF.Act(s, ctx, a, x, y, z, v)
 			return false, "That offer has expired"
 		end
 		local o = table.remove(off, i)
+		local function story(yes) -- web stOfferDone
+			local lg = {}
+			pcall(function()
+				require(script.Parent:WaitForChild("Bazaar")).StOfferDone(s, o, yes, lg)
+			end)
+			return #lg > 0 and (" · " .. table.concat(lg, " · ")) or ""
+		end
 		if y ~= true then
-			return true, ("Declined %s's money"):format(o.fr)
+			return true, ("Declined %s's money"):format(o.fr) .. story(false)
 		end
 		if o.k == "w" and not findActive(s, o.w) then
 			return false, "That war is over"
@@ -836,7 +855,7 @@ function WF.Act(s, ctx, a, x, y, z, v)
 		if WF.Push and o.to and o.vs then
 			WF.Push(s, o, os.time())
 		end
-		return true, ("%s received from %s"):format(money(o.amt), o.fr)
+		return true, ("%s received from %s"):format(money(o.amt), o.fr) .. story(true)
 	end
 	return false, "Unknown action"
 end

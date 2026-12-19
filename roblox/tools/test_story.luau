@@ -63,7 +63,48 @@ for _, n in ipairs({ "FlNews", "YsLv", "YsStep", "StSeen", "StRv", "StoryStep" }
 	check("B." .. n .. " exists", type(B[n]) == "function")
 end
 if fail > 0 then
-	print(("story: %d passed, %d failed"):format(pass, fail))
+	-- wave 12: WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, B3/B4 echoes)
+do
+	local s = { days = 5, pol = { r = 2, c = "Chad" }, cash = 100 }
+	local log = {}
+	B.StOffer(s, { fr = "Government of Japan", ty = "gov", amt = 5e6, to = "Chad", vs = "Niger", k = "e" }, log)
+	check("Mr Gray: office and minister", has(log, "Good afternoon, 👑 Leader. The office of Shingo Kurata has") and has(log, "take a firmer line with Niger"), log[1])
+	log = {}
+	B.StOffer(s, { fr = "Parcelia", ty = "co", amt = 1e6, to = "Chad", vs = "Niger", k = "w" }, log)
+	check("Mr Gray: company figure", has(log, "Sasha Kovalenko of Parcelia") and has(log, "press on against"), log[1])
+	for _ = 1, 3 do
+		B.StOfferDone(s, { fr = "X" }, false, log)
+	end
+	check("3 declines: Nwosu thanks", has(log, "Dr Amara Nwosu") and s.story.rv.off.declined == 3)
+	local n0 = #log
+	B.StOfferDone(s, { fr = "X" }, false, log)
+	local nw = 0
+	for _, l in ipairs(log) do
+		nw += l:find("Nwosu", 1, true) and 1 or 0
+	end
+	check("Nwosu only once", nw == 1 and #log == n0 + 1)
+	local t = { days = 10, cash = 100 }
+	local lg = {}
+	for i = 1, 3 do
+		B.StOfferDone(t, { fr = "Y", amt = i * 1e6, to = "A", vs = "B" }, true, lg)
+	end
+	check("3rd taken: Priya calls", has(lg, "Priya Lindqvist") and t.story.rv.pc and t.story.rv.pc.d == 10 and t.cash == 100)
+	check("answer no comment", B.StPriyaAns(t, false, lg) == true and t.story.rv.pc == nil)
+	check("no call: refused", B.StPriyaAns(t, true, lg) == false)
+	t.story.rv.off.pr = 0
+	lg = {}
+	B.StEcho(t, lg, function(a, b) return a == "A" and b == "B" end)
+	check("echo on war: Counting House + Priya", has(lg, "Counting House") and has(lg, "tied to A and B"))
+	local q = { 0.1, 0 }
+	local ok = B.StPriyaAns(t, true, lg, function() return table.remove(q, 1) or 0 end)
+	check("talk: Ines leak at 35%", ok and has(lg, "Ines Barros (leak)") and t.story.rv.off.il == 30)
+	t.days = 20
+	B.StEcho(t, lg, function() return false end)
+	check("echoes expire after 3 days", #t.story.rv.ech == 0)
+	local old = { days = 1 }
+	check("old save: no Priya call", B.StPriyaAns(old, true, {}) == false)
+end
+print(("story: %d passed, %d failed"):format(pass, fail))
 	error("story API missing")
 end
 
@@ -278,6 +319,47 @@ do
 	check("repeat pair muted", not has(log, "snubs"))
 end
 
+-- wave 12: WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, B3/B4 echoes)
+do
+	local s = { days = 5, pol = { r = 2, c = "Chad" }, cash = 100 }
+	local log = {}
+	B.StOffer(s, { fr = "Government of Japan", ty = "gov", amt = 5e6, to = "Chad", vs = "Niger", k = "e" }, log)
+	check("Mr Gray: office and minister", has(log, "Good afternoon, 👑 Leader. The office of Shingo Kurata has") and has(log, "take a firmer line with Niger"), log[1])
+	log = {}
+	B.StOffer(s, { fr = "Parcelia", ty = "co", amt = 1e6, to = "Chad", vs = "Niger", k = "w" }, log)
+	check("Mr Gray: company figure", has(log, "Sasha Kovalenko of Parcelia") and has(log, "press on against"), log[1])
+	for _ = 1, 3 do
+		B.StOfferDone(s, { fr = "X" }, false, log)
+	end
+	check("3 declines: Nwosu thanks", has(log, "Dr Amara Nwosu") and s.story.rv.off.declined == 3)
+	local n0 = #log
+	B.StOfferDone(s, { fr = "X" }, false, log)
+	local nw = 0
+	for _, l in ipairs(log) do
+		nw += l:find("Nwosu", 1, true) and 1 or 0
+	end
+	check("Nwosu only once", nw == 1 and #log == n0 + 1)
+	local t = { days = 10, cash = 100 }
+	local lg = {}
+	for i = 1, 3 do
+		B.StOfferDone(t, { fr = "Y", amt = i * 1e6, to = "A", vs = "B" }, true, lg)
+	end
+	check("3rd taken: Priya calls", has(lg, "Priya Lindqvist") and t.story.rv.pc and t.story.rv.pc.d == 10 and t.cash == 100)
+	check("answer no comment", B.StPriyaAns(t, false, lg) == true and t.story.rv.pc == nil)
+	check("no call: refused", B.StPriyaAns(t, true, lg) == false)
+	t.story.rv.off.pr = 0
+	lg = {}
+	B.StEcho(t, lg, function(a, b) return a == "A" and b == "B" end)
+	check("echo on war: Counting House + Priya", has(lg, "Counting House") and has(lg, "tied to A and B"))
+	local q = { 0.1, 0 }
+	local ok = B.StPriyaAns(t, true, lg, function() return table.remove(q, 1) or 0 end)
+	check("talk: Ines leak at 35%", ok and has(lg, "Ines Barros (leak)") and t.story.rv.off.il == 30)
+	t.days = 20
+	B.StEcho(t, lg, function() return false end)
+	check("echoes expire after 3 days", #t.story.rv.ech == 0)
+	local old = { days = 1 }
+	check("old save: no Priya call", B.StPriyaAns(old, true, {}) == false)
+end
 print(("story: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("story tests failed")
