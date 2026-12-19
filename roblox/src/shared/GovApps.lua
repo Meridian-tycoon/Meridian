@@ -806,6 +806,21 @@ function W.mba(body, ctx)
 	B.txt(right, ("🏰 %s base"):format(m.cty), 14, C.ink, BOLD)
 	B.m(right, p.c == m.cty and "Your base is active." or ("Inactive: you no longer govern %s."):format(m.cty))
 	B.pk(right, "Land", ("%s%s · %d/%d plots cleared · %d built"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or "", pl, cap, used))
+	do -- web mbaView: go and see the base (client-side 3D view, nothing saved or sent)
+		local okB, BV = pcall(require, Shared:WaitForChild("BaseView"))
+		local can, why = false, nil
+		if okB then
+			can, why = BV.Can(s)
+		end
+		B.b(right, "🗺 Visit base", function()
+			if ctx.room then
+				ctx.room("base", ("🏰 %s military base"):format(m.cty or ""))
+			end
+		end, nil, not can or not ctx.room)
+		if okB and not can and why then
+			B.m(right, why)
+		end
+	end
 	if pl < cap then
 		local pc = math.floor(Office.MB.plot.c * Office.MB.plot.g ^ pl + 0.5)
 		B.b(right, ("🚧 Clear plot %d · %s"):format(pl + 1, money(pc)), function()
