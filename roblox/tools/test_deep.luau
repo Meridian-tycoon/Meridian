@@ -510,6 +510,21 @@ do
 	table.remove(s.mb.b, 11)
 	check("old station off the map: place free", D.Act(s, ctx(), "place") == true and D.Placed(s).lv == 2)
 end
+-- wave 12: AI scout marks (web aiScout)
+do
+	local s = { pol = { r = 1, c = "Me" }, mbai = { g = { { c = "Brazil", at = 1795064400 }, { c = "Me", at = 0 } } } }
+	local t0 = 1795064400 + 10 * DAY
+	check("none before 10 game days", next(D.AiScout(s, t0 - 1)) == nil)
+	local m = D.AiScout(s, t0)
+	local k, v = next(m)
+	check("one system on day 10", k and next(m, k) == nil and v.c == "Brazil" and v.t == t0 and D.BY[k].gi == 1)
+	local c = 0
+	for _ in pairs(D.AiScout(s, t0 + 5 * DAY)) do
+		c += 1
+	end
+	check("one more each game day, never your own country", c >= 4 and c <= 6, c)
+	check("old save: nothing", next(D.AiScout({}, t0)) == nil)
+end
 print(("deep: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

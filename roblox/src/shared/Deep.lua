@@ -364,6 +364,44 @@ local function hasWar(s)
 	end
 	return false
 end
+-- web AISCFG / aiSt / aiScout: AI Mars governments (s.mbai.g, Mars.AiTick) scout Milky Way systems, one a game day from 10 game days
+-- after landing (40 max; Roblox has 24 systems a galaxy). Display only: returns {system id = {c, t}} (the earliest AI to reach it).
+D.AISC = { st = 10, max = 40, gap = 1, from = 1795064400 }
+local function h32(u) -- FNV-1a 32-bit (web spH), split multiply so it stays exact
+	local h = 2166136261
+	for i = 1, #u do
+		h = bit32.bxor(h, string.byte(u, i))
+		h = (bit32.band(h, 0xffff) * 16777619 + bit32.rshift(h, 16) * 16777619 % 65536 * 65536) % 4294967296
+	end
+	return h
+end
+function D.AiScout(s, now)
+	local m = {}
+	local me = s.pol and (s.pol.r or -1) >= 1 and s.pol.c
+	for _, g in ipairs(type(s.mbai) == "table" and type(s.mbai.g) == "table" and s.mbai.g or {}) do
+		if type(g) == "table" and type(g.c) == "string" and g.c ~= me then
+			local t0 = math.max(D.AISC.from, (tonumber(g.at) or 0) + D.AISC.st * DAY)
+			if now >= t0 then
+				local n = math.min(D.AISC.max, D.NSYS, 1 + math.floor((now - t0) / (D.AISC.gap * DAY)))
+				local got = {}
+				for i = 0, n * 3 - 1 do
+					if #got >= n then
+						break
+					end
+					local id = 100 + 1 + h32(g.c .. ":sc:" .. i) % D.NSYS
+					if not table.find(got, id) then
+						local t = t0 + #got * D.AISC.gap * DAY
+						table.insert(got, id)
+						if not m[id] or m[id].t > t then
+							m[id] = { c = g.c, t = t }
+						end
+					end
+				end
+			end
+		end
+	end
+	return m
+end
 -- web SHPCFG trade and fuel market: sm sale base, st standing per cargo, px cargo price per t, fuel price per unit, packs
 D.SHPC = { sm = 1.3, st = 2, px = 2e8, fuel = 1e10, pack = { 10, 50 } }
 D.PRM = { Low = 0.8, Normal = 1, High = 1.2 }
@@ -1363,7 +1401,8 @@ local function galaxyUI(body, kit)
 						local r = kit.row(body, n)
 						local who = st >= 1 and sy.sp and (" · 👽 " .. D.SP[sy.sp].n) or ""
 						local line = st == 0 and ("Unknown system · %d ly"):format(sy.d) or ("%s · %d ly · %s%s%s"):format(sy.name, sy.d, sy.res, who, st >= 2 and (" · " .. kit.money(D.OpDay(sy.id)) .. "/day") or "")
-						kit.text(r, (has and "🏗️ " or "") .. line, 12, st > 0 and T.ink or T.muted, kit.SANS, 1)
+						local ai = gi == 1 and D.AiScout(s, now)[sy.id]
+						kit.text(r, (has and "🏗️ " or "") .. line .. (ai and (" · 🔴 first scouted by %s (AI government)"):format(ai.c) or ""), 12, st > 0 and T.ink or T.muted, kit.SANS, 1)
 						local b = kit.buttons(r, 2)
 						local flying = false
 						for _, p in ipairs(g.pr or {}) do
