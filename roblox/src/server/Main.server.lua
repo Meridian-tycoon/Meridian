@@ -99,6 +99,7 @@ end)
 if not okStore then
 	warn("Meridia: DataStores unavailable (turn on Studio API access in Game Settings > Security). Progress won't save.")
 end
+local SL = require(Shared:WaitForChild("SaveLock")).Roblox() -- one server per save (Shared/SaveLock.lua)
 
 -- One stock exchange per server (web world/nyse): owner's user id in the DataStore, mirrored to ReplicatedStorage.NyseOwner.
 -- known = this server has read (or atomically written) world_nyse at least once; until then it never claims or takes the exchange
@@ -330,6 +331,10 @@ local function save(player)
 	local s = states[player]
 	if not (s and store) then
 		return
+	end
+	if not SL.Held(player.UserId) then
+		warn("Meridia: save lock not held, not saving", player.Name)
+		return false
 	end
 	s.offT = os.time() -- offline catch-up stamp (Shared/Offline.lua)
 	local ok, err = pcall(function()
@@ -2296,6 +2301,13 @@ Players.PlayerAdded:Connect(function(player)
 		-- Offline catch-up (Shared/Offline.lua, web catchUp/accrue/saleTick, OFFCAP 30 days): once per join, the window starts at
 		-- the later of the save's stamp and a per-player ledger moved forward by one atomic UpdateAsync, so a stale or duplicate
 		-- save never pays the same hours twice; no ledger (DataStore off or error) = no catch-up.
+		if not SL.Acquire(player.UserId) then
+			player:Kick("Your save is open on another server. Wait a minute and rejoin.")
+			return
+		elseif not player.Parent then
+			SL.Release(player.UserId)
+			return
+		end
 		local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
 		local prev, okL = nil, false
 		if store then
@@ -2374,6 +2386,7 @@ Players.PlayerAdded:Connect(function(player)
 			states[player] = s
 			save(player)
 			states[player] = nil
+			SL.Release(player.UserId)
 			return
 		end
 		states[player] = s
@@ -2486,9 +2499,9 @@ do
 			name = string.sub(player.Name, 1, 20),
 			dev = Economy.IsDev(player),
 			now = os.time(),
-			-- true only if the save was written; a no-op once the player left or was loaded again (s is no longer theirs)
+			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -2628,6 +2641,7 @@ Players.PlayerRemoving:Connect(function(player)
 		pcall(civLeave, player, s0)
 	end
 	save(player)
+	SL.Release(player.UserId)
 	states[player] = nil
 	NYSE.ls[player.UserId] = nil -- LostCheck note: a rejoin starts over
 	PA.qAt[player.UserId] = nil
@@ -2638,6 +2652,7 @@ game:BindToClose(function()
 	for _, p in ipairs(Players:GetPlayers()) do
 		save(p)
 	end
+	SL.ReleaseAll()
 end)
 game:BindToClose(function()
 	MKT.sm:Release(os.time()) -- the market runner frees the lease
@@ -2902,9 +2917,7 @@ end
 -- the inbox when they join, every minute and on a MessagingService ping ("meridia_xf"); a recipient in this server is swept at once.
 -- Without the DataStore API (Studio without API access, XF.ds nil) Send Money falls back to the old same-server direct transfer
 -- (Online.Act). With the API, sends are refused while the availability probe is pending or failed ("The bank is unavailable").
--- Join window: a player's first Online.JOIN (20) seconds are not swept and can't send, because a quick server hop lets the old
--- server's PlayerRemoving save land after this server's transfer save and overwrite it. This only narrows that race for transfers;
--- a real session lock on the player save is a separate, game-wide save issue.
+-- Join window: a player's first Online.JOIN (20) s are not swept and can't send (old guard for a server hop; SaveLock now covers it).
 local joinSyncing -- (player) -> true in the join window; the player goods exchange below uses it too
 do
 	local XO = require(Shared:WaitForChild("Online"))
@@ -2957,9 +2970,9 @@ do
 				return Economy.IsDev({ UserId = uid })
 			end,
 			devPending = Economy.DevPending,
-			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -3209,9 +3222,9 @@ do
 			id = function()
 				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 			end,
-			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -3494,7 +3507,7 @@ do
 				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 			end,
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -3823,7 +3836,7 @@ do
 			end,
 			devPending = Economy.DevPending,
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId) then
 					warn("Meridia: grant save skipped for", player.Name, "(no DataStore or the save is no longer loaded)")
 					return false
 				end
@@ -3917,9 +3930,9 @@ do
 			stock = function(sym)
 				return EXS.inv[sym] or 0
 			end,
-			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId) then
 					return false
 				end
 				local ok, err = pcall(function()
