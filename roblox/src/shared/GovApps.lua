@@ -1344,7 +1344,7 @@ function W.ars(body, ctx)
 						ctx.act("army", "fire", k, i, sure and 1 or nil)
 					end, "red")
 				end
-				if table.find(v.wars, n) and v.msl >= 2 then
+				if v.msl >= 2 then -- web wpnBarrage: peacetime targets too (server checks wmdPeaceOk)
 					B.b(r, ("🎆 ×%d"):format(math.min(Army.BARRAGE.n, v.msl)), function()
 						ctx.act("army", "barrage", i)
 					end, "warn")
