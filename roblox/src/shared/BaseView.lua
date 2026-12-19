@@ -5,7 +5,8 @@
 -- PR 1 of 4 (roblox-plan/military-units.md): ground, ring road, access road, fence, gate, 4 watchtowers, Command Post.
 -- PR 2: the seven base buildings (BaseModels.lua) on their pads, scaffolding and countdown labels while being built,
 -- rebuilt only when BV.Sig changes. PR 3: parked unit models (Shared/BaseUnits/*.lua from roblox/tools/export_mil.py) with a
--- count / strength label per group, shown by the web rule (BV.UnitSet). The globe pin (PR 4) comes later; part budget 1,500.
+-- count / strength label per group, shown by the web rule (BV.UnitSet). PR 4: the 🏰 globe pin (BasePin.lua) and a change of
+-- graphics trim rebuilding the whole compound. Part budget: whole base under 1,500 at full detail, under 400 at low trim.
 local BV = {}
 
 -- web MBA_HALF: half-width of the fenced compound in metres, by land size (web default 80)
@@ -601,7 +602,7 @@ function BV.Buildings(s, now)
 end
 
 -- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count,
--- the Buildings model and the timer labels.
+-- the Buildings model, the timer labels and every part tuple (compound, buildings and units; web metres, for BV.Unstick).
 function BV.Build(s, now)
 	local m = s.mbase
 	local low = BV.Low(s)
@@ -614,7 +615,7 @@ function BV.Build(s, now)
 		mk(p, model, O, SC)
 		cnt += 1
 	end
-	local bld, nb, labels = BV.Buildings(s, now)
+	local bld, nb, labels, BP = BV.Buildings(s, now)
 	bld.Parent = model
 	cnt += nb
 	-- "Leave the base" at the gate: the client's room handler (Interior.OnUse "exit") takes the player back
@@ -639,7 +640,9 @@ function BV.Build(s, now)
 	a.Parent = model
 	cnt += 1
 	local sp = BV.Spawn(m.sz)
-	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt, bld, labels
+	local all = table.clone(L)
+	table.move(BP, 1, #BP, #all + 1, all)
+	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt, bld, labels, all
 end
 
 -- Leave through the client's room handler (Interior.OnUse "exit": Interior.Exit, the room bar hidden, the HUD back), or
@@ -697,6 +700,7 @@ function BV.Enter(s)
 		s = s,
 		sig = BV.Sig(s, now),
 		sz = s.mbase.sz,
+		low = BV.Low(s),
 		bld = bld,
 		labels = labels,
 	}
@@ -858,12 +862,20 @@ function BV.Sync(s, now)
 		return false
 	end
 	cur.sig = sig
-	if s.mbase.sz ~= cur.sz then
-		local model, _, _, bld, labels = BV.Build(s, now)
+	local low = BV.Low(s)
+	if s.mbase.sz ~= cur.sz or low ~= cur.low then
+		-- a new land size, or the graphics trim changed (Roblox graphics quality / s.set.gfx): the whole compound is
+		-- rebuilt, so the fence, towers and Command Post follow the trim too, not only the buildings
+		local resize = s.mbase.sz ~= cur.sz
+		local model, _, _, bld, labels, P = BV.Build(s, now)
 		model.Parent = workspace
 		cur.model:Destroy()
-		cur.model, cur.bld, cur.labels, cur.sz = model, bld, labels, s.mbase.sz
-		toSpawn(s.mbase.sz)
+		cur.model, cur.bld, cur.labels, cur.sz, cur.low = model, bld, labels, s.mbase.sz, low
+		if resize then
+			toSpawn(s.mbase.sz)
+		else
+			unstick(P, s.mbase.sz)
+		end
 	else
 		cur.bld:Destroy()
 		local bld, _, labels, P = BV.Buildings(s, now)
