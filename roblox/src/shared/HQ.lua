@@ -1,7 +1,7 @@
 -- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
 -- and the HQ network. A Luau copy of index.html (hqCost, hqUpkeep, hqCity, HQNET, regFeeBiz,
--- taxableRates, runTax, taxCap, audits, renderHQ). Tax law isn't ported yet, so every country
--- uses the default 20% registered / 40% unregistered rates.
+-- taxableRates, runTax, taxCap, audits, renderHQ). Registered profit is weighted by the country's tax law (taxRateC / 20%),
+-- unregistered by (taxRateC + 20%) / 40% (web taxableRates).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
@@ -14,7 +14,7 @@ HQ.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
 HQ.TAXDAYS = 7
 HQ.TAXP = HQ.TAXDAYS * 24 * 3600
 HQ.TAX_REG, HQ.TAX_UNREG = 0.2, 0.4
-HQ.NET = { per = 0.03, cap = 0.15, link = 0.5, up = 0.25, perk = 0.75 }
+HQ.NET = { per = 0.03, cap = 0.15, link = 0.5, up = 0.25, ship = 0.75, perk = 0.75 }
 HQ.BONUS = 0.08
 -- Tax evasion (EVADE): hide 0/25/50/75% of taxable profit. Heat rises while hiding; audits claw it back.
 HQ.EVADE = { lv = { 0, 0.25, 0.5, 0.75 }, gain = { 0, 4, 9, 18 }, decay = 3, pen = 1.5, lockD = 3 }
@@ -156,17 +156,36 @@ function HQ.AssetName(b)
 	return op and op.name or b.op
 end
 
--- Hourly upkeep of all HQs and links.
+-- web hqShip: freight between two countries whose HQs are linked uses 25% less fuel
+function HQ.Ship(s, from, to)
+	local c, d = Data.Cities[tonumber(from) or 0], Data.Cities[tonumber(to) or 0]
+	if not (c and d) or c.country == d.country or not s.hqlink then
+		return 1
+	end
+	local a, b = c.country, d.country
+	if a > b then
+		a, b = b, a
+	end
+	return (s.hqlink[a .. "|" .. b] and HQ.City(s, a) and HQ.City(s, b)) and HQ.NET.ship or 1
+end
+local function unh(s, ci)
+	return require(Shared:WaitForChild("Civil")).Unh(s, ci)
+end
+-- Hourly upkeep of all HQs and links (web hqTotalUpkeep / hqNetUp: none for an uninhabitable city, or a link touching one).
 function HQ.TotalUpkeep(s)
 	local u = 0
 	for id in pairs(s.hq or {}) do
 		local c = Data.Cities[tonumber(id)]
-		if c then
+		if c and not unh(s, tonumber(id)) then
 			u += HQ.Upkeep(c)
 		end
 	end
 	for _, l in ipairs(HQ.Links(s)) do
-		u += HQ.LinkUp(s, l[1], l[2])
+		local _, ia = HQ.City(s, l[1])
+		local _, ib = HQ.City(s, l[2])
+		if not (unh(s, ia) or unh(s, ib)) then
+			u += HQ.LinkUp(s, l[1], l[2])
+		end
 	end
 	return u
 end
@@ -203,22 +222,43 @@ end
 
 -- Taxes ------------------------------------------------------------------------
 -- Positive profit per real hour, split into registered and unregistered. shopsOnly: shops only (offline catch-up, Offline.lua).
+-- web taxableRates: wr = taxRateC / TAX_REG for registered profit, wu = (taxRateC + 0.2) / TAX_UNREG for unregistered;
+-- occupied rental property counts too (askRent × rentLaw × dmgMult), registered when the country has your HQ.
 function HQ.Taxable(s, shopsOnly)
 	local reg, un = 0, 0
+	local function wu(c)
+		return (Gov.TaxRate(s, c) + 0.2) / HQ.TAX_UNREG
+	end
 	for _, b in ipairs(shopsOnly and {} or s.biz or {}) do
+		local c = Data.Cities[b.city]
 		local p = math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
-		if b.reg and HQ.Has(s, Data.Cities[b.city]) then
-			reg += p * Gov.TaxRate(s, Data.Cities[b.city]) / HQ.TAX_REG
-		else
-			un += p
+		if b.reg and HQ.Has(s, c) then
+			reg += p * Gov.TaxRate(s, c) / HQ.TAX_REG
+		elseif c then
+			un += p * wu(c)
 		end
 	end
 	for _, x in ipairs(s.shops or {}) do
+		local c = Data.Cities[x.city]
 		local p = math.max(0, HQ.ShopProfit(s, x))
-		if x.reg and HQ.Has(s, Data.Cities[x.city]) then
-			reg += p * Gov.TaxRate(s, Data.Cities[x.city]) / HQ.TAX_REG
-		else
-			un += p
+		if x.reg and HQ.Has(s, c) then
+			reg += p * Gov.TaxRate(s, c) / HQ.TAX_REG
+		elseif c then
+			un += p * wu(c)
+		end
+	end
+	if not shopsOnly and s.props and #s.props > 0 then
+		local Pr, Civil = require(Shared:WaitForChild("Props")), require(Shared:WaitForChild("Civil"))
+		for _, pr in ipairs(s.props) do
+			local c = Data.Cities[pr.city]
+			if c and pr.occ and not Civil.Unh(s, pr.city) then
+				local v = Pr.AskRent(pr) * Gov.RentLaw(s, c) * Civil.DmgMult(s, pr.city)
+				if HQ.Has(s, c) then
+					reg += v * Gov.TaxRate(s, c) / HQ.TAX_REG
+				else
+					un += v * wu(c)
+				end
+			end
 		end
 	end
 	return reg, un
@@ -263,7 +303,8 @@ function HQ.Hour(s, incHr, nw)
 		t.lock = os.time() + HQ.EVADE.lockD * 3600
 		table.insert(log, ("Tax audit: evasion found. Paid $%d in back taxes and fines. Evasion locked for %d days"):format(math.floor(due), HQ.EVADE.lockD))
 	end
-	-- audits: each unregistered business adds 0.2%/hr in its city; fine 15% of their value
+	-- web audits: each unregistered asset adds 0.2%/hr in its city (× lawRisk); fine 15% of their value (a site counts its plot price);
+	-- 3+ unregistered assets in the city also mean an arrest for tax evasion (10 h)
 	local per = {}
 	for _, b in ipairs(s.biz or {}) do
 		if not b.reg then
@@ -271,7 +312,7 @@ function HQ.Hour(s, incHr, nw)
 			if op and c then
 				local e = per[b.city] or { n = 0, v = 0 }
 				e.n += 1
-				e.v += Economy.Value(b)
+				e.v += b.size and Economy.PlotPrice(c, b.zone or Economy.ZoneOf(op) or "farm", b.size) or Economy.Value(b)
 				per[b.city] = e
 			end
 		end
@@ -284,12 +325,22 @@ function HQ.Hour(s, incHr, nw)
 			per[x.city] = e
 		end
 	end
+	local UG = require(Shared:WaitForChild("Underground"))
+	local risk = UG.LawRisk(s)
 	for ci, e in pairs(per) do
-		if math.random() < 0.002 * e.n then
+		if math.random() < 0.002 * e.n * risk then
 			local fine = math.min(math.floor(e.v * 0.15 + 0.5), math.floor(HQ.TaxCap(incHr, nw)))
 			s.cash -= fine
 			table.insert(log, ("Tax audit in %s: fined $%d for %d unregistered asset%s"):format(Data.Cities[ci].name, fine, e.n, e.n > 1 and "s" or ""))
+			if e.n >= 3 and not (s.jail and (s.jail["until"] or 0) > os.time()) then
+				UG.Arrest(s, "tax evasion", 10, Data.Cities[ci], true, s.devp)
+			end
 		end
+	end
+	-- web runTax: one warning once unregistered tax passes max($2k, 24 h of income)
+	if not s.tax.warned and s.tax.unreg > 0 and s.tax.unreg * HQ.TAX_UNREG > math.max(2000, 24 * math.max(1, incHr or 0)) then
+		s.tax.warned = 1
+		table.insert(log, ("Tax warning: $%d unregistered tax building up (40%% rate + audits). Open an HQ in the country to register and pay 20%%"):format(math.floor(s.tax.unreg * HQ.TAX_UNREG)))
 	end
 	local now = os.time()
 	while now >= s.tax.start + HQ.TAXP do
@@ -298,8 +349,12 @@ function HQ.Hour(s, incHr, nw)
 		s.cash -= due
 		s.tax.paid += due
 		table.insert(log, ("Tax year closed: paid $%d%s"):format(due, due < full and (" (capped, $" .. (full - due) .. " written off)") or ""))
+		if due < full and full > 0 then -- web: a capped bill scales the saved evasion down too
+			t.ev *= due / full
+			t.saved *= due / full
+		end
 		s.tax.start += HQ.TAXP
-		s.tax.reg, s.tax.unreg = 0, 0
+		s.tax.reg, s.tax.unreg, s.tax.warned = 0, 0, nil
 	end
 	return log
 end

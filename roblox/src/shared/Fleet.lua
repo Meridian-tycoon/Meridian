@@ -485,9 +485,11 @@ function Fleet.CapU(v, g, s)
 end
 -- Fuel for a leg: full-load cost per km × (40% fixed + 60% by load).
 -- web vFuel: x the fuel price index (fuelM)
-function Fleet.Fuel(v, km, tons)
+-- web vFuel: × hqShip(c, d) (0.75 between two countries whose HQs are linked) when the save and both cities are given
+function Fleet.Fuel(v, km, tons, s, from, to)
 	local V = Fleet.ByKey[v.type]
-	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1)) * Fleet.FuelM()
+	local sh = (s and from and to) and require(Shared:WaitForChild("HQ")).Ship(s, from, to) or 1
+	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1)) * sh * Fleet.FuelM()
 end
 -- Travel time in seconds: speed is km per game day (one real hour).
 function Fleet.LegSec(v, from, to, s)
@@ -528,7 +530,7 @@ function Fleet.Depart(s, v, to, g, qmax, emb)
 		q = math.max(0, math.min(q, math.floor(qmax)))
 	end
 	local km = Fleet.Km(Data.Cities[from], Data.Cities[to])
-	local fuel = Fleet.Fuel(v, km, q * (g and Fleet.Tpu(g) or 0))
+	local fuel = Fleet.Fuel(v, km, q * (g and Fleet.Tpu(g) or 0), s, from, to)
 	if s.cash < fuel then
 		return false, ("Fuel costs $%d"):format(math.ceil(fuel))
 	end
