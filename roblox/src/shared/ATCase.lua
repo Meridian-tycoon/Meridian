@@ -38,6 +38,9 @@ C.SKEW = 600 -- times up to this far ahead of our clock are held (clamped), furt
 C.KMAX = 40 -- web mlLeadSweep: credited / ruled ids kept
 C.ST = { p = true, o = true, w = true, d = true, paid = true, bribed = true }
 C.UMAXID = 2 ^ 53 - 1
+C.RCD = 2 -- seconds between one Leader's rulings
+C.RES = 0.3 -- rulings leave this share of the UpdateAsync request budget to saves and sweeps
+C.RT = {} -- UserId -> time of the last ruling that reached the store
 
 local function fin(x)
 	return type(x) == "number" and x == x and x > -math.huge and x < math.huge
@@ -173,9 +176,10 @@ function C.Pick(rec, me, now)
 	return b
 end
 
--- ---------- store helpers. st.get(key) -> ok, raw ; st.upd(key, fn) -> ok. ok == nil: skipped (no request budget). ----------
+-- ---------- store helpers. st.get(key) -> ok, raw ; st.upd(key, fn, keep) -> ok. ok == nil: skipped (no request budget, or
+-- less than keep (share of the full budget) left). ----------
 -- f(rec) changes rec and returns true to write it, or returns nothing to leave the record as it is.
-local function upd(st, n, now, D, f)
+local function upd(st, n, now, D, f, keep)
 	local fut = false
 	local ok = st.upd(C.Key(n), function(old)
 		local rec = C.Clean(old, now, n, D)
@@ -188,7 +192,7 @@ local function upd(st, n, now, D, f)
 			return rec
 		end
 		return nil
-	end)
+	end, keep)
 	if ok and fut then
 		return false
 	end
@@ -542,6 +546,19 @@ function C.Rule(s, ctx, st, id, v, log)
 	local AT = req("Antitrust")
 	local D = AT.D
 	local now, me = ctx.now, ctx.uid
+	-- only a case on my own card (web ML.inbox.find), at most one ruling per C.RCD s, before any DataStore call
+	local mine = false
+	for _, x in ipairs(type(AT.S(s).ib) == "table" and s.ml.ib or {}) do
+		mine = mine or (type(x) == "table" and x.id == id)
+	end
+	if not mine then
+		return false, "No such case for you"
+	end
+	local t = fin(ctx.clk) and ctx.clk or now
+	if C.RT[me] and math.abs(t - C.RT[me]) < C.RCD then
+		return false, "Wait a moment before ruling again"
+	end
+	C.RT[me] = t
 	local got, why
 	local ok = upd(st, L, now, D, function(rec)
 		got, why = nil, nil
@@ -561,7 +578,7 @@ function C.Rule(s, ctx, st, id, v, log)
 		end
 		got = table.clone(x)
 		return true
-	end)
+	end, C.RES)
 	if ok == nil then
 		return false, "Busy, try again in a moment"
 	elseif not ok then
@@ -636,11 +653,16 @@ function C.Roblox(E)
 	pcall(function()
 		X.ds = DSS:GetDataStore("meridia_atc_v1")
 	end)
-	local function budget(kind)
+	local Players = game:GetService("Players")
+	Players.PlayerRemoving:Connect(function(p)
+		C.RT[p.UserId] = nil
+	end)
+	-- keep: share of the full budget (60 + 10 per player a minute) to leave unspent
+	local function budget(kind, keep)
 		local ok, n = pcall(function()
 			return DSS:GetRequestBudgetForRequestType(Enum.DataStoreRequestType[kind])
 		end)
-		return not ok or type(n) ~= "number" or n >= 1
+		return not ok or type(n) ~= "number" or n >= math.max(1, (keep or 0) * (60 + 10 * #Players:GetPlayers()))
 	end
 	X.st = {
 		get = function(k)
@@ -660,8 +682,8 @@ function C.Roblox(E)
 			X.bad = not ok and (X.bad or os.clock()) or nil
 			return ok, v
 		end,
-		upd = function(k, fn)
-			if not budget("UpdateAsync") then
+		upd = function(k, fn, keep)
+			if not budget("UpdateAsync", keep) then
 				return nil
 			end
 			local ok = pcall(function()
@@ -687,7 +709,7 @@ function C.Roblox(E)
 		local function alive()
 			return E.st[p] == s
 		end
-		return { uid = p.UserId, name = p.Name, now = os.time(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
+		return { uid = p.UserId, name = p.Name, now = os.time(), clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
 			return alive() and E.sv ~= nil and E.sv(p) == true and alive()
 		end }
 	end

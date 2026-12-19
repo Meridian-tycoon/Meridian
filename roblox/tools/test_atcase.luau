@@ -128,7 +128,7 @@ local function copy(v)
 	end
 	return t
 end
-local store = { val = {}, fail = false, nobudget = false, gets = 0, sets = 0 }
+local store = { val = {}, fail = false, nobudget = false, gets = 0, sets = 0, ups = 0 }
 -- store.hook(kind): runs once, as if other code ran while this call yielded (e.g. the player leaves)
 local function yielded(kind)
 	local h = store.hook
@@ -150,7 +150,9 @@ local ST = {
 		yielded("get")
 		return true, v
 	end,
-	upd = function(k, fn)
+	upd = function(k, fn, keep)
+		store.ups += 1
+		store.keep = keep
 		if store.nobudget then
 			return nil
 		end
@@ -203,8 +205,10 @@ end
 local function ctxA(dev)
 	return { uid = A, name = "Accused", now = clock, dev = dev or false }
 end
+local clk = 0 -- os.clock for the ruling cooldown: each Leader call is a few seconds after the last
 local function ctxL(uid, lead, nm)
-	return { uid = uid or B, name = nm or "Bob", now = clock, dev = false, lead = lead == nil and N or lead or nil }
+	clk += 5
+	return { uid = uid or B, name = nm or "Bob", now = clock, clk = clk, dev = false, lead = lead == nil and N or lead or nil }
 end
 local function cases()
 	local r = store.val[KEY]
@@ -329,7 +333,7 @@ do
 	check("Leader remembers the ruling", L.ml.rl[id] and L.ml.rl[id].fine == only().fine)
 	check("card no longer lists it", #L.ml.ib == 0)
 	ok, msg = rule(L, ctxL(), id, "w")
-	check("second ruling refused", not ok and msg == "This case is no longer open", msg)
+	check("second ruling refused", not ok, msg)
 	-- the accused's server picks it up
 	local log = Case.Sweep(s, ctxA(), ST)
 	check("accused: probe opened by the Leader", s.ml.pr and s.ml.cs == nil and s.ml.pr.cid == id, log[1])
@@ -365,6 +369,7 @@ do
 	local log = openCase(s)
 	local id = s.ml.cs and s.ml.cs.id
 	check("second case sent after the cooldown", id and only() and only().st == "p", log[1])
+	Case.Sweep(L, ctxL(), ST)
 	local appr = L.pol.appr
 	local lg = {}
 	local ok = Case.Rule(L, ctxL(), ST, id, "w", lg)
@@ -382,6 +387,7 @@ end
 do
 	clock += D.cd + 10
 	openCase(s)
+	Case.Sweep(L, ctxL(), ST)
 	local id = s.ml.cs.id
 	local fine = s.ml.cs.fine
 	local bribe = math.floor(fine * D.bribe + 0.5)
@@ -406,6 +412,7 @@ do
 	-- scandal on the Leader's side; the accused has no cash: pays 0, Leader gets 0
 	clock += D.cd + 10
 	openCase(s)
+	Case.Sweep(L, ctxL(), ST)
 	id = s.ml.cs.id
 	fine = s.ml.cs.fine
 	bribe = math.floor(fine * D.bribe + 0.5)
@@ -431,6 +438,7 @@ end
 do
 	clock += D.cd + 10
 	openCase(s)
+	Case.Sweep(L, ctxL(), ST)
 	local id = s.ml.cs.id
 	clock += D.wait - 5
 	Case.Sweep(s, ctxA(), ST)
@@ -453,6 +461,7 @@ end
 do
 	clock += D.cd + 10
 	openCase(s)
+	Case.Sweep(L, ctxL(), ST)
 	local id = s.ml.cs.id
 	Case.Rule(L, ctxL(), ST, id, "o", {})
 	clock += 2 * D.wait
@@ -799,6 +808,45 @@ do
 	local SL2 = session(copy(SL.disk), ctxL)
 	ok = Case.Rule(SL2.s, SL2.ctx(), ST, id, "w", {})
 	check("rejoined Leader rules: approval −6 saved with the ruling", ok and only().st == "w" and SL2.disk and SL2.disk.pol.appr == appr - D.wave)
+end
+
+-- ---------- 12. rulings: only my own open cases, no spam, a budget reserve ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	local sa = player(1e7)
+	openCase(sa)
+	local id = sa.ml.cs.id
+	local function calls()
+		return store.ups + store.gets
+	end
+	local c0 = calls()
+	for _, junk in ipairs({ "1:1:1", "999:" .. CI .. ":" .. clock, id }) do
+		local ok, msg = Case.Rule(Ld, ctxL(), ST, junk, "o", {})
+		check("id not on my card refused: " .. junk, not ok and msg == "No such case for you", msg)
+	end
+	check("junk ids: no DataStore call", calls() == c0, calls() - c0)
+	Case.Sweep(Ld, ctxL(), ST)
+	c0 = calls()
+	local c = ctxL()
+	store.fail = true -- the first ruling reaches the store and fails
+	local ok = Case.Rule(Ld, c, ST, id, "o", {})
+	store.fail = false
+	check("first ruling reached the store", not ok and calls() == c0 + 1)
+	local again = table.clone(c)
+	again.clk = c.clk + 1
+	local ok2, msg2 = Case.Rule(Ld, again, ST, id, "o", {})
+	check("ruling again within 2 s refused, no DataStore call", not ok2 and msg2 == "Wait a moment before ruling again" and calls() == c0 + 1, msg2)
+	ok = Case.Rule(Ld, ctxL(), ST, id, "o", {})
+	check("after the cooldown: ruling recorded", ok and only().st == "o")
+	check("rulings keep a budget reserve", store.keep == Case.RES and Case.RES >= 0.3)
+	Ld.ml.hb = 0 -- heartbeat due: the sweep writes
+	local u0 = store.ups
+	Case.Sweep(Ld, ctxL(), ST)
+	check("sweeps spend the budget down to 1 (no reserve)", store.ups > u0 and store.keep == nil)
+	local okB, msgB = Case.Rule(Ld, ctxL(), ST, id, "w", {})
+	check("ruled case no longer on the card: refused", not okB and msgB == "No such case for you", msgB)
 end
 
 print(("atcase: %d passed, %d failed"):format(pass, fail))
