@@ -4659,7 +4659,7 @@ local DESK = {
 		{ "fin", "Finance", "📊" }, { "bdash", "Business dashboard", "💼" }, { "biz", "Businesses", "🏪" }, { "bank", "Money", "🏦" }, { "hq:staff", "Office", "👷" },
 		{ "hq:depots", "Depots", "📦" }, { "hq:logi", "Logistics", "🚚" }, { "freight", "Trucking", "🛻" }, { "hq:net", "HQ network", "🌐" },
 		{ "market", "Market", "🛒" }, { "props", "Properties", "🏠" }, { "stocks", "Stocks", "📈" },
-		{ "exch", "Exchange", "💱" }, { "rig", "Oil rigs", "🛢" }, { "research", "Research", "🔬" },
+		{ "exch", "Exchange", "💱" }, { "rig", "Oil rigs", "🛢" }, { "research", "Research", "🔬" }, { "deliv", "Deliveries", "🚚" }, { "prod", "Production", "🏭" },
 	} },
 	{ "Government", "🏛", {
 		{ "govt", "Government", "🏛" }, { "army", "Army & wars", "🪖" }, { "council", "World Council", "🌐" },
@@ -5317,6 +5317,10 @@ local function bdPage(body)
 	if #rows == 0 then
 		lbl(c, BD.prob and "No problems. Everything is running." or "No businesses here yet.", 13, D.muted, SANS, { LayoutOrder = 2 })
 	end
+	-- web bzdRow grouping (one row per type, ×units, +1/+5..+25) and Hire staff for all: Shared/DashX.lua
+	require(Shared:WaitForChild("DashX")).Biz(body, { state = state, act = act, Retail = Retail, HQ = HQ, money = money, D = D, BOLD = BOLD, SANS = SANS, lbl = lbl, card = dcard, chip = chipBtn, row = function(p, o)
+		return hrow(p, o, 6)
+	end }, BD.city)
 end
 -- Presidential computer (web pcDesk): flag wallpaper, lock screen, app icons, info widgets, taskbar and one app window.
 local PC = { lock = true, img = {} }

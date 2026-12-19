@@ -321,6 +321,18 @@ function Sites.Install(handlers)
 		end
 		return nil
 	end
+	-- web bzdAct hireall: hire staff for every unstaffed business (in one city, or everywhere for 0)
+	function handlers.hireall(player, s, ci)
+		ci = tonumber(ci) or 0
+		local n = 0
+		for _, x in ipairs(s.shops or {}) do
+			if x.nostaff and (ci == 0 or x.city == ci) then
+				x.nostaff = nil
+				n += 1
+			end
+		end
+		return n > 0, n > 0 and ("Hired staff for %d business%s. Wages start now."):format(n, n > 1 and "es" or "") or "Everything is staffed"
+	end
 	function handlers.staff(player, s, id)
 		local x = shopById(s, id)
 		if not x then
