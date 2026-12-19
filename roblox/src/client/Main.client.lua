@@ -4583,6 +4583,7 @@ local function renderPhone(target, appKey, plain)
 			text(body, "A classified facility deep in the Antarctic interior. Only moderators have clearance.", 12, T.muted, SANS, 2)
 		end
 		require(Shared:WaitForChild("Aurora")).UI(body, { text = text, pill = pill, buttons = buttonRow, act = act, T = T, SANS = SANS, BOLD = BOLD, dev = isDev })
+		require(Shared:WaitForChild("Airfield")).UI(body, { state = state, text = text, pill = pill, buttons = buttonRow, row = row, section = section, act = act, repaint = render, T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev })
 	elseif app == "rig" then
 		rigPage(body)
 	elseif app == "bank" then
