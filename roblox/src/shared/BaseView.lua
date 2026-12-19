@@ -276,7 +276,8 @@ function BV.Sig(s, now)
 end
 
 -- Builds the buildings into a new Model "Buildings" (not parented). Returns model, part count and the timer labels
--- { k, label } of the builds in progress (a BillboardGui over the scaffolding, counting down from b.to; no server calls).
+-- { k, label } of the builds in progress (a BillboardGui over the scaffolding, counting down from b.to; no server calls),
+-- and the part tuples (web metres, for BV.Unstick).
 function BV.Buildings(s, now)
 	now = now or os.time()
 	local m = s.mbase
@@ -314,7 +315,7 @@ function BV.Buildings(s, now)
 		a.Parent = model
 		table.insert(labels, { k = l[1], label = t })
 	end
-	return model, #P + #L, labels
+	return model, #P + #L, labels, P
 end
 
 -- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count.
@@ -466,8 +467,87 @@ function BV.Exit()
 	controls(false)
 end
 
+-- The character's HumanoidRootPart, or nil.
+local function root()
+	local ch = game:GetService("Players").LocalPlayer.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+-- Puts the character at BV.Spawn the way Enter does: 4 studs up, facing the Command Post.
+local function toSpawn(sz)
+	local hrp = root()
+	if not hrp then
+		return
+	end
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	local sp = BV.Spawn(sz)
+	local p = O + Vector3.new(sp[1] * SC, 4, sp[3] * SC)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.lookAt(p, p + Vector3.new(0, 0, -10))
+end
+
+-- The character's body around the HumanoidRootPart centre, in studs: half-width (plus a small margin) and how far the
+-- body reaches down (feet: R15 hip height + half the root) and up. A part counts only if it cuts into this box, so
+-- standing on top of a part (feet at its top) or brushing a wall that did not move does not count.
+BV.BODY = { r = 0.4, margin = 0.1, down = 2.5, up = 2 }
+BV.LIFT = 3 -- studs from a top surface up to the root centre when the character is lifted onto it
+
+-- Pure: is a character whose root is at pos (studs, world) inside a solid part of P (part tuples in web metres, relative
+-- to the compound centre, as BaseModels.Layout returns them)? Returns nil if it is clear; else the free root position,
+-- lifted onto the tallest solid part it is in (+ BV.LIFT), again while that spot is inside another part; or "spawn" if
+-- no free spot is found within 6 lifts.
+function BV.Unstick(P, pos)
+	local SC, O = BV.SC, BV.O
+	local B = BV.BODY
+	local r = B.r + B.margin
+	local function over(x, y, z)
+		local top = nil
+		for _, p in ipairs(P) do
+			if p[8] then
+				local x0, x1, y0, y1, z0, z1 = BM().PartBox(p)
+				x0, x1 = O[1] + x0 * SC, O[1] + x1 * SC
+				y0, y1 = O[2] + y0 * SC, O[2] + y1 * SC
+				z0, z1 = O[3] + z0 * SC, O[3] + z1 * SC
+				if x + r > x0 and x - r < x1 and z + r > z0 and z - r < z1 and y - B.down < y1 - 0.05 and y + B.up > y0 then
+					top = math.max(top or -math.huge, y1)
+				end
+			end
+		end
+		return top
+	end
+	local x, y, z = pos.X, pos.Y, pos.Z
+	local top = over(x, y, z)
+	if not top then
+		return nil
+	end
+	for _ = 1, 6 do
+		y = top + BV.LIFT
+		top = over(x, y, z)
+		if not top then
+			return Vector3.new(x, y, z)
+		end
+	end
+	return "spawn"
+end
+
+-- After the buildings were rebuilt: move the character out if it now stands inside one of the new solid parts.
+local function unstick(P, sz)
+	local hrp = root()
+	if not hrp then
+		return
+	end
+	local to = BV.Unstick(P, hrp.CFrame.Position)
+	if to == "spawn" then
+		toSpawn(sz)
+	elseif to then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = CFrame.new(to) * hrp.CFrame.Rotation
+	end
+end
+
 -- New state from the server (Main.client's State handler) or the 1-second loop: rebuild only if BV.Sig changed. Only the
--- buildings are rebuilt; a different land size rebuilds the whole compound in place. Returns true if anything was rebuilt.
+-- buildings are rebuilt; a different land size rebuilds the whole compound in place. After a rebuild a character caught
+-- inside a new solid part is lifted out (BV.Unstick). Returns true if anything was rebuilt.
 function BV.Sync(s, now)
 	if not cur or type(s) ~= "table" or type(s.mbase) ~= "table" then
 		return false
@@ -486,9 +566,10 @@ function BV.Sync(s, now)
 		cur.model, cur.bld, cur.labels, cur.sz = model, bld, labels, s.mbase.sz
 	else
 		cur.bld:Destroy()
-		local bld, _, labels = BV.Buildings(s, now)
+		local bld, _, labels, P = BV.Buildings(s, now)
 		bld.Parent = cur.model
 		cur.bld, cur.labels = bld, labels
+		unstick(P, s.mbase.sz)
 	end
 	return true
 end

@@ -627,6 +627,120 @@ for _, z in ipairs(SIZES) do
 	check("clean exit " .. z, created - c0 == destroyed - d0 and nthreads() == 0 and nlive() == 0)
 end
 
+-- ---------- a character caught inside a building when it is rebuilt ----------
+local SCv, Ov = BV.SC, BV.O
+local function world(x, y, z) -- compound metres -> studs
+	return vec(Ov[1] + x * SCv, Ov[2] + y * SCv, Ov[3] + z * SCv)
+end
+local GROUND = Ov[2] + 0.2 * SCv -- top of the compound's ground slab (studs)
+-- independent check: does the character's body (root centre pos, studs) cut into any solid part of P?
+local function inSolid(P, pos)
+	local r, down, up = 0.4, 2.5, 2
+	for _, p in ipairs(P) do
+		if p[8] then
+			local x0, x1, y0, y1, z0, z1 = BM.PartBox(p)
+			local a = world(x0, y0, z0)
+			local b = world(x1, y1, z1)
+			if pos.X + r > a.X and pos.X - r < b.X and pos.Z + r > a.Z and pos.Z - r < b.Z and pos.Y - down < b.Y - 0.05 and pos.Y + up > a.Y then
+				return true
+			end
+		end
+	end
+	return false
+end
+local function padOf(m, H, now, k)
+	for _, pd in ipairs(BM.Pads(m, H, now, false)) do
+		if pd.k == k then
+			return pd
+		end
+	end
+end
+local T = NOW
+
+-- standing on a scaffold slab when the build finishes: lifted out of the new building
+for _, k in ipairs(BM.KEYS) do
+	if k ~= "air" then
+		T = NOW
+		local s = base("Large", { [k] = { lv = 0, to = T + 5 } })
+		BV.Enter(s)
+		local pd = padOf(s.mbase, 125, T, k)
+		local pos = world(pd.x, 0.4, pd.z) + vec(0, 3, 0) -- feet on the slab top
+		hrp.CFrame = cf(pos)
+		local P0 = BM.Layout(s.mbase, 125, T, false)
+		check("scaffold: standing on the slab is not inside it " .. k, not inSolid(P0, pos))
+		local P1 = BM.Layout(s.mbase, 125, T + 5, false)
+		local caught = inSolid(P1, pos)
+		T = T + 5
+		BV.Tick(T)
+		local now = hrp.CFrame.Position
+		check("scaffold: outside every solid part after the build finishes " .. k, not inSolid(P1, now), ("%.1f %.1f %.1f"):format(now.X, now.Y, now.Z))
+		if caught then
+			check("scaffold: moved up, not sideways " .. k, now.Y > pos.Y and now.X == pos.X and now.Z == pos.Z)
+		else
+			check("scaffold: not moved when the new building leaves the spot free " .. k, now == pos)
+		end
+		BV.Exit()
+	end
+end
+do -- at least the barracks covers its slab centre, so the lift is really exercised
+	local s = base("Large", { bar = { lv = 0, to = NOW } })
+	local pd = padOf(s.mbase, 125, NOW, "bar")
+	check("scaffold case is real: the finished barracks covers the slab centre", inSolid(BM.Layout(s.mbase, 125, NOW, false), world(pd.x, 0.4, pd.z) + vec(0, 3, 0)))
+end
+
+-- hugging a wall during an upgrade: the building grows 4 % when it finishes and the character is moved out
+do
+	T = NOW
+	local s = base("Large", { bar = { lv = 5, to = T + 5 } })
+	BV.Enter(s)
+	local P5, _, own = BM.Layout(s.mbase, 125, T, false)
+	local best
+	for i, p in ipairs(P5) do -- the solid barracks wall reaching furthest out in +x, standing on the ground
+		if own[i] == "bar" and p[8] and p[5] == 0 and p[2] > 2 and not p[10] and (not best or p[4] + p[1] / 2 > best[4] + best[1] / 2) then
+			best = p
+		end
+	end
+	local pos = world(best[4] + best[1] / 2, 0, best[6]) + vec(0.6, GROUND - Ov[2] + 3, 0) -- 0.6 studs off the wall
+	hrp.CFrame = cf(pos)
+	local P6 = BM.Layout(s.mbase, 125, T + 5, false)
+	check("wall case is real: not inside before, inside the grown barracks", not inSolid(P5, pos) and inSolid(P6, pos))
+	T = T + 5
+	BV.Tick(T)
+	local now = hrp.CFrame.Position
+	check("wall: moved out of the grown building", now ~= pos and not inSolid(P6, now))
+	BV.Exit()
+end
+
+-- not overlapping anything: a build finishing elsewhere leaves the character where it is
+do
+	T = NOW
+	local s = base("Large", { bar = { lv = 2, to = T + 5 }, lab = { lv = 0, to = T + 5 } })
+	BV.Enter(s)
+	local at = cf(world(0, 0, 40) + vec(0, GROUND - Ov[2] + 3, 0)) -- on the access road
+	hrp.CFrame = at
+	local c = created
+	T = T + 5
+	BV.Tick(T)
+	check("clear: rebuilt but not moved", created > c and hrp.CFrame == at)
+	BV.Exit()
+end
+
+-- pure BV.Unstick: clear -> nil; buried under a stack -> "spawn"
+do
+	local P = { { 4, 2, 4, 0, 0, 0, "x", true } }
+	check("Unstick: clear spot", BV.Unstick(P, world(10, 0, 0) + vec(0, 3, 0)) == nil)
+	check("Unstick: non-solid parts don't count", BV.Unstick({ { 4, 2, 4, 0, 0, 0, "x", false } }, world(0, 0, 0) + vec(0, 3, 0)) == nil)
+	local up = BV.Unstick(P, world(0, 0, 0) + vec(0, 3, 0))
+	check("Unstick: lifted onto the top + 3 studs", typeof(up) == "table" and math.abs(up.Y - (Ov[2] + 2 * SCv + 3)) < 1e-6, up and up.Y)
+	local tower = {}
+	for i = 0, 20 do
+		table.insert(tower, { 4, 1, 4, 0, i * 0.9, 0, "x", true })
+	end
+	check("Unstick: no free spot within 6 lifts -> spawn", BV.Unstick(tower, world(0, 0, 0) + vec(0, 3, 0)) == "spawn")
+end
+
+check("unstick block: clean", nlive() == 0 and nthreads() == 0 and not BV.Active(), nlive())
+
 local order = { "bar", "air", "sil", "rad", "pat", "dep", "lab" }
 local line = {}
 for _, k in ipairs(order) do
