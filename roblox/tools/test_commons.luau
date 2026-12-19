@@ -28,6 +28,7 @@ local mods = {
 }
 local env = setmetatable({
 	script = { Parent = { WaitForChild = function(_, n) return n end } },
+	warn = function(...) print("WARN", ...) end,
 	require = function(n) return assert(mods[n], n) end,
 }, { __index = _G })
 local f = assert(loadstring(src))
@@ -215,4 +216,110 @@ check("rivals merged", #b == 3 and b[1].n == "Acme" and b[1].ai and b[2].n == "P
 local b2 = CM.Board({}, nil, { rivals = { { nw = 3, cities = { 1 } }, { nw = 4, cities = {} } } })
 check("own rivals fallback", #b2 == 2 and b2[1].n == "Bolt")
 check("mars fee", CM.MbLicFee({ dip = { gdp = { Spain = 1000 } } }, "Spain") == 5e12 and CM.MbLicFee({}, "Spain") == 1e12)
+-- review fixes: exactly one refund on cancel vs expiry / refusal, loop sender pass skips busy players, DataStore budget cap
+do
+	local T = now
+	local boxes, writes, hook = {}, 0, nil
+	local fsrv = { saved = {} }
+	fsrv.dupd = function(uid, fn)
+		writes += 1
+		if hook then
+			local h = hook
+			hook = nil
+			h() -- runs while the caller is "yielded" inside UpdateAsync
+		end
+		local nb = fn(boxes[uid])
+		if nb then
+			boxes[uid] = nb
+		end
+		return true
+	end
+	fsrv.save = function() return true end
+	fsrv.ping = function() end
+	fsrv.spass = function(player, s, rec)
+		local snap, out
+		fsrv.dupd(rec.to, function(old)
+			local nb
+			nb, snap, out = CM.SPass(old, rec, T)
+			return nb
+		end)
+		if out == "full" then out = "n" end
+		CM.SApply(s, rec, out, snap, T, {}, false)
+	end
+	CM.srv = fsrv
+	local P = { UserId = 1, Name = "U1" }
+	local function fresh()
+		boxes, T = {}, now
+		local S1 = { cash = 2e12 }
+		local r = CM.Make(S1, ctx(1), "ml", 2, "Gov", 1e12, "Spain")
+		fsrv.spass(P, S1, r)
+		return S1, r
+	end
+	-- cancel vs expiry: the loop expired and refunded first, then the player cancels
+	local S1, r = fresh()
+	T = now + CM.DL.wait + 10
+	CM.SRound(P, S1, fsrv, 1, T)
+	check("expiry refunded", S1.cash == 2e12 and r.done)
+	local okC = CM.Act(S1, { player = P, now = T }, "cancel", r.id)
+	check("cancel after expiry no 2nd refund", not okC and S1.cash == 2e12)
+	-- cancel vs expiry racing: the loop runs while cancel is inside its UpdateAsync
+	S1, r = fresh()
+	T = now + CM.DL.wait + 10
+	local skipped
+	hook = function() skipped = CM.SRound(P, S1, fsrv, 1, T) end
+	okC = CM.Act(S1, { player = P, now = T }, "cancel", r.id)
+	check("loop skips busy player", skipped == 0)
+	check("cancel during race one refund", okC and S1.cash == 2e12 and r.done)
+	CM.SRound(P, S1, fsrv, 1, T + 60)
+	check("later pass no 2nd refund", S1.cash == 2e12)
+	-- cancel vs refusal: receiver declined, loop refunded, then cancel
+	S1, r = fresh()
+	boxes[2] = CM.Decide(boxes[2], r.id, 2, false, now + 5, "Spain", "B")
+	CM.SRound(P, S1, fsrv, 1, T)
+	check("refusal refunded", S1.cash == 2e12 and r.done)
+	okC = CM.Act(S1, { player = P, now = T }, "cancel", r.id)
+	check("cancel after refusal no 2nd refund", not okC and S1.cash == 2e12)
+	-- refusal not yet seen by the loop: cancel refunds once, the loop then only drops
+	S1, r = fresh()
+	boxes[2] = CM.Decide(boxes[2], r.id, 2, false, now + 5, "Spain", "B")
+	okC = CM.Act(S1, { player = P, now = T }, "cancel", r.id)
+	CM.SRound(P, S1, fsrv, 1, T)
+	CM.SRound(P, S1, fsrv, 1, T + 60)
+	check("cancel before loop on refusal one refund", okC and S1.cash == 2e12)
+	-- budget: many outgoing records, at most CM.SCAP writes per round, rotating over all of them
+	local S2 = { cash = 1e15, pol = { r = 3, c = "Italy" } }
+	boxes = {}
+	local seen = {}
+	for i = 1, 6 do
+		local rr = CM.Make(S2, ctx(1), "wo", 10 + i, "G", 1e9, "Spain", { vs = "France" })
+		if rr then rr.w = 1 end
+	end
+	local nrec = 0
+	for _ in pairs(S2.dout) do nrec += 1 end
+	local maxW = 0
+	for round = 1, 4 do
+		writes = 0
+		local orig = fsrv.spass
+		fsrv.spass = function(pl, s, rec) seen[rec.id] = true return orig(pl, s, rec) end
+		CM.SRound(P, S2, fsrv, 1, now + round * 60)
+		fsrv.spass = orig
+		maxW = math.max(maxW, writes)
+	end
+	local nseen = 0
+	for _ in pairs(seen) do nseen += 1 end
+	check("budget cap per round", nrec >= 3 and maxW <= CM.SCAP)
+	check("rotation reaches every record", nseen == nrec)
+	-- live alliance polled every ALPOLL, not every minute
+	local S3 = { cash = 0, pal = { a1 = { u = 5, c = "Spain", n = "G" } }, dout = { a1 = { id = "a1", k = "al", to = 5, tn = "G", c = "Italy", amt = 0, w = 1, at = now } } }
+	CM.alAt = {}
+	boxes[5] = { q = { { id = "a1", k = "al", st = "y", to = 5, f = 1, at = now } } }
+	writes = 0
+	CM.SRound(P, S3, fsrv, 1, now)
+	CM.SRound(P, S3, fsrv, 1, now + 60)
+	local w1 = writes
+	CM.SRound(P, S3, fsrv, 1, now + CM.ALPOLL + 1)
+	check("alliance polled every 15 min", w1 == 1 and writes == 2)
+	check("budget well under 10/min", CM.SCAP + 2 + math.ceil(60 / CM.TFGAP) + 2 < 10)
+	CM.srv = nil
+end
 print(("%d passed, %d failed"):format(pass, fail))

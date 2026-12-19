@@ -896,9 +896,12 @@ function CM._act(s, ctx, srv, uid, a, x, y, z)
 		if not rec or rec.done or rec.k == "al" then
 			return false, "Nothing to withdraw"
 		end
-		local res
+		-- exactly one refund: the loop's sender pass skips players in CM.busy (held here across the UpdateAsync yield), and every
+		-- refund path sets rec.done before crediting with no yield in between
+		local res, mine
 		local ok = srv.dupd(rec.to, function(old)
 			local e = find(old, rec.id)
+			res, mine = nil, false
 			if not e then
 				res = "gone"
 				return nil
@@ -908,19 +911,23 @@ function CM._act(s, ctx, srv, uid, a, x, y, z)
 				return nil
 			end
 			e.st = "x"
-			res = "x"
+			res, mine = "x", true
 			return old
 		end)
 		if not ok then
 			return false, OFF
 		end
+		if rec.done or s.dout[rec.id] ~= rec then
+			return false, "Already settled"
+		end
 		if res == "y" then
 			return false, "Already accepted"
 		end
+		-- mine: this call closed the entry; otherwise it is gone/declined/expired and no sender pass has refunded it yet
+		rec.done = true
 		if rec.k == "rp" and s.gov and s.gov[rec.c] then
 			s.gov[rec.c].rReq = nil
 		end
-		rec.done = true
 		if rec.k == "ml" and type(s.mb) == "table" then
 			s.mb.lic = nil
 		end
@@ -947,6 +954,54 @@ function CM.Permit(s, n, uid, name, now)
 		return "ask", o
 	end
 	return nil
+end
+
+-- ===== DataStore budget per player per minute (Roblox: 60 + 10/player per server per minute for each request type) =====
+--   sender passes: at most CM.SCAP UpdateAsync, rotating; accepted/live alliances polled every CM.ALPOLL s
+--   inbox: 1 GetAsync, UpdateAsync only when the read shows a change; terraforming drain: 1 UpdateAsync per CM.TFGAP s
+CM.SCAP, CM.ALPOLL, CM.TFGAP = 2, 15 * 60, 20
+CM.alAt = {} -- [rec id] = last poll of a settled-in alliance (os.time)
+CM.rot = {} -- [uid] = rotation offset
+-- one minute's sender passes for one player; skipped while an action of theirs holds CM.busy. Returns the passes made.
+function CM.SRound(player, s, srv, uid, now)
+	if CM.busy[uid] then
+		return 0
+	end
+	local ids = {}
+	for id, rec in pairs(s.dout) do
+		if not rec.done or rec.k ~= "al" then
+			local live = rec.k == "al" and rec.w == 1 and s.pal[id] ~= nil
+			if not live or now - (CM.alAt[id] or 0) >= CM.ALPOLL then
+				table.insert(ids, id)
+			end
+		end
+	end
+	if #ids == 0 then
+		return 0
+	end
+	table.sort(ids)
+	local off = (CM.rot[uid] or 0) % #ids
+	CM.rot[uid] = off + CM.SCAP
+	CM.busy[uid] = true
+	local n = 0
+	local okP, err = pcall(function()
+		for j = 1, math.min(CM.SCAP, #ids) do
+			local id = ids[(off + j - 1) % #ids + 1]
+			local rec = s.dout[id]
+			if rec then
+				if rec.k == "al" then
+					CM.alAt[id] = now
+				end
+				n += 1
+				srv.spass(player, s, rec)
+			end
+		end
+	end)
+	CM.busy[uid] = nil
+	if not okP then
+		warn("Commons:", err)
+	end
+	return n
 end
 
 -- ===== Tick (More registry, every 5 s, in the player's server): nothing shared here; the server loop does the I/O =====
@@ -1099,11 +1154,15 @@ function CM.Install(deps)
 			end
 		end
 		local ended = {}
-		srv.dupd(uid, function(old)
-			local nb, _, en = CM.RPass(old, uid, s, srv.saved, os.time())
-			ended = en
-			return nb
-		end)
+		-- write only when the read shows a change (gp marks, drops); RPass on a fresh table copy keeps `box` for the list below
+		local probe = type(box) == "table" and type(box.q) == "table" and { q = table.clone(box.q) } or nil
+		if CM.RPass(probe, uid, s, srv.saved, os.time()) ~= nil then
+			srv.dupd(uid, function(old)
+				local nb, _, en = CM.RPass(old, uid, s, srv.saved, os.time())
+				ended = en
+				return nb
+			end)
+		end
 		for _, id in ipairs(ended) do
 			if s.pal[id] then
 				table.insert(log, ("Alliance with %s ended"):format(s.pal[id].c or s.pal[id].n))
@@ -1333,7 +1392,7 @@ function CM.Install(deps)
 			set("WRIV", rv.list)
 		end
 	end
-	local pubAt, pubSig = {}, {}
+	local pubAt, pubSig, tfAt = {}, {}, setmetatable({}, { __mode = "k" })
 	local function perPlayer(p, s, now, minute)
 		uidOf[s] = p.UserId
 		S(s)
@@ -1408,7 +1467,8 @@ function CM.Install(deps)
 			end
 		end
 		-- terraforming drain (UpdateAsync, idempotent by id)
-		if st.world and type(s.tfo) == "table" and #s.tfo > 0 and okNow("tf" .. p.UserId) then
+		if st.world and type(s.tfo) == "table" and #s.tfo > 0 and okNow("tf" .. p.UserId) and now - (tfAt[p] or 0) >= CM.TFGAP then
+			tfAt[p] = now
 			local o = s.tfo[1]
 			local e = { id = ("%d_%d_%d"):format(p.UserId, math.floor(o.t), o.n), c = o.c, amt = o.amt, t = o.t }
 			local doc
@@ -1433,11 +1493,7 @@ function CM.Install(deps)
 		end
 		if minute then
 			-- deals: my outgoing records, then my inbox
-			for _, rec in pairs(s.dout) do
-				if not rec.done or rec.k ~= "al" then
-					srv.spass(p, s, rec)
-				end
-			end
+			CM.SRound(p, s, srv, p.UserId, now)
 			rpass(p, s)
 			-- the shared war board into my world, other players' strikes my batteries stopped
 			local log = {}
