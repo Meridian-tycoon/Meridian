@@ -19,7 +19,7 @@ function U.Rides(body, n, c)
 		local br = c.buttonRow(r, 2)
 		for _, x in ipairs(o) do
 			local id, m = sp.id, x.m
-			c.pill(br, ("%s · %s · %ds"):format(x.n, x.price > 0 and c.money(x.price) or "free", math.max(1, math.floor(x.sec + 0.5))), (s.cash or 0) < x.price and "ghost" or "chip", function()
+			c.pill(br, ("%s · %s · %ds"):format(x.n, x.price > 0 and (x.price < 100 and ("$%.2f"):format(x.price) or c.money(x.price)) or "free", math.max(1, math.floor(x.sec + 0.5))), (s.cash or 0) < x.price and "ghost" or "chip", function()
 				c.act("travel", "ride", id, m)
 			end)
 		end

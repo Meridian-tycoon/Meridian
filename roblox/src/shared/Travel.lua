@@ -584,7 +584,6 @@ function T.LuxAct(s, a, k, now)
 		else
 			table.remove(s.luxb, pb)
 		end
-		s.luxvac[k] = nil
 		s.cash += x.cost * 0.8
 		return true, ("Sold %s for %s"):format(x.n, money(x.cost * 0.8))
 	elseif a == "luxmode" then
