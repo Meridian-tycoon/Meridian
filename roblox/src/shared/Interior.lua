@@ -24,6 +24,7 @@ local function controls(on)
 	end)
 end
 
+I.CUSTOM = {} -- key -> function(s) return model, spawn end
 I.NAMES = { hq = "Hq", pres = "Pres", lc = "Lc", bunker = "Bunker" }
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -281,7 +282,15 @@ function I.Enter(key, s)
 	if not (hrp and hum) then
 		return false, "Your character hasn't loaded yet. Try again in a moment"
 	end
-	local model, spawn = I.Build(key)
+	local model, spawn
+	if I.CUSTOM[key] then -- rooms drawn from the save (Shared/SmStore.lua: the walk-in supermarket)
+		model, spawn = I.CUSTOM[key](s)
+		if not model then
+			return false, "Open a supermarket here first"
+		end
+	else
+		model, spawn = I.Build(key)
+	end
 	model.Parent = workspace
 	if key == "lc" then
 		-- walking workers, forklifts and the manager (web warehouse life)

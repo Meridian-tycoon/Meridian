@@ -446,6 +446,10 @@ local function enterRoom(key, title)
 				return p.X / 3.5, p.Z / 3.5
 			end })
 		end)
+	elseif key == "sm" then -- walk-in supermarket + build mode (Shared/SmStore.lua, web parts/supermarket.js)
+		pcall(function()
+			require(Shared:WaitForChild("SmStore")).Mount({ gui = roomUI.gui, origin = Interior.ORIGIN, state = function() return state end, money = money, toast = showToast, act = function(a, x, y) return act("sm", Interior.smCity, a, x, y) end, rebuild = function() enterRoom("sm", title) end })
+		end)
 	end
 end
 local function enterBtn(parent, order, label, key, title)
@@ -1136,6 +1140,11 @@ local function shopPage(parent, ci)
 		for _, ad in ipairs(SM.tab == "up" and SM.ADD or {}) do
 			pill(r4, t.add[ad.k] and ("✓ " .. ad.n) or (ad.n .. " · " .. money(ad.cost * Economy.PRICE[c.size or 3])), t.add[ad.k] and "chipOn" or "chip", sm("add", ad.k))
 		end
+		pill(buttonRow(parent, 150), "🚶 Walk into the store · 🔨 build mode", "solid", function()
+			Interior.smCity = ci
+			require(Shared:WaitForChild("SmStore")).Prep(Interior, ci)
+			enterRoom("sm", "🛒 " .. tr.n .. " · " .. c.name)
+		end)
 		if SM.tab == "sh" then
 		-- fixtures (web SM_FX), as a list: buy, sell (50% of what you paid back), tap a good on a fixture to take it off
 		text(parent, ("Fixtures (%d/%d). Cold goods sell at 60%% outside a fridge or freezer; an end-cap gives +15%%, a produce stand +10%% to fruit, veg and bread:"):format(#(t.lay or {}), tr.fx), 12, T.muted, SANS, 156)
@@ -1149,7 +1158,7 @@ local function shopPage(parent, ci)
 			for j, g in ipairs(f.g) do
 				pill(rr, g and (Data.Goods[g].name .. ((SM.COLD[g] and SM.FX[f.k].cold ~= SM.COLD[g]) and (" ⚠ needs " .. (SM.COLD[g] == "f" and "fridge" or "freezer")) or "") .. " ✕") or "empty", g and "chipOn" or "ghost", g and sm("slot", f.i, j) or nil)
 			end
-			pill(rr, ("Sell · %s"):format(money(math.floor((f.pd or 0) * SM.FX_REFUND + 0.5))), "ghost", sm("fxsell", f.i))
+			pill(rr, ("Sell · %s"):format(money(math.floor(SM.FxCost(ci, f.k) * SM.FX_REFUND + 0.5))), "ghost", sm("fxsell", f.i))
 		end
 		text(parent, "Goods (tap to put on the best free fixture slot or take off sale; ⟳ = auto-buy at market +5% when the depot runs out):", 12, T.muted, SANS, 168)
 		local r5 = buttonRow(parent, 169)

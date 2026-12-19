@@ -1739,6 +1739,9 @@ local function left(sec)
 	return sec >= 3600 and ("%.1f h"):format(sec / 3600) or ("%d min"):format(math.ceil(sec / 60))
 end
 local function galaxyUI(body, kit)
+	if D.gmap then
+		D.gmap(kit)
+	end
 	local s, T = kit.state, kit.T
 	local now = os.time()
 	local g = type(s.deep) == "table" and s.deep or {}
@@ -1834,6 +1837,11 @@ local function galaxyUI(body, kit)
 				end)
 			end
 			txt(("Probe %s · first probe scouts, second surveys · %d/%d probes out · 10%% are lost"):format(kit.money(D.PrbCost()), #(g.pr or {}), lv))
+			kit.pill(b, "🌌 3D galaxy map", "solid", function() -- web glxOpen (Shared/GalaxyMap.lua)
+				pcall(function()
+					require(script.Parent:WaitForChild("GalaxyMap")).Open(kit)
+				end)
+			end)
 		else
 			local cnt = 0
 			for _ in pairs(ops) do

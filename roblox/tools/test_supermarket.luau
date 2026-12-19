@@ -154,7 +154,8 @@ do
 	local g1 = fr.g[1]
 	t.sh[g1] = 7
 	local c2 = s.cash
-	check("free fixture sells for nothing", (SM.Act(s, ci, "fxsell", fr.i)) and s.cash == c2)
+	-- web smFxSell refunds 50% of the fixture's price for starter fixtures too (Roblox matches the web since wave 20)
+	check("starter fixture sells for 50% like the web", (SM.Act(s, ci, "fxsell", fr.i)) and s.cash == c2 + math.floor(SM.FxCost(ci, fr.k) * 0.5 + 0.5), s.cash - c2)
 	check("its goods leave sale and go to the depot", not table.find(t.ls, g1) and s.inv[tostring(ci)][g1] == 7)
 end
 
@@ -165,11 +166,24 @@ do
 	SM.Act(s, ci, "fxbuy", "fridge")
 	local ok, m = SM.Act(s, ci, "good", "milk")
 	check("milk goes in a fridge", ok and m:find("fridge", 1, true) ~= nil, m)
-	check("milk sells at full rate", SM.GF(t, "milk") == 1)
+	local mf
+	for _, x in ipairs(t.lay) do
+		if table.find(x.g, "milk") then
+			mf = x
+		end
+	end
+	local front = SM.DIM[1][2] / 2 - 4.2
+	check("milk sells at full rate (+6% by the entrance)", near(SM.GF(t, "milk"), mf.z > front - 4 and 1.06 or 1), SM.GF(t, "milk"))
 	SM.Act(s, ci, "fxbuy", "endcap")
 	ok, m = SM.Act(s, ci, "good", "snacks")
 	check("snacks go to the end-cap", ok and m:find("end-cap", 1, true) ~= nil, m)
-	check("end-cap +15%", near(SM.GF(t, "snacks"), 1.15))
+	local ecf
+	for _, x in ipairs(t.lay) do
+		if table.find(x.g, "snacks") then
+			ecf = x
+		end
+	end
+	check("end-cap +15%", near(SM.GF(t, "snacks"), 1.15 * (ecf.z > front - 4 and 1.06 or 1)), SM.GF(t, "snacks"))
 	-- fill every free slot, then one more is refused
 	for _, g in ipairs(SM.G) do
 		if Data.Goods[g] and not table.find(t.ls, g) then
@@ -303,6 +317,109 @@ do
 	t0.keep = nil
 	SM.S(o, ci)
 	check("old save: keep all at max", t0.keep[t0.ls[1]] == SM.Cap(o, ci, t0))
+end
+
+-- 9. floor plan (wave 20, web SM_DIM / smFxR / smZones / smFits / smSpot / smAutoLay / smFxAdd / smFxMove / smFixLay)
+do
+	local function lay(t)
+		local o = {}
+		for _, x in ipairs(t.lay) do
+			table.insert(o, ("%s,%g,%g"):format(x.k, x.x, x.z))
+		end
+		return table.concat(o, ";")
+	end
+	-- expected strings from running the web functions in node (see the wave-20 commit)
+	local s = store()
+	local t = SM.S(s, ci)
+	check("new store layout = web smAutoLay", lay(t) == "fridge,-6,-4.5;fridge,-6,-0.5;freezer,-3.5,-4.5;freezer,-3.5,-1;shelf,-1,-4;shelf,1.5,-4;shelf,4,-4", lay(t))
+	local h = store({ smkt = { [tostring(ci)] = { tier = 3, mk = 3, ls = { "bread", "milk", "beef", "snacks", "coffee", "soap", "fruit", "veg", "wine", "water", "juice", "salt", "eggs", "rice" }, sh = {}, st = { cash = 10, stock = 6, sec = 0, mgr = 0 }, add = { bakery = true, deli = true }, ab = {}, mem = 0, pu = 0, pcd = 0, war = 0, wcd = 0, rv = 0.1, rep = {} } } })
+	local ht = SM.S(h, ci)
+	check("hypermarket layout with counters = web", lay(ht) == "fridge,-13,-9.5;freezer,-13,-6;shelf,-13,-2;shelf,-13,2.5;shelf,-10.5,-9;shelf,-10.5,-4.5;shelf,-10.5,0;shelf,-10.5,4.5", lay(ht))
+	-- buy at a spot: blocked, NaN, inf, out of the store, in the checkout strip, on another fixture
+	local c0 = s.cash
+	check("NaN spot refused", (SM.Act(s, ci, "fxbuy", "endcap", { 0 / 0, 0, 0 })) == false and s.cash == c0)
+	check("inf spot refused", (SM.Act(s, ci, "fxbuy", "endcap", { math.huge, 0, 0 })) == false and s.cash == c0)
+	check("string spot refused", (SM.Act(s, ci, "fxbuy", "endcap", { "a", 0, 0 })) == false and s.cash == c0)
+	check("non-table spot refused", (SM.Act(s, ci, "fxbuy", "endcap", 5)) == false and s.cash == c0)
+	check("outside the walls refused", (SM.Act(s, ci, "fxbuy", "endcap", { 6.9, 0, 0 })) == false)
+	check("checkout strip refused", (SM.Act(s, ci, "fxbuy", "endcap", { 0, 1.6, 0 })) == false)
+	check("PC corner refused", (SM.Act(s, ci, "fxbuy", "endcap", { 6, -5, 0 })) == false)
+	check("on a fixture refused", (SM.Act(s, ci, "fxbuy", "endcap", { -6, -4.5, 0 })) == false and s.cash == c0)
+	local ok = SM.Act(s, ci, "fxbuy", "endcap", { 3, 0.8, 1 })
+	local f = t.lay[#t.lay]
+	check("buy at a free spot", ok and f.x == 3 and f.z == 0.8 and f.r == 1 and s.cash == c0 - 3000 and f.pd == 3000)
+	check("by the entrance +6%", (function()
+		f.g[1] = "snacks"
+		SM.Sync(t)
+		return near(SM.GF(t, "snacks"), 1.15 * 1.06)
+	end)())
+	-- move and turn: a turned shelf swaps width and depth
+	check("move into the wall refused", (SM.Act(s, ci, "fxmove", f.i, { 7, 0, 0 })) == false and f.x == 3)
+	check("move NaN refused", (SM.Act(s, ci, "fxmove", f.i, { 0 / 0, 0, 0 })) == false and f.x == 3)
+	check("move ok", (SM.Act(s, ci, "fxmove", f.i, { 2, -1, 3 })) and f.x == 2 and f.z == -1 and f.r == 3)
+	check("negative turn wraps like r&3", (SM.Act(s, ci, "fxmove", f.i, { 2, -1, -1 })) and f.r == 3)
+	check("move gone", (SM.Act(s, ci, "fxmove", 999, { 2, -1, 0 })) == false)
+	local sh = { i = 0, k = "shelf", x = 0, z = 0, r = 1 }
+	local x0, x1, z0, z1 = SM.FxR(sh)
+	check("turned shelf rect", near(x1 - x0, 3) and near(z1 - z0, 0.9))
+	-- a bought counter covering fixtures moves them (web smFixLay); no money changes hands when they fit elsewhere
+	local c1 = s.cash
+	SM.Act(s, ci, "add", "bakery")
+	local bad = 0
+	for _, x in ipairs(t.lay) do
+		bad += SM.Fits(t, x) and 0 or 1
+	end
+	check("bakery counter: no fixture left under it", bad == 0)
+	check("bakery paid once", s.cash == c1 - 40000, c1 - s.cash)
+	-- full store: a counter that leaves no spot refunds the fixture in full and drops its goods
+	local q = store()
+	local qt = SM.S(q, ci)
+	for _ = 1, 3 do
+		SM.Act(q, ci, "fxbuy", "produce")
+	end
+	local victim = { i = qt.fid, k = "shelf", x = 0, z = 0, r = 0, g = { "salt", false }, pd = 0 }
+	qt.fid += 1
+	table.insert(qt.lay, victim)
+	qt.sh.salt = 4
+	SM.Sync(qt)
+	local cq = q.cash
+	local Z = SM.Zones(qt)
+	-- fill every free spot with a dummy so nothing can move
+	local filler = {}
+	for _ = 1, 400 do
+		local d = { i = 5000 + #filler, k = "endcap", x = 0, z = 0, r = 0, g = { false }, pd = 0 }
+		if not SM.Spot(qt, d, 0) then
+			break
+		end
+		table.insert(qt.lay, d)
+		table.insert(filler, d)
+	end
+	victim.x = 99 -- force it out of the store
+	SM.FixLay(q, ci, qt)
+	check("no room: full refund (web smFixLay)", not table.find(qt.lay, victim) and q.cash == cq + SM.FxCost(ci, "shelf"), q.cash - cq)
+	check("its goods back to the depot", q.inv[tostring(ci)].salt == 4 and not table.find(qt.ls, "salt"))
+	check("zones exist", #Z.z == 1)
+	-- old Roblox fixtures (no x/z): placed once, money unchanged when they fit
+	local o = store()
+	local ot = SM.S(o, ci)
+	for _, x in ipairs(ot.lay) do
+		x.x, x.z = nil, nil
+	end
+	local co = o.cash
+	SM.S(o, ci)
+	local placed = 0
+	for _, x in ipairs(ot.lay) do
+		placed += (x.x ~= nil and SM.Fits(ot, x)) and 1 or 0
+	end
+	check("old Roblox fixtures get floor spots", placed == #ot.lay and #ot.lay == 7 and o.cash == co, placed)
+	check("placing is idempotent", (function()
+		local a = lay(ot)
+		SM.S(o, ci)
+		return lay(ot) == a
+	end)())
+	-- list UI buy (no spot): first free spot
+	local okl = SM.Act(o, ci, "fxbuy", "shelf")
+	check("list buy finds a spot", okl and SM.Fits(ot, ot.lay[#ot.lay]))
 end
 
 print(("supermarket: %d passed, %d failed"):format(pass, fail))
