@@ -179,7 +179,8 @@ function B.sil(bx, low)
 		end
 	end
 end
--- a small hut, a mast and a tilted dish
+-- a small hut, a mast and a tilted dish; the dish and its feed arm turn around the mast (web dyn "spin": BaseView spins
+-- the parts listed by BM.Spin, full graphics only)
 function B.rad(bx, low)
 	bldg(bx, low, 0, 0, 6, 5, 4, C.wh, C.rf)
 	bx(1.2, 7, 1.2, 0, 4, 0, C.fe, false, "cyl")
@@ -237,6 +238,10 @@ function B.lab(bx, low)
 	end
 end
 
+-- part tuples of the radar dish and feed arm (owner "rad", colour dish/arm): BaseView turns them around the mast
+function BM.Spin(p, owner)
+	return owner == "rad" and (p[7] == C.dish or p[7] == C.arm)
+end
 local cache = {}
 -- One building's parts in local metres (unscaled). Cached per key and graphics level; callers must not edit them.
 function BM.Model(k, low)

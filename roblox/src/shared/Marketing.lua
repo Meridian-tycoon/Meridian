@@ -53,8 +53,9 @@ function MK.Live(s, now)
 end
 -- web mktMult: sales multiplier for city ci (used by Retail.Profit)
 function MK.Mult(s, ci, now)
-	if not (s and s.mkc) then
-		return 1
+	local a = type(s) == "table" and type(s.mkc) == "table" and s.mkc.camps
+	if type(a) ~= "table" or #a == 0 then
+		return 1 -- no campaigns: skip building the MK.Live table (called per shop per Retail.Profit)
 	end
 	local m = 1
 	for _, x in ipairs(MK.Live(s, now)) do

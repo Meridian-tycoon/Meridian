@@ -733,6 +733,15 @@ function AL.UI(body, kit)
 	table.sort(lines, function(a, b)
 		return a.ci == b.ci and a.g < b.g or a.ci < b.ci
 	end)
+	if kit.go then
+		-- web alHtml "Deliveries dashboard" row (dvopen): every trip, line pause and custom deliveries
+		local dr = kit.row(body, nx())
+		kit.text(dr, "Deliveries dashboard", 13, T.ink, kit.BOLD, 1)
+		kit.text(dr, "Every delivery on the road with live ETAs: recall, edit or cancel trips, pause Auto-line lines and create custom (repeating) deliveries.", 12, T.muted, kit.SANS, 2)
+		kit.pill(kit.buttons(dr, 3), "Dashboard", "solid", function()
+			kit.go("desk:deliv")
+		end)
+	end
 	kit.section(body, "Lines", nx())
 	if #lines == 0 then
 		kit.text(body, "No lines yet: shops that draw goods from a depot (with a depot in their city) and gas stations get one each.", 12, T.muted, kit.SANS, nx())

@@ -5,7 +5,7 @@
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
--- (scyGuard), other players' batteries (adPeer), peacetime barrage (single peacetime strikes are in: web wmdPeaceOk), (shared strike feed: Pulse.lua), the ICBM fallout zone,
+-- (scyGuard), other players' batteries (adPeer), peacetime barrage (wave 11: barrage uses web wmdPeaceOk too), (shared strike feed: Pulse.lua), the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
@@ -1075,7 +1075,10 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if not ld then
 			return false, "Only a Leader can order strikes"
 		end
-		if not m.wars[c.country] then
+		-- web wpnBarrage + wmdPeaceOk: a peacetime barrage at a country you don't own, control or occupy (each missile is a
+		-- peacetime strike: sanctions and approval costs per missile); at war it stops when the war ends
+		local pz = not m.wars[c.country]
+		if pz and (c.country == p.c or (p.ctrl and p.ctrl[c.country]) or (m.occ and m.occ[c.country])) then
 			return false, "You can't strike " .. c.country
 		end
 		local n = math.min(A.BARRAGE.n, m.wpn.msl or 0)
@@ -1088,12 +1091,12 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 				return true, wait
 			end
 		end
-		local w = m.wars[c.country]
+		local w = m.wars[c.country] or { enemyStr = 0, front = 0 }
 		local e0, f0, fired, last = w.enemyStr, w.front, 0, nil
 		local g0 = A.go
 		A.go = true
 		for _ = 1, n do
-			if not ((m.wpn.msl or 0) > 0 and m.wars[c.country]) then
+			if not ((m.wpn.msl or 0) > 0 and (pz or m.wars[c.country])) then
 				break
 			end
 			local ok, msg = A.Act(s, "fire", "msl", ci, city, hasRocketry, isDev)
@@ -1108,7 +1111,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			return false, "No missiles fired"
 		end
 		local t = ("🎆 Missile barrage: %d missiles launched at %s"):format(fired, c.name)
-		if m.wars[c.country] then
+		if not pz and m.wars[c.country] then
 			t ..= (": enemy −%d, front +%s"):format(math.floor(e0 - w.enemyStr + 0.5), tostring(math.floor((w.front - f0) * 10 + 0.5) / 10))
 		elseif last then
 			t ..= " · " .. last

@@ -369,7 +369,21 @@ do
 		end
 	end
 	ok = A.Act(s, "barrage", fr)
-	check("barrage needs a war", not ok and m.wpn.msl == 10)
+	check("peacetime barrage fires (web wmdPeaceOk), no war starts", ok and m.wpn.msl == 0 and m.wars.France == nil)
+	m.wpn.msl = 10
+	local ca
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "Canada" then
+			ca = i
+			break
+		end
+	end
+	ok = A.Act(s, "barrage", ca)
+	check("no barrage at your own country", not ok and m.wpn.msl == 10)
+	m.occ.France = { gar = 1, resist = 0 }
+	ok = A.Act(s, "barrage", fr)
+	check("no peacetime barrage at a country you occupy", not ok and m.wpn.msl == 10)
+	m.occ.France = nil
 	s.pol.r = 1
 	ok = A.Act(s, "barrage", ci)
 	check("barrage Leader only", not ok and m.wpn.msl == 10)

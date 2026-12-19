@@ -3931,6 +3931,19 @@ local function renderPhone(target, appKey, plain)
 						if (cnt[k] or 0) > 0 then
 							pill(br, "Upgrade", "ghost", function() act("mars", "up", k) end)
 							pill(br, "Demolish (50%)", "ghost", function() act("mars", "demo", k) end)
+							if (cnt[k] or 0) > 1 then
+								-- web mbUpgrade/mbDemolish(id): each building of this kind on its own row
+								for bi, b in ipairs(mb.b) do
+									if b.k == k then
+										n += 1
+										local rb = row(body, n)
+										text(rb, ("   #%d · level %d · built for %s"):format(bi, b.lv or 1, money(Mars.Spent(b))), 11, T.muted, SANS, 1)
+										local bb = buttonRow(rb, 2)
+										pill(bb, "Upgrade", "chip", function() act("mars", "up", bi) end)
+										pill(bb, "Demolish", "chip", function() act("mars", "demo", bi) end)
+									end
+								end
+							end
 						end
 					end
 				end
@@ -4593,7 +4606,7 @@ local function renderPhone(target, appKey, plain)
 	elseif require(Shared:WaitForChild("More")).Has(app) then
 		require(Shared:WaitForChild("More")).Render(app, body, {
 			state = state, act = act, text = text, pill = pill, row = row, section = section, buttons = buttonRow, money = money,
-			T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev, repaint = render, make = make, nw = netWorth,
+			T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, dev = isDev, repaint = render, make = make, nw = netWorth, go = openBizDash,
 		})
 	elseif not target and require(Shared:WaitForChild("Dash")).Has(app) then
 		renderPhone(body, app)

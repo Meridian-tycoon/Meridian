@@ -778,7 +778,7 @@ end
 function D.exch(body, ctx)
 	local s = ctx.state
 	local x = s.exch
-	local now = os.time()
+	local now = math.floor(workspace:GetServerTimeNow()) -- server exchange day (skewed client clocks)
 	local px, op, hist = prices()
 	local a = ctx.exAct and ctx.exAct() or 0
 	local own = Exchange.Own(s)

@@ -276,6 +276,22 @@ local function mk(p, parent, O, SC)
 	return part
 end
 
+-- radar dish parts per Buildings model (weak keys: a destroyed model drops out); turned by the spin loop in BV.Enter
+BV.SPIN = setmetatable({}, { __mode = "k" })
+BV.SPINRATE = 0.8 -- radians per second
+-- turn the radar parts of one Buildings model by angle a around the dish's own vertical axis (the mast)
+function BV.SpinStep(bld, a)
+	local list = BV.SPIN[bld]
+	if not list or not list[1].Parent then
+		return 0
+	end
+	local pv = list[1].CFrame.Position -- the dish sits centred on the mast
+	local r = CFrame.new(pv) * CFrame.Angles(0, a, 0) * CFrame.new(Vector3.zero - pv)
+	for _, part in ipairs(list) do
+		part.CFrame = r * part.CFrame
+	end
+	return #list
+end
 -- The seven base buildings (PR 2; models and pad layout in BaseModels.lua, web build.mbase B{}).
 local BMmod = nil
 local function BM()
@@ -545,12 +561,17 @@ function BV.Buildings(s, now)
 	local m = s.mbase
 	local low = BV.Low(s)
 	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
-	local P, L = BM().Layout(m, BV.Half(m.sz), now, low)
+	local P, L, own = BM().Layout(m, BV.Half(m.sz), now, low)
 	local model = Instance.new("Model")
 	model.Name = "Buildings"
-	for _, p in ipairs(P) do
-		mk(p, model, O, SC)
+	local spin = {}
+	for i, p in ipairs(P) do
+		local part = mk(p, model, O, SC)
+		if not low and BM().Spin(p, own and own[i]) then
+			table.insert(spin, part)
+		end
 	end
+	BV.SPIN[model] = #spin > 0 and spin or nil
 	local function board(name, l, w, h, col, text, parent)
 		local a = Instance.new("Part")
 		a.Name = name
@@ -715,6 +736,12 @@ function BV.Enter(s)
 			pcall(BV.Tick, BV.Now()) -- an error in one tick must not kill the timer thread
 		end
 	end)
+	-- radar dish spin (web dyn "spin"): one Heartbeat hook while inside, a couple of parts per frame; none in low graphics
+	c.hb = game:GetService("RunService").Heartbeat:Connect(function(dt)
+		if cur == c and c.bld then
+			BV.SpinStep(c.bld, math.min(dt, 0.1) * BV.SPINRATE)
+		end
+	end)
 	Lighting.Ambient = Color3.fromRGB(150, 150, 150)
 	Lighting.OutdoorAmbient = Color3.fromRGB(170, 170, 170)
 	Lighting.Brightness = 2
@@ -747,6 +774,10 @@ function BV.Exit()
 	if c.th then
 		pcall(task.cancel, c.th)
 		c.th = nil
+	end
+	if c.hb then
+		c.hb:Disconnect()
+		c.hb = nil
 	end
 	local plr = game:GetService("Players").LocalPlayer
 	local Lighting = game:GetService("Lighting")

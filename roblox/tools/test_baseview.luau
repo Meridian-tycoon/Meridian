@@ -129,6 +129,7 @@ local character = {
 local player = { Character = character, CameraMaxZoomDistance = 400, CameraMinZoomDistance = 2, WaitForChild = function()
 	error("no PlayerModule in the stub")
 end }
+HB = nil
 local Lighting = { Ambient = "amb", OutdoorAmbient = "oamb", Brightness = 1, ClockTime = 3, FogEnd = 500 }
 local game = {
 	GetService = function(_, n)
@@ -136,6 +137,14 @@ local game = {
 			return { LocalPlayer = player }
 		elseif n == "Lighting" then
 			return Lighting
+		elseif n == "RunService" then
+			-- radar spin hook (BaseView.Enter): records the Heartbeat function, Disconnect counted
+			return { Heartbeat = { Connect = function(_, fn)
+				HB = { fn = fn, on = true }
+				return { Disconnect = function()
+					HB.on = false
+				end }
+			end } }
 		end
 		return any
 	end,

@@ -1244,6 +1244,10 @@ function G.ArsView(s, now, roc)
 	end
 	local cash, ld = tonumber(s.cash) or 0, lead(s)
 	local rows, have, cnt = {}, {}, {}
+	-- same build time (air-base cut) and price (World Council arms embargo) as Army.Act "buildn"
+	local okC, Cn = pcall(require, Shared:WaitForChild("Council"))
+	local arms = okC and Cn.Arms and tonumber(Cn.Arms(s)) or 1
+	local bcut = 1 - 0.04 * Army.BLv(s, "air")
 	for _, k in ipairs(Army.WORDER) do
 		local W = Army.W[k]
 		local n = math.max(0, math.floor(tonumber(wpn[k]) or 0))
@@ -1256,7 +1260,8 @@ function G.ArsView(s, now, roc)
 		end
 		local ok = air >= W.air and (not W.tech or roc == true)
 		local full = not Army.WC.free[k] and nf >= Army.WC.queue
-		table.insert(rows, { k = k, W = W, n = n, ok = ok, qn = qn, next = qn > 0 and math.max(0, nx - now) or nil, dis = not ld or not ok or full or cash < W.cost })
+		local wc = math.floor(W.cost * arms + 0.5)
+		table.insert(rows, { k = k, W = W, n = n, ok = ok, qn = qn, cost = wc, bt = W.build * 3600 * bcut, next = qn > 0 and math.max(0, nx - now) or nil, dis = not ld or not ok or full or cash < wc })
 		cnt[k] = n
 		if n > 0 then
 			table.insert(have, k)
@@ -1287,11 +1292,11 @@ function W.ars(body, ctx)
 		local W = x.W
 		local it = B.it(body)
 		B.head(it, ("%s %s × %d"):format(W.i, W.n, x.n))
-		B.m(it, ("%s%s"):format(x.ok and ("build " .. dur(W.build * 3600)) or ("needs " .. W.need), x.qn > 0 and (" · %d building, next %s"):format(x.qn, dur(x.next)) or ""))
+		B.m(it, ("%s%s"):format(x.ok and ("build " .. dur(x.bt)) or ("needs " .. W.need), x.qn > 0 and (" · %d building, next %s"):format(x.qn, dur(x.next)) or ""))
 		local r = B.row(it)
 		local box = rnd(mk("TextBox", { Text = "1", PlaceholderText = "1", TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hd, ClearTextOnFocus = false, Size = UDim2.new(0, 48, 0, 30), LayoutOrder = nxt() }, r), 6)
 		local k = x.k
-		B.b(r, "Build · " .. money(W.cost), function()
+		B.b(r, "Build · " .. money(x.cost), function()
 			local q = math.floor(tonumber(box.Text) or 1)
 			ctx.act("army", "buildn", k, q == q and math.clamp(q, 1, Army.BUILDN) or 1)
 		end, "red", x.dis)
@@ -1556,8 +1561,8 @@ function MXP.int(body, _ctx)
 	local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 120), LayoutOrder = nxt() }, c)
 	local ic = rnd(mk("TextLabel", { Text = "🕵️", TextSize = 26, BackgroundColor3 = H("e2e8f0"), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0, 44, 0, 44) }, f), 10)
 	ic.Font = SANS
-	mk("TextLabel", { BackgroundTransparency = 1, Text = "Intelligence Agency locked", TextSize = 17, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), Position = UDim2.new(0, 0, 0, 52), Size = UDim2.new(1, 0, 0, 22) }, f)
-	mk("TextLabel", { BackgroundTransparency = 1, Text = "Spies, satellites, cyber operations, false flags and back-channel diplomacy are coming to Roblox in a later update.", TextWrapped = true, TextSize = 12, Font = SANS, TextColor3 = C.mut, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 78), Size = UDim2.new(0, 420, 0, 36) }, f)
+	mk("TextLabel", { BackgroundTransparency = 1, Text = "Intelligence Agency", TextSize = 17, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), Position = UDim2.new(0, 0, 0, 52), Size = UDim2.new(1, 0, 0, 22) }, f)
+	mk("TextLabel", { BackgroundTransparency = 1, Text = "Operations, station reports and your spy network live in the 🛰 Intelligence and 🕵️ Spies phone apps. Buy the Intelligence Agency in the presidential office shop first to unlock them.", TextWrapped = true, TextSize = 12, Font = SANS, TextColor3 = C.mut, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 78), Size = UDim2.new(0, 420, 0, 36) }, f)
 end
 -- web misApp / MX "war" page: Missions (Army.MisRun), unlocked by the Military Intelligence tool
 function MXP.war(body, ctx)

@@ -1115,6 +1115,11 @@ local function collect(s, ctx, st, log, saleOnly)
 						if e.ipo == 1 then
 							-- web exCollect k "ipo": a listing fee (1% of an IPO) from another player
 							E.LfeeAdd(s, ctx.now, string.sub(tostring(e.tk or "IPO"), 1, 5), v, who)
+							local xd = Exchange.Day(s, ctx.now) -- web exCollect: every collected doc adds its vol and one trade to today
+							if xd then
+								xd.d.vol += vol
+								xd.d.n += 1
+							end
 							if v > 0 then
 								table.insert(log, ("🏛 %s listing fee added to the exchange account: %s listed %s"):format(money(v), who, string.sub(tostring(e.tk or "IPO"), 1, 5)))
 							end
