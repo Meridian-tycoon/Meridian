@@ -31,7 +31,12 @@ local ResearchStub = {
 		return 1
 	end,
 }
-local Stubs = { GameData = Data, Research = ResearchStub }
+local DipStub = {
+	EmbOn = function(s, a, b)
+		return a and b and a ~= b and s.gov and s.gov[a] and s.gov[a].emb and s.gov[a].emb[b] and true or false
+	end,
+}
+local Stubs = { GameData = Data, Research = ResearchStub, Diplomacy = DipStub }
 local Shared = {
 	WaitForChild = function(_, n)
 		return n
@@ -195,7 +200,30 @@ do
 end
 
 -- server wiring (optional second argument)
+-- embargoes block a manual dispatch with goods (web embWhy 4406 in dvGo 13546)
+do
+	local A, B
+	for i, c in ipairs(Data.Cities) do
+		if not A then
+			A = i
+		elseif not B and c.country ~= Data.Cities[A].country then
+			B = i
+		end
+	end
+	local ca, cb = Data.Cities[A].country, Data.Cities[B].country
+	local s = { cash = 1e9, gov = {}, fleet = {} }
+	check("EmbWhy empty with no embargo", F.EmbWhy(s, A, B) == "")
+	s.gov[cb] = { emb = { [ca] = true } }
+	local why = F.EmbWhy(s, A, B)
+	check("EmbWhy names the embargo", why == ("%s has an embargo on goods from %s"):format(cb, ca), why)
+	check("EmbWhy only one way", F.EmbWhy(s, B, A) == "")
+	local v = { id = 1, type = Data.Vehicles and Data.Vehicles[1] and Data.Vehicles[1].key or "truck", city = A }
+	local ok, msg = F.Depart(s, v, B, "steel", nil, true)
+	check("Depart with goods refused by the embargo", ok == false and msg == why and v.city == A, msg)
+end
+
 if type(serverSrc) == "string" then
+	check("server sendveh checks embargoes", serverSrc:find("return Fleet.Depart%(s, v, to, g, nil, true%)") ~= nil)
 	check("server sellveh uses Fleet.Sell", serverSrc:find("function handlers.sellveh%(player, s, id%)%s*return Fleet.Sell%(s, id%)") ~= nil)
 	check("server vup", serverSrc:find("function handlers.vup%(") ~= nil and serverSrc:find("Fleet.UpBuy%(s, id, k%)") ~= nil)
 	check("server vupmax", serverSrc:find("function handlers.vupmax%(") ~= nil and serverSrc:find("Fleet.UpMax%(s, id, k%)") ~= nil)

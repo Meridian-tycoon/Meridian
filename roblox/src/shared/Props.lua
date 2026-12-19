@@ -278,10 +278,25 @@ function P.FlipDay(s, log)
 			end
 		end
 	end
+	-- web flipDay war damage (2510-2515): war level, lasting city damage (dmgLvl >= 0.05: +3%) and new AI missile hits since f.ah (+35%)
+	local ah, hits = tonumber(f.ah) or 0, {}
+	for _, x in ipairs(type(s.aim) == "table" and type(s.aim.h) == "table" and s.aim.h or {}) do
+		if type(x) == "table" and (tonumber(x.t) or 0) > (tonumber(f.ah) or 0) then
+			hits[tonumber(x.city) or 0] = true
+			ah = math.max(ah, tonumber(x.t) or 0)
+		end
+	end
+	local okC, Civil = pcall(require, Shared:WaitForChild("Civil"))
 	for _, h in ipairs(f.own) do
 		local c = city(h.city)
 		local wl = War.Lvl(s, c.country)
 		local p = wl >= 4 and 0.05 or wl >= 3 and 0.02 or 0
+		if okC and Civil.DmgLvl(s, h.city) >= 0.05 then
+			p += 0.03
+		end
+		if hits[tonumber(h.city) or 0] then
+			p += 0.35
+		end
 		if p > 0 and math.random() < p then
 			local loss = 0.1 + math.random() * 0.25
 			h.c = math.max(0.05, h.c - loss)
@@ -291,6 +306,7 @@ function P.FlipDay(s, log)
 			table.insert(log, ("💥 Your %s in %s was damaged in the fighting (condition −%d)"):format(string.lower(FL.T[h.k].n), c.name, round(loss * 100)))
 		end
 	end
+	f.ah = ah
 	for id in pairs(f.list) do
 		f.pv[id] = P.Mk(s, tonumber(id))
 	end
@@ -337,12 +353,13 @@ function P.SellVal(s, pr)
 	local X, c = P.PK[pr.k], city(pr.city)
 	return round(P.Cost(X, c) * math.min(0.95, 0.8 * P.Mk(s, pr.city))) + (pr.furn and round(X.furn * PRICE[sz(c)] * 0.5) or 0)
 end
--- per real hour
+-- per real hour. web propIncome0 (2256): no rent in an uninhabitable city, rent × rentLaw × dmgMult
 function P.Income(s)
 	local t = 0
+	local Civil = require(Shared:WaitForChild("Civil"))
 	for _, pr in ipairs(s.props or {}) do
-		if pr.occ then
-			t += P.AskRent(pr) * Gov.RentLaw(s, city(pr.city))
+		if pr.occ and not Civil.Unh(s, pr.city) then
+			t += P.AskRent(pr) * Gov.RentLaw(s, city(pr.city)) * Civil.DmgMult(s, pr.city)
 		end
 	end
 	for _, h in ipairs((s.flip and s.flip.own) or {}) do

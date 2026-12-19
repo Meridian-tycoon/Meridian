@@ -727,7 +727,7 @@ function handlers.sendveh(player, s, id, to, g)
 	if g ~= nil and not Data.Goods[g] then
 		g = nil
 	end
-	return Fleet.Depart(s, v, to, g)
+	return Fleet.Depart(s, v, to, g, nil, true)
 end
 function handlers.route(player, s, id, to, g, back)
 	local v = vehById(s, tonumber(id))
@@ -1287,7 +1287,7 @@ function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
 end
 function handlers.research(player, s, k)
-	return Research.Buy(s, k)
+	return Research.Buy(s, k, Economy.IsDev(player))
 end
 function handlers.whbuy(player, s, ci)
 	local c = Data.Cities[ci]

@@ -283,6 +283,23 @@ do
 	check("frozen front: no battle", w.tr.a == tr0 and got.inv == nil and got.conq == nil)
 end
 
+-- ---------- occupation income cut (web dipMult 4851, DIPCFG.occMult .92) ----------
+do
+	local s, _, d = setup(1)
+	local cBy, cMe
+	for _, c in ipairs(Data.Cities) do
+		cBy = cBy or (c.country == BY and c)
+		cMe = cMe or (c.country == ME and c)
+	end
+	check("OccMult 1 when not ruled", D.OccMult(s, cMe) == 1)
+	d.ruler[ME] = BY
+	check("OccMult .92 in an AI-ruled country", D.OccMult(s, cMe) == 0.92)
+	check("OccMult 1 in the ruler's own country", D.OccMult(s, cBy) == 1)
+	check("OccMult with no dip state", D.OccMult({}, cMe) == 1)
+	s.wars = {}
+	check("War.Mult carries the cut", math.abs(War.Mult(s, cMe) - 0.92 * War.Mult(s, cBy)) < 1e-9, War.Mult(s, cMe))
+end
+
 print(("invasion: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

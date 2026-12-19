@@ -153,6 +153,22 @@ do
 	base.pat = 0
 end
 
+-- 2b. dev-only batteries (web adOk in adCover): THAAD/GMD roll only for the dev account (dev flag or s.devp)
+do
+	local s = leader()
+	local m = A.ADSt(s)
+	m.ad[tostring(ci)] = { thd = 1, gmd = 2 }
+	m.adc = 5
+	check("THAAD in a non-dev save: no cover", A.ADCover(s, "nuke", ci) == 0)
+	check("GMD in a non-dev save: no cover", A.ADCover(s, "icbm", ci) == 0)
+	check("non-dev ADRoll uses no charge", A.ADRoll(s, "icbm", ci, 0) == false and m.adc == 5)
+	check("THAAD for the dev flag", near(A.ADCover(s, "nuke", ci, true), 0.3))
+	check("GMD for the dev flag", near(A.ADCover(s, "icbm", ci, true), 1 - 0.75 ^ 2))
+	check("dev ADRoll hits", A.ADRoll(s, "icbm", ci, 0, true) == true and m.adc == 4)
+	s.devp = true
+	check("THAAD via s.devp", near(A.ADCover(s, "nuke", ci), 0.3))
+end
+
 -- 3. ADRoll: one charge per attempt, stats counted; no charge used when nothing covers the city or none are left
 do
 	local s = leader()

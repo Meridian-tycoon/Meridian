@@ -159,7 +159,38 @@ function T.Clean(v, id)
 	return x
 end
 
--- prices (web ipoIdle, ipoFairV/ipoFair with the founder-away decay, ipoBase, ipoPx, ipoStat, ipoBid, ipoExec); market mood is 1 on Roblox
+-- web ipoMood (13923): 1 + 0.3 × clamp(average stock move vs today's open, ±10%). px/open by ticker, assets = Market.ASSETS.
+function T.Mood(px, open, assets)
+	local t, n = 0, 0
+	for _, a in ipairs(assets or {}) do
+		local o = open[a.s]
+		if a.t == "s" and type(o) == "number" and o > 0 and type(px[a.s]) == "number" then
+			t += px[a.s] / o - 1
+			n += 1
+		end
+	end
+	return n > 0 and 1 + 0.3 * cl(t / n, -0.1, 0.1) or 1
+end
+-- the shared market (ReplicatedStorage.Market: Value = price, attribute Open) is live on every server and client; cached 1 s
+local MC = { t = -1, v = 1 }
+function T.MoodNow(now)
+	if now == MC.t then
+		return MC.v
+	end
+	MC.t, MC.v = now, 1
+	pcall(function()
+		local mf = game:GetService("ReplicatedStorage"):FindFirstChild("Market")
+		if mf then
+			local px, open = {}, {}
+			for _, v in ipairs(mf:GetChildren()) do
+				px[v.Name], open[v.Name] = v.Value, v:GetAttribute("Open")
+			end
+			MC.v = T.Mood(px, open, require(script.Parent:WaitForChild("Market")).ASSETS)
+		end
+	end)
+	return MC.v
+end
+-- prices (web ipoIdle, ipoFairV/ipoFair with the founder-away decay, ipoBase = fair × mood × noise, ipoPx, ipoStat, ipoBid, ipoExec)
 function T.Idle(x, now)
 	return math.max(0, now - (x.fAt or 0))
 end
@@ -177,7 +208,7 @@ function T.Fair(x, now, raw)
 	return v / x.N
 end
 function T.Base(x, now)
-	return T.Fair(x, now) * I.Noise(x.tk or "", now)
+	return T.Fair(x, now) * T.MoodNow(math.floor(now)) * I.Noise(x.tk or "", now)
 end
 function T.Px(x, now)
 	return T.Base(x, now) * I.Sent(x, now)

@@ -205,6 +205,22 @@ end
 function C.DmgWord(l)
 	return l >= C.DMG.dead and "destroyed" or l >= 0.4 and "devastated" or l >= 0.1 and "heavily damaged" or l >= 0.02 and "damaged" or "lightly damaged"
 end
+-- web dmgMult (11452): rent/demand cut by lasting city damage; a Security head softens it (×max(.1, 1 − .3 × level))
+function C.DmgMult(s, ci, now)
+	local l = C.DmgLvl(s, ci, now)
+	if l <= 0 then
+		return 1
+	end
+	local St, sc = require(Shared:WaitForChild("Staff")), 1
+	if St.Has(s, "sec") then
+		sc = math.max(0.1, 1 - 0.3 * St.P(s, "sec"))
+	end
+	return math.max(0.05, 1 - C.DMG.out * l * sc * (s.dmg[tostring(ci)].own and C.DMG.ownHit or 1))
+end
+-- web popDem (2027): shopper demand from the country's population vs its start
+function C.PopDem(s, n)
+	return math.clamp(1 + 2 * (C.PopRatio(s, n) - 1), 0.8, 1.1)
+end
 -- demand multiplier for a city: population, damage, fallout (used by World.EvMult)
 function C.CityMult(s, ci)
 	if not s then

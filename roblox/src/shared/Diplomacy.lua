@@ -233,7 +233,7 @@ function D.Fall(s, by, log)
 	end
 	conquer(s, w or { a = by, b = n }, by, n, log)
 	local lost = Office.Fall(s)
-	table.insert(log, ("Government: %s occupies %s! %s. Occupation levy %s"):format(by, n, lost and ("You lose office as " .. o) or ("You stay on as " .. o), money(lv)))
+	table.insert(log, ("Government: %s occupies %s! %s. Occupation levy %s; your businesses stay but earn %d%% less until it is liberated"):format(by, n, lost and ("You lose office as " .. o) or ("You stay on as " .. o), money(lv), math.floor((1 - D.OCC) * 100 + 0.5)))
 	return lv
 end
 -- web dipInvDay: one game day of the invasion of your country (called from D.Day after the living wars).
@@ -563,6 +563,12 @@ function D.Day(s, log)
 		end
 	end
 	s.wars = keep
+end
+-- web dipMult (4851, DIPCFG.occMult): businesses in a country ruled by an AI conqueror earn 8% less until it is liberated
+D.OCC = 0.92
+function D.OccMult(s, c)
+	local r = c and type(s.dip) == "table" and s.dip.ruler
+	return (r and r[c.country]) and D.OCC or 1
 end
 -- embargoes: businesses lose a little from their own country's embargoes and more from embargoes against it
 function D.EmbOn(s, a, b)

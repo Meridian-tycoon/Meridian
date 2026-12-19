@@ -133,10 +133,15 @@ function Life.JobsIn(cityIndex)
 	end
 	return out
 end
+-- web lifeIncome (1921): wages only while you are in the job's city and not on a trip (or in prison)
+function Life.AtWork(s)
+	local here = s.loc and s.loc.city or (s.home and s.home.city) or (s.shops and s.shops[1] and s.shops[1].city) or (s.biz and s.biz[1] and s.biz[1].city) or 1
+	return s.job ~= nil and not (s.jail and s.jail["until"] > os.time()) and not s.trip and here == s.job.city
+end
 -- Money per real hour from your job minus rent (like lifeIncome()).
 function Life.Income(s)
 	local v = 0
-	if s.job and not (s.jail and s.jail["until"] > os.time()) then
+	if Life.AtWork(s) then
 		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * Life.RankMult(s) * require(script.Parent:WaitForChild("Personal")).HappyMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then

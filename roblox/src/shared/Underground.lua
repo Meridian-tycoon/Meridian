@@ -8,13 +8,13 @@ local Life = require(Shared:WaitForChild("Life"))
 local UG = {}
 UG.J = {
 	{ k = "deal", n = "Move knock-off goods", d = "Fake designer bags out of a car trunk.", p = 60, heat = 4, ok = 0.9, cd = 45, sev = 6, reason = "selling counterfeit goods" },
-	{ k = "cards", n = "Run a street card game", d = "Three cards, a folding table, a lookout on the corner.", p = 120, heat = 6, ok = 0.85, cd = 75, sev = 8, reason = "illegal gambling", rep = 2 },
+	{ k = "cards", n = "Run a pop-up stall", d = "Bootleg merch off a folding table, a lookout on the corner.", p = 120, heat = 6, ok = 0.85, cd = 75, sev = 8, reason = "unlicensed street trading", rep = 2 },
 	{ k = "scam", n = "Run a phone scam", d = "A call centre in a basement. Easy money, angry victims.", p = 220, heat = 9, ok = 0.75, cd = 120, sev = 14, reason = "fraud", rep = 5 },
 	{ k = "fence", n = "Fence stolen electronics", d = "No questions asked.", p = 500, heat = 12, ok = 0.7, cd = 240, sev = 16, reason = "handling stolen goods", rep = 15 },
 	{ k = "chop", n = "Strip a stolen car", d = "A back-alley garage sells the parts by morning.", p = 350, heat = 11, ok = 0.72, cd = 180, sev = 18, reason = "vehicle theft", rep = 10 },
 	{ k = "extort", n = "Shake down a shop", d = "Collect 'protection' money. Needs a gang.", p = 900, heat = 18, ok = 0.7, cd = 300, sev = 24, reason = "extortion", gang = 1 },
 	{ k = "smuggle", n = "Smuggle crates through the docks", d = "Unmarked crates, a friendly night guard. Needs real street rep.", p = 1600, heat = 22, ok = 0.65, cd = 480, sev = 30, reason = "smuggling", rep = 25 },
-	{ k = "casino", n = "Run a backroom casino", d = "Cards and dice behind a laundromat. Needs a gang with 6+ members.", p = 3000, heat = 28, ok = 0.65, cd = 720, sev = 36, reason = "running an illegal casino", gang = 6 },
+	{ k = "casino", n = "Run an after-hours lounge", d = "An unlicensed bar behind a laundromat. Needs a gang with 6+ members.", p = 3000, heat = 28, ok = 0.65, cd = 720, sev = 36, reason = "running an unlicensed lounge", gang = 6 },
 	{ k = "heist", n = "Pull off a heist", d = "An armoured truck on a quiet road. Needs a gang with 10+ members.", p = 9000, heat = 45, ok = 0.5, cd = 1800, sev = 72, reason = "armed robbery", gang = 10 },
 }
 UG.BY = {}
@@ -38,8 +38,9 @@ function UG.S(s)
 	s.ug = s.ug or { heat = 0, rep = 0, cd = {}, turf = {}, t = os.time(), earned = 0 }
 	return s.ug
 end
+-- web ugCity (6514): the city you stand in (s.loc), else home / job city for saves that never travelled
 function UG.City(s)
-	local ci = (s.home and s.home.city) or (s.job and s.job.city) or 1
+	local ci = (s.loc and tonumber(s.loc.city)) or (s.home and s.home.city) or (s.job and s.job.city) or 1
 	return Data.Cities[ci] or Data.Cities[1], ci
 end
 function UG.Jailed(s)
@@ -53,10 +54,30 @@ local function ownsLawFirm(s)
 	end
 	return false
 end
--- web arrest(): a chance to be caught by police, then a sentence in real hours and a bail price
-function UG.Arrest(s, reason, sev, c, sure)
+-- web lawRisk (6176): any law firm ×0.2, Legal head −25% a level (floor 0.1); lawBribe (6178): a law firm halves bail and lawyer fees
+function UG.LawRisk(s)
+	local k = 1
+	local St = require(Shared:WaitForChild("Staff"))
+	if St.Has(s, "law") then
+		k = math.max(0.1, 1 - 0.25 * St.P(s, "law"))
+	end
+	return (ownsLawFirm(s) and 0.2 or 1) * k
+end
+function UG.LawBribe(s)
+	return ownsLawFirm(s) and 0.5 or 1
+end
+-- web polImmune while in office (GOV_IMMUNE): the dev account is never arrested while holding an office
+function UG.Immune(s, dev)
+	return (dev == true or s.devp == true) and s.pol ~= nil and (s.pol.r or -1) >= 0
+end
+-- web arrest(reason, sev, c, quiet, pre) 6179: police catch roll (× lawRisk unless `pre`, the caller already rolled its own risk),
+-- then a sentence in real hours and a bail price; an arrest cancels a trip
+function UG.Arrest(s, reason, sev, c, pre, dev)
+	if UG.Immune(s, dev) then
+		return false
+	end
 	local pol = police(s, c)
-	if not sure and math.random() > UG.POLCATCH[pol] then
+	if math.random() > UG.POLCATCH[pol] * (pre and 1 or UG.LawRisk(s)) then
 		return false
 	end
 	local h = sev * UG.POLMULT[pol] * (ownsLawFirm(s) and 0.5 or 1)
@@ -68,7 +89,8 @@ function UG.Arrest(s, reason, sev, c, sure)
 		inc = math.max(0, Life.Income(s))
 	end)
 	local bail = math.floor(math.max(2500, inc * h * 0.6, sev * 1500) * Life.PRICE[c.size or 3] + 0.5)
-	s.jail = { ["until"] = os.time() + math.floor(h * 3600), city = c.name, reason = reason, bail = bail }
+	s.jail = { ["until"] = os.time() + math.floor(h * 3600), city = c.name, reason = reason, bail = bail, lawyer = 0 }
+	s.trip = nil
 	s.rec = s.rec or {}
 	table.insert(s.rec, { t = os.time(), what = reason })
 	if s.job and h > 24 then
@@ -146,6 +168,30 @@ function UG.Bribe(s)
 	local c = UG.City(s)
 	return math.floor(800 * Life.COL(c) * (1 + UG.S(s).heat / 20) + 0.5)
 end
+-- web ugHeatTxt (6531): heat cools 50 an hour; time to clear and to drop under the next risk band
+function UG.HeatTxt(u, now)
+	local function t(d)
+		local sec = math.ceil(math.max(0, d) / 50 * 3600)
+		local m = sec // 60
+		return (m >= 60 and (m // 60) .. "h " or "") .. (m % 60) .. "m " .. ("%02d"):format(sec % 60) .. "s"
+	end
+	local h = math.max(0, (u.heat or 0) - ((now or os.time()) - (u.t or now or os.time())) / 3600 * 50)
+	if h < 0.5 then
+		return "Heat 0% · all clear", h
+	end
+	local x = ("Heat %d%% · clear in %s"):format(math.floor(h + 0.5), t(h))
+	if h > 66 then
+		x ..= " · high arrest risk drops in " .. t(h - 66)
+	elseif h > 33 then
+		x ..= " · arrest risk eases in " .. t(h - 33)
+	end
+	return x .. " · the higher it is, the likelier an arrest", h
+end
+-- jail fees after lawBribe: bail, lawyer (40% of bail)
+function UG.Fees(s)
+	local J, k = s.jail or { bail = 0 }, UG.LawBribe(s)
+	return math.floor(J.bail * k + 0.5), math.floor(J.bail * 0.4 * k + 0.5)
+end
 function UG.RecruitCost(u)
 	return math.floor(3000 * 1.12 ^ u.gang.m + 0.5)
 end
@@ -153,16 +199,35 @@ end
 function UG.Act(s, a, x, isDev)
 	local u, c = UG.S(s), UG.City(s)
 	local now = os.time()
-	if a == "bail" then
+	if a == "bail" or a == "lawyer" then
 		if not UG.Jailed(s) then
 			return false, "You're not in prison"
 		end
-		if s.cash < s.jail.bail then
-			return false, "Bail is " .. money(s.jail.bail)
+		local bl, lc = UG.Fees(s)
+		local J = s.jail
+		if a == "bail" then
+			if s.cash < bl then
+				return false, "Bail is " .. money(bl)
+			end
+			s.cash -= bl
+			s.jail = nil
+			return true, "Bail posted. You're free."
 		end
-		s.cash -= s.jail.bail
-		s.jail = nil
-		return true, "Bail paid. You're free."
+		-- web jail "lawyer" (6303): one appeal per sentence, 55% to cut the time left to 40% and halve bail
+		if (J.lawyer or 0) ~= 0 then
+			return false, "Your lawyer already appealed this sentence"
+		end
+		if s.cash < lc then
+			return false, "A lawyer costs " .. money(lc)
+		end
+		s.cash -= lc
+		J.lawyer = 1
+		if math.random() < 0.55 then
+			J["until"] = now + math.floor((J["until"] - now) * 0.4)
+			J.bail = math.floor(J.bail * 0.5 + 0.5)
+			return true, "Your lawyer got the sentence cut"
+		end
+		return false, "Appeal denied"
 	end
 	if UG.Jailed(s) and not isDev then
 		return false, "Not from prison"
@@ -186,7 +251,7 @@ function UG.Act(s, a, x, isDev)
 		local caught = math.random() < (u.heat / 100) * 0.5 * pol
 		if caught or math.random() > UG.Ok(u, j) then
 			u.heat = math.min(100, u.heat + UG.Heat(u, j) * 1.5)
-			local got, h = UG.Arrest(s, j.reason, j.sev, c)
+			local got, h = UG.Arrest(s, j.reason, j.sev, c, nil, isDev)
 			if got then
 				u.rep = math.max(0, u.rep - 3)
 				return false, ("Arrested for %s: %d h in prison (bail %s)"):format(j.reason, math.floor(h + 0.5), money(s.jail.bail))
@@ -209,8 +274,8 @@ function UG.Act(s, a, x, isDev)
 			u.heat = math.max(0, u.heat - 35)
 			return true, "The detective looks the other way"
 		end
-		local _, h = UG.Arrest(s, "bribing a police officer", 18, c, true)
-		return false, ("The cop was wired! %d h in prison"):format(math.floor(h + 0.5))
+		local got, h = UG.Arrest(s, "bribing a police officer", 18, c, nil, isDev)
+		return false, got and ("The cop was wired! %d h in prison"):format(math.floor(h + 0.5)) or "The cop was wired! You slipped away."
 	elseif a == "join" then
 		local g = UG.GANGS[tonumber(x) or 0]
 		if not g then

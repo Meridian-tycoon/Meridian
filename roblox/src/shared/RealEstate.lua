@@ -77,28 +77,38 @@ end
 function RE.Settle(pj)
 	return math.floor(RE.Cost(RE.TK[pj.k], city(pj)) * RE.SET + 0.5)
 end
-function RE.Rent(pj)
+-- web skyRent (2326): with a save s, no rent in an uninhabitable city, × popDem (shop types) × dmgMult (rentLaw is in RE.Income)
+function RE.Rent(pj, s)
 	if not pj.done then
 		return 0
 	end
 	local T, c = RE.TK[pj.k], city(pj)
-	return T.rent * P(c) * RE.DEMAND[c.size or 3] * RE.U.r ^ math.min(RE.U.max, pj.u or 0) * RE.OCC
+	local m = 1
+	if s then
+		local Civil = require(Shared:WaitForChild("Civil"))
+		if Civil.Unh(s, pj.city) then
+			return 0
+		end
+		m = (T.shop and Civil.PopDem(s, c.country) or 1) * Civil.DmgMult(s, pj.city)
+	end
+	return T.rent * P(c) * RE.DEMAND[c.size or 3] * RE.U.r ^ math.min(RE.U.max, pj.u or 0) * RE.OCC * m
 end
 function RE.Income(s)
 	local t = 0
 	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, pj in ipairs((s.sky or {}).l or {}) do
-		t += RE.Rent(pj) * Gov.RentLaw(s, city(pj))
+		t += RE.Rent(pj, s) * Gov.RentLaw(s, city(pj))
 	end
 	return t
 end
-function RE.Val(pj)
-	return math.floor(pj.done and (RE.Cost(RE.TK[pj.k], city(pj)) * 0.9 + (pj.up or 0) * 0.6) or (pj.paid * 0.6))
+-- web skyVal (2328): a finished building × the city's house-price factor flipMk (Props.Mk) when the save is given
+function RE.Val(pj, s)
+	return math.floor(pj.done and (RE.Cost(RE.TK[pj.k], city(pj)) * 0.9 + (pj.up or 0) * 0.6) * (s and require(Shared:WaitForChild("Props")).Mk(s, pj.city) or 1) or (pj.paid * 0.6))
 end
 function RE.Assets(s)
 	local t = 0
 	for _, pj in ipairs((s.sky or {}).l or {}) do
-		t += RE.Val(pj)
+		t += RE.Val(pj, s)
 	end
 	return t
 end
@@ -298,7 +308,7 @@ function RE.Act(s, a, x, y)
 		pj.sk = 0
 		return true, "Strike settled: crews are back on site"
 	elseif a == "sell" then
-		local v = RE.Val(pj)
+		local v = RE.Val(pj, s)
 		s.cash += v
 		table.remove(sk.l, idx)
 		return true, ("Sold for $%d"):format(v)
