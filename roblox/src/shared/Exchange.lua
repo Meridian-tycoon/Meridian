@@ -183,7 +183,7 @@ function X.Act2(s, a, v, owner, uid, cityName)
 		s.cash -= X.C.mgrHire
 		x.mgr = 1
 		x.mat = os.time()
-		return true, "Exchange manager hired: +25% fees"
+		return true, "Exchange manager hired: +25% fees (up to +50% as they level up)"
 	elseif a == "fire" then
 		x.mgr = 0
 		x.mat = nil

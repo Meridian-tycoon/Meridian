@@ -16,7 +16,12 @@ Off.O = {
 	{ n = "Minister", nw = 15e6, cost = 250e3, win = 0.45, pay = 1200 },
 	{ n = "👑 Leader", nw = 75e6, cost = 1.5e6, win = 0.35, pay = 6000 },
 }
-Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600 }
+Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3 }
+-- web ELCFG.land / landWin (7186): 80+ campaign support is a landslide
+Off.LAND, Off.LANDWIN = 80, 0.85
+local function jailed(s)
+	return s.jail ~= nil and (tonumber(s.jail["until"]) or 0) > os.time()
+end
 Off.MB = {
 	fee = 500e6, lvMax = 10, lvG = 1.6,
 	order = { "bar", "air", "sil", "rad", "pat", "dep", "lab" },
@@ -127,6 +132,9 @@ function Off.Campaign(s, k, nw, now)
 	if not Off.O[r] then
 		return false, "You already hold the top office"
 	end
+	if jailed(s) then
+		return false, "You can't campaign from prison"
+	end
 	if s.trip then
 		return false, "Finish your trip first"
 	end
@@ -220,11 +228,13 @@ end
 -- One real hour: salary, approval drift, removal, Leaders run their government and keep their tax rate.
 function Off.Hour(s, log)
 	local p = s.pol
+	Off.BaseTick(s, log) -- web mbaTick runs every tick: a build finishes even out of office
 	if not p or p.r < 1 then
 		return
 	end
 	s.cash += Off.Pay(s)
-	p.appr = math.clamp(p.appr + Off.C.apprDrift + (math.random() - 0.5) * Off.C.apprNoise, 0, 95)
+	-- web polHour 7414: apprJail −3 an hour in prison
+	p.appr = math.clamp(p.appr + Off.C.apprDrift + (math.random() - 0.5) * Off.C.apprNoise + (jailed(s) and Off.C.apprJail or 0), 0, 95)
 	if s.devp then -- dev account: always 100% approval (web dev immunity)
 		p.appr = 100
 		G().G(s, p.c).appr = 100
@@ -235,7 +245,7 @@ function Off.Hour(s, log)
 		table.insert(log, "Politics: approval collapsed, you were removed as " .. o)
 	elseif Off.Leader(s) then
 		local g = G().G(s, p.c)
-		if not g.ctrl then
+		if not g.ctrl and G().CanLead(s) then -- web polHour 7417: not before the exposure cooldown (exCd)
 			g.ctrl, g.polCtrl = true, true
 			table.insert(log, "Politics: as Leader you now run the government of " .. p.c)
 		end
@@ -243,7 +253,6 @@ function Off.Hour(s, log)
 			g.laws.tax = p.tax
 		end
 	end
-	Off.BaseTick(s, log)
 end
 
 -- Military base ------------------------------------------------------------------
@@ -426,6 +435,9 @@ function Off.Act(s, a, x, nw, isDev)
 		if not Gov.SCALE[n or ""] then
 			return false, "Pick a country"
 		end
+		if jailed(s) then -- web polRun 7220
+			return false, "You can't campaign from prison"
+		end
 		if not isDev and now < p.cd then
 			return false, ("Campaign cooldown: %d min"):format(math.ceil((p.cd - now) / 60))
 		end
@@ -436,22 +448,27 @@ function Off.Act(s, a, x, nw, isDev)
 		if s.cash < cost then
 			return false, "Campaign costs " .. money(cost)
 		end
-		local ch = isDev and 1 or Off.Chance(s, r, n, nw)
-		s.cash -= cost
-		-- web polRun: campaign support is spent on the race (cleared on a win, zeroed on a loss)
+		-- web polRun 7229: campaign support is spent on the race (cleared on a win, zeroed on a loss);
+		-- a landslide (support >= ELCFG.land) wins at least landWin and a loss keeps half the support with no cooldown
 		local camp = type(p.camp) == "table" and p.camp.c == n and p.camp.r == r and p.camp or nil
+		local land = camp ~= nil and (tonumber(camp.sup) or 0) >= Off.LAND
+		local ch = isDev and 1 or (land and math.max(Off.LANDWIN, Off.Chance(s, r, n, nw)) or Off.Chance(s, r, n, nw))
+		s.cash -= cost
 		if math.random() < ch then
 			p.camp = nil
 			p.r, p.c, p.since = r, n, now
 			p.appr = math.max(r > 1 and p.appr or 0, Off.C.apprStart)
 			return true, ("You won! You are now %s of %s"):format(O.n, n)
 		end
-		if camp then
-			camp.sup = 0
-		end
-		if p.r < 1 then
-			p.cd = now + Off.C.loseCd
+		if land then
+			camp.sup = math.floor(camp.sup / 2 + 0.5)
 		else
+			p.cd = now + Off.C.loseCd
+			if camp then
+				camp.sup = 0
+			end
+		end
+		if p.r >= 1 then
 			p.appr = math.max(0, p.appr - 5)
 		end
 		return false, ("You lost the race for %s of %s (%d%% chance)"):format(O.n, n, math.floor(ch * 100 + 0.5))

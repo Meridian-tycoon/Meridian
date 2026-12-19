@@ -19,7 +19,7 @@ Gov.LAWS = {
 	rent = { n = "Rent control", v = { "Off", "On" }, e = { "Landlords set any rent", "Rental income −15%" } },
 	casino = { n = "Gambling", v = { "Legal", "Banned" }, e = { "Casinos operate normally", "Casinos are shut: no income, can't open new ones" } },
 	tariff = { n = "Import tariffs", v = { "None", "Low", "High" }, e = { "Free trade", "Retail profit −3%, land output value +4%", "Retail profit −7%, land output value +9%" } },
-	police = { n = "Policing", v = { "Lenient", "Standard", "Strict" }, e = { "Private prisons earn −30%", "Normal", "Private prisons earn +40%" } },
+	police = { n = "Policing", v = { "Lenient", "Standard", "Strict" }, e = { "35% arrest chance, sentences ×0.6, private prisons earn −30%", "55% arrest chance, normal sentences", "80% arrest chance, sentences ×1.6, private prisons earn +40%" } },
 	grant = { n = "Small-business grants", v = { "Off", "On" }, e = { "No support", "Carts, kiosks, corner shops and gas stations earn +10%" } },
 }
 Gov.LORDER = { "tax", "wage", "rent", "casino", "tariff", "police", "grant" }
@@ -188,7 +188,7 @@ function Gov.Election(s, n, log)
 	end
 	g.favor = backed == win and math.min(0.25, math.log10(1 + bv / u) * 0.15) or 0
 	local was = g.ctrl
-	local ld = s.pol and s.pol.r == 3 and s.pol.c == n
+	local ld = s.pol and s.pol.r == 3 and s.pol.c == n and Gov.CanLead(s)
 	g.ctrl = (backed == win and bv >= Gov.CtrlNeed(n)) or ld or false
 	g.polCtrl = (not (backed == win and bv >= Gov.CtrlNeed(n)) and ld) or nil
 	if not g.ctrl then
@@ -217,13 +217,39 @@ function Gov.Election(s, n, log)
 		table.insert(log, ("Politics: %s %s %s%s with %d%%"):format(Gov.PARTIES[win].n, changed and "wins" or "re-elected in", n, changed and " election" or "", pct))
 	end
 end
-function Gov.Exposed(s, n, log)
+-- web cap(n) 4589: the biggest city of a country
+function Gov.Cap(n)
+	local best
+	for _, c in ipairs(Data.Cities) do
+		if c.country == n and (not best or c.size > best.size) then
+			best = c
+		end
+	end
+	return best
+end
+-- web exposed (4585): fine, lose control, 24 h before a Leader regains it (GOVCFG.exposeCd), arrest for corruption (48 h, pre-rolled)
+Gov.EXPOSECD = 24 * 3600
+function Gov.Exposed(s, n, log, dev)
 	local g = Gov.G(s, n)
 	local fine = Gov.DonUnit(n) * 30
+	if s.pol and s.pol.c == n and (s.pol.r or -1) >= 1 then
+		s.pol.exCd = os.time() + Gov.EXPOSECD
+	end
 	s.cash -= fine
-	g.ctrl, g.contract = false, false
+	g.ctrl, g.contract, g.polCtrl = false, false, nil
 	g.appr = math.max(5, g.appr - 25)
 	table.insert(log, ("Politics: a journalist exposes your puppet government in %s. Fined %s"):format(n, money(fine)))
+	local c = Gov.Cap(n)
+	if c then
+		local UG = require(Shared:WaitForChild("Underground"))
+		if UG.Arrest(s, "corruption", 48, c, true, dev) then
+			table.insert(log, "Justice: arrested for corruption in " .. c.name)
+		end
+	end
+end
+-- web ldC / polHour: a Leader regains control only once the exposure cooldown has passed
+function Gov.CanLead(s)
+	return os.time() >= ((s.pol and s.pol.exCd) or 0)
 end
 -- One real hour (web govHour).
 function Gov.Hour(s, log)
@@ -257,7 +283,9 @@ function Gov.Hour(s, log)
 			if g.contract then
 				s.cash += Gov.ContractPay(n)
 			end
-			if math.random() < 0.004 + (g.contract and 0.006 or 0) then
+			-- web govHour 4499: × lawRisk()
+			local AT = require(Shared:WaitForChild("Antitrust"))
+			if math.random() < (0.004 + (g.contract and 0.006 or 0)) * AT.LawRisk(s) then
 				Gov.Exposed(s, n, log)
 			end
 		end
@@ -269,6 +297,10 @@ end
 function Gov.AiOdds(s, n)
 	local g = Gov.G(s, n)
 	local x = 0.5 + (g.ctrl and 0.4 or 0) + (g.favor or 0)
+	local p = s.pol
+	if p and p.c == n and (p.r or -1) >= 1 then -- web uranAiOdds 4441: holding office there
+		x += 0.1 + ((p.appr or 50) - 50) / 200
+	end
 	if g.party == "lab" then
 		x -= 0.1
 	elseif g.party == "con" then
@@ -317,7 +349,10 @@ function Gov.Act(s, a, n, x, y, isDev)
 		if not isDev and math.random() < AT.LobbyScan(s, n) then
 			local fine = AT.Fine(s, cost * 2, n, false, isDev)
 			g.appr = math.max(5, g.appr - 6)
-			return false, ("Lobbying scandal in %s: fined %s"):format(n, money(fine))
+			-- web lobby 4520: arrest("bribing officials", 12, c, 0, 1)
+			local c = Gov.Cap(n)
+			local jail = c and require(Shared:WaitForChild("Underground")).Arrest(s, "bribing officials", 12, c, true, isDev)
+			return false, ("Lobbying scandal in %s: fined %s%s"):format(n, money(fine), jail and ". Arrested for bribing officials" or "")
 		end
 		if math.random() < ch then
 			g.laws[x] = nv
@@ -363,13 +398,17 @@ function Gov.Act(s, a, n, x, y, isDev)
 	end
 	return false, "Unknown action"
 end
--- Any advanced research licence (Roblox has no player location, so any country's licence counts).
-function Gov.RPermit(s)
-	for _, g in pairs(s.gov or {}) do
-		if g.rPermit then
-			return true
-		end
+-- web rsHere / rsPermit / rsOk (4474-4477): the licence of the country you are in (s.loc, else home); the dev is always approved
+function Gov.Here(s)
+	local ci = (s.loc and tonumber(s.loc.city)) or (s.home and tonumber(s.home.city)) or 1
+	local c = Data.Cities[ci] or Data.Cities[1]
+	return c and c.country
+end
+function Gov.RPermit(s, dev)
+	if dev or s.devp then
+		return true
 	end
-	return false
+	local g = s.gov and s.gov[Gov.Here(s) or ""]
+	return g ~= nil and g.rPermit == true
 end
 return Gov

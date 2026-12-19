@@ -74,7 +74,7 @@ function Research.State(s, t, dev)
 	if t.need and Research.Need(s, t.key) ~= "" then
 		return "need"
 	end
-	if (t.tier == 3 or t.tier == 4) and not (s.rpermit or require(script.Parent:WaitForChild("Gov")).RPermit(s)) then
+	if (t.tier == 3 or t.tier == 4) and not (s.rpermit or require(script.Parent:WaitForChild("Gov")).RPermit(s, dev)) then
 		return "lic"
 	end
 	return "open"

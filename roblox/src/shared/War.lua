@@ -8,6 +8,11 @@
 -- Not ported: the shared online tension board, the World War itself (web WWCFG/wwarDay), arrests, the living-war map drawing (wlDraw*, wlMarch).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
+-- web lawRisk() (Underground.LawRisk), loaded lazily
+local function lawRisk(s)
+	local ok, UG = pcall(require, Shared:WaitForChild("Underground"))
+	return ok and UG.LawRisk and UG.LawRisk(s) or 1
+end
 
 local War = {}
 War.L = { [0] = "Calm", "Tension", "Sanctions", "Border clashes", "War" }
@@ -291,7 +296,7 @@ function War.SupDay(s, log)
 			ended = ("Peace between %s and %s: reconstruction bonus %s"):format(c.n, c.o, money(v))
 		else
 			v = math.floor(c.amt * (w.l >= 4 and War.SUP.r4 or w.l >= 3 and War.SUP.r3 or 0) + 0.5)
-			if w.l >= 4 and math.random() < War.SUP.risk then
+			if w.l >= 4 and math.random() < War.SUP.risk * lawRisk(s) then
 				local f = math.floor(c.amt * War.SUP.fine + 0.5)
 				s.cash -= f
 				table.insert(log, ("Politics: war profiteering probe: fined %s over your %s contract"):format(money(f), c.n))
@@ -668,10 +673,12 @@ function War.Act(s, a, id, side, isDev)
 			msg = "Talks collapsed"
 		end
 	elseif a == "arms" then
-		if not isDev and math.random() < 0.12 then
+		if not isDev and math.random() < 0.12 * lawRisk(s) then -- web warAct 4636: × lawRisk, arrest for arms trafficking (36 h)
 			local f = cst * 3
 			s.cash -= f
-			return false, ("Arms dealing exposed: fined %s"):format(money(f))
+			local c = require(Shared:WaitForChild("Gov")).Cap(w.a)
+			local jail = c and require(Shared:WaitForChild("Underground")).Arrest(s, "arms trafficking", 36, c, true, isDev)
+			return false, ("Arms dealing exposed: fined %s%s"):format(money(f), jail and ". Arrested for arms trafficking" or "")
 		end
 		s.cash += cst * 1.6
 		if w.l < 4 and math.random() < 0.6 then

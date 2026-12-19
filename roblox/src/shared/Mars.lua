@@ -29,7 +29,7 @@ M.K = {
 M.DUST = { loss = 0.25, full = 5, clean = 0.2 } -- web MBDUST 15341
 M.AI = { max = 4, every = 2, grow = 2, b0 = 3, bMax = 40 } -- web MBAICFG 16024
 M.KS = { "hab", "lander", "green", "solar", "ice", "lab", "mast", "oxy", "food", "rover" } -- web Object.keys(MBK) without "ics"
-M.TF = { goal = 5e14, min = 1e10, ms = { 25, 50, 75, 100 } }
+M.TF = { goal = 5e14, min = 1e10, tiers = { 1e10, 1e11, 1e12, 1e13 }, ms = { 25, 50, 75, 100 } }
 local function money(n)
 	n = math.floor(n or 0)
 	for _, u in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" } }) do
@@ -170,6 +170,32 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		m.ship = { at = os.time(), eta = os.time() + M.C.ship.days * H, from = from }
 		return true, ("👩‍🚀 Crew ship launched to Mars from %s: lands in %d hours"):format(Data.Cities[from] and Data.Cities[from].name or "?", M.C.ship.days)
 	end
+	-- web tfFund 14719: fixed tiers, refused once Mars is fully terraformed; companies fund too (no crew or government needed);
+	-- the Research station discount applies to a government only
+	if a == "tf" then
+		local amt = tonumber(x) or 0
+		if not table.find(M.TF.tiers, amt) then
+			return false, "Pick a funding tier"
+		end
+		if M.Pct(s) >= 100 then
+			return false, "Mars is fully terraformed"
+		end
+		if s.cash < amt then
+			return false, "Not enough cash: need " .. money(amt)
+		end
+		local pay = math.floor(amt * (1 - (gov and m.crew and M.Eco(s).lab or 0)) + 0.5)
+		local before = M.Pct(s)
+		s.cash -= pay
+		m.tf += amt
+		local after = M.Pct(s)
+		local ms = ""
+		for _, v in ipairs(M.TF.ms) do
+			if before < v and after >= v then
+				ms = (" · Mars reaches %d%% terraformed!"):format(v)
+			end
+		end
+		return true, ("🌍 Funded %s of terraforming (paid %s) · %.2f%%%s"):format(money(amt), money(pay), after, ms)
+	end
 	if not m.crew then
 		return false, "Mars is locked until your crew ship lands there"
 	end
@@ -217,26 +243,6 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		s.cash -= c
 		b.lv = (b.lv or 1) + 1
 		return true, ("%s %s upgraded to level %d"):format(M.K[x][2], M.K[x][1], b.lv)
-	elseif a == "tf" then
-		local amt = tonumber(x) or 0
-		if amt < M.TF.min then
-			return false, "Minimum funding is " .. money(M.TF.min)
-		end
-		local pay = math.floor(amt * (1 - M.Eco(s).lab))
-		if s.cash < pay then
-			return false, "You need " .. money(pay)
-		end
-		local before = M.Pct(s)
-		s.cash -= pay
-		m.tf += amt
-		local after = M.Pct(s)
-		local ms = ""
-		for _, v in ipairs(M.TF.ms) do
-			if before < v and after >= v then
-				ms = (" · Mars reaches %d%% terraformed!"):format(v)
-			end
-		end
-		return true, ("🌍 Funded %s of terraforming (paid %s) · %.2f%%%s"):format(money(amt), money(pay), after, ms)
 	end
 	return false, "Unknown action"
 end

@@ -5,12 +5,12 @@
 -- Moon colonies and the Space manager live in Colony.lua, the Mars base in Mars.lua; the Space phone shows the mission
 -- control panel (launch rate, next launch ETA, AI program cadence, upcoming and recent AI launches).
 -- Not ported yet: the full mission control window (web spOpen/spDraw tabs, Fleet orbit table, Player space programs card),
--- the Mars civilisation −1% failure cut in SP.Fail, the spaceport power bonus (web s.pw, no power grid in Roblox).
+-- the spaceport power bonus (web s.pw, no power grid in Roblox).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
 local SP = {}
-SP.C = { fail = 0.03, navCut = 0.005, navMax = 4, life = 200, comms = 2000, eo = 4, cap = 120 }
+SP.C = { fail = 0.03, navCut = 0.005, navMax = 4, marsCut = 0.01, life = 200, comms = 2000, eo = 4, cap = 120 }
 SP.T = {
 	comms = { "Comms", "📡", "+0.5% demand (like every satellite) and $2,000/hr data fees at full health" },
 	eo = { "Earth observation", "🌍", "+4 research points/hr at full health" },
@@ -26,9 +26,24 @@ local function money(n)
 	local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
 	return (n < 0 and "-$" or "$") .. s
 end
+-- web SP() 14322: the fleet list matches s.sats (padded with old comms satellites, cut back when sats is lower)
 function SP.S(s)
 	s.space = s.space or { fl = {}, log = {}, seq = 0, inc = 0 }
-	return s.space
+	local sp = s.space
+	sp.fl = type(sp.fl) == "table" and sp.fl or {}
+	sp.seq = tonumber(sp.seq) or 0
+	local n = tonumber(s.sats) or 0
+	n = (n == n and n < math.huge) and math.clamp(math.floor(n), 0, SP.C.cap) or 0
+	while #sp.fl < n do
+		sp.seq += 1
+		table.insert(sp.fl, { id = sp.seq, t = "comms", at = os.time(), old = 1 })
+	end
+	if #sp.fl > n and n < SP.C.cap then
+		for i = #sp.fl, n + 1, -1 do
+			sp.fl[i] = nil
+		end
+	end
+	return sp
 end
 function SP.Hp(x, now)
 	return math.clamp(100 - ((now or os.time()) - (x.at or 0)) / 3600 * 100 / SP.C.life, 0, 100)
@@ -43,7 +58,10 @@ function SP.Cnt(s, t)
 	return n
 end
 function SP.Fail(s)
-	return math.max(0, SP.C.fail - SP.C.navCut * math.min(SP.C.navMax, SP.Cnt(s, "nav")))
+	-- web spFail 14329: −1% with Mars Civilization
+	local okR, R = pcall(require, Shared:WaitForChild("Research"))
+	local mars = okR and R.Has and R.Has(s, "marsciv")
+	return math.max(0, SP.C.fail - SP.C.navCut * math.min(SP.C.navMax, SP.Cnt(s, "nav")) - (mars and SP.C.marsCut or 0))
 end
 -- +0.5% demand per satellite, capped at +50% (web profit() bonus)
 function SP.Demand(s)
@@ -105,10 +123,28 @@ function SP.Launch(s, ci, ty, inv, hasTech, isDev)
 	end
 	return false, isDev and "💥 Launch failed (dev account: the rocket is refunded)" or ("💥 Launch failed over %s. The rocket and payload were lost"):format(c.name)
 end
-function SP.Deorbit(s, id)
+-- rep = Replace (web spDeorbit(id, 1) 14347): deorbit and launch the same type from the first spaceport with a launch ready
+function SP.Deorbit(s, id, rep, hasTech, isDev)
 	local sp = SP.S(s)
 	for i, x in ipairs(sp.fl) do
 		if x.id == tonumber(id) then
+			if rep then
+				if not hasTech then
+					return false, "Research Launch complex first"
+				end
+				local port
+				for _, p in ipairs(SP.Ports(s)) do
+					if p.st.launches >= 1 and not port then
+						port = p
+					end
+				end
+				if not port then
+					return false, "No spaceport has a launch ready to replace it"
+				end
+				table.remove(sp.fl, i)
+				s.sats = math.max(0, math.min(SP.C.cap, s.sats or 0) - 1)
+				return SP.Launch(s, port.c, x.t, s.inv[tostring(port.c)], hasTech, isDev)
+			end
 			table.remove(sp.fl, i)
 			s.sats = math.max(0, (s.sats or 0) - 1)
 			return true, ("🛰 %s satellite #%d deorbited"):format(SP.T[x.t][1], x.id)

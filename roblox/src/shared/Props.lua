@@ -526,6 +526,14 @@ function P.Act(s, ctx, a, x, y)
 		local sold = round(P.Val(s, h) * (1 - FL.fee) - (h.owe or 0))
 		local pr = sold - h.paid
 		s.cash += sold
+		-- web 2706: a flip profit scores for the Construction Boom when the house was bought after the event started (wevFlipOK 13773)
+		if pr > 0 then
+			local okB, B = pcall(require, Shared:WaitForChild("Bazaar"))
+			local c = okB and B.EvCur and B.EvCur()
+			if c and c.e.k == "build" and (tonumber(h.at) or 0) >= c.t0 then
+				B.Score(s, "build", pr)
+			end
+		end
 		table.remove(f.own, i)
 		f.n += 1
 		f.pr += pr

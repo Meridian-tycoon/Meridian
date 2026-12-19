@@ -300,6 +300,7 @@ function Sites.Install(handlers)
 		end
 		s.cash -= k
 		table.remove(r.cities, at)
+		Retail.RivalBuyout(r, tonumber(idx), k)
 		return true, ("Bought out %s in %s"):format(Retail.RIVALS[tonumber(idx)].n, c.name)
 	end
 	function handlers.leaseland(player, s, cityIndex, zone, size)

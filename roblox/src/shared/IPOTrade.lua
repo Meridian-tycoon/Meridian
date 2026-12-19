@@ -575,6 +575,17 @@ local function finalize(s, ctx, A, fid, op, e, l, log)
 		s.cash += n0(op.hold) + (e.a or 0) + n0(e.v)
 		local h = s.iph[fid] or { q = 0, avg = 0, px = 0, at = 0, d0 = 0, dq = 0, dv = 0, ct = 0, tt = 0 }
 		s.iph[fid] = h
+		-- web ipoDiv 14051 / ipoTrade 14090: dividends and sale profit score for the weekly world event "tech"
+		local okB, B = pcall(function()
+			return require(script.Parent:WaitForChild("Bazaar"))
+		end)
+		if okB and type(B) == "table" and B.Score then
+			B.Score(s, "tech", n0(e.v))
+			local q = tonumber(op.q) or 0
+			if k ~= "col" and q < 0 then
+				B.Score(s, "tech", (n0(e.x) - n0(h.avg)) * -q)
+			end
+		end
 		if k ~= "col" then
 			local oq = math.max(0, e.q - op.q)
 			h.avg = op.q > 0 and (oq * h.avg + e.x * op.q) / math.max(1, e.q) or (e.q > 0 and h.avg or 0)

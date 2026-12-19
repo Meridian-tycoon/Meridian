@@ -806,7 +806,7 @@ function handlers.space(player, s, a, x, y)
 		local ci = tonumber(x)
 		return Space.Launch(s, ci, y, ci and Fleet.Inv(s, ci), Research.Has(s, "spaceport"), Economy.IsDev(player))
 	elseif a == "deorbit" then
-		return Space.Deorbit(s, x)
+		return Space.Deorbit(s, x, y == "rep", Research.Has(s, "spaceport"), Economy.IsDev(player))
 	end
 	return false, "Unknown action"
 end

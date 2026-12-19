@@ -301,9 +301,11 @@ function MapTiles.LandmarkPos(city, lm)
 	local x, z = (lx - cx) * metres, (ly - cy) * metres
 	local dx, dy = math.floor(lx) - math.floor(cx), math.floor(ly) - math.floor(cy)
 	if math.abs(dx) <= RADIUS and math.abs(dy) <= RADIUS then
-		-- inside the 3x3 tiles, away from the ground's edge
-		local half = metres * (2 * RADIUS + 1) / 2
-		return x, z, math.abs(x) < half - 60 and math.abs(z) < half - 60, nil
+		-- inside the 3x3 tiles, away from the ground's edge: the tiles run from floor(c) - RADIUS to floor(c) + RADIUS + 1,
+		-- so the ground is not centred on the city (TODO.md:197)
+		local x0, x1 = (math.floor(cx) - RADIUS - cx) * metres, (math.floor(cx) + RADIUS + 1 - cx) * metres
+		local z0, z1 = (math.floor(cy) - RADIUS - cy) * metres, (math.floor(cy) + RADIUS + 1 - cy) * metres
+		return x, z, x > x0 + 60 and x < x1 - 60 and z > z0 + 60 and z < z1 - 60, nil
 	end
 	if math.abs(dx) <= LM_RING and math.abs(dy) <= LM_RING then
 		return x, z, true, { dx, dy }

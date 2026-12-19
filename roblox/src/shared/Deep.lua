@@ -857,8 +857,15 @@ function D.Act(s, ctx, a, x, y)
 		if not K then
 			return false, "Pick a ship"
 		end
-		if #g.ships >= g.lv * 2 then
-			return false, ("The station can dock %d ships (2 per level)"):format(g.lv * 2)
+		-- web shpWhy 16429: Deep Space research, Space Warfare for warships, berths = station level
+		if not (s.tech and s.tech.deepspace) then
+			return false, "Needs the Deep Space research"
+		end
+		if x == "w" and not (s.tech and s.tech.spacewar) then
+			return false, "Needs the Space Warfare research"
+		end
+		if #g.ships >= g.lv then
+			return false, ("All %d berths full (ships = station level)"):format(g.lv)
 		end
 		if s.cash < K.c then
 			return false, "Needs " .. money(K.c)
@@ -950,6 +957,9 @@ function D.Act(s, ctx, a, x, y)
 		if sh.k ~= "w" then
 			return false, "Only warships attack"
 		end
+		if not (s.tech and s.tech.spacewar) then -- web alAtk 16710
+			return false, "Needs the Space Warfare research"
+		end
 		bump(s, sy.sp, D.ALW.atk)
 		if math.random() < D.ALW.win then
 			g.sp[tostring(sy.sp)].calm = now + D.ALW.calm * DAY
@@ -1030,7 +1040,7 @@ function D.Act(s, ctx, a, x, y)
 		end
 		s.cash -= c
 		g.gate = { to = to, eta = now + math.floor(D.GATE.days * DAY / D.Spd(s)) }
-		return true, ("🌀 Gate expedition to %s: %d days"):format(D.GLXN[to], D.GATE.days)
+		return true, ("🌀 Gate expedition to %s: %s days"):format(D.GLXN[to], tostring(math.floor(D.GATE.days / D.Spd(s) * 10 + 0.5) / 10))
 	end
 	return false, "Unknown action"
 end
@@ -1085,7 +1095,7 @@ local function galaxyUI(body, kit)
 	local gx = g.gx or 1
 	if ui.tab == "st" then
 		txt(("🛰 Command Station · level %d/%d"):format(lv, D.ICS.lvMax), T.ink, 15, kit.BOLD)
-		txt(("Upkeep %s/day · outposts pay %s/day · probe slots %d · docks %d · outposts %d"):format(kit.money(D.ICS.upk * lv), kit.money(D.OpHr(s)), lv, lv * 2, lv * D.OP.per), T.good, 12, kit.MONO)
+		txt(("Upkeep %s/day · outposts pay %s/day · probe slots %d · docks %d · outposts %d"):format(kit.money(D.ICS.upk * lv), kit.money(D.OpHr(s)), lv, lv, lv * D.OP.per), T.good, 12, kit.MONO)
 		if lv < D.ICS.lvMax then
 			local c, ore = D.Cost(lv)
 			n += 1
@@ -1237,7 +1247,7 @@ local function galaxyUI(body, kit)
 		return
 	end
 	-- fleet
-	txt(("Docks %d/%d · fuel is paid at launch · freighters and scouts sell cargo to species you are Neutral or better with"):format(#ships, lv * 2))
+	txt(("Berths %d/%d · fuel is paid at launch · freighters and scouts sell cargo to species you are Neutral or better with"):format(#ships, lv))
 	n += 1
 	local r0 = kit.row(body, n)
 	local b0 = kit.buttons(r0, 1)
