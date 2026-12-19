@@ -2298,7 +2298,7 @@ local function wpnLand(s, n, k, ci, log)
 	if require(Shared:WaitForChild("Intel")).Foil(s, n, k, log) then
 		return
 	end
-	local by = A.Intercept(s, k, ci)
+	local by = A.Intercept(s, k, ci, A.hourDev == true)
 	if by then
 		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or "")
 		logm(m, t)
@@ -2378,7 +2378,9 @@ local function retal(s, n, w, log)
 end
 A.Retal = retal -- (tests)
 -- every real hour
-function A.Hour(s, log)
+-- dev = server-verified developer (Economy.IsDev): Iron Dome / dev-only batteries on AI retaliation strikes (TODO wave5 low)
+function A.Hour(s, log, dev)
+	A.hourDev = dev == true
 	local p = s.pol
 	if not p or not p.mil then
 		return
@@ -3060,8 +3062,8 @@ return A
 -- s.aline (bool, off by default), s.alPause["ci:g"] = true pauses one line (no new trips; capped at 200 lines), s.alLog (last 30
 -- lines), s.alMiss (one message per problem, at most 60 kept). Vehicle state: v.al = {home, to, g} (push) or
 -- {home, to, g, fx = 1, src, q, st = "go"|"del"|"back"} (fetch). Roblox: one game day = one real hour, so web hours are real hours.
--- Not ported: standing lines (alPlan, S.dvl) and the Deliveries dashboard with custom deliveries (dvStep, dvLines, recall v.hm), the
--- offline catch-up (alRun, plan task 22), buying at another city's market on a fetch trip (Roblox market buy prices are the same in
+-- Standing lines (alPlan, s.dvl au lines), custom deliveries (dvStep, dvLines, recall v.hm) and the offline catch-up (alRun) live in
+-- Shared/Deliv.lua and run from AL.Run / Offline. Not ported: buying at another city's market on a fetch trip (Roblox market buy prices are the same in
 -- every city, so the web rule always picks the local buy instead), land plots and factories drawing inputs from the depot (sites),
 -- the Properties-card miss text.
 local Shared = script.Parent
@@ -3563,7 +3565,9 @@ end
 function AL.Step(s, spare)
 	for _, v in ipairs(s.fleet or {}) do
 		local a = v.al
-		if a ~= nil and not v.arr then
+		if type(a) == "table" and a.cu and not v.arr then
+			mod("Deliv").Step(s, v, Fleet.NOW or os.time(), 0) -- web alTick: custom deliveries (Deliveries dashboard), on or off
+		elseif a ~= nil and not v.arr then
 			if type(a) ~= "table" or v.route or v.job or v.lco or v.ish or not Data.Cities[a.home] or not Data.Cities[a.to] then
 				v.al = nil -- taken over manually, or a broken entry
 			elseif v.cargo then
@@ -3615,10 +3619,29 @@ function AL.Run(s, now)
 	now = now or os.time()
 	local R = AL.Rates(s)
 	local spare = spareOf(s, R)
+	local Dv = mod("Deliv")
+	for _, v in ipairs(s.fleet or {}) do -- web alTick: recalled vehicles drive home once parked
+		if v.hm ~= nil and not v.arr and not v.al then
+			Dv.Home(s, v)
+		end
+	end
 	AL.Step(s, spare)
+	pcall(Dv.Lines, s, now) -- repeating custom lines run whether Auto-line is on or off
 	if not s.aline then
+		local keep, cut = {}, false
+		for _, x in ipairs(type(s.dvl) == "table" and s.dvl or {}) do
+			if x.au then
+				cut = true
+			else
+				table.insert(keep, x)
+			end
+		end
+		if cut then
+			s.dvl = keep -- Auto-line off: its standing lines stop (vehicles finish the leg and drive back)
+		end
 		return
 	end
+	pcall(Dv.Plan, s, R, now) -- web alPlan: standing lines
 	local sends = 0
 	-- idle vehicles, built once per tick (by city for push, all for fetch); each entry is re-checked with Fleet.Idle when used
 	local idle = { all = {}, at = {} }
@@ -3676,10 +3699,7 @@ function AL.Run(s, now)
 end
 
 function AL.Tick(s, log, ctx)
-	local busy = s.aline
-	for _, v in ipairs(not busy and type(s.fleet) == "table" and s.fleet or {}) do
-		busy = busy or v.al ~= nil
-	end
+	local busy = mod("Deliv").Busy(s)
 	if busy then
 		AL.Run(s, ctx and ctx.now or os.time())
 	end
@@ -11035,9 +11055,29 @@ local function spark(p, pts, h)
 	return f
 end
 D.ui = { title = title, kpis = kpis, card = card, empty = empty, cols = cols, item = item, kv = kv, pills = pills, spark = spark, lbl = lbl }
+-- Deliveries and Production dashboards live in Shared/DashX.lua (lazily required)
+D.KEYS.deliv, D.KEYS.prod = 1, 1
+D.TITLE.deliv, D.TITLE.prod = "🚚  Deliveries", "🏭  Production"
+for _, k in ipairs({ "deliv", "prod" }) do
+	D[k] = function(body, ctx)
+		local U = table.clone(D.ui)
+		U.money, U.C = money, C
+		require(Shared:WaitForChild("DashX"))[k](body, ctx, U)
+	end
+end
 
 -- MARKET DASHBOARD (web mkdOpen) ------------------------------------------------
-local MK = { days = 7, sort = "ch" }
+local MK = { days = 7, sort = "ch", tab = "all", own = false, find = "", q = "" } -- web MKD filters (tab, own only, search) and mkCQ
+-- a text box in the dashboard style (keeps focus across live repaints only until the next action)
+local function box(p, ph, val, cb)
+	local b = rnd(mk("TextBox", { Text = val, PlaceholderText = ph, ClearTextOnFocus = false, TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), PlaceholderColor3 = H("64748b"), BackgroundColor3 = H("0b1220"), TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = nx() }, p), 8)
+	str(b, H("334155"))
+	pad(b, 10, 0)
+	b.FocusLost:Connect(function()
+		cb(b.Text)
+	end)
+	return b
+end
 local function prices()
 	local mf = RS:FindFirstChild("Market")
 	local px, op, hist = {}, {}, {}
@@ -11102,7 +11142,32 @@ function D.stocks(body, ctx)
 		MK.sort = v
 		ctx.repaint()
 	end)
-	local L = table.clone(Market.ASSETS)
+	pills(c, { { "all", "All" }, { "s", "Stocks" }, { "c", "Crypto" } }, MK.tab, function(v)
+		MK.tab = v
+		ctx.repaint()
+	end)
+	pills(c, { { true, "★ Only what I own" }, { false, "Everything" } }, MK.own, function(v)
+		MK.own = v
+		ctx.repaint()
+	end)
+	box(c, "Search symbol or name", MK.find, function(v)
+		MK.find = v
+		ctx.repaint()
+	end)
+	-- web mkCQ custom amount: whole shares for stocks, up to 6 decimals for coins; the server caps buys to cash and sells to holdings
+	box(c, "Custom amount (shares or coins), then Buy / Sell on a row", MK.q, function(v)
+		MK.q = v
+		ctx.repaint()
+	end)
+	local cq = tonumber(MK.q)
+	cq = cq and cq > 0 and cq < 1e15 and cq or nil
+	local L = {}
+	local fnd = string.lower(MK.find or "")
+	for _, a in ipairs(Market.ASSETS) do
+		if (MK.tab == "all" or (MK.tab == "c") == (a.t == "c")) and (not MK.own or hold[a.s]) and (fnd == "" or string.find(string.lower(a.s .. " " .. a.n), fnd, 1, true)) then
+			table.insert(L, a)
+		end
+	end
 	table.sort(L, function(a, b)
 		if MK.sort == "px" then
 			return px[a.s] > px[b.s]
@@ -11112,6 +11177,9 @@ function D.stocks(body, ctx)
 		end
 		return chg[a.s] > chg[b.s]
 	end)
+	if #L == 0 then
+		lbl(c, "Nothing matches these filters.", 12, C.mut, SANS, { LayoutOrder = nx() })
+	end
 	for _, a in ipairs(L) do
 		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 58), LayoutOrder = nx() }, c)
 		local ch = chg[a.s]
@@ -11125,7 +11193,17 @@ function D.stocks(body, ctx)
 		lbl(r, ("%+.1f%%"):format(ch), 12, ch >= 0 and C.good or C.redl, MONO, { Position = UDim2.new(0.55, 0, 0, 28), Size = UDim2.new(0.12, 0, 0, 14), TextXAlignment = Enum.TextXAlignment.Right })
 		local bx = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 12), Size = UDim2.new(0.31, 0, 0, 30) }, r)
 		mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, bx)
-		for i, amt in ipairs({ 1e4, 1e6, 1e8 }) do
+		local q = cq and (a.t == "c" and math.floor(cq * 1e6 + 1e-9) / 1e6 or math.floor(cq))
+		if q and q > 0 then
+			for i, sg in ipairs({ 1, -1 }) do
+				local b = rnd(mk("TextButton", { Text = (sg > 0 and "Buy " or "Sell ") .. tostring(q), TextSize = 11, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H(sg > 0 and "0f766e" or "7f1d1d"), AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0), LayoutOrder = 10 + i }, bx), 999)
+				pad(b, 10, 0)
+				b.Activated:Connect(function()
+					ctx.act("trade", a.s, sg * q, "q")
+				end)
+			end
+		end
+		for i, amt in ipairs(q and {} or { 1e4, 1e6, 1e8 }) do
 			local b = rnd(mk("TextButton", { Text = "Buy " .. money(amt), TextSize = 11, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("16a34a"), AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0), LayoutOrder = i }, bx), 999)
 			pad(b, 10, 0)
 			b.Activated:Connect(function()
@@ -12199,6 +12277,450 @@ return D
       </Item>
       <Item class="ModuleScript" referent="27">
         <Properties>
+          <string name="Name">DashX</string>
+          <string name="Source"><![CDATA[-- More dashboards, lazily required by Shared/Dash.lua (client only):
+--   deliv: the Deliveries dashboard (web dvOpen / parts/dispatch.js): every trip on the road with live ETAs, recall and cancel,
+--          repeating lines and Auto-line standing lines (pause, remove), and a new-delivery form (dvCreate, dvEst). Server: "dv".
+--   prod:  the Production dashboard (web pdOpen 2618): per city, the sites' output and input per production day, shortfalls, the
+--          stock table (depot + logistics center, price, worth) and shipping to a logistics center (pdShipHtml / pdDoShip:
+--          same city = lcmove, another city = a one-off delivery that unloads into the center there).
+--   Biz:   the Business dashboard's "By type" table (web bzdRow grouping XGRP: one row per type with ×units, level range, income,
+--          next store payback, +1/+5..+25) and "Hire staff for all" (web bzd hireall). Called from Main.client bdPage.
+-- kit = Dash.ui plus {nx, mk, money, C, box}; ctx = Dash ctx {state, act, repaint, isDev}.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+local Economy = require(Shared:WaitForChild("Economy"))
+
+local X = {}
+X.F = { v = nil, from = nil, g = nil, to = nil, q = 0, rep = false } -- new-delivery form (client view state)
+X.P = { c = nil, g = nil, d = nil } -- production dashboard picks
+local function cn(ci)
+	return Data.Cities[ci] and Data.Cities[ci].name or "?"
+end
+local function gn(g)
+	return Data.Goods[g] and Data.Goods[g].name or tostring(g)
+end
+local function vn(v)
+	return ("%s #%s"):format(Fleet.ByKey[v.type] and Fleet.ByKey[v.type].name or "Vehicle", tostring(v.id))
+end
+local function dur(sec)
+	sec = math.max(0, math.floor(sec))
+	return sec >= 3600 and ("%dh %02dm"):format(sec // 3600, sec % 3600 // 60) or ("%dm %02ds"):format(sec // 60, sec % 60)
+end
+local function cycle(list, cur)
+	local i = table.find(list, cur) or 0
+	return list[i % #list + 1]
+end
+
+function X.deliv(body, ctx, U)
+	local s, act = ctx.state, ctx.act
+	local now = os.time()
+	local road, idle = {}, {}
+	for _, v in ipairs(s.fleet or {}) do
+		if v.arr then
+			table.insert(road, v)
+		elseif Fleet.Idle(v) then
+			table.insert(idle, v)
+		end
+	end
+	table.sort(road, function(a, b)
+		return a.arr < b.arr
+	end)
+	local lines = s.dvl or {}
+	local on = 0
+	for _, x in ipairs(lines) do
+		on += x.on and 1 or 0
+	end
+	U.title(body, "Deliveries 🚚", ("%d on the road · %d idle"):format(#road, #idle))
+	U.kpis(body, {
+		{ "🚚", "1e2a4a", "On the road", tostring(#road), "live ETAs" },
+		{ "🔁", "1e3a34", "Lines", ("%d / %d"):format(on, #lines), "running / all" },
+		{ "🤖", "3a2e1e", "Auto-line", s.aline and "ON" or "OFF", "standing lines follow it" },
+		{ "🅿️", "2a1e3a", "Idle vehicles", tostring(#idle), "free for a delivery" },
+	})
+	local c = U.card(body, "On the road")
+	if #road == 0 then
+		U.empty(c, "Nothing on the road.")
+	end
+	for i, v in ipairs(road) do
+		if i > 60 then
+			break
+		end
+		local a = v.al
+		local kind = a and (a.cu and (a.ln and a.ln ~= 0 and "line" or "delivery") or a.fx and "Auto-line fetch" or "Auto-line") or v.route and "route" or v.lco and "center order" or v.cargo and v.cargo.rc and "recalled" or "trip"
+		local sub = ("%s → %s · %s · arrives in %s"):format(cn(v.from), cn(v.dest), v.cargo and ("%d %s"):format(math.floor(v.cargo.q), gn(v.cargo.g)) or "empty", dur(v.arr - now))
+		U.item(c, ("%s · %s"):format(vn(v), kind), sub, "Recall", function()
+			act("dv", "recall", v.id)
+		end)
+		if a or v.route then
+			U.item(c, "", "Cancel stops what would send it again (line removed, Auto-line line paused, route stopped)", "Cancel", function()
+				act("dv", "cancel", v.id)
+			end, "red")
+		end
+	end
+	local lc = U.card(body, "Lines", "repeating deliveries and Auto-line standing lines")
+	if #lines == 0 then
+		U.empty(lc, "No lines yet. Make a repeating delivery below, or turn Auto-line on.")
+	end
+	for _, x in ipairs(lines) do
+		U.item(lc, ("%s%s %s → %s · %d per trip"):format(x.au and "🤖 " or "🔁 ", gn(x.g), cn(x.src), cn(x.to), math.floor(x.q or 0)), ("%d trips · %d delivered%s"):format(x.n or 0, math.floor(x.qd or 0), (x.why or "") ~= "" and (" · " .. x.why) or (x.on and " · running" or " · paused")), x.on and "Pause" or "Resume", function()
+			act("dv", "line", x.id, x.on and "off" or "on")
+		end)
+		if not x.au then
+			U.item(lc, "", "", "Remove", function()
+				act("dv", "line", x.id, "del")
+			end, "red")
+		end
+	end
+	-- new delivery (web dvCreate form)
+	local f = X.F
+	local fc = U.card(body, "New delivery", "one-off or repeating · your own stock only · normal fuel")
+	if #idle == 0 then
+		U.empty(fc, "No idle vehicle. Buy one or wait for one to come back.")
+		return
+	end
+	local vids = {}
+	for _, v in ipairs(idle) do
+		table.insert(vids, v.id)
+	end
+	if not table.find(vids, f.v) then
+		f.v = vids[1]
+	end
+	local v
+	for _, x in ipairs(idle) do
+		if x.id == f.v then
+			v = x
+		end
+	end
+	local deps, dests = {}, {}
+	for k in pairs(s.wh or {}) do
+		local ci = tonumber(k)
+		if ci and Data.Cities[ci] then
+			table.insert(deps, ci)
+		end
+	end
+	table.sort(deps)
+	local seen = {}
+	for _, ci in ipairs(deps) do
+		seen[ci] = true
+		table.insert(dests, ci)
+	end
+	for _, x in ipairs(s.shops or {}) do
+		if not seen[x.city] and Data.Cities[x.city] then
+			seen[x.city] = true
+			table.insert(dests, x.city)
+		end
+	end
+	if #deps == 0 then
+		U.empty(fc, "Open a depot to load from.")
+		return
+	end
+	if not table.find(deps, f.from) then
+		f.from = table.find(deps, v.city) and v.city or deps[1]
+	end
+	local inv = (s.inv or {})[tostring(f.from)] or {}
+	local gs = {}
+	for g, q in pairs(inv) do
+		if q >= 1 and Data.Goods[g] then
+			table.insert(gs, g)
+		end
+	end
+	table.sort(gs)
+	if not table.find(gs, f.g) then
+		f.g = gs[1]
+	end
+	local tos = {}
+	for _, ci in ipairs(dests) do
+		if ci ~= f.from then
+			table.insert(tos, ci)
+		end
+	end
+	if not table.find(tos, f.to) then
+		f.to = tos[1]
+	end
+	U.item(fc, "Vehicle", ("%s in %s"):format(vn(v), cn(v.city)), "Next ›", function()
+		f.v = cycle(vids, f.v)
+		ctx.repaint()
+	end)
+	U.item(fc, "Load from depot", cn(f.from), "Next ›", function()
+		f.from = cycle(deps, f.from)
+		ctx.repaint()
+	end)
+	if not f.g then
+		U.empty(fc, ("The depot in %s is empty."):format(cn(f.from)))
+		return
+	end
+	U.item(fc, "Goods", ("%s · %d in depot"):format(gn(f.g), math.floor(inv[f.g] or 0)), "Next ›", function()
+		f.g = cycle(gs, f.g)
+		ctx.repaint()
+	end)
+	if not f.to then
+		U.empty(fc, "No other city with a depot or business of yours.")
+		return
+	end
+	U.item(fc, "Deliver to", cn(f.to), "Next ›", function()
+		f.to = cycle(tos, f.to)
+		ctx.repaint()
+	end)
+	local cap = math.floor(math.min(Fleet.CapU(v, f.g, s), inv[f.g] or 0))
+	if not (f.q and f.q >= 1 and f.q <= cap) then
+		f.q = cap
+	end
+	U.pills(fc, { { math.max(1, math.floor(cap / 4)), "¼" }, { math.max(1, math.floor(cap / 2)), "½" }, { cap, ("Full load %d"):format(cap) } }, f.q, function(q)
+		f.q = q
+		ctx.repaint()
+	end)
+	U.pills(fc, { { false, "One-off (drives home after)" }, { true, "🔁 Repeating line" } }, f.rep, function(r)
+		f.rep = r
+		ctx.repaint()
+	end)
+	local Dv = require(Shared:WaitForChild("Deliv"))
+	local okE, z = pcall(Dv.Est, s, v, f.from, f.to, f.g, f.q, f.rep)
+	local canGo = Fleet.ByKey[v.type].cls ~= "truck" or (Fleet.Landmass(v.city) == Fleet.Landmass(f.from) and Fleet.Landmass(f.from) == Fleet.Landmass(f.to))
+	U.item(fc, ("%s %d %s · %s → %s"):format(f.rep and "Start line:" or "Send", f.q, gn(f.g), cn(f.from), cn(f.to)), canGo and okE and ("arrives in %s · back in %s · fuel about %s"):format(dur(z.arr), dur(z.done), U.money(z.fuel)) or "Trucks can't cross oceans", f.rep and "Start line" or "Send", function()
+		act("dv", "create", { v = f.v, from = f.from, to = f.to, g = f.g, q = f.q, rep = f.rep })
+	end, "go", not canGo)
+end
+
+-- production dashboard
+function X.prod(body, ctx, U)
+	local s, act = ctx.state, ctx.act
+	local cities, seen = {}, {}
+	for _, b in ipairs(s.biz or {}) do
+		if Data.Cities[b.city] and not seen[b.city] then
+			seen[b.city] = true
+			table.insert(cities, b.city)
+		end
+	end
+	for k in pairs(s.wh or {}) do
+		local ci = tonumber(k)
+		if ci and Data.Cities[ci] and not seen[ci] then
+			seen[ci] = true
+			table.insert(cities, ci)
+		end
+	end
+	table.sort(cities, function(a, b)
+		return cn(a) < cn(b)
+	end)
+	local P = X.P
+	if not table.find(cities, P.c) then
+		P.c = cities[1]
+	end
+	U.title(body, "Production 🏭", P.c and cn(P.c) or "no sites yet")
+	if not P.c then
+		U.empty(U.card(body), "Build sites on land or open a depot to see production here.")
+		return
+	end
+	local pk = {}
+	for _, ci in ipairs(cities) do
+		table.insert(pk, { ci, cn(ci) })
+	end
+	U.pills(body, pk, P.c, function(ci)
+		P.c = ci
+		ctx.repaint()
+	end)
+	local ci = P.c
+	local out, inp, n, run = {}, {}, 0, 0
+	for _, b in ipairs(s.biz or {}) do
+		local op = b.city == ci and Economy.OpByKey[b.op]
+		if op then
+			n += 1
+			local k = Economy.OutMul(b) * Economy.CrewF(b, s)
+			if k > 0 then
+				run += 1
+			end
+			for g, q in pairs(op.outputs or {}) do
+				out[g] = (out[g] or 0) + q * k
+			end
+			for g, q in pairs(op.inputs or {}) do
+				inp[g] = (inp[g] or 0) + q * k
+			end
+		end
+	end
+	local inv = (s.inv or {})[tostring(ci)] or {}
+	local L = require(Shared:WaitForChild("LogiCenter")).Get(s, ci)
+	local short = {}
+	for g, q in pairs(inp) do
+		if (inv[g] or 0) < q then
+			table.insert(short, g)
+		end
+	end
+	table.sort(short)
+	local tv = 0
+	local gs, gseen = {}, {}
+	for _, t in ipairs({ inv, L and L.inv or {} }) do
+		for g, q in pairs(t) do
+			if q >= 0.01 and Data.Goods[g] and not gseen[g] then
+				gseen[g] = true
+				table.insert(gs, g)
+			end
+		end
+	end
+	table.sort(gs)
+	for _, g in ipairs(gs) do
+		tv += ((inv[g] or 0) + (L and L.inv[g] or 0)) * Economy.SellPrice(g, Data.Cities[ci])
+	end
+	U.kpis(body, {
+		{ "🏭", "1e2a4a", "Sites", ("%d / %d"):format(run, n), "running / all" },
+		{ "📦", "1e3a34", "Stock worth", U.money(tv), "depot + center, at local prices" },
+		{ "⚠", "3a1e2a", "Shortfalls", tostring(#short), #short > 0 and table.concat((function()
+			local a = {}
+			for i = 1, math.min(3, #short) do
+				a[i] = gn(short[i])
+			end
+			return a
+		end)(), ", ") or "inputs covered" },
+	})
+	local oc = U.card(body, "Per production day", "output and inputs at today's crews and levels")
+	local og = {}
+	for g in pairs(out) do
+		table.insert(og, g)
+	end
+	table.sort(og)
+	for _, g in ipairs(og) do
+		U.kv(oc, "▲ " .. gn(g), ("+%.1f"):format(out[g]), U.C.good)
+	end
+	local ig = {}
+	for g in pairs(inp) do
+		table.insert(ig, g)
+	end
+	table.sort(ig)
+	for _, g in ipairs(ig) do
+		local sh = (inv[g] or 0) < inp[g]
+		U.kv(oc, "▼ " .. gn(g) .. (sh and " · short" or ""), ("−%.1f · %d in depot"):format(inp[g], math.floor(inv[g] or 0)), sh and U.C.redl or nil)
+	end
+	if #og + #ig == 0 then
+		U.empty(oc, "No sites in this city.")
+	end
+	local sc = U.card(body, "Stock", L and "depot · logistics center · price here" or "depot · price here")
+	for _, g in ipairs(gs) do
+		local q, lq = inv[g] or 0, L and L.inv[g] or 0
+		U.kv(sc, gn(g), ("%s%s · %s each · %s"):format(q >= 0.01 and tostring(math.floor(q)) or "–", L and (" · " .. (lq >= 0.01 and tostring(math.floor(lq)) or "–")) or "", U.money(Economy.SellPrice(g, Data.Cities[ci])), U.money((q + lq) * Economy.SellPrice(g, Data.Cities[ci]))))
+	end
+	if #gs == 0 then
+		U.empty(sc, "Nothing stored here.")
+	end
+	-- ship to a logistics center (web pdShipHtml)
+	local shc = U.card(body, "Ship to a logistics center")
+	local ds = {}
+	for k in pairs(s.lc or {}) do
+		local d = tonumber(k)
+		if d and Data.Cities[d] then
+			table.insert(ds, d)
+		end
+	end
+	table.sort(ds)
+	local dg = {}
+	for g, q in pairs(inv) do
+		if q >= 1 and Data.Goods[g] then
+			table.insert(dg, g)
+		end
+	end
+	table.sort(dg)
+	if #ds == 0 then
+		U.empty(shc, "You don't own a logistics center yet. Open one from a city's Depot tab, then ship goods to it from here.")
+		return
+	end
+	if #dg == 0 then
+		U.empty(shc, ("The depot in %s has nothing to ship."):format(cn(ci)))
+		return
+	end
+	if not table.find(dg, P.g) then
+		P.g = dg[1]
+	end
+	if not table.find(ds, P.d) then
+		P.d = table.find(ds, ci) and ci or ds[1]
+	end
+	U.item(shc, "Product", ("%s · %d in depot"):format(gn(P.g), math.floor(inv[P.g])), "Next ›", function()
+		P.g = cycle(dg, P.g)
+		ctx.repaint()
+	end)
+	U.item(shc, "Send to logistics center", cn(P.d) .. (P.d == ci and " (this city)" or ""), "Next ›", function()
+		P.d = cycle(ds, P.d)
+		ctx.repaint()
+	end)
+	if P.d == ci then
+		U.item(shc, ("Move %s into the logistics center"):format(gn(P.g)), "No truck needed; as much as fits.", "Move", function()
+			act("lcmove", ci, P.g, "in")
+		end, "go")
+	else
+		local vs = {}
+		for _, v in ipairs(s.fleet or {}) do
+			if v.city == ci and Fleet.Idle(v) and (Fleet.ByKey[v.type].cls ~= "truck" or Fleet.Landmass(ci) == Fleet.Landmass(P.d)) then
+				table.insert(vs, v)
+			end
+		end
+		if #vs == 0 then
+			U.empty(shc, ("No free vehicle in %s that can reach %s. Buy one or wait for one to come back."):format(cn(ci), cn(P.d)))
+		else
+			local v = vs[1]
+			local q = math.floor(math.min(inv[P.g], Fleet.CapU(v, P.g, s)))
+			U.item(shc, ("Ship %d %s to %s"):format(q, gn(P.g), cn(P.d)), ("%s · arrives in %s · unloads into the center there (receiving on)"):format(vn(v), dur(Fleet.LegSec(v, ci, P.d, s))), "Ship", function()
+				act("dv", "create", { v = v.id, from = ci, to = P.d, g = P.g, q = q })
+			end, "go")
+		end
+	end
+end
+
+-- Business dashboard "By type" (web bzdRow / XGRP) for the Main.client bdPage, which passes its own helpers
+function X.Biz(body, h, city)
+	local s, act, Retail, HQ = h.state, h.act, h.Retail, h.HQ
+	local groups, order = {}, {}
+	local nost = 0
+	for _, x in ipairs(s.shops or {}) do
+		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+		if b and c and (city == nil or x.city == city) then
+			local key = x.k .. "@" .. x.city
+			local G = groups[key]
+			if not G then
+				G = { b = b, c = c, ci = x.city, n = 0, lo = 99, hi = 0, inc = 0 }
+				groups[key] = G
+				table.insert(order, key)
+			end
+			G.n += 1
+			G.lo, G.hi = math.min(G.lo, x.level or 1), math.max(G.hi, x.level or 1)
+			G.inc += HQ.ShopProfit(s, x)
+			nost += x.nostaff and 1 or 0
+		end
+	end
+	table.sort(order, function(a, b)
+		return groups[a].inc > groups[b].inc
+	end)
+	local c = h.card(body, 5)
+	h.lbl(c, ("By type · %d types"):format(#order), 14, h.D.ink, h.BOLD)
+	if nost > 0 then
+		h.chip(c, ("👷 Hire staff for all (%d)"):format(nost), true, 1, function()
+			act("hireall", city or 0)
+		end)
+	end
+	for i, k in ipairs(order) do
+		if i > 80 then
+			break
+		end
+		local G = groups[k]
+		local cost = Retail.Cost(G.b, G.c)
+		local one = G.n > 0 and G.inc / G.n or 0
+		local pay = one > 0 and (cost / one < 48 and ("%d h"):format(math.ceil(cost / one)) or ("%d days"):format(math.floor(cost / one / 24 + 0.5))) or "never"
+		h.lbl(c, ("<b>%s</b>%s · ×%d · Lv %s · %s/hr · next store %s, pays back in %s"):format(G.b.name, city and "" or (" · " .. G.c.name), G.n, G.lo == G.hi and tostring(G.lo) or (G.lo .. "–" .. G.hi), h.money(G.inc), h.money(cost), pay), 12, G.inc >= 0 and h.D.ink2 or h.D.red, h.SANS, { LayoutOrder = 10 + i * 2 })
+		local r = h.row(c, 11 + i * 2)
+		h.chip(r, "+1", s.cash >= cost, 1, function()
+			act("buyshop", G.b.key, G.ci)
+		end)
+		for j, m in ipairs({ 5, 10, 15, 20, 25 }) do
+			h.chip(r, "+" .. m, s.cash >= cost, 1 + j, function()
+				act("buyshopn", G.b.key, G.ci, m)
+			end)
+		end
+	end
+end
+
+return X
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="28">
+        <Properties>
           <string name="Name">Death</string>
           <string name="Source"><![CDATA[-- Death / GAME OVER and the dev Revive (web BUNKCFG.fatal/cashLoss 7764, bunkPlayer 7791, S.dead, showGameOver 7722,
 -- startNewGame 1133, rvHtml/rvSend/rvTick 6224-6235, devAct "dome" 6267).
@@ -12215,7 +12737,9 @@ local Data = require(Shared:WaitForChild("GameData"))
 local D = {}
 D.FATAL = { msl = false, clu = false, gas = false, emp = false, nuke = true, hbomb = true, icbm = true } -- web BUNKCFG.fatal
 -- kept by Start a new game: money already in flight between players and shared-world ownership the other servers still know about
-D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf" }
+-- pmk/pauc (wave 6): player-market and business-auction lots, escrow, unsettled buys, payouts owed and paid-sale ids live in the
+-- shared DataStores too (web: the Firestore listings outlive startNewGame); wiping them could pay a sale twice or lose a refund
+D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf", "pmk", "pauc" }
 -- actions allowed while dead
 D.ALLOW = { death = true }
 
@@ -12266,7 +12790,7 @@ function D.Hit(s, k, ci, by, mine, dev, log, rnd, now)
 	end
 	-- web: Iron Dome shields the developer from strikes they didn't order while it is on (S.dome !== 0); the web checks this
 	-- before present(c) but only toasts, so the line is logged only when you are in the city
-	if not mine and (dev or s.devp == true) and s.dome ~= 0 then
+	if not mine and dev == true and s.dome ~= 0 then -- server-verified ctx.dev only, never the saved s.devp
 		say(s, log, ("🛡 Iron Dome shielded you from the %s on %s"):format(string.lower(W.n), c.name))
 		return { here = 0, dome = 1 }
 	end
@@ -12412,7 +12936,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">Deep</string>
           <string name="Source"><![CDATA[-- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
@@ -13913,7 +14437,571 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
+        <Properties>
+          <string name="Name">Deliv</string>
+          <string name="Source"><![CDATA[-- Deliveries engine (web index.html 13449-13556): custom deliveries and repeating lines (S.dvl, dvStep, dvLines, dvCreate, dvEst),
+-- recall / cancel (dvRecall, dvCancel, lxRecall, v.hm + dvHome), Auto-line standing lines (alPlan) and the offline catch-up of
+-- vehicles (alRun, AL_STEP). Server rules; the Deliveries dashboard (Shared/DashX.lua) only shows them and sends "dv" actions.
+-- s.dvl = {{id, v, src, to, g, q, on, n, qd, why, t, au}} (au = an Auto-line standing line); v.al = {cu = 1, ln, home, src, to, g, q,
+-- st = "go"|"del"|"back", lq, why} for a vehicle on a custom delivery; v.hm = city a recalled vehicle drives back to once parked.
+-- Web S.alNoBuy is forced on, so a standing line never buys a load at the market (alMkt false): it waits for depot stock.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+
+local D = {}
+D.STEP = 900 -- web AL_STEP = DAYMS / 4 (seconds)
+D.MAXN = 200 -- web AL_MAXN
+D.LINEN = 100 -- cap on custom lines kept in a save
+
+local function AL()
+	return require(Shared:WaitForChild("AutoLine"))
+end
+local function now0()
+	return Fleet.NOW or os.time()
+end
+local function city(ci)
+	return Data.Cities[tonumber(ci) or 0]
+end
+local function gn(g)
+	return string.lower(Data.Goods[g] and Data.Goods[g].name or tostring(g))
+end
+local function inv0(s, ci, g)
+	local inv = (s.inv or {})[tostring(ci)]
+	return inv and (inv[g] or 0) or 0
+end
+local function vname(v)
+	return ("%s #%s"):format(Fleet.ByKey[v.type] and Fleet.ByKey[v.type].name or "Vehicle", tostring(v.id))
+end
+local function okV(v, c, d) -- web lxVehOK
+	local V = Fleet.ByKey[v.type]
+	return V and (V.cls ~= "truck" or Fleet.Landmass(c) == Fleet.Landmass(d))
+end
+local function block(s, c, d)
+	local b = AL().Block(s, c, d)
+	return b ~= "" and b or nil
+end
+function D.L(s)
+	s.dvl = type(s.dvl) == "table" and s.dvl or {}
+	return s.dvl
+end
+function D.Line(s, id)
+	for _, x in ipairs(D.L(s)) do
+		if x.id == id then
+			return x
+		end
+	end
+	return nil
+end
+local function nid(s)
+	s.dvN = (s.dvN or 0) + 1
+	return s.dvN
+end
+local function drop(s, line)
+	local a = {}
+	for _, x in ipairs(D.L(s)) do
+		if x ~= line then
+			table.insert(a, x)
+		end
+	end
+	s.dvl = a
+end
+local function findV(s, id)
+	for _, v in ipairs(s.fleet or {}) do
+		if v.id == id then
+			return v
+		end
+	end
+	return nil
+end
+
+-- web dvHome: a recalled vehicle drives home once parked
+function D.Home(s, v)
+	local H, c = v.hm, v.city
+	if v.route or v.job or v.lco or not city(H) or not city(c) or c == H then
+		v.hm = nil
+		return
+	end
+	if v.cargo then
+		return
+	end
+	if block(s, c, H) or not okV(v, c, H) or not Fleet.Depart(s, v, H) then
+		v.hm = nil
+	end
+end
+
+-- web dvStep
+function D.Step(s, v, now, depth)
+	local a = v.al
+	local line = a.ln and a.ln ~= 0 and D.Line(s, a.ln) or nil
+	local live = (a.ln and a.ln ~= 0) and (line ~= nil and line.on == true) or not (a.ln and a.ln ~= 0)
+	local H, W, N, here = a.home, a.src, a.to, v.city
+	if not (city(H) and city(W) and city(N) and Data.Goods[a.g] and city(here)) then
+		v.al = nil
+		return
+	end
+	if v.route or v.job or v.lco then
+		v.al = nil
+		if line then
+			line.on, line.why = false, "vehicle was given other work"
+		end
+		return
+	end
+	if v.cargo then
+		return -- waiting to unload
+	end
+	local function why(m)
+		a.why = m
+		if line then
+			line.why = m
+		end
+	end
+	if a.st == "del" then
+		if here == a.to and line then
+			line.n = (line.n or 0) + 1
+			line.qd = (line.qd or 0) + (a.lq or 0)
+		end
+		if here == a.to and live and line and depth < 2 then
+			a.st, a.q, a.to, a.g, a.src, a.lq = "go", line.q, line.to, line.g, line.src, 0
+			why("")
+			return D.Step(s, v, now, depth + 1)
+		end
+		a.st = "back"
+	end
+	if a.st == "go" and not live then
+		a.st = "back"
+	end
+	if a.st == "go" then
+		if here ~= W then
+			local b = block(s, here, W)
+			if b or not okV(v, here, W) then
+				why(b or "trucks can't cross oceans")
+				if line then
+					return
+				end
+				a.st = "back"
+			else
+				if Fleet.Depart(s, v, W) then
+					why("")
+				else
+					why("not enough cash for fuel")
+				end
+				return
+			end
+		else
+			local b = block(s, W, N)
+			if b then
+				why(b)
+				return
+			end
+			local q = math.floor(math.min(a.q, Fleet.CapU(v, a.g, s), inv0(s, W, a.g)))
+			if q < 1 then
+				if line then
+					why(("waiting for %s in %s"):format(gn(a.g), city(W).name))
+					return
+				end
+				AL().Once(s, "cu" .. v.id, ("%s: no %s left in %s, delivery to %s dropped"):format(vname(v), gn(a.g), city(W).name, city(N).name))
+				a.st = "back"
+			else
+				local ok = Fleet.Depart(s, v, N, a.g, q)
+				if not ok then
+					why("not enough cash for fuel")
+					return
+				end
+				a.st, a.lq = "del", v.cargo and v.cargo.q or q
+				why("")
+				if type(s.alMiss) == "table" then
+					s.alMiss["cu" .. v.id] = nil
+				end
+				return
+			end
+		end
+	end
+	if a.st == "back" then
+		if here == H then
+			v.al = nil
+			return
+		end
+		if block(s, here, H) or not okV(v, here, H) or not Fleet.Depart(s, v, H) then
+			v.al = nil
+		end
+	end
+end
+
+-- web dvLines: start every running line whose vehicle is free
+function D.Lines(s, now)
+	for _, line in ipairs(D.L(s)) do
+		if line.on then
+			local v = findV(s, line.v)
+			if not v then
+				line.on, line.why = false, "vehicle no longer owned"
+			elseif not (type(v.al) == "table" and v.al.cu and v.al.ln == line.id) then
+				if v.route or v.job or v.lco then
+					line.on, line.why = false, "vehicle was given other work"
+				elseif not Fleet.Idle(v) then
+					line.why = "waiting for the vehicle"
+				else
+					v.al = { cu = 1, ln = line.id, home = line.src, src = line.src, to = line.to, g = line.g, q = line.q, st = "go" }
+					line.why = ""
+					D.Step(s, v, now, 0)
+				end
+			end
+		end
+	end
+end
+
+-- web lxRecall: turn back now; the trip so far is driven back (cargo returns to where it was loaded)
+function D.Back(v, now)
+	if not v.arr or (v.cargo and v.cargo.rc) or (v.cargo and v.cargo.lco) then
+		return false
+	end
+	local T = v.arr - v.dep
+	local el = math.max(0, math.min(T, now - v.dep))
+	v.from, v.dest = v.dest, v.from
+	v.dep = now - (T - el)
+	v.arr = now + el
+	v.route, v.job = nil, nil
+	if v.cargo then
+		v.cargo.rc = 1
+	end
+	return true
+end
+-- web dvRecall
+function D.Recall(s, v, now)
+	local a = v.al
+	if a and (a.st == "back" or (not a.fx and not a.cu and v.arr and not v.cargo)) then
+		return false -- already heading home
+	end
+	if v.arr then
+		local r = v.route
+		if not D.Back(v, now) then
+			return false
+		end
+		if r then
+			v.route = r
+		end
+	elseif not a then
+		return false
+	end
+	if a then
+		v.al = nil
+		if city(a.home) and a.home ~= v.city then
+			v.hm = a.home
+		end
+	end
+	return true
+end
+-- web dvCancel
+function D.Cancel(s, v, now)
+	local a = v.al
+	if a and a.cu then
+		if a.ln and a.ln ~= 0 then
+			drop(s, D.Line(s, a.ln))
+		end
+		if not D.Recall(s, v, now) and not v.arr then
+			v.al = nil
+		end
+		return true
+	end
+	if a then
+		s.alPause = type(s.alPause) == "table" and s.alPause or {}
+		s.alPause[tostring(a.to) .. ":" .. tostring(a.g)] = true
+		D.Recall(s, v, now)
+		return true
+	end
+	if v.route then
+		if v.arr then
+			return D.Back(v, now)
+		end
+		v.route = nil
+		return true
+	end
+	return false
+end
+-- web dvEst: legs (seconds) and fuel of a delivery
+function D.Est(s, v, W, N, g, q, rep)
+	local H = v.city
+	local z = { go = 0, f0 = 0, s1 = 0, f1 = 0, s2 = 0, f2 = 0 }
+	if city(H) and H ~= W then
+		z.go = Fleet.LegSec(v, H, W, s)
+		z.f0 = Fleet.Fuel(v, Fleet.Km(city(H), city(W)), 0, s, H, W)
+	end
+	z.s1 = Fleet.LegSec(v, W, N, s)
+	z.f1 = Fleet.Fuel(v, Fleet.Km(city(W), city(N)), q * Fleet.Tpu(g), s, W, N)
+	local B = rep and W or H
+	if city(B) and B ~= N then
+		z.s2 = Fleet.LegSec(v, N, B, s)
+		z.f2 = Fleet.Fuel(v, Fleet.Km(city(N), city(B)), 0, s, N, B)
+	end
+	z.arr = z.go + z.s1
+	z.done = z.arr + z.s2
+	z.fuel = z.f0 + z.f1 + z.f2
+	return z
+end
+local function cityOk(s, ci) -- web dvCityOk: a depot or a business there
+	if Fleet.HasWh(s, ci) then
+		return true
+	end
+	for _, x in ipairs(s.shops or {}) do
+		if x.city == ci then
+			return true
+		end
+	end
+	for _, b in ipairs(s.biz or {}) do
+		if b.city == ci then
+			return true
+		end
+	end
+	return false
+end
+-- web dvCreate: one-off (home = where the vehicle is) or repeating (a line), returns ok, message
+function D.Create(s, f, now)
+	now = now or now0()
+	local v = findV(s, tonumber(f.v))
+	local W, N, g = tonumber(f.from), tonumber(f.to), f.g
+	if not (v and Fleet.Idle(v)) then
+		return false, "That vehicle is no longer free."
+	end
+	if not (city(W) and Fleet.HasWh(s, W)) then
+		return false, "Pick a depot to load from."
+	end
+	if not (city(N) and N ~= W and cityOk(s, N)) then
+		return false, "Pick a destination city."
+	end
+	if not Data.Goods[g] then
+		return false, "Pick the goods."
+	end
+	local H = v.city
+	local b = block(s, W, N) or (Fleet.EmbWhy(s, W, N) ~= "" and Fleet.EmbWhy(s, W, N)) or (H ~= W and block(s, H, W)) or nil
+	if b then
+		return false, b
+	end
+	if not okV(v, H, W) or not okV(v, W, N) then
+		return false, "Trucks can't cross oceans."
+	end
+	local q = math.floor(math.min(tonumber(f.q) or 0, Fleet.CapU(v, g, s), inv0(s, W, g)))
+	if q < 1 then
+		return false, ("No %s in %s."):format(gn(g), city(W).name)
+	end
+	local z = D.Est(s, v, W, N, g, q, f.rep)
+	local need = H == W and z.f1 or z.f0
+	if s.cash < need then
+		return false, ("Need $%d for fuel."):format(math.ceil(need))
+	end
+	if f.rep then
+		if #D.L(s) >= D.LINEN then
+			return false, "Too many lines"
+		end
+		local line = { id = nid(s), v = v.id, src = W, to = N, g = g, q = q, on = true, n = 0, qd = 0, why = "", t = now }
+		table.insert(D.L(s), line)
+		D.Lines(s, now)
+		if not v.arr and not (v.al and v.al.st == "del") then
+			local w = line.why
+			drop(s, line)
+			if v.al and v.al.ln == line.id then
+				v.al = nil
+			end
+			return false, w ~= "" and w or "Could not start that line."
+		end
+		return true, ("Repeating delivery started: %s %s → %s"):format(gn(g), city(W).name, city(N).name)
+	end
+	v.al = { cu = 1, ln = 0, home = H, src = W, to = N, g = g, q = q, st = "go" }
+	D.Step(s, v, now, 0)
+	if not v.arr then
+		local w = v.al and v.al.why
+		v.al = nil
+		return false, w and w ~= "" and w or "Could not start that delivery."
+	end
+	return true, ("Delivery started: %d %s %s → %s"):format(q, gn(g), city(W).name, city(N).name)
+end
+
+-- web alPlan: Auto-line standing lines, enough vehicles looping depot -> city non-stop to match each use rate
+function D.Plan(s, R, now)
+	local P = s.alPause or {}
+	local made = 0
+	local function cyc(v, W, N)
+		return math.max(0.05, (Fleet.LegSec(v, W, N, s) + Fleet.LegSec(v, N, W, s)) / 3600)
+	end
+	local function thr(x)
+		local v = findV(s, x.v)
+		return (v and city(x.src)) and x.q / cyc(v, x.src, x.to) or 0
+	end
+	local ids = {}
+	for ci in pairs(R) do
+		table.insert(ids, ci)
+	end
+	table.sort(ids)
+	for _, id in ipairs(ids) do
+		local gs = {}
+		for g in pairs(R[id]) do
+			table.insert(gs, g)
+		end
+		table.sort(gs)
+		for _, g in ipairs(gs) do
+			local rate = R[id][g]
+			if rate > 0 and Data.Goods[g] and city(id) then
+				local mine = {}
+				for _, x in ipairs(D.L(s)) do
+					if x.au and x.to == id and x.g == g then
+						table.insert(mine, x)
+					end
+				end
+				if P[tostring(id) .. ":" .. g] then
+					for _, x in ipairs(mine) do
+						drop(s, x)
+					end
+				else
+					local cov = 0
+					for _, x in ipairs(mine) do
+						cov += thr(x)
+					end
+					while #mine > 1 do -- use went down: drop spare vehicles
+						local x = mine[#mine]
+						local t = thr(x)
+						if cov - t < rate then
+							break
+						end
+						cov -= t
+						table.remove(mine)
+						drop(s, x)
+					end
+					local guard = 0
+					while cov < rate and made < 24 and guard < 24 do
+						guard += 1
+						local ws = {}
+						for k in pairs(s.wh or {}) do
+							local w = tonumber(k)
+							if w and w ~= id and city(w) and inv0(s, w, g) >= 1 and not block(s, w, id) then
+								table.insert(ws, w)
+							end
+						end
+						table.sort(ws, function(a, b)
+							return Fleet.Km(city(a), city(id)) < Fleet.Km(city(b), city(id))
+						end)
+						local pick
+						for _, w in ipairs(ws) do
+							local best, bd
+							for _, v in ipairs(s.fleet or {}) do
+								local taken = false
+								for _, x in ipairs(D.L(s)) do
+									if x.on and x.v == v.id then
+										taken = true
+									end
+								end
+								if Fleet.Idle(v) and not taken and okV(v, v.city, w) and okV(v, w, id) and Fleet.CapU(v, g, s) >= 1 then
+									local d = Fleet.Km(city(v.city), city(w))
+									if not best or d < bd then
+										best, bd = v, d
+									end
+								end
+							end
+							if best then
+								pick = { w = w, v = best }
+								break
+							end
+						end
+						if not pick then
+							if #ws == 0 then
+								AL().Once(s, tostring(id) .. ":" .. g .. "P", ("no depot of yours holds %s to run a line to %s"):format(gn(g), city(id).name))
+							else
+								AL().Once(s, tostring(id) .. ":" .. g .. "V", ("no free vehicle for a %s line to %s"):format(gn(g), city(id).name))
+							end
+							break
+						end
+						local line = { id = nid(s), v = pick.v.id, src = pick.w, to = id, g = g, q = Fleet.CapU(pick.v, g, s), on = true, n = 0, qd = 0, why = "", t = now, au = 1 }
+						table.insert(D.L(s), line)
+						table.insert(mine, line)
+						cov += thr(line)
+						made += 1
+						AL().Log(s, ("%s now runs %s %s → %s non-stop"):format(vname(pick.v), gn(g), city(pick.w).name, city(id).name))
+					end
+				end
+			end
+		end
+	end
+	if made > 0 then
+		D.Lines(s, now)
+	end
+	return made
+end
+
+-- web alRun (offline catch-up): step the gap in AL_STEP slices so deliveries arrive, unload, drive home and go again.
+-- Called by Shared/Offline.lua once per simulated hour (h hours ending at t). Fleet.NOW stands in for the clock meanwhile.
+function D.Busy(s)
+	if s.aline then
+		return true
+	end
+	for _, v in ipairs(s.fleet or {}) do
+		if v.al or v.hm ~= nil then
+			return true
+		end
+	end
+	for _, x in ipairs(s.dvl or {}) do
+		if x.on then
+			return true
+		end
+	end
+	return false
+end
+function D.Catch(s, h, t)
+	if not (type(s.fleet) == "table" and #s.fleet > 0 and D.Busy(s)) then
+		return
+	end
+	local n = math.max(1, math.min(D.MAXN, math.ceil(h * 3600 / D.STEP)))
+	local t0 = t
+	local ok, err = pcall(function()
+		for i = 1, n do
+			Fleet.NOW = t0 + h * 3600 * i / n
+			Fleet.Run(s)
+			AL().Run(s, Fleet.NOW)
+		end
+	end)
+	Fleet.NOW = nil
+	if not ok then
+		error(err)
+	end
+end
+
+-- server action "dv": create (f table) | recall (vehicle id) | cancel (vehicle id) | line (id, on/off/del)
+function D.Act(s, a, x, y)
+	local now = now0()
+	if a == "create" then
+		if type(x) ~= "table" then
+			return false, "Bad delivery"
+		end
+		return D.Create(s, { v = x.v, from = x.from, to = x.to, g = x.g, q = x.q, rep = x.rep == true }, now)
+	elseif a == "recall" or a == "cancel" then
+		local v = findV(s, tonumber(x))
+		if not v then
+			return false, "Vehicle not found"
+		end
+		local ok = a == "recall" and D.Recall(s, v, now) or (a == "cancel" and D.Cancel(s, v, now))
+		return ok, ok and (a == "recall" and ("%s turned back"):format(vname(v)) or ("%s cancelled"):format(vname(v))) or "Nothing to " .. a
+	elseif a == "line" then
+		local line = D.Line(s, tonumber(x))
+		if not line then
+			return false, "Line not found"
+		end
+		if y == "del" then
+			drop(s, line)
+			return true, "Line removed"
+		end
+		line.on = y == "on"
+		line.why = ""
+		if line.on then
+			D.Lines(s, now)
+		end
+		return true, line.on and "Line on" or "Line paused"
+	end
+	return false, "Unknown action"
+end
+
+return D
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -14740,7 +15828,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -15117,7 +16205,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">ExDash</string>
           <string name="Source"><![CDATA[-- Stock exchange dashboard data (web parts/exchange.js exDraw, exIndex / exIndexOpen, exAct, exAiVol, exGross, exIncome, exCap,
@@ -15604,7 +16692,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">ExStock</string>
           <string name="Source"><![CDATA[-- Exchange stock: players trading shares through the stock exchange owner's stock (web index.html "Exchange stock" 6867-6968:
@@ -17238,7 +18326,7 @@ return E
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -17456,7 +18544,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="36">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -17503,7 +18591,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="35">
+      <Item class="ModuleScript" referent="37">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
@@ -18159,7 +19247,7 @@ function Fleet.Depart(s, v, to, g, qmax, emb)
 		v.cargo = { g = g, q = q }
 	end
 	v.from, v.dest, v.city = from, to, nil
-	v.dep = os.time()
+	v.dep = Fleet.NOW or os.time() -- Fleet.NOW: the offline catch-up clock (Shared/Deliv.lua Catch)
 	v.arr = v.dep + Fleet.LegSec(v, from, to, s)
 	local bd = Fleet.Wear(v, km) -- web depart -> fxWear
 	return true, ("%s left %s for %s (%.1f h, fuel $%d)%s"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel), bd and (". " .. bd) or "")
@@ -18201,7 +19289,7 @@ local function routeStep(s, v, log)
 	end
 end
 function Fleet.Run(s)
-	local log, now = {}, os.time()
+	local log, now = {}, Fleet.NOW or os.time()
 	Fleet.Day(s, now, log)
 	for _, v in ipairs(s.fleet or {}) do
 		-- web runFleet: a parked vehicle still holding cargo unloads once its city is habitable again
@@ -18222,7 +19310,10 @@ function Fleet.Run(s)
 		end
 		if v.arr and now >= v.arr then
 			local d = v.dest
-			if v.cargo then
+			if v.cargo and v.cargo.lco and Fleet.OnLco then
+				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
+				Fleet.OnLco(s, v, d, log) -- web lcoDrop: a center-to-center order load (Shared/LcOps.lua)
+			elseif v.cargo then
 				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
 				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, d, v.cargo.g, v.cargo.q) or v.cargo.q
 				if left > 0 then
@@ -18255,7 +19346,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="36">
+      <Item class="ModuleScript" referent="38">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -18570,7 +19661,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="37">
+      <Item class="ModuleScript" referent="39">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -18616,7 +19707,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="38">
+      <Item class="ModuleScript" referent="40">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -18639,7 +19730,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="39">
+      <Item class="ModuleScript" referent="41">
         <Properties>
           <string name="Name">GameOver</string>
           <string name="Source"><![CDATA[-- Client: the GAME OVER card (web showGameOver 7722). Shown while s.dead is set; covers every screen. "Start a new game" asks
@@ -18702,6 +19793,11 @@ function G.Sync(s, dev)
 	label(text, 14, Color3.fromHex("e6ebf5"))
 	label("Your empire dies with you. Starting again erases this game and begins a fresh one. Your Roblox account stays.", 12, Color3.fromHex("9aa8bd"))
 	local action = RS:WaitForChild("Remotes"):WaitForChild("Action")
+	local why = label("", 13, Color3.fromHex("fbbf24")) -- the server's refusal (wave 6)
+	local function ask(...)
+		local ok, msg = action:InvokeServer(...)
+		why.Text = ok == false and tostring(msg or "Refused") or ""
+	end
 	button("Start a new game", Color3.fromHex("1d4ed8"), function(b)
 		if not G.sure then
 			G.sure = true
@@ -18709,11 +19805,11 @@ function G.Sync(s, dev)
 			b.BackgroundColor3 = Color3.fromHex("b91c1c")
 			return
 		end
-		action:InvokeServer("death", "new", "RESTART")
+		ask("death", "new", "RESTART")
 	end)
 	if dev then
 		button("❤ Revive myself (dev)", Color3.fromHex("15803d"), function()
-			action:InvokeServer("death", "revive")
+			ask("death", "revive")
 		end)
 	end
 end
@@ -18721,7 +19817,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="40">
+      <Item class="ModuleScript" referent="42">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -19141,7 +20237,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="41">
+      <Item class="ModuleScript" referent="43">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
@@ -21060,7 +22156,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="42">
+      <Item class="ModuleScript" referent="44">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -21428,7 +22524,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="43">
+      <Item class="ModuleScript" referent="45">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -22149,7 +23245,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="44">
+      <Item class="ModuleScript" referent="46">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -23572,7 +24668,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="45">
+      <Item class="ModuleScript" referent="47">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -24392,7 +25488,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="46">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -24734,11 +25830,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="47">
+      <Item class="Folder" referent="49">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="48">
+        <Item class="ModuleScript" referent="50">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -24998,7 +26094,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="49">
+        <Item class="ModuleScript" referent="51">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -25010,7 +26106,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="50">
+        <Item class="ModuleScript" referent="52">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -25366,7 +26462,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="51">
+        <Item class="ModuleScript" referent="53">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -25381,7 +26477,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="52">
+        <Item class="ModuleScript" referent="54">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -25860,7 +26956,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="53">
+        <Item class="ModuleScript" referent="55">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -25889,7 +26985,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="54">
+        <Item class="ModuleScript" referent="56">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -25919,7 +27015,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="55">
+        <Item class="ModuleScript" referent="57">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -25942,7 +27038,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="56">
+        <Item class="ModuleScript" referent="58">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -26205,7 +27301,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="57">
+        <Item class="ModuleScript" referent="59">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -26221,7 +27317,1251 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="60">
+        <Properties>
+          <string name="Name">LcOps</string>
+          <string name="Source"><![CDATA[-- Logistics center operations (web index.html 15495-15700): the activity log (lcLog), staff (LCW, lcHire/lcFire/lcPromote/lcTrain/
+-- lcRaise/lcDayOff, lcWkLv/lcWkPay/lcWageC/lcCrewSp/lcSpeed), pallet contracts (LCCT, lcctOf, lcctAct, lcctTick, standing orders),
+-- loading docks (LCSHIP, lcShipNew/lcShipUndo/lcShipTick), the manager running contracts (LCAU, lcAutoTick, lcmlAdd log),
+-- center-to-center orders (S.lco: lcoNew/lcoStep/lcoDrop/lcoCancel) and the supermarket "keep stocked from centers" (smAutoLco).
+-- Times: web DAYMS = 3600 s (one real hour); web S.hour / S.day (game days for worker levels and days off) = s.days here, the
+-- production day that LC.Day counts. Staff wages are charged in LC.Day like the web's indUpkeep (lcWages is part of it).
+-- Everything runs on the server; the client only shows it (Shared/LcUI.lua) and sends actions (handler "lcx").
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+local Economy = require(Shared:WaitForChild("Economy"))
+local LC = require(Shared:WaitForChild("LogiCenter"))
+
+local O = {}
+O.DAY = 3600
+-- web LCW 15524
+O.W = { wkMin = 19, wkMax = 29, xpDays = 3, mgr = 3000, max0 = 3, max1 = 50, per = 0.01, mgrB = 0.1, lvDays = 6, lead = 6, leadB = 0.05, tire = 12, train = 5000, bonMax = 6 }
+O.LV = { "Rookie", "Trained", "Skilled", "Expert", "Veteran" }
+-- web LCCT 15560 (by good tier; gov goods count as finished)
+O.CT = {
+	raw = { n = "Bulk supply", qa = 0.6, qb = 1.5, pr = 1.15, d = 3, pen = 0.05 },
+	mid = { n = "Parts order", qa = 0.4, qb = 1.2, pr = 1.35, d = 2, pen = 0.1 },
+	fin = { n = "Rush order", qa = 0.2, qb = 0.9, pr = 1.6, d = 1, pen = 0.15 },
+}
+O.CTMAX, O.CTOF = 6, 8
+O.SHIP = { pal = 15, maxPal = 8, trip = 3600 / 20 } -- web LCSHIP (ms -> s)
+O.AU = { every = 30, free = 1 } -- web LCAU
+
+local function city(ci)
+	return Data.Cities[tonumber(ci) or 0]
+end
+local function gname(g)
+	return Data.Goods[g] and Data.Goods[g].name or tostring(g)
+end
+local function lower(g)
+	return string.lower(gname(g))
+end
+local function gq(q)
+	q = tonumber(q) or 0
+	return q >= 100 and tostring(math.floor(q + 0.5)) or (("%.2f"):format(q):gsub("%.?0+$", ""))
+end
+O.Gq = gq
+local function fmt(v)
+	return ("$%d"):format(math.floor((tonumber(v) or 0) + 0.5))
+end
+local function px(ci, g)
+	return Economy.SellPrice(g, city(ci))
+end
+local function rnd(x)
+	return math.floor(x + 0.5)
+end
+
+-- web lcLog: newest first, 60 kept, {time, text}
+function O.Log(L, t)
+	if type(L) ~= "table" then
+		return
+	end
+	if type(L.log) ~= "table" then
+		L.log = {}
+	end
+	table.insert(L.log, 1, { os.time(), tostring(t) })
+	while #L.log > 60 do
+		table.remove(L.log)
+	end
+end
+function O.LogC(s, ci, t)
+	O.Log(LC.Get(s, ci), t)
+end
+
+-- staff defaults for old saves (web LCO normalising): staff, mgr, xp (start day per worker), wn (names), lead, fat, mor, bon
+local FN = { "Alex", "Sam", "Maria", "Jamal", "Priya", "Luca", "Chen", "Ana", "Omar", "Kate", "Diego", "Yuki", "Noah", "Fatima", "Ivan", "Zoe", "Malik", "Sofia", "Leo", "Aisha", "Tom", "Nina", "Raj", "Elena" }
+local LN = { "Smith", "Garcia", "Nguyen", "Patel", "Rossi", "Kim", "Silva", "Okafor", "Müller", "Tremblay", "Cohen", "Haddad", "Ivanov", "Lopez", "Brown", "Sato" }
+function O.Name()
+	return FN[math.random(#FN)] .. " " .. LN[math.random(#LN)]
+end
+function O.Norm(s, L)
+	local W = O.W
+	L.upg = type(L.upg) == "table" and L.upg or {}
+	L.mgr = (L.mgr == 1 or L.mgr == true) and 1 or nil
+	L.staff = math.clamp(math.floor(tonumber(L.staff) or 0), 0, L.mgr and W.max1 or W.max0)
+	L.xp = type(L.xp) == "table" and L.xp or {}
+	L.wn = type(L.wn) == "table" and L.wn or {}
+	while #L.xp > L.staff do
+		table.remove(L.xp)
+	end
+	while #L.wn > L.staff do
+		table.remove(L.wn)
+	end
+	while #L.xp < L.staff do
+		table.insert(L.xp, s.days or 0)
+	end
+	while #L.wn < L.staff do
+		table.insert(L.wn, O.Name())
+	end
+	if not (type(L.lead) == "number" and L.lead >= 1 and L.lead <= L.staff) then
+		L.lead = nil -- Luau index (web -1 = none)
+	end
+	L.fat = math.clamp(tonumber(L.fat) or 0, 0, 100)
+	L.mor = math.clamp(tonumber(L.mor) or 70, 0, 100)
+	L.bon = math.clamp(math.floor(tonumber(L.bon) or 0), 0, W.bonMax)
+	return L
+end
+function O.WkLv(s, h)
+	return math.min(4, math.floor(math.max(0, (s.days or 0) - (h or 0)) / O.W.lvDays))
+end
+function O.WkPay(s, h)
+	return math.min(O.W.wkMax, O.W.wkMin + math.floor(math.max(0, (s.days or 0) - (h or 0)) / O.W.xpDays))
+end
+-- web lcWorkerWages / lcWageC: $/game day (web $/hr, one game day per real hour)
+function O.WageC(s, ci)
+	local L = LC.Get(s, ci)
+	if not L then
+		return 0
+	end
+	O.Norm(s, L)
+	local w = 0
+	for _, h in ipairs(L.xp) do
+		w += O.WkPay(s, h)
+	end
+	w = (w + (L.lead and O.W.lead or 0) + L.bon * L.staff) * (1 - 0.1 * (L.upg.robo or 0))
+	return w + (L.mgr and O.W.mgr * Economy.PRICE[city(ci).size or 3] or 0)
+end
+function O.MaxStaff(L)
+	return L.mgr and O.W.max1 or O.W.max0
+end
+-- web lcCrewSp / lcSpeed: share of trip time saved (capped 50%, +5% per robot tier)
+function O.CrewSp(s, L)
+	if L.off == (s.days or 0) then
+		return 0
+	end
+	local a = 0
+	for _, h in ipairs(L.xp or {}) do
+		a += O.W.per * (0.6 + 0.2 * O.WkLv(s, h))
+	end
+	return (a + (L.lead and O.W.leadB or 0)) * (1 - (L.fat or 0) / 400) * (0.85 + 0.3 * (L.mor or 70) / 100)
+end
+function O.Speed(s, ci)
+	local L = LC.Get(s, ci)
+	if not L then
+		return 0
+	end
+	O.Norm(s, L)
+	local U = L.upg
+	local r = U.robo or 0
+	return math.min(0.5 + 0.05 * r, O.CrewSp(s, L) + (L.mgr and O.W.mgrB or 0) + ((U.conv or 0) > 0 and 0.1 or 0) + 0.08 * r)
+end
+
+-- staff actions (web lcHire / lcFire / lcPromote / lcTrain / lcRaise / lcDayOff); i is a 1-based worker index
+function O.Staff(s, ci, a, x)
+	local L = LC.Get(s, ci)
+	if not L then
+		return false, "No logistics center here"
+	end
+	O.Norm(s, L)
+	local W = O.W
+	if a == "mgr" then
+		L.mgr = (x == 1) and 1 or nil
+		if not L.mgr then
+			O.Norm(s, L)
+		end
+		O.Log(L, L.mgr and "Hired a warehouse manager" or "Let the warehouse manager go")
+		return true, L.mgr and "Warehouse manager hired" or "Warehouse manager let go"
+	elseif a == "hire" or a == "less" then
+		local d = a == "hire" and 1 or -1
+		local n = math.clamp(L.staff + d, 0, O.MaxStaff(L))
+		if n == L.staff then
+			return false, d > 0 and ("Hire a manager to grow past %d workers"):format(W.max0) or "No workers"
+		end
+		local nm
+		if n > L.staff then
+			table.insert(L.xp, s.days or 0)
+			nm = O.Name()
+			table.insert(L.wn, nm)
+		else
+			table.remove(L.xp)
+			nm = table.remove(L.wn) or "a worker"
+			if L.lead and L.lead > n then
+				L.lead = nil
+			end
+		end
+		L.staff = n
+		O.Log(L, d > 0 and ("Hired %s (%d on staff)"):format(nm, n) or ("Let %s go (%d on staff)"):format(nm, n))
+		return true, d > 0 and ("Hired %s"):format(nm) or ("Let %s go"):format(nm)
+	end
+	local i = tonumber(x)
+	if a == "fire" or a == "lead" or a == "train" then
+		if not (i and i == math.floor(i) and i >= 1 and i <= L.staff) then
+			if a == "lead" and i == 0 then
+				L.lead = nil
+				O.Log(L, "Shift lead stepped down")
+				return true, "Shift lead stepped down"
+			end
+			return false, "Pick a worker"
+		end
+	end
+	if a == "fire" then
+		O.Fire(s, ci, L, i)
+		return true, "Worker let go"
+	elseif a == "lead" then
+		L.lead = i
+		O.Log(L, ("%s is now shift lead"):format(L.wn[i]))
+		return true, L.wn[i] .. " is now shift lead"
+	elseif a == "train" then
+		local lv = O.WkLv(s, L.xp[i])
+		if lv >= 4 then
+			return false, "Already a Veteran"
+		end
+		local p = W.train * (lv + 1)
+		if s.cash < p then
+			return false, ("Training costs %s"):format(fmt(p))
+		end
+		s.cash -= p
+		L.spent = (L.spent or 0) + p
+		L.xp[i] -= W.lvDays
+		L.mor = math.min(100, L.mor + 2)
+		local m = ("%s finished training: now %s (%s)"):format(L.wn[i], O.LV[O.WkLv(s, L.xp[i]) + 1], fmt(p))
+		O.Log(L, m)
+		return true, m
+	elseif a == "raise" or a == "cut" then
+		local b = math.clamp(L.bon + (a == "raise" and 1 or -1), 0, W.bonMax)
+		if b == L.bon then
+			return false, a == "raise" and "Raises are at the maximum" or "No raise to cut"
+		end
+		if b > L.bon then
+			L.mor = math.min(100, L.mor + 10)
+		else
+			L.mor = math.max(0, L.mor - 15)
+		end
+		L.bon = b
+		local m = a == "raise" and ("Raise for the crew: +$%d/hr each"):format(b) or ("Pay cut: crew raise now +$%d/hr"):format(b)
+		O.Log(L, m)
+		return true, m
+	elseif a == "off" then
+		if L.off == (s.days or 0) then
+			return false, "The crew is already off today"
+		end
+		L.off = s.days or 0
+		O.Log(L, "Crew day off: no order speed bonus today, fully rested tomorrow")
+		return true, "Crew day off"
+	end
+	return false, "Unknown action"
+end
+function O.Fire(s, ci, L, i)
+	local nm = L.wn[i] or "a worker"
+	table.remove(L.xp, i)
+	table.remove(L.wn, i)
+	L.staff -= 1
+	if L.lead == i then
+		L.lead = nil
+	elseif L.lead and L.lead > i then
+		L.lead -= 1
+	end
+	O.Log(L, ("Let %s go (%d on staff)"):format(nm, L.staff))
+end
+
+-- web lcDay staff part (called from LC.Day for every center): wages, fatigue, morale, quits; returns the spoilage factor sm
+function O.Day(s, ci, L, day, log, wk)
+	O.Norm(s, L)
+	local U, W = L.upg, O.W
+	local wp = 1 / wk - 1 -- web ofP("wh")
+	local brk = U.brk or 0
+	local wage = O.WageC(s, ci)
+	if wage > 0 then
+		s.cash -= wage
+	end
+	if L.off == day - 1 then
+		L.fat = 0
+	elseif L.staff > 0 then
+		L.fat = math.min(100, L.fat + W.tire * ((U.conv or 0) > 0 and 0.5 or 1) * (L.lead and 0.5 or 1) * (brk > 0 and 1 - 0.07 * math.min(9, brk) or 1))
+	end
+	if brk >= 10 then
+		L.fat = 0
+	end
+	if L.staff > 0 then
+		L.mor = math.clamp(L.mor - 3 + (brk > 0 and 3 + brk or 0) + L.bon + (L.lead and 1 or 0) + 2 * wp - (L.fat > 70 and 5 or 0), 0, 100)
+		if brk >= 10 then
+			L.mor = 100
+		end
+		if L.mor < 40 then
+			for i = L.staff, 1, -1 do
+				if O.WkLv(s, L.xp[i]) >= 3 and math.random() < 0.1 then
+					local nm = L.wn[i]
+					O.Fire(s, ci, L, i)
+					O.Log(L, ("%s quit: morale too low. Raises, a break room or a day off help"):format(nm))
+					table.insert(log, ("😠 %s quit your %s logistics center (low morale)"):format(nm, city(ci).name))
+				end
+			end
+		end
+	end
+	return 1 - math.min(0.4, L.staff * 0.02), wage
+end
+
+-- contracts --------------------------------------------------------------------------------------------------------------------
+local function T(g)
+	local t = Data.Goods[g] and Data.Goods[g].tier
+	return O.CT[t] or O.CT.fin
+end
+O.Typ = T
+function O.CtName(o)
+	return o.ev and "🔁 Standing order" or T(o.g).n
+end
+local function nid(s)
+	s.lcctN = (s.lcctN or 0) + 1
+	return s.lcctN
+end
+-- web lcctOf: the board (refreshed every game day): up to 8 offers by the tiers held; the last 2 are standing orders (×0.5 size, +10%)
+function O.CtOf(s, ci, now)
+	local L = LC.Get(s, ci)
+	if not L then
+		return nil
+	end
+	now = now or os.time()
+	local K = type(L.ct) == "table" and L.ct or { at = 0 }
+	L.ct = K
+	for _, f in ipairs({ "of", "ac", "rc" }) do
+		local a = {}
+		for _, o in ipairs(type(K[f]) == "table" and K[f] or {}) do
+			if type(o) == "table" and Data.Goods[o.g] and (f ~= "rc" or (o.left or 0) > 0) then
+				table.insert(a, o)
+			end
+		end
+		K[f] = a
+	end
+	if now - (K.at or 0) >= O.DAY then
+		K.at = now
+		K.of = {}
+		local by, ts = {}, {}
+		local gs = {}
+		for g, q in pairs(L.inv) do
+			if q > 0 and Data.Goods[g] then
+				table.insert(gs, g)
+			end
+		end
+		table.sort(gs)
+		for _, g in ipairs(gs) do
+			local t = Data.Goods[g].tier or "fin"
+			if not by[t] then
+				by[t] = {}
+				table.insert(ts, t)
+			end
+			table.insert(by[t], g)
+		end
+		local i = 0
+		while i < O.CTOF * 2 and #ts > 0 and #K.of < O.CTOF do
+			local a = by[ts[i % #ts + 1]]
+			i += 1
+			local g = a[math.random(#a)]
+			local Tt = T(g)
+			local held = L.inv[g] or 0
+			local so = #K.of >= O.CTOF - 2
+			local q = math.max(1, math.floor(held * (Tt.qa + math.random() * (Tt.qb - Tt.qa)) * (so and 0.5 or 1) * 100 + 0.5) / 100)
+			local dup = false
+			for _, o in ipairs(K.of) do
+				if o.g == g and (not not o.ev) == so then
+					dup = true
+				end
+			end
+			if not dup then
+				local o = { id = nid(s), g = g, q = q, pay = rnd(q * px(ci, g) * Tt.pr * (so and 1.1 or 1)) }
+				if so then
+					o.ev = 2 + math.random(0, 1)
+					o.rec = 4 + math.random(0, 2)
+				end
+				table.insert(K.of, o)
+			end
+		end
+	end
+	return K
+end
+function O.ShipOf(L, id)
+	for _, x in ipairs(type(L.ship) == "table" and L.ship or {}) do
+		if x.id == id then
+			return x
+		end
+	end
+	return nil
+end
+local function docksFree(L)
+	local n = 0
+	for _, x in ipairs(type(L.ship) == "table" and L.ship or {}) do
+		if x.st ~= "road" then
+			n += 1
+		end
+	end
+	return n < 3
+end
+-- web lcShipNew: a truck at a free dock, loaded one pallet (a quarter bay) at a time; staff load faster and the trip is shorter
+function O.ShipNew(s, ci, o, now)
+	local L = LC.Get(s, ci)
+	L.ship = type(L.ship) == "table" and L.ship or {}
+	local used = {}
+	for _, x in ipairs(L.ship) do
+		if x.st ~= "road" then
+			used[x.dock] = true
+		end
+	end
+	local dock = 0
+	while used[dock] do
+		dock += 1
+	end
+	local bay = LC.BAY * (1 + 0.25 * (L.upg.rack or 0))
+	local n = math.max(1, math.min(O.SHIP.maxPal, math.ceil(o.q * Fleet.Tpu(o.g) / (bay / 4) - 1e-9)))
+	local sp = 1 - O.Speed(s, ci)
+	local sh = { id = o.id, g = o.g, q = o.q, pay = o.pay, n = n, lp = 0, dock = dock, st = "load", pt = now or os.time(), pal = rnd(O.SHIP.pal * sp), tr = rnd(O.SHIP.trip * sp) }
+	table.insert(L.ship, sh)
+	return sh
+end
+-- web lcShipUndo: a contract gone before the truck left: pallets already loaded go back on the racks
+function O.ShipUndo(s, ci, id)
+	local L = LC.Get(s, ci)
+	if not (L and type(L.ship) == "table") then
+		return
+	end
+	for i, x in ipairs(L.ship) do
+		if x.id == id and x.st ~= "road" then
+			if x.lp > 0 then
+				L.inv[x.g] = (L.inv[x.g] or 0) + x.q / x.n * x.lp
+			end
+			table.remove(L.ship, i)
+			return
+		end
+	end
+end
+local function dev(s, isDev)
+	return isDev == true or s.devp == true
+end
+-- web lcctAct: take (accept an offer), end (stop a standing order), drop (cancel, penalty), give (send the loaded truck)
+function O.CtAct(s, ci, a, id, isDev)
+	local K = O.CtOf(s, ci)
+	local L = LC.Get(s, ci)
+	if not K then
+		return false, "No logistics center here"
+	end
+	id = tonumber(id)
+	local now = os.time()
+	if a == "take" then
+		local i
+		for j, o in ipairs(K.of) do
+			if o.id == id then
+				i = j
+			end
+		end
+		if not i then
+			return false, "That offer is gone"
+		end
+		if #K.ac >= O.CTMAX then
+			return false, ("You can hold %d contracts at a time per center"):format(O.CTMAX)
+		end
+		local o = table.remove(K.of, i)
+		local Tt = T(o.g)
+		o.due = now + Tt.d * O.DAY
+		o.pen = Tt.pen
+		if o.ev then
+			table.insert(K.rc, { id = o.id, g = o.g, q = o.q, pay = o.pay, ev = o.ev, left = o.rec - 1, next = now + o.ev * O.DAY })
+			o.so = o.id
+		end
+		table.insert(K.ac, o)
+		local sh = docksFree(L) and O.ShipNew(s, ci, o, now) or nil
+		local m = ("%s #%d accepted: %s %s for %s%s. %s"):format(o.ev and "Standing order" or "Contract", o.id, gq(o.q), lower(o.g), fmt(o.pay), o.ev and (", %d deliveries every %d game days"):format(o.rec, o.ev) or "", sh and ("Loading %d pallet%s at Dock %d"):format(sh.n, sh.n > 1 and "s" or "", sh.dock + 1) or "Waiting for a free dock")
+		O.Log(L, m)
+		return true, m
+	elseif a == "end" then
+		for r, x in ipairs(K.rc) do
+			if x.id == id then
+				table.remove(K.rc, r)
+				O.Log(L, ("Standing order #%d ended. No more deliveries"):format(id))
+				return true, "Standing order ended"
+			end
+		end
+		return false, "Not found"
+	end
+	local i
+	for j, o in ipairs(K.ac) do
+		if o.id == id then
+			i = j
+		end
+	end
+	if not i then
+		return false, "Not found"
+	end
+	local o = K.ac[i]
+	if a == "drop" then
+		table.remove(K.ac, i)
+		O.ShipUndo(s, ci, o.id)
+		local f = dev(s, isDev) and 0 or rnd(o.pay * o.pen)
+		s.cash -= f
+		O.Log(L, ("Contract #%d cancelled%s"):format(o.id, f > 0 and (" · penalty " .. fmt(f)) or ""))
+		return true, f > 0 and ("Cancelled: %s penalty"):format(fmt(f)) or "Contract cancelled"
+	elseif a == "give" then
+		local x = O.ShipOf(L, o.id)
+		if not x then
+			return false, "Waiting for a dock"
+		end
+		if x.st ~= "ready" then
+			return false, ("Still loading: %d/%d pallets on the truck"):format(x.lp, x.n)
+		end
+		x.st = "road"
+		x.dep = now
+		table.remove(K.ac, i)
+		O.Log(L, ("Contract #%d: truck left Dock %d"):format(o.id, x.dock + 1))
+		return true, ("🚛 Contract #%d truck is on the road. Paid when it arrives (%d min)"):format(o.id, math.ceil(x.tr / 60))
+	end
+	return false, "Unknown action"
+end
+
+-- web lcmlAdd: the manager contracts log across all centers (s.lcml = {{t, ci, kind, text, pay}}, 1000 kept) + all-time totals
+function O.MlAdd(s, ci, k, t, v)
+	s.lcml = type(s.lcml) == "table" and s.lcml or {}
+	table.insert(s.lcml, 1, { os.time(), ci, k, tostring(t), v or 0 })
+	while #s.lcml > 1000 do
+		table.remove(s.lcml)
+	end
+	local Tt = type(s.lcmlT) == "table" and s.lcmlT or { net = 0, paid = 0, miss = 0, acc = 0, by = {} }
+	s.lcmlT = Tt
+	Tt.by = type(Tt.by) == "table" and Tt.by or {}
+	Tt.net += v or 0
+	if k == "paid" then
+		Tt.paid += 1
+	elseif k == "miss" then
+		Tt.miss += 1
+	elseif k == "acc" then
+		Tt.acc += 1
+	end
+	local key = tostring(ci)
+	Tt.by[key] = (Tt.by[key] or 0) + (v or 0)
+end
+local function mine(s, id)
+	return type(s.lcmlIds) == "table" and s.lcmlIds[tostring(id)] == true
+end
+-- web lcAutoTick: with a manager hired and "Manager runs contracts" on (L.au), sends ready trucks and every 30 s accepts the
+-- best-paying one-off offers it holds the stock for, keeping 1 slot free; never standing orders
+function O.AutoTick(s, ci, L, now, log)
+	if not (L.mgr and L.au) then
+		return
+	end
+	for _, x in ipairs(type(L.ship) == "table" and table.clone(L.ship) or {}) do
+		if x.st == "ready" and L.ct and type(L.ct.ac) == "table" then
+			for _, o in ipairs(L.ct.ac) do
+				if o.id == x.id then
+					O.CtAct(s, ci, "give", x.id)
+					O.Log(L, ("Manager sent contract #%d on the road"):format(x.id))
+					O.MlAdd(s, ci, "road", ("#%d %s sent on the road"):format(x.id, gname(x.g)))
+					break
+				end
+			end
+		end
+	end
+	if now - (L.aut or 0) < O.AU.every then
+		return
+	end
+	L.aut = now
+	local K = O.CtOf(s, ci, now)
+	local held = {}
+	for _, o in ipairs(K.ac) do
+		local X = O.ShipOf(L, o.id)
+		local left = X and (X.st == "load" and o.q * (1 - X.lp / X.n) or 0) or o.q
+		held[o.g] = (held[o.g] or 0) + left
+	end
+	local ok = {}
+	local nso, nst = 0, 0
+	for _, o in ipairs(K.of) do
+		if o.ev then
+			nso += 1
+		elseif (L.inv[o.g] or 0) - (held[o.g] or 0) + 1e-9 >= o.q then
+			table.insert(ok, o)
+		else
+			nst += 1
+		end
+	end
+	table.sort(ok, function(a, b)
+		return a.pay > b.pay
+	end)
+	local nsl = #K.ac >= O.CTMAX - O.AU.free and #ok or 0
+	local key = ("%d/%d/%d/%d"):format(nso, nst, nsl, K.at or 0)
+	if (nso > 0 or nst > 0 or nsl > 0) and L.mlsk ~= key then
+		L.mlsk = key
+		local parts = {}
+		if nst > 0 then
+			table.insert(parts, ("%d (not enough stock)"):format(nst))
+		end
+		if nso > 0 then
+			table.insert(parts, ("%d standing order%s"):format(nso, nso > 1 and "s" or ""))
+		end
+		if nsl > 0 then
+			table.insert(parts, ("%d (no free slot)"):format(nsl))
+		end
+		O.MlAdd(s, ci, "skip", "Skipped " .. table.concat(parts, ", "))
+	end
+	for _, o in ipairs(ok) do
+		if #K.ac >= O.CTMAX - O.AU.free then
+			break
+		end
+		if (L.inv[o.g] or 0) - (held[o.g] or 0) + 1e-9 >= o.q then
+			held[o.g] = (held[o.g] or 0) + o.q
+			if O.CtAct(s, ci, "take", o.id) then
+				O.Log(L, ("Manager accepted contract #%d: %s %s for %s"):format(o.id, gq(o.q), lower(o.g), fmt(o.pay)))
+				table.insert(log, ("🤝 %s manager took contract #%d (%s)"):format(city(ci).name, o.id, fmt(o.pay)))
+				s.lcmlIds = type(s.lcmlIds) == "table" and s.lcmlIds or {}
+				s.lcmlIds[tostring(o.id)] = true
+				O.MlAdd(s, ci, "acc", ("#%d accepted: %s %s for %s"):format(o.id, gq(o.q), lower(o.g), fmt(o.pay)))
+			end
+		end
+	end
+end
+-- web lcShipTick: loading pallets (catches up after a gap) and paying trucks that arrived
+function O.ShipTick(s, ci, L, now, log)
+	if L.ct and type(L.ct.ac) == "table" then
+		for _, o in ipairs(L.ct.ac) do
+			if not O.ShipOf(L, o.id) and docksFree(L) then
+				O.ShipNew(s, ci, o, now)
+			end
+		end
+	end
+	if type(L.ship) ~= "table" or #L.ship == 0 then
+		return
+	end
+	local c = city(ci)
+	for _, x in ipairs(L.ship) do
+		if x.st == "load" then
+			local guard = 0
+			while x.st == "load" and now - x.pt >= x.pal and guard < 100 do
+				guard += 1
+				local qp = x.q / x.n
+				if (L.inv[x.g] or 0) + 1e-9 < qp then
+					x.wt = 1
+					x.pt = now
+					break
+				end
+				x.wt = nil
+				LC.Sub(L, x.g, qp)
+				x.lp += 1
+				x.pt += math.max(1, x.pal)
+				if x.lp >= x.n then
+					x.st = "ready"
+					O.Log(L, ("Contract #%d: truck loaded at Dock %d, ready to deliver"):format(x.id, x.dock + 1))
+					table.insert(log, ("✅ Contract #%d in %s is loaded and ready for delivery. Press Deliver"):format(x.id, c.name))
+				end
+			end
+		end
+	end
+	local keep = {}
+	for _, x in ipairs(L.ship) do
+		if x.st == "road" and now >= (x.dep or now) + x.tr then
+			s.cash += x.pay
+			s.earned = (s.earned or 0) + x.pay
+			LC.Rep(s, L).sold += x.pay
+			O.Log(L, ("Contract #%d delivered: +%s"):format(x.id, fmt(x.pay)))
+			if mine(s, x.id) then
+				s.lcmlIds[tostring(x.id)] = nil
+				O.MlAdd(s, ci, "paid", ("#%d %s delivered: +%s"):format(x.id, gname(x.g), fmt(x.pay)), x.pay)
+			end
+			table.insert(log, ("📄 Contract #%d truck arrived: +%s"):format(x.id, fmt(x.pay)))
+		else
+			table.insert(keep, x)
+		end
+	end
+	L.ship = keep
+end
+-- web lcctTick (every second; here every server tick): standing-order rounds, missed deadlines, the manager and the docks
+function O.Tick(s, log, isDev, now)
+	now = now or os.time()
+	for k, L in pairs(s.lc or {}) do
+		local ci = tonumber(k)
+		if ci and city(ci) and type(L) == "table" and type(L.inv) == "table" then
+			O.Norm(s, L)
+			pcall(O.AutoTick, s, ci, L, now, log)
+			O.ShipTick(s, ci, L, now, log)
+			local K = L.ct
+			if type(K) == "table" and type(K.ac) == "table" then
+				local rc = {}
+				for _, r in ipairs(type(K.rc) == "table" and K.rc or {}) do
+					if now >= r.next and #K.ac < O.CTMAX and (r.left or 0) > 0 then
+						local Tt = T(r.g)
+						local o = { id = nid(s), g = r.g, q = r.q, pay = r.pay, ev = r.ev, so = r.id, due = now + Tt.d * O.DAY, pen = Tt.pen }
+						table.insert(K.ac, o)
+						if docksFree(L) then
+							O.ShipNew(s, ci, o, now)
+						end
+						r.left -= 1
+						r.next += r.ev * O.DAY
+						O.Log(L, ("Standing order #%d: next delivery #%d of %s %s (%d left)"):format(r.id, o.id, gq(r.q), lower(r.g), r.left))
+						table.insert(log, ("🔁 Standing order in %s: a new delivery of %s is loading"):format(city(ci).name, gname(r.g)))
+					end
+					if (r.left or 0) > 0 then
+						table.insert(rc, r)
+					end
+				end
+				K.rc = rc
+				local ac = {}
+				for _, o in ipairs(K.ac) do
+					if (o.due or 0) > now then
+						table.insert(ac, o)
+					else
+						O.ShipUndo(s, ci, o.id)
+						local f = dev(s, isDev) and 0 or rnd(o.pay * (o.pen or 0))
+						s.cash -= f
+						O.Log(L, ("Contract #%d missed: %s %s%s"):format(o.id, gq(o.q), lower(o.g), f > 0 and (" · penalty " .. fmt(f)) or ""))
+						if mine(s, o.id) then
+							s.lcmlIds[tostring(o.id)] = nil
+							O.MlAdd(s, ci, "miss", ("#%d missed%s"):format(o.id, f > 0 and (" · penalty " .. fmt(f)) or ""), -f)
+						end
+						table.insert(log, ("📄 Contract #%d in %s missed%s"):format(o.id, city(ci).name, f > 0 and (": " .. fmt(f) .. " penalty") or ""))
+					end
+				end
+				K.ac = ac
+			end
+		end
+	end
+	O.LcoTick(s, log, now)
+end
+
+-- center-to-center orders (web lco*, S.lco) ---------------------------------------------------------------------------------------
+function O.List(s)
+	s.lco = type(s.lco) == "table" and s.lco or {}
+	return s.lco
+end
+local function findO(s, id)
+	for _, o in ipairs(O.List(s)) do
+		if o.id == id then
+			return o
+		end
+	end
+	return nil
+end
+local function hasWh(s, ci)
+	return Fleet.HasWh(s, ci)
+end
+local function smLv(s, ci)
+	return require(Shared:WaitForChild("Supermarket")).Lv(s, ci) > 0
+end
+local function cls(v)
+	local V = Fleet.ByKey[v.type]
+	return V and V.cls
+end
+-- web lcoVehicles: idle planes, or idle trucks on the same landmass, parked at the source
+function O.Vehicles(s, src, dst)
+	local a = {}
+	for _, v in ipairs(s.fleet or {}) do
+		if v.city == src and Fleet.Idle(v) and (cls(v) == "plane" or (cls(v) == "truck" and Fleet.Landmass(src) == Fleet.Landmass(dst))) then
+			table.insert(a, v)
+		end
+	end
+	return a
+end
+-- web lcoNew
+function O.LcoNew(s, dst, src, g, q, vid, sm, log)
+	dst, src, q, vid = tonumber(dst), tonumber(src), tonumber(q), tonumber(vid)
+	if not (dst and city(dst)) then
+		return false, "Pick a destination"
+	end
+	if not ((sm and smLv(s, dst)) or LC.Get(s, dst) or hasWh(s, dst)) then
+		return false, "Pick a city with a warehouse or logistics center"
+	end
+	local Ls = src and LC.Get(s, src)
+	if not Ls or src == dst then
+		return false, "Pick another city with a logistics center"
+	end
+	if not (Data.Goods[g] and (Ls.inv[g] or 0) > 0) then
+		return false, ("That center has no %s"):format(Data.Goods[g] and lower(g) or "stock")
+	end
+	if not (q and q == q and q >= 0.01 and q < 1e12) then
+		return false, "Enter an amount"
+	end
+	local v
+	for _, x in ipairs(O.Vehicles(s, src, dst)) do
+		if x.id == vid then
+			v = x
+		end
+	end
+	if not v then
+		return false, ("Pick an idle vehicle parked in %s"):format(city(src).name)
+	end
+	s.lcoN = (s.lcoN or 0) + 1
+	local o = { id = s.lcoN, from = src, to = dst, g = g, q = math.floor(q * 100 + 0.5) / 100, done = 0, v = v.id, st = "run", at = os.time(), trips = 0, why = "", sm = sm and 1 or nil }
+	local L = O.List(s)
+	table.insert(L, 1, o)
+	local keep = {}
+	for i, x in ipairs(L) do
+		if x.st == "run" or i <= 40 then
+			table.insert(keep, x)
+		end
+	end
+	s.lco = keep
+	v.lco = o.id
+	if LC.Get(s, dst) then
+		O.LogC(s, dst, ("Order #%d: %s %s requested from %s%s"):format(o.id, gq(o.q), lower(g), city(src).name, sm and " for the supermarket" or ""))
+	end
+	O.LogC(s, src, ("Order #%d: %s %s to ship to %s%s"):format(o.id, gq(o.q), lower(g), sm and "the supermarket in " or "", city(dst).name))
+	O.Step(s, v, os.time(), log or {})
+	return true, ("Order #%d placed"):format(o.id)
+end
+local function lcoEnd(s, o, st, log)
+	o.st = st
+	o["end"] = os.time()
+	local msg = st == "done" and "filled" or st == "short" and ("closed: %s ran out (%s of %s delivered)"):format(city(o.from).name, gq(o.done), gq(o.q)) or "cancelled"
+	if LC.Get(s, o.to) then
+		O.LogC(s, o.to, ("Order #%d %s"):format(o.id, msg))
+	end
+	table.insert(log, ("📦 Order #%d %s"):format(o.id, msg))
+end
+function O.LcoCancel(s, id, log)
+	local o = findO(s, tonumber(id))
+	if not o or o.st ~= "run" then
+		return false, "That order is not running"
+	end
+	lcoEnd(s, o, "cancel", log)
+	for _, v in ipairs(s.fleet or {}) do
+		if v.lco == o.id and not v.arr then
+			O.Step(s, v, os.time(), log)
+		end
+	end
+	return true, ("Order #%d cancelled"):format(o.id)
+end
+-- web lcoStep: called whenever the order's vehicle is parked
+function O.Step(s, v, now, log)
+	local o = findO(s, v.lco)
+	if not o then
+		v.lco = nil
+		return
+	end
+	local A, B = city(o.from), city(o.to)
+	if v.arr or not A or not B then
+		return
+	end
+	if o.st == "run" and not (LC.Get(s, o.from) and (LC.Get(s, o.to) or hasWh(s, o.to) or (o.sm and smLv(s, o.to)))) then
+		lcoEnd(s, o, "cancel", log)
+	end
+	local left = o.q - o.done
+	local src = LC.Get(s, o.from)
+	local have = src and (src.inv[o.g] or 0) or 0
+	if v.city == o.from then
+		if o.st ~= "run" then
+			v.lco = nil
+			return
+		end
+		if left < 0.01 then
+			lcoEnd(s, o, "done", log)
+			v.lco = nil
+			return
+		end
+		-- web: never close early; wait at the source until a full load (or the last bit of the order) is in stock
+		local need = math.min(left, Fleet.CapU(v, o.g, s))
+		if have + 1e-9 < need then
+			o.why = ("Waiting for stock: %s / %s for a full load"):format(gq(have), gq(need))
+			return
+		end
+		-- the load leaves the center: put it on the depot floor for Fleet.Depart (which pays fuel for the real load), then tag it
+		local inv = Fleet.Inv(s, o.from)
+		local before = inv[o.g] or 0
+		LC.Sub(src, o.g, need)
+		inv[o.g] = before + need
+		local ok = Fleet.Depart(s, v, o.to, o.g, need)
+		-- the depot keeps exactly what it had; the whole load (fractions included) rides on the vehicle, or goes back if it can't leave
+		inv[o.g] = before > 0 and before or nil
+		if not ok then
+			src.inv[o.g] = (src.inv[o.g] or 0) + need
+			o.why = "Waiting for fuel money"
+			return
+		end
+		v.cargo = { g = o.g, q = need }
+		v.cargo.lco = o.id
+		v.arr = v.dep + (v.arr - v.dep) * (1 - O.Speed(s, o.from))
+		o.why = ""
+		o.trips += 1
+		return
+	end
+	if o.st == "run" and left < 0.01 then
+		lcoEnd(s, o, "done", log)
+	end
+	-- at the destination (or anywhere else): drive back empty to the source, the vehicle's home
+	if not Fleet.Depart(s, v, o.from) then
+		o.why = "Waiting for fuel money"
+	else
+		o.why = ""
+	end
+end
+-- web lcoDrop: an order load arrives (Fleet.Run hook): into the center (not for supermarket orders), the rest to the depot
+function O.Drop(s, v, d, log)
+	local o = findO(s, v.cargo.lco)
+	local g, q = v.cargo.g, v.cargo.q
+	local fit = 0
+	local Ld = LC.Get(s, d)
+	if Ld and not (o and o.sm) then
+		fit = math.min(q, math.floor(LC.Room(s, d) / Fleet.Tpu(g) * 100) / 100)
+		if fit > 0 then
+			Ld.inv[g] = (Ld.inv[g] or 0) + fit
+		end
+	end
+	if q - fit > 0 then
+		Fleet.EnsureWh(s, d)
+		local inv = Fleet.Inv(s, d)
+		inv[g] = (inv[g] or 0) + q - fit
+	end
+	if o and o.sm and smLv(s, d) then
+		pcall(function()
+			local SM = require(Shared:WaitForChild("Supermarket"))
+			SM.Fill(s, d, SM.S(s, d), g, false)
+		end)
+	end
+	if o then
+		o.done += q
+		if Ld then
+			O.Log(Ld, ("Order #%d: %s %s arrived%s · %s/%s"):format(o.id, gq(q), lower(g), q - fit > 0 and (" (%s to the warehouse: center full)"):format(gq(q - fit)) or "", gq(math.min(o.done, o.q)), gq(o.q)))
+		end
+	end
+	table.insert(log, ("%s #%d delivered %d %s to %s (center order)"):format(Fleet.ByKey[v.type].name, v.id, math.floor(q), lower(g), city(d).name))
+end
+-- parked order vehicles step every tick (web: lcoStep after each arrival and on each runFleet pass)
+function O.LcoTick(s, log, now)
+	for _, v in ipairs(s.fleet or {}) do
+		if v.lco and not v.arr and v.city then
+			O.Step(s, v, now, log)
+		end
+	end
+end
+
+-- web smLcSrcs / smAutoLco: "keep stocked from centers" (t.alc): each hour, every on-sale good below its keep target (or shelf max),
+-- counting shelf + depot + running orders, gets one order from another owned center that has it and an idle vehicle. Max 3 an hour.
+function O.SmSrcs(s, ci)
+	local a = {}
+	for k, L in pairs(s.lc or {}) do
+		local id = tonumber(k)
+		if id and id ~= ci and city(id) and type(L) == "table" then
+			table.insert(a, id)
+		end
+	end
+	table.sort(a)
+	return a
+end
+function O.SmAuto(s, ci, t, log)
+	local SM = require(Shared:WaitForChild("Supermarket"))
+	local cap = SM.Cap(s, ci, t)
+	local inv = (s.inv or {})[tostring(ci)] or {}
+	local n = 0
+	for _, g in ipairs(t.ls or {}) do
+		if n >= 3 then
+			break
+		end
+		local running = false
+		for _, o in ipairs(O.List(s)) do
+			if o.to == ci and o.st == "run" and o.sm and o.g == g then
+				running = true
+			end
+		end
+		if not running then
+			local tg = math.min(cap, tonumber((t.keep or {})[g]) or 0)
+			if tg <= 0 then
+				tg = cap
+			end
+			local sh = math.floor(tg - (t.sh[g] or 0) - (inv[g] or 0))
+			if sh >= 1 then
+				for _, src in ipairs(O.SmSrcs(s, ci)) do
+					local hv = (LC.Get(s, src).inv[g] or 0)
+					local v = hv >= 1 and O.Vehicles(s, src, ci)[1]
+					if v and O.LcoNew(s, ci, src, g, math.min(sh, math.floor(hv)), v.id, true, log) then
+						n += 1
+						break
+					end
+				end
+			end
+		end
+	end
+	return n
+end
+
+-- one handler for every action: lcx(ci, kind, a, x, y, z, w)
+--   kind "st": staff (a = mgr|hire|less|fire|lead|train|raise|cut|off, x = 1 hire mgr / worker index)
+--   kind "ct": contracts (a = take|end|drop|give|auto|mlall, x = id)
+--   kind "lco": new order to ci from center x (a = good, y = amount, z = vehicle id); "lcox": cancel order a
+function O.Install(handlers, isDevF)
+	-- web data-tx res / cap: hub truck reservations (Shared/Logistics.lua SetRes)
+	function handlers.hubres(player, s, ci, k, d)
+		return require(Shared:WaitForChild("Logistics")).SetRes(s, ci, k, d)
+	end
+	function handlers.lcx(player, s, ci, kind, a, x, y, z)
+		ci = tonumber(ci)
+		if not (ci and city(ci)) then
+			return false, "Pick a city"
+		end
+		local isDev = isDevF and isDevF(player) or false
+		local log = {}
+		if kind == "lco" then
+			return O.LcoNew(s, ci, x, a, y, z, false, log)
+		elseif kind == "lcox" then
+			return O.LcoCancel(s, a, log)
+		end
+		local L = LC.Get(s, ci)
+		if not L then
+			return false, "No logistics center here"
+		end
+		if kind == "st" then
+			return O.Staff(s, ci, a, x)
+		elseif kind == "ct" then
+			if a == "auto" then
+				if not L.mgr then
+					return false, "Hire a warehouse manager first"
+				end
+				L.au = not L.au or nil
+				return true, L.au and "Manager runs contracts: on" or "Manager runs contracts: off"
+			elseif a == "mlall" then
+				L.mlAll = not L.mlAll or nil
+				return true, "Updated"
+			end
+			return O.CtAct(s, ci, a, x, isDev)
+		end
+		return false, "Unknown action"
+	end
+end
+
+return O
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="61">
+        <Properties>
+          <string name="Name">LcUI</string>
+          <string name="Source"><![CDATA[-- Client-only extra sections of the logistics center (Depot → Center tab): Activity log (web lcLog), Staff (lcHire/lcFire/
+-- lcPromote/lcTrain/lcRaise/lcDayOff), Contracts (lcctHtml, docks lcShipTxt, manager contracts log lcmlHtml) and center-to-center
+-- orders (lco). Lazily required by Main.client; all actions go to the server handler "lcx".
+-- ctx = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO}
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local LC = require(Shared:WaitForChild("LogiCenter"))
+local O = require(Shared:WaitForChild("LcOps"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+
+local U = {}
+local function dur(sec)
+	sec = math.max(0, math.floor(sec))
+	return sec >= 3600 and ("%dh %dm"):format(sec // 3600, sec % 3600 // 60) or ("%dm %ds"):format(sec // 60, sec % 60)
+end
+local function gn(g)
+	return Data.Goods[g] and Data.Goods[g].name or tostring(g)
+end
+U.src = nil -- order form: picked source center and vehicle per destination (client view state only)
+
+function U.Render(parent, ci, n, c)
+	local s, act, text, pill, section, buttons, money, T = c.state, c.act, c.text, c.pill, c.section, c.buttons, c.money, c.T
+	local L = LC.Get(s, ci)
+	if not L then
+		return n
+	end
+	local now = os.time()
+	local function nx()
+		n += 1
+		return n
+	end
+	local function lcx(...)
+		local a = { ... }
+		return function()
+			act("lcx", ci, table.unpack(a))
+		end
+	end
+	-- staff (web: reception office)
+	local staff = tonumber(L.staff) or 0
+	section(parent, ("Staff: %d worker%s%s · wages %s/day · orders %d%% faster"):format(staff, staff == 1 and "" or "s", L.mgr and " + manager" or "", money(O.WageC(s, ci)), math.floor(O.Speed(s, ci) * 100 + 0.5)), nx())
+	text(parent, ("Morale %d%% · fatigue %d%% · raise +$%d/hr%s. Without a manager you can hire %d workers; with one up to %d. Each worker cuts spoilage 2%% and speeds up center orders and contract loading."):format(math.floor(L.mor or 70), math.floor(L.fat or 0), L.bon or 0, L.off == (s.days or 0) and " · day off today" or "", O.W.max0, O.W.max1), 12, T.muted, c.SANS, nx())
+	local b = buttons(parent, nx())
+	pill(b, "+ Hire worker", "chip", lcx("st", "hire"))
+	pill(b, "− Worker", "ghost", lcx("st", "less"))
+	pill(b, L.mgr and "✓ Manager (let go)" or ("Hire manager · " .. money(O.W.mgr * (require(Shared:WaitForChild("Economy")).PRICE[Data.Cities[ci].size or 3])) .. "/day"), L.mgr and "chipOn" or "chip", lcx("st", "mgr", L.mgr and 0 or 1))
+	pill(b, "Raise +$1", "chip", lcx("st", "raise"))
+	pill(b, "Pay cut", "ghost", lcx("st", "cut"))
+	pill(b, "Day off", "ghost", lcx("st", "off"))
+	for i = 1, math.min(staff, 12) do
+		local h = (L.xp or {})[i] or 0
+		local lv = O.WkLv(s, h)
+		local r = buttons(parent, nx())
+		pill(r, ("%s · %s · $%d/hr%s"):format((L.wn or {})[i] or "Worker", O.LV[lv + 1], O.WkPay(s, h), L.lead == i and " · shift lead" or ""), "ghost", nil)
+		if lv < 4 then
+			pill(r, "Train · " .. money(O.W.train * (lv + 1)), "chip", lcx("st", "train", i))
+		end
+		pill(r, L.lead == i and "Step down" or "Make lead", "chip", lcx("st", "lead", L.lead == i and 0 or i))
+		pill(r, "Let go", "ghost", lcx("st", "fire", i))
+	end
+	-- contracts (web lcctHtml)
+	local K = L.ct or {}
+	local ac, of, rc = K.ac or {}, K.of or {}, K.rc or {}
+	section(parent, ("Contracts · %d/%d active"):format(#ac, O.CTMAX), nx())
+	if L.mgr then
+		pill(buttons(parent, nx()), L.au and "🤝 Manager runs contracts: on" or "🤝 Manager runs contracts: off", L.au and "chipOn" or "chip", lcx("ct", "auto"))
+		local ml = s.lcml or {}
+		if #ml > 0 then
+			local all = L.mlAll
+			local tot = s.lcmlT or {}
+			text(parent, ("📒 Manager contracts log · net %s all time"):format(money(all and (tot.net or 0) or ((tot.by or {})[tostring(ci)] or 0))), 13, T.ink, c.BOLD, nx())
+			pill(buttons(parent, nx()), all and "Show this city only" or "Show all centers", "ghost", lcx("ct", "mlall"))
+			local ic = { acc = "🤝", road = "🚛", paid = "💰", miss = "❌", skip = "⏭️" }
+			local k = 0
+			for _, e in ipairs(ml) do
+				if all or e[2] == ci then
+					k += 1
+					if k > 15 then
+						break
+					end
+					text(parent, ("%s %s%s"):format(ic[e[3]] or "", all and Data.Cities[e[2]] and (Data.Cities[e[2]].name .. " · ") or "", e[4]), 12, T.muted, c.SANS, nx())
+				end
+			end
+		end
+	else
+		text(parent, "Hire a warehouse manager and they can run contracts for you.", 12, T.muted, c.SANS, nx())
+	end
+	for _, x in ipairs(L.ship or {}) do
+		if x.st == "road" then
+			text(parent, ("#%d %s %s · 🚛 on the road, arrives in %s · %s"):format(x.id, gn(x.g), O.Gq(x.q), dur((x.dep or now) + x.tr - now), money(x.pay)), 12, T.ink, c.SANS, nx())
+		end
+	end
+	for _, r in ipairs(rc) do
+		local rr = buttons(parent, nx())
+		pill(rr, ("🔁 Standing order #%d: %s %s · %s each · every %d game days · %d left · next in %s"):format(r.id, gn(r.g), O.Gq(r.q), money(r.pay), r.ev, r.left, dur(r.next - now)), "ghost", nil)
+		pill(rr, "End", "chip", lcx("ct", "end", r.id))
+	end
+	for _, o in ipairs(ac) do
+		local X = O.ShipOf(L, o.id)
+		local st = not X and "waiting for a dock" or X.st == "ready" and "✅ loaded, ready to deliver" or X.wt and ("⏳ waiting for stock (%d/%d pallets)"):format(X.lp, X.n) or ("🚛 loading pallet %d/%d at Dock %d"):format(X.lp + 1, X.n, X.dock + 1)
+		text(parent, ("%s #%d: %s %s · %s"):format(O.CtName(o), o.id, gn(o.g), O.Gq(o.q), money(o.pay)), 13, T.ink, c.BOLD, nx())
+		text(parent, ("Due in %s · %s · you have %s · miss it: %s"):format(dur((o.due or now) - now), st, O.Gq(L.inv[o.g] or 0), s.devp and "no penalty (dev)" or (money(math.floor(o.pay * (o.pen or 0) + 0.5)) .. " penalty")), 12, T.muted, c.SANS, nx())
+		local rr = buttons(parent, nx())
+		pill(rr, "Deliver", X and X.st == "ready" and "solid" or "ghost", lcx("ct", "give", o.id))
+		pill(rr, "Cancel", "ghost", lcx("ct", "drop", o.id))
+	end
+	if #of == 0 then
+		text(parent, next(L.inv) and "No new offers today. New ones come in every game day." or "Store goods here to get contract offers for them.", 12, T.muted, c.SANS, nx())
+	end
+	for _, o in ipairs(of) do
+		local Tt = O.Typ(o.g)
+		local rr = buttons(parent, nx())
+		pill(rr, ("%s: %s %s · %s%s"):format(O.CtName(o), gn(o.g), O.Gq(o.q), money(o.pay), o.ev and " each" or ""), "ghost", nil)
+		text(parent, ("%s%d%% over the local price · %d game day%s to deliver · %d%% penalty if missed"):format(o.ev and ("%d deliveries, one every %d game days · "):format(o.rec or 0, o.ev) or "", math.floor((Tt.pr * (o.ev and 1.1 or 1) - 1) * 100 + 0.5), Tt.d, Tt.d > 1 and "s" or "", math.floor(Tt.pen * 100 + 0.5)), 12, T.muted, c.SANS, nx())
+		pill(rr, "Accept", #ac >= O.CTMAX and "ghost" or "chip", lcx("ct", "take", o.id))
+	end
+	-- center-to-center orders into this city (web lco form in the center window)
+	section(parent, "Order from another of my centers", nx())
+	local srcs = O.SmSrcs(s, ci)
+	if #srcs == 0 then
+		text(parent, "Own a logistics center in another city to ship its stock here.", 12, T.muted, c.SANS, nx())
+	else
+		if not table.find(srcs, U.src) then
+			U.src = srcs[1]
+		end
+		local sr = buttons(parent, nx())
+		for _, id in ipairs(srcs) do
+			pill(sr, Data.Cities[id].name, id == U.src and "chipOn" or "chip", function()
+				U.src = id
+				c.repaint()
+			end)
+		end
+		local vs = O.Vehicles(s, U.src, ci)
+		local SL = LC.Get(s, U.src)
+		text(parent, #vs > 0 and ("%d idle vehicle%s parked in %s. Uses the first one; you pay its fuel. Tap a good to order everything up to one load."):format(#vs, #vs > 1 and "s" or "", Data.Cities[U.src].name) or ("No idle plane, or truck on the same continent, parked in %s. Park one there to order."):format(Data.Cities[U.src].name), 12, T.muted, c.SANS, nx())
+		local gr = buttons(parent, nx())
+		for g, q in pairs(SL and SL.inv or {}) do
+			if q >= 0.01 and #vs > 0 then
+				local load = math.min(q, Fleet.CapU(vs[1], g, s))
+				pill(gr, ("%s · %s"):format(gn(g), O.Gq(load)), "chip", function()
+					act("lcx", ci, "lco", g, U.src, math.floor(load * 100) / 100, vs[1].id)
+				end)
+			end
+		end
+	end
+	for _, o in ipairs(O.List(s)) do
+		if o.st == "run" and (o.to == ci or o.from == ci) then
+			local rr = buttons(parent, nx())
+			pill(rr, ("#%d %s %s %s → %s · %s delivered · %d trips%s"):format(o.id, O.Gq(o.q), string.lower(gn(o.g)), Data.Cities[o.from].name, Data.Cities[o.to].name, O.Gq(o.done), o.trips or 0, (o.why or "") ~= "" and (" · " .. o.why) or ""), "ghost", nil)
+			pill(rr, "Cancel", "ghost", function()
+				act("lcx", ci, "lcox", o.id)
+			end)
+		end
+	end
+	-- activity (web lcLog, newest 15)
+	section(parent, "Activity", nx())
+	local lg = L.log or {}
+	if #lg == 0 then
+		text(parent, "No activity yet.", 12, T.muted, c.SANS, nx())
+	end
+	for i = 1, math.min(15, #lg) do
+		text(parent, ("%s · %s"):format(os.date("%b %d %H:%M", lg[i][1]), lg[i][2]), 12, T.ink, c.MONO, nx())
+	end
+	return n
+end
+
+-- Supermarket Overview extras: the 7-hour sales chart (web smChart) and "Order from my logistics centers" (web smLcoTile)
+function U.Sm(parent, ci, t, c)
+	local s, act, text, pill, buttons, money, T = c.state, c.act, c.text, c.pill, c.buttons, c.money, c.T
+	local rep = t.rep or {}
+	if #rep > 0 then
+		local mx = 0
+		for _, r in ipairs(rep) do
+			mx = math.max(mx, r.u or 0)
+		end
+		for i = #rep, 1, -1 do
+			local r = rep[i]
+			local w = mx > 0 and math.floor((r.u or 0) / mx * 24 + 0.5) or 0
+			text(parent, ("%s %s %s units · %d goods%s"):format(i == 1 and "now " or ("-%dh "):format(i - 1), string.rep("█", w) .. string.rep("░", 24 - w), tostring(r.u or 0), r.n or 0, (r.ab or 0) > 0 and (" · auto-buy " .. money(r.ab)) or ""), 11, T.muted, Enum.Font.Code, 151)
+		end
+	end
+	pill(buttons(parent, 151), t.alc and "✓ Keep stocked from centers: ON" or "Keep stocked from centers: OFF", t.alc and "chipOn" or "chip", function()
+		act("sm", ci, "alc")
+	end)
+	local srcs = O.SmSrcs(s, ci)
+	if #srcs == 0 then
+		text(parent, "Own a logistics center in another city to ship its stock here.", 12, T.muted, c.SANS, 151)
+	else
+		if not table.find(srcs, U.smSrc) then
+			U.smSrc = srcs[1]
+		end
+		local sr = buttons(parent, 151)
+		for _, id in ipairs(srcs) do
+			pill(sr, "From " .. Data.Cities[id].name, id == U.smSrc and "chipOn" or "chip", function()
+				U.smSrc = id
+				c.repaint()
+			end)
+		end
+		local vs = O.Vehicles(s, U.smSrc, ci)
+		local SL = LC.Get(s, U.smSrc)
+		text(parent, #vs > 0 and ("%d idle vehicle%s parked in %s. Uses the first one; you pay its fuel. ★ = on sale here. Goods land in your depot here and fill the shelves."):format(#vs, #vs > 1 and "s" or "", Data.Cities[U.smSrc].name) or ("No idle plane, or truck on the same continent, parked in %s. Park one there to order."):format(Data.Cities[U.smSrc].name), 12, T.muted, c.SANS, 151)
+		local gr = buttons(parent, 151)
+		for g, q in pairs(SL and SL.inv or {}) do
+			if q >= 1 and #vs > 0 then
+				local amt = math.max(1, math.min(math.floor(q), require(Shared:WaitForChild("Supermarket")).Cap(s, ci, t)))
+				pill(gr, ("🚚 %s%s · %d"):format(gn(g), table.find(t.ls or {}, g) and " ★" or "", amt), "chip", function()
+					act("sm", ci, "lco", g, { U.smSrc, amt })
+				end)
+			end
+		end
+	end
+	for _, o in ipairs(O.List(s)) do
+		if o.to == ci and o.st == "run" and o.sm then
+			local rr = buttons(parent, 151)
+			pill(rr, ("#%d %s %s from %s · %s delivered%s"):format(o.id, O.Gq(o.q), string.lower(gn(o.g)), Data.Cities[o.from].name, O.Gq(o.done), (o.why or "") ~= "" and (" · " .. o.why) or ""), "ghost", nil)
+			pill(rr, "Cancel", "ghost", function()
+				act("sm", ci, "lcox", o.id)
+			end)
+		end
+	end
+end
+
+return U
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -26435,7 +28775,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -27071,7 +29411,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -27090,6 +29430,10 @@ LC.UPG = {
 	{ k = "rack", n = "High-bay racking", d = "Every bay holds 25% more per tier.", max = 3, p = 150000 },
 	{ k = "cold", n = "Cold storage", d = "Food and other perishables stop spoiling.", max = 1, p = 120000 },
 	{ k = "sec", n = "Security", d = "Tier 1: CCTV halves night thefts and what they take. Tier 2: night guards stop thefts.", max = 2, p = 80000 },
+	-- web LCUPG brk / conv / robo: they feed the crew (Shared/LcOps.lua: fatigue, morale, order speed, wages)
+	{ k = "brk", n = "Break room", d = "Each tier: the crew tires 7% slower and morale rises (3 + tier) points a day. Tier 10: morale is always 100% and the crew never tires.", max = 10, p = 150000, pp = { 15e4, 75e4, 25e5, 75e5, 2e7, 5e7, 1e8, 2e8, 35e7, 5e8 } },
+	{ k = "conv", n = "Overhead conveyors", d = "Orders turn around 10% faster and the crew tires half as fast.", max = 1, p = 400000 },
+	{ k = "robo", n = "Robot pickers", d = "Each tier: +8% order speed (and +5% to the speed cap) and worker wages 10% lower.", max = 3, p = 600000 },
 }
 LC.UPGK = {}
 for _, u in ipairs(LC.UPG) do
@@ -27110,6 +29454,10 @@ function LC.UpCost(ci, lv)
 	return math.floor(60000 * price(ci) * lv ^ 1.2 + 0.5)
 end
 function LC.UpgCost(ci, k, tier)
+	local u = LC.UPGK[k]
+	if u.pp then -- web lcUpgP: a price list, no tier multiplier
+		return math.floor(u.pp[math.min(tier, #u.pp - 1) + 1] * price(ci) + 0.5)
+	end
 	return math.floor(LC.UPGK[k].p * price(ci) * (tier + 1) + 0.5)
 end
 function LC.Cap(s, ci)
@@ -27126,6 +29474,10 @@ end
 function LC.Room(s, ci)
 	return math.max(0, LC.Cap(s, ci) - LC.Used(s, ci))
 end
+local function lg(L, t) -- web lcLog
+	require(Shared:WaitForChild("LcOps")).Log(L, t)
+end
+LC.Log = lg
 local function sub(L, g, q)
 	L.inv[g] = (L.inv[g] or 0) - q
 	if not (L.inv[g] >= 0.01) then
@@ -27152,6 +29504,7 @@ function LC.Take(s, ci, g, q)
 	local fit = math.min(q, math.floor(LC.Room(s, ci) / w * 100) / 100)
 	if fit > 0 then
 		L.inv[g] = (L.inv[g] or 0) + fit
+		lg(L, ("%d %s delivered"):format(math.floor(fit + 0.5), string.lower(Data.Goods[g] and Data.Goods[g].name or g)))
 	end
 	return q - math.max(0, fit)
 end
@@ -27192,6 +29545,7 @@ function LC.Sell(s, ci, g, q)
 	sub(L, g, q)
 	s.cash = (s.cash or 0) + v
 	LC.Rep(s, L).sold += v
+	lg(L, ("Sold %d %s for $%d"):format(math.floor(q + 0.5), G.name, math.floor(v)))
 	return v, ("Sold for $%d"):format(math.floor(v))
 end
 
@@ -27225,8 +29579,10 @@ function LC.JobDone(s, ci, g, day)
 		local q = math.min(L.inv[g], LC.BAY * (1 + 0.25 * (L.upg.rack or 0)) / 4 / Fleet.Tpu(g))
 		v = LC.Sell(s, ci, g, q)
 		R.ship += v
+		lg(L, ("Forklift job: shipped %d %s for $%d + $%d pay"):format(math.floor(q), Data.Goods[g].name, math.floor(v), p))
 		return p + v, ("Forklift job: shipped %d %s for $%d + $%d pay"):format(math.floor(q), Data.Goods[g].name, math.floor(v), p)
 	end
+	lg(L, ("Forklift job done: +$%d"):format(p))
 	return p, ("Forklift job done: +$%d"):format(p)
 end
 -- web lcSellV: half of the build price, the expansions and what was spent on upgrades (L.spent)
@@ -27260,6 +29616,7 @@ function LC.KeepTick(s, log)
 							D[g] = nil
 						end
 						L.inv[g] = (L.inv[g] or 0) + fit
+						lg(L, ("Warehouse Manager: refilled %d %s from the %s depot"):format(math.floor(fit), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
 						table.insert(log, ("Warehouse Manager: refilled %d %s from the %s depot"):format(math.floor(fit), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
 					end
 				end
@@ -27286,6 +29643,7 @@ function LC.SmUnload(s, log)
 					if want >= 1 and q >= 0.01 then
 						sub(L, g, q)
 						inv[g] = (inv[g] or 0) + q
+						lg(L, ("Warehouse Manager: moved %d %s from the logistics center to the %s depot for the supermarket"):format(math.floor(q), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
 						table.insert(log, ("Warehouse Manager: moved %d %s to the %s depot for the supermarket"):format(math.floor(q), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
 					end
 				end
@@ -27313,8 +29671,12 @@ end
 function LC.Day(s, log, day)
 	day = day or (s.days or 0) + 1
 	local wk = require(Shared:WaitForChild("Staff")).WhK(s)
+	local Ops = require(Shared:WaitForChild("LcOps"))
 	for ci, L in pairs(s.lc or {}) do
 		local c = Data.Cities[tonumber(ci)]
+		if not c or require(Shared:WaitForChild("Civil")).Unh(s, tonumber(ci)) then
+			continue -- web lcDay: uninhabitable cities are skipped (no wages, spoilage or theft)
+		end
 		-- web lcDay: yesterday's report moves to prev / hist (14 kept), a new one starts
 		if type(L.rep) == "table" then
 			L.prev = L.rep
@@ -27326,11 +29688,13 @@ function LC.Day(s, log, day)
 		end
 		L.rep = nil
 		local R = LC.Rep(s, L, day)
+		local sm, wage = Ops.Day(s, tonumber(ci), L, day, log, wk) -- staff wages, fatigue, morale, quits
+		R.wg = wage
 		if (L.upg.cold or 0) == 0 then
 			local lost = 0
 			for g, r in pairs(LC.SPOIL) do
 				if (L.inv[g] or 0) > 0 then
-					local q = L.inv[g] * r * wk
+					local q = L.inv[g] * r * sm * wk
 					lost += q * Economy.SellPrice(g, c)
 					sub(L, g, q)
 				end
@@ -27338,19 +29702,27 @@ function LC.Day(s, log, day)
 			R.sp += lost
 			if lost >= 1 then
 				table.insert(log, ("Food spoiled in your %s logistics center: $%d lost. Cold storage stops this"):format(c.name, math.floor(lost)))
+				lg(L, ("Food spoiled: $%d lost%s. Cold storage stops this"):format(math.floor(lost), (L.staff or 0) > 0 and (" (staff saved %d%%)"):format(math.floor((1 - sm) * 100 + 0.5)) or ""))
 			end
 		end
 		local sec = L.upg.sec or 0
 		if math.random() < (sec >= 2 and 0 or sec == 1 and 0.01 or 0.02) * wk then
 			local gs = {}
-			for g in pairs(L.inv) do
-				table.insert(gs, g)
+			if L.mgr and math.random() < 0.4 then
+				lg(L, "Night break-in stopped: your manager caught the thieves")
+			else
+				for g in pairs(L.inv) do
+					if Data.Goods[g] and not Data.Goods[g].gov then -- web: government goods are never taken
+						table.insert(gs, g)
+					end
+				end
 			end
 			if #gs > 0 then
 				local g = gs[math.random(#gs)]
 				local q = L.inv[g] * (0.02 + math.random() * 0.04) * (sec > 0 and 0.5 or 1)
 				sub(L, g, q)
 				R.th += q * Economy.SellPrice(g, c)
+				lg(L, ("Night theft: %d %s stolen ($%d)%s"):format(math.floor(q), Data.Goods[g].name, math.floor(q * Economy.SellPrice(g, c)), sec > 0 and "" or ". Buy security to stop it"))
 				table.insert(log, ("🚨 Thieves broke into your %s logistics center and took %d %s"):format(c.name, math.floor(q), Data.Goods[g] and Data.Goods[g].name or g))
 			end
 		end
@@ -27371,7 +29743,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -27603,6 +29975,64 @@ end
 function L.JobSec(s, o)
 	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine") * 0.95 ^ (L.HB(s, o.from).drv or 0) / Fleet.ShopSpd(s))
 end
+-- web trReserved 6425: trucks reserved by the current hubs (except skip), never above the fleet
+function L.Reserved(s, skip)
+	local l, r = L.LG(s), 0
+	for _, ci in ipairs(L.Hubs(s)) do
+		if ci ~= skip then
+			r += math.floor(tonumber(L.HB(s, ci).res) or 0)
+		end
+	end
+	return math.min(r, l.trucks)
+end
+-- web hubRoom 6427: contracts hub ci may still start: its own reserved trucks first, then the shared pool, within its cap
+function L.Room(s, ci)
+	local l = L.LG(s)
+	local hs = L.Hubs(s)
+	local by, R, over = {}, 0, 0
+	for _, j in ipairs(l.jobs) do
+		by[j.from] = (by[j.from] or 0) + 1
+	end
+	for _, x in ipairs(hs) do
+		R += math.floor(tonumber(L.HB(s, x).res) or 0)
+	end
+	R = math.min(R, l.trucks)
+	for k, n in pairs(by) do
+		local r = table.find(hs, k) and math.floor(tonumber(L.HB(s, k).res) or 0) or 0
+		over += math.max(0, n - r)
+	end
+	local h = L.HB(s, ci)
+	local res, cap = math.min(math.floor(tonumber(h.res) or 0), l.trucks), math.floor(tonumber(h.cap) or 0)
+	local b = by[ci] or 0
+	local room = math.max(0, res - b) + math.max(0, l.trucks - R - over)
+	if cap > 0 then
+		room = math.min(room, cap - b)
+	end
+	return math.max(0, math.min(room, l.trucks - #l.jobs))
+end
+-- web data-tx res / cap 12185: reserve trucks for a hub (total reserved never above the fleet) and its "most at once" limit
+function L.SetRes(s, ci, k, d)
+	ci, d = tonumber(ci), tonumber(d)
+	if not (ci and table.find(L.Hubs(s), ci)) then
+		return false, "Own a Trucking company here first"
+	end
+	if d ~= 1 and d ~= -1 then
+		return false, "Bad step"
+	end
+	local l, h = L.LG(s), L.HB(s, ci)
+	if k == "res" then
+		h.res = math.floor(tonumber(h.res) or 0)
+		if d > 0 and L.Reserved(s, ci) + h.res + 1 > l.trucks then
+			return false, "Every truck is already reserved"
+		end
+		h.res = math.max(0, h.res + d)
+		return true, ("%d truck%s reserved for this hub"):format(h.res, h.res == 1 and "" or "s")
+	elseif k == "cap" then
+		h.cap = math.clamp(math.floor(tonumber(h.cap) or 0) + d, 0, l.trucks)
+		return true, h.cap > 0 and ("Most at once: %d"):format(h.cap) or "No limit (shared pool)"
+	end
+	return false, "Unknown setting"
+end
 function L.Accept(s, id)
 	local l = L.LG(s)
 	if #l.jobs >= l.trucks then
@@ -27610,6 +30040,9 @@ function L.Accept(s, id)
 	end
 	for i, o in ipairs(l.offers) do
 		if o.id == id then
+			if L.Room(s, o.from) < 1 then -- web acceptOffer: hubRoom
+				return false, "This hub has no free truck (reservations or its limit)"
+			end
 			table.remove(l.offers, i)
 			local late = math.random() < math.max(0.01, 0.08 - 0.015 * (L.HB(s, o.from).drv or 0) - 0.015 * lvl(s, "gps"))
 			o.dep = os.time()
@@ -27712,7 +30145,7 @@ function L.Run(s)
 			local pol = L.HubPol(s, ci)
 			if pol ~= "off" then
 				local guard = 0
-				while #l.jobs < l.trucks and guard < 100 do
+				while L.Room(s, ci) > 0 and guard < 100 do
 					guard += 1
 					local o = L.Pick(s, ci, pol)
 					if not (o and L.Accept(s, o.id)) then
@@ -27787,7 +30220,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -29333,7 +31766,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -29727,7 +32160,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -30014,7 +32447,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -30408,7 +32841,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -30534,7 +32967,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -30542,7 +32975,7 @@ return X
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {}, wxAt = setmetatable({}, { __mode = "k" }) }
-M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine" }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine", "Report" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -30621,7 +33054,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -30635,7 +33068,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -30726,6 +33159,12 @@ local function econMonth(s, log)
 		note(s, log, "eco", ("Bank: economy enters %s. Central bank rate %.2f%% → %.2f%%"):format(p.n, b0 * 100, E.base * 100))
 	end
 	E.mult = ph(s).def
+	-- web S.econ.h: base rate and phase each month (36 kept) for the Analytics base-rate chart
+	E.h = type(E.h) == "table" and E.h or {}
+	table.insert(E.h, { b = E.base, ph = E.ph })
+	while #E.h > 36 do
+		table.remove(E.h, 1)
+	end
 end
 local function T(o)
 	return C.tiers[o.tier]
@@ -30899,7 +33338,7 @@ local function default(s, o, x, src, cm)
 	x.st = "defaulted"
 	-- web obDefault: the default log (o.dlog, last 50)
 	o.dlog = type(o.dlog) == "table" and o.dlog or {}
-	table.insert(o.dlog, { n = x.n, bal = math.floor((x.bal or 0) + 0.5), src = src or "loan", m = o.m, cr = x.cr })
+	table.insert(o.dlog, { n = x.n, bal = math.floor((x.bal or 0) + 0.5), src = src or "loan", m = o.m, cr = x.cr, cid = x.cid })
 	while #o.dlog > 50 do
 		table.remove(o.dlog, 1)
 	end
@@ -31363,7 +33802,8 @@ function OB.Month(s, log)
 		note(s, log, "def", ("Bank: %d loan%s defaulted at %s (%s written off)"):format(o.nd, o.nd > 1 and "s" or "", o.name, money(o.wo)))
 	end
 	o.last = { p = p, inc = inc, exp = exp, add = add, lose = lose, li = li, wo = o.wo, ry = ry, sw = sw }
-	table.insert(o.hist, { m = o.m, p = math.floor(p), r = math.floor(o.reserves), dep = math.floor(o.deposits), c = o.nc })
+	-- d / recov: write-offs and collections recovered this month (web hist d, recov) for the Analytics sheet
+	table.insert(o.hist, { m = o.m, p = math.floor(p), r = math.floor(o.reserves), dep = math.floor(o.deposits), c = o.nc, d = math.floor((o.wo or 0) + 0.5), recov = math.floor((rc or 0) + 0.5) })
 	while #o.hist > C.histKeep do
 		table.remove(o.hist, 1)
 	end
@@ -31739,7 +34179,203 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="74">
+        <Properties>
+          <string name="Name">ObUI</string>
+          <string name="Source"><![CDATA[-- Client-only bank sheets (web obTabs2 "an" Analytics with obChart, and "cu" Customers with the obCust detail sheet), shown under the
+-- Bank app. Charts are text sparklines (Roblox has no SVG): one bar per month, scaled to the series range. Lazily required.
+-- ctx = {state, text, pill, section, buttons, money, T, SANS, MONO, repaint}
+local Shared = script.Parent
+local OB = require(Shared:WaitForChild("OBank"))
+
+local U = {}
+U.tab = nil -- "an" | "cu" | nil (client view state)
+U.cu = 0 -- open customer id (0 = list)
+local BARS = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
+-- web obChart: one series as a sparkline (min includes 0, like the web), with the last value
+function U.Spark(v)
+	if #v < 2 then
+		return nil
+	end
+	local mn, mx = 0, -math.huge
+	for _, x in ipairs(v) do
+		mn, mx = math.min(mn, x), math.max(mx, x)
+	end
+	if mx == mn then
+		mx = mn + 1
+	end
+	local t = {}
+	for _, x in ipairs(v) do
+		table.insert(t, BARS[math.clamp(math.floor((x - mn) / (mx - mn) * 7 + 0.5) + 1, 1, 8)])
+	end
+	return table.concat(t)
+end
+local function risk(r)
+	return OB.Risk(r)
+end
+
+function U.Render(body, n, c)
+	local s, text, pill, section, buttons, money, T = c.state, c.text, c.pill, c.section, c.buttons, c.money, c.T
+	local o = s.ob
+	if type(o) ~= "table" then
+		return n
+	end
+	local function nx()
+		n += 1
+		return n
+	end
+	local tb = buttons(body, nx())
+	for _, k in ipairs({ { "an", "📈 Analytics" }, { "cu", "👥 Customers" } }) do
+		pill(tb, k[2], U.tab == k[1] and "chipOn" or "chip", function()
+			U.tab = U.tab ~= k[1] and k[1] or nil
+			U.cu = 0
+			c.repaint()
+		end)
+	end
+	if U.tab == "an" then
+		local hi = o.hist or {}
+		local function chart(title, ser, f)
+			section(body, title, nx())
+			local any = false
+			for _, x in ipairs(ser) do
+				local sp = U.Spark(x.v)
+				if sp then
+					any = true
+					text(body, ("%s  %s %s"):format(sp, x.n, (f or money)(x.v[#x.v])), 12, x.c or T.ink, c.MONO, nx())
+				end
+			end
+			if not any then
+				text(body, "Not enough months yet.", 12, T.muted, c.SANS, nx())
+			end
+		end
+		local function col(k)
+			local a = {}
+			for _, x in ipairs(hi) do
+				table.insert(a, tonumber(x[k]) or 0)
+			end
+			return a
+		end
+		chart("Monthly profit", { { n = "Profit", v = col("p"), c = T.good } })
+		chart("Reserves vs deposits", { { n = "Reserves", v = col("r") }, { n = "Deposits", v = col("dep"), c = T.muted } })
+		chart("Customers", { { n = "Customers", v = col("c") } }, function(v)
+			return tostring(math.floor(v + 0.5))
+		end)
+		chart("Collections: write-offs vs recoveries", { { n = "Defaults", v = col("d"), c = T.bad }, { n = "Recovered", v = col("recov"), c = T.good } })
+		local EH = (s.econ or {}).h or {}
+		local b, phs = {}, {}
+		for _, x in ipairs(EH) do
+			table.insert(b, (x.b or 0) * 100)
+			table.insert(phs, (OB.C.econ[x.ph] or {}).n or "?")
+		end
+		chart("Base rate", { { n = "Base", v = b } }, function(v)
+			return ("%.2f%%"):format(v)
+		end)
+		if #phs > 0 then
+			text(body, "Phases (oldest → newest): " .. table.concat(phs, " · "), 11, T.muted, c.SANS, nx())
+		end
+		-- web yearly summary (12 bank months a year)
+		section(body, "Yearly summary", nx())
+		local ys, order = {}, {}
+		for _, x in ipairs(hi) do
+			local y = math.floor(((x.m or 1) - 1) / 12) + 1
+			if not ys[y] then
+				ys[y] = { y = y, p = 0, d = 0, r = 0, n = 0 }
+				table.insert(order, y)
+			end
+			local Q = ys[y]
+			Q.p += x.p or 0
+			Q.d += x.d or 0
+			Q.r += x.recov or 0
+			Q.n += 1
+		end
+		table.sort(order, function(a, b2)
+			return a > b2
+		end)
+		for _, y in ipairs(order) do
+			local Q = ys[y]
+			text(body, ("Year %d%s · %s · write-offs %s · recovered %s"):format(y, Q.n < 12 and y == math.floor(((o.m or 1) - 1) / 12) + 1 and " (so far)" or "", money(Q.p), money(Q.d), money(Q.r)), 12, Q.p >= 0 and T.good or T.bad, c.SANS, nx())
+		end
+		if #order == 0 then
+			text(body, "No full months yet", 12, T.muted, c.SANS, nx())
+		end
+	elseif U.tab == "cu" then
+		local cm = OB.CustMap(o)
+		local cu = U.cu ~= 0 and cm[U.cu]
+		if cu then
+			pill(buttons(body, nx()), "‹ All customers", "chip", function()
+				U.cu = 0
+				c.repaint()
+			end)
+			local p = cu.ph or {}
+			section(body, ("%s %s · %s customer #%d"):format(cu.ty == "c" and "🏢" or "👤", cu.n, cu.ty == "c" and "Corporate" or "Personal", cu.id), nx())
+			text(body, ("Credit score %d · risk %s (%d%%) · income %s/yr%s"):format(cu.cr or 0, risk(cu.risk or 0), math.floor((cu.risk or 0) * 100 + 0.5), money(cu.inc or 0), cu.dep and (" · deposit " .. money(cu.dep)) or ""), 12, T.ink, c.SANS, nx())
+			text(body, ("Payments on time %d · missed %d · defaults %d"):format(p.ok or 0, p.late or 0, p.def or 0), 12, (p.def or 0) > 0 and T.bad or (p.late or 0) > 0 and T.muted or T.good, c.SANS, nx())
+			if type(p.h) == "table" and #p.h > 0 then
+				local d = {}
+				for _, v in ipairs(p.h) do
+					table.insert(d, ('<font color="#%s">▮</font>'):format(v > 0 and "4ade80" or v == 0 and "fbbf24" or "f87171"))
+				end
+				text(body, "Recent payments (oldest → newest)  " .. table.concat(d), 12, T.ink, c.SANS, nx())
+			end
+			local any = false
+			for _, x in ipairs(o.loans or {}) do
+				if x.cid == cu.id then
+					any = true
+					text(body, ("📄 %s of %s · %d mo @ %.2f%% · %s/mo%s"):format(money(x.bal), money(x.amt), x.term, x.rate * 100, money(x.pay), (x.miss or 0) > 0 and (" · " .. x.miss .. " missed") or ""), 12, T.ink, c.SANS, nx())
+				end
+			end
+			for _, x in ipairs(o.cards or {}) do
+				if x.cid == cu.id then
+					any = true
+					text(body, ("💳 %s / %s · APR %.2f%%%s"):format(money(x.bal), money(x.lim or 0), x.rate * 100, (x.miss or 0) > 0 and (" · " .. x.miss .. " missed") or ""), 12, T.ink, c.SANS, nx())
+				end
+			end
+			for _, x in ipairs(o.dlog or {}) do
+				if x.cid == cu.id then
+					any = true
+					text(body, ("%s Defaulted · %s · month %d"):format(x.src == "card" and "💳" or "📄", money(x.bal), x.m or 0), 12, T.bad, c.SANS, nx())
+				end
+			end
+			if not any then
+				text(body, "No credit with you", 12, T.muted, c.SANS, nx())
+			end
+		else
+			local lk, corp, cr = {}, 0, 0
+			for _, x in ipairs(o.loans or {}) do
+				if x.cid then
+					lk[x.cid] = (lk[x.cid] or 0) + 1
+				end
+			end
+			for _, x in ipairs(o.cards or {}) do
+				if x.cid then
+					lk[x.cid] = (lk[x.cid] or 0) + 1
+				end
+			end
+			local cs = o.customers or {}
+			for _, x in ipairs(cs) do
+				corp += x.ty == "c" and 1 or 0
+				cr += x.cr or 0
+			end
+			section(body, ("%d customers · sample of %d (%d corporate) · avg credit %s"):format(o.nc or 0, #cs, corp, #cs > 0 and tostring(math.floor(cr / #cs + 0.5)) or "—"), nx())
+			for i = #cs, math.max(1, #cs - 59), -1 do
+				local x = cs[i]
+				local p = x.ph or {}
+				local r = buttons(body, nx())
+				pill(r, ("%s %s · %s · credit %d · income %s/yr%s%s"):format(x.ty == "c" and "🏢" or "👤", x.n, risk(x.risk or 0), x.cr or 0, money(x.inc or 0), lk[x.id] and (" · %d account%s"):format(lk[x.id], lk[x.id] > 1 and "s" or "") or "", (p.late or 0) > 0 and (" · " .. p.late .. " missed") or ""), "chip", function()
+					U.cu = x.id
+					c.repaint()
+				end)
+			end
+		end
+	end
+	return n
+end
+
+return U
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -32346,7 +34982,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -32737,7 +35373,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -32830,6 +35466,9 @@ function O.Run(s, d, ctx)
 		if ctx.shops then
 			ctx.shops(s, h, ctx.t0 and ctx.t0 + done * 3600)
 		end
+		if ctx.fleet and ctx.t0 then -- web alRun: vehicles, Auto-line and delivery lines stepped through the gap (Shared/Deliv.lua)
+			ctx.fleet(s, h, ctx.t0 + done * 3600)
+		end
 		if ctx.space then
 			ctx.space(s, h)
 		end
@@ -32901,7 +35540,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -33602,7 +36241,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -34563,7 +37202,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -35475,6 +38114,9 @@ local function paySale(s, ctx, A, sid, key, q, amt, who, c, g, log, kind)
 		c, g = e.c, e.g
 	end
 	who = string.sub(tostring(who or "A player"), 1, 20)
+	if e and e.src == "lc" and ctx.lcLog then -- web 2797: the sale shows in the center's activity
+		ctx.lcLog(c, ("%s bought %s %s from your player listing: +%s"):format(who, gq(q), lower(ctx, g), money(net)))
+	end
 	if kind == "ore" then
 		M.OxLog(s, "sold", g, q, net, who, ctx.now)
 	end
@@ -35791,6 +38433,22 @@ local function lotRow(body, kit, n, a, s, me, D, F, E)
 	kit.pill(b2, ("Buy %s · %s"):format(gq(q), money(math.floor(q * a.px * 100 + 0.5) / 100)), (s.cash or 0) >= q * a.px and "solid" or "ghost", function()
 		kit.act("pmkt", "buy", a.id, q, v.id)
 	end)
+end
+-- web gxHtml (city sheet): "From other players in <city>": the open goods lots in this city, with the same buy row as the app
+function M.CityRows(body, kit, n, s, ci)
+	local D, F, E = deps()
+	local me = game:GetService("Players").LocalPlayer.UserId
+	kit.section(body, ("From other players in %s"):format(esc(D.Cities[ci].name)), n)
+	local k = 0
+	for _, a in ipairs(board("gd")) do
+		if type(a) == "table" and a.c == ci and D.Goods[a.g] and (tonumber(a.q) or 0) > 0 then
+			k += 1
+			lotRow(body, kit, n + k, a, s, me, D, F, E)
+		end
+	end
+	if k == 0 then
+		kit.text(body, "Nothing listed here right now. Open the Player Market app to list goods from your logistics center.", 12, kit.T.muted, kit.SANS, n + 1)
+	end
 end
 local function mineUI(body, kit, n, s, D)
 	local A = type(s.pmk) == "table" and s.pmk or {}
@@ -36307,7 +38965,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -36665,7 +39323,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -37112,7 +39770,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -37799,7 +40457,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -38143,7 +40801,270 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="85">
+        <Properties>
+          <string name="Name">Report</string>
+          <string name="Source"><![CDATA[-- Weekly empire report (web wrS, wrSeg, wrDay, wrHtml 12368-12392). Rules only; the card is the "📊 Report" tab of the Head
+-- Office app (Staff.lua). One web game day = More.DAY (3600 s): every game day the day's business profit by type, plus the
+-- managers' gains Roblox can work out (Marketing: the extra profit its +6%/campaign buys; HR: the salary it saves), adds into
+-- s.wr.c; after 7 days the report is written to s.wr.last, a line goes to the log and the history keeps the last 12 weeks.
+-- Days missed while offline count as one day (web wrDay runs from the day loop, which does not replay missed days either).
+-- s.wr = {c = {d0, nw0, days, seg = {name = $}, mgr = {name = $}, px = {sym = price}, bank}, last = report, h = {{wk, nw, tot}}, dd}
+local Shared = script.Parent
+local R = { KEY = "report", DAY = 3600 }
+
+local function money(v)
+	local a = math.abs(v)
+	for _, u in ipairs({ { 1e15, "Q" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+		if a >= u[1] then
+			return ("$%.2f%s"):format(a / u[1], u[2])
+		end
+	end
+	return ("$%d"):format(math.floor(a))
+end
+R.Money = money
+
+-- web wrS
+function R.S(s)
+	local w = type(s.wr) == "table" and s.wr or {}
+	if type(w.c) ~= "table" then
+		w.c = nil
+	end
+	if type(w.h) ~= "table" then
+		w.h = {}
+	end
+	s.wr = w
+	return w
+end
+
+-- web wrSeg: today's profit by business type (sites by operation name, shops by shop name)
+function R.Seg(s)
+	local g = {}
+	local okE, Economy = pcall(require, Shared:WaitForChild("Economy"))
+	if okE then
+		for _, b in ipairs(s.biz or {}) do
+			local op = Economy.OpByKey[b.op]
+			local n = op and op.name or tostring(b.op)
+			g[n] = (g[n] or 0) + Economy.Profit(b, s)
+		end
+	end
+	local okH, HQ = pcall(require, Shared:WaitForChild("HQ"))
+	local okR, Retail = pcall(require, Shared:WaitForChild("Retail"))
+	if okH and okR then
+		for _, x in ipairs(s.shops or {}) do
+			local b = Retail.ByKey[x.k]
+			local n = b and b.name or tostring(x.k)
+			g[n] = (g[n] or 0) + HQ.ShopProfit(s, x)
+		end
+	end
+	return g
+end
+
+-- managers' daily gains (web ofGain for mkt and hr; the other heads have no gain figure on Roblox yet)
+function R.Mgr(s, seg)
+	local m = {}
+	local okS, St = pcall(require, Shared:WaitForChild("Staff"))
+	if not okS then
+		return m
+	end
+	if St.Has(s, "mkt") then
+		local b = 0
+		for _, v in pairs(seg) do
+			b += math.max(0, v)
+		end
+		local f = (1 + 0.06 * St.P(s, "mkt")) * (St.CampOn(s) and 1.1 or 1)
+		if b > 0 then
+			m.mkt = b - b / f
+		end
+	end
+	if St.Has(s, "hr") then
+		local sv = 0
+		for _, d in ipairs(St.OFD) do
+			if d[1] ~= "hr" then
+				sv += St.Pay(s, d[1]) / 0.85 * 0.15
+			end
+		end
+		if sv > 0 then
+			m.hr = sv
+		end
+	end
+	return m
+end
+
+local function mgrName(s, k)
+	local okS, St = pcall(require, Shared:WaitForChild("Staff"))
+	local d = okS and St.BY[k]
+	local h = type(s.off) == "table" and type(s.off.d) == "table" and s.off.d[k]
+	return (h and h.nm and (h.nm .. ", ") or "") .. (d and d[3] or k)
+end
+
+-- web wrDay(nw, quiet). px = market prices (MKT.px), seg/mgr injectable for tests.
+function R.Day(s, nw, px, log, now, seg, mgr)
+	px = px or {}
+	local w = R.S(s)
+	local hold = (type(s.mkt) == "table" and type(s.mkt.hold) == "table") and s.mkt.hold or {}
+	if not w.c then
+		local p0 = {}
+		for k, h in pairs(hold) do
+			if type(h) == "table" and (h.q or 0) > 0 then
+				p0[k] = px[k]
+			end
+		end
+		w.c = { d0 = s.day or 1, nw0 = nw, days = 0, seg = {}, mgr = {}, px = p0, bank = type(s.ob) == "table" and (s.ob.ptot or 0) or 0 }
+	end
+	local c = w.c
+	c.days += 1
+	seg = seg or R.Seg(s)
+	for k, v in pairs(seg) do
+		c.seg[k] = (c.seg[k] or 0) + v
+	end
+	for k, v in pairs(mgr or R.Mgr(s, seg)) do
+		if v ~= 0 then
+			c.mgr[k] = (c.mgr[k] or 0) + v
+		end
+	end
+	if c.days < 7 then
+		return nil
+	end
+	local prev = w.last
+	local sg, mg = {}, {}
+	for k, v in pairs(c.seg) do
+		table.insert(sg, { k = k, v = math.floor(v + 0.5) })
+	end
+	table.sort(sg, function(a, b)
+		return a.v > b.v
+	end)
+	for k, v in pairs(c.mgr) do
+		table.insert(mg, { k = mgrName(s, k), v = math.floor(v + 0.5) })
+	end
+	table.sort(mg, function(a, b)
+		return a.v > b.v
+	end)
+	-- moves: change vs last week per business type, plus the stocks held all week
+	local mv = {}
+	if prev and type(prev.seg) == "table" then
+		local pv = {}
+		for _, x in ipairs(prev.seg) do
+			pv[x.k] = x.v
+		end
+		for _, x in ipairs(sg) do
+			if pv[x.k] ~= nil then
+				table.insert(mv, { t = x.k, v = x.v - pv[x.k] })
+			end
+		end
+		for _, x in ipairs(prev.seg) do
+			if c.seg[x.k] == nil then
+				table.insert(mv, { t = x.k .. " (gone)", v = -x.v })
+			end
+		end
+	end
+	for k, p0 in pairs(c.px) do
+		local h = hold[k]
+		if type(h) == "table" and (h.q or 0) > 0 and p0 > 0 and px[k] then
+			table.insert(mv, { t = k .. " shares", v = math.floor(h.q * (px[k] - p0) + 0.5) })
+		end
+	end
+	table.sort(mv, function(a, b)
+		return a.v > b.v
+	end)
+	local tot = 0
+	for _, x in ipairs(sg) do
+		tot += x.v
+	end
+	local top = {}
+	for i = 1, math.min(8, #sg) do
+		top[i] = sg[i]
+	end
+	local r = {
+		wk = (w.h[1] and w.h[1].wk or 0) + 1,
+		d0 = c.d0,
+		d1 = s.day or 1,
+		nw0 = math.floor(c.nw0 + 0.5),
+		nw1 = math.floor(nw + 0.5),
+		seg = top,
+		tot = tot,
+		mgr = mg,
+		bank = math.floor((type(s.ob) == "table" and (s.ob.ptot or 0) - c.bank or 0) + 0.5),
+		best = (mv[1] and mv[1].v > 0) and mv[1] or nil,
+		worst = (#mv > 0 and mv[#mv].v < 0) and mv[#mv] or nil,
+		at = now or os.time(),
+	}
+	w.last = r
+	table.insert(w.h, 1, { wk = r.wk, nw = r.nw1, tot = r.tot })
+	while #w.h > 12 do
+		table.remove(w.h)
+	end
+	w.c, w.seen = nil, 0
+	if log then
+		table.insert(log, ("📊 Week %d report: net worth %s %s. See the Head Office app."):format(r.wk, r.nw1 >= r.nw0 and "up" or "down", money(math.abs(r.nw1 - r.nw0))))
+	end
+	return r
+end
+
+-- More.Tick (every 5 s): one wrDay per new game day. ctx.nw = net worth, ctx.px = market prices.
+function R.Tick(s, log, ctx)
+	local d = math.floor((ctx.now or os.time()) / R.DAY)
+	local w = R.S(s)
+	if w.dd == nil then
+		w.dd = d -- first sight (new or old save): start counting from the next day
+		return
+	end
+	if d > w.dd and ctx.nw then
+		w.dd = d
+		R.Day(s, ctx.nw, ctx.px, log, ctx.now)
+	end
+end
+
+-- report card lines for the Head Office tab (web wrHtml): {text, tone} where tone is "ink" | "good" | "bad" | "muted"
+function R.Lines(s, now)
+	local w = type(s.wr) == "table" and s.wr or {}
+	local r = w.last
+	if type(r) ~= "table" then
+		local c = type(w.c) == "table" and w.c
+		return { { "Your first report arrives after 7 game days" .. (c and (" (" .. (7 - (c.days or 0)) .. " to go)") or "") .. ".", "muted" } }
+	end
+	local L = {}
+	local d = r.nw1 - r.nw0
+	table.insert(L, { ("📊 Week %d report · Days %d–%d"):format(r.wk, r.d0, r.d1), "ink" })
+	table.insert(L, { ("Net worth %s (%s%s)"):format(money(r.nw1), d >= 0 and "+" or "−", money(math.abs(d))), d >= 0 and "good" or "bad" })
+	table.insert(L, { "Business profit this week " .. money(r.tot), "ink" })
+	if (r.bank or 0) ~= 0 then
+		table.insert(L, { "Bank profit account " .. money(r.bank), "ink" })
+	end
+	if r.best then
+		table.insert(L, { ("🏆 Best move: %s +%s"):format(r.best.t, money(r.best.v)), "good" })
+	end
+	if r.worst then
+		table.insert(L, { ("⚠️ Worst move: %s −%s"):format(r.worst.t, money(math.abs(r.worst.v))), "bad" })
+	end
+	local function join(list)
+		local t = {}
+		for _, x in ipairs(list or {}) do
+			table.insert(t, x.k .. " " .. money(x.v))
+		end
+		return table.concat(t, " · ")
+	end
+	if r.seg and #r.seg > 0 then
+		table.insert(L, { "Profit by business: " .. join(r.seg), "muted" })
+	end
+	if r.mgr and #r.mgr > 0 then
+		table.insert(L, { "What your managers earned: " .. join(r.mgr), "muted" })
+	end
+	if #(w.h or {}) > 1 then
+		local t = {}
+		for i = 2, math.min(6, #w.h) do
+			table.insert(t, ("week %d %s"):format(w.h[i].wk, money(w.h[i].nw)))
+		end
+		table.insert(L, { "Past weeks: " .. table.concat(t, " · "), "muted" })
+	end
+	return L
+end
+
+return R
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -38344,7 +41265,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -38892,7 +41813,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -39568,7 +42489,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -39790,7 +42711,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -40073,7 +42994,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -40188,7 +43109,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -40774,7 +43695,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -40899,8 +43820,9 @@ function Sites.SellGood(s, good, qty, ci, street)
 end
 
 -- every 5 s from Main (web: every shop tick / every second): store managers and the Warehouse Manager head
-function Sites.Tick(s, log)
+function Sites.Tick(s, log, isDev)
 	Sites.Drift(s)
+	require(Shared:WaitForChild("LcOps")).Tick(s, log, isDev) -- contracts, docks, center orders (web lcctTick)
 	require(Shared:WaitForChild("Supermarket")).MgrPull(s)
 	LC.KeepTick(s, log)
 	LC.SmUnload(s, log)
@@ -40908,6 +43830,17 @@ end
 Sites.JOB_GAP = 20 -- seconds between forklift jobs (server check: the web job is a hands-on minigame that takes time)
 
 function Sites.Install(handlers)
+	do
+		local Ops = require(Shared:WaitForChild("LcOps"))
+		Ops.Install(handlers, function(p)
+			return Economy.IsDev(p)
+		end)
+		Fleet.OnLco = Ops.Drop
+	end
+	-- web Deliveries dashboard actions (dvCreate / dvRecall / dvCancel / line pause): Shared/Deliv.lua
+	function handlers.dv(player, s, a, x, y)
+		return require(Shared:WaitForChild("Deliv")).Act(s, a, x, y)
+	end
 	-- web lcJobDone: "Take a forklift job" at the center's job board; ships a pallet of the fullest product
 	function handlers.lcjob(player, s, ci)
 		ci = tonumber(ci)
@@ -41087,6 +44020,18 @@ function Sites.Install(handlers)
 			end
 		end
 		return nil
+	end
+	-- web bzdAct hireall: hire staff for every unstaffed business (in one city, or everywhere for 0)
+	function handlers.hireall(player, s, ci)
+		ci = tonumber(ci) or 0
+		local n = 0
+		for _, x in ipairs(s.shops or {}) do
+			if x.nostaff and (ci == 0 or x.city == ci) then
+				x.nostaff = nil
+				n += 1
+			end
+		end
+		return n > 0, n > 0 and ("Hired staff for %d business%s. Wages start now."):format(n, n > 1 and "es" or "") or "Everything is staffed"
 	end
 	function handlers.staff(player, s, id)
 		local x = shopById(s, id)
@@ -41371,6 +44316,7 @@ function Sites.Install(handlers)
 		end
 		s.cash -= p
 		L.lv += 1
+		LC.Log(L, ("Expanded to level %d"):format(L.lv))
 		return true, ("Expanded to level %d"):format(L.lv)
 	end
 	function handlers.lcupg(player, s, ci, k)
@@ -41389,6 +44335,10 @@ function Sites.Install(handlers)
 		s.cash -= p
 		L.spent = (L.spent or 0) + p -- web L.spent (counted in lcSellV)
 		L.upg[k] = t + 1
+		LC.Log(L, ("Installed %s%s"):format(string.lower(u.n), u.max > 1 and (" tier " .. (t + 1)) or ""))
+		if k == "brk" and t + 1 >= 10 then -- web lcBuy: tier 10 break room
+			L.mor, L.fat = 100, 0
+		end
 		return true, "Installed " .. string.lower(u.n)
 	end
 	-- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
@@ -41456,7 +44406,7 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -41758,7 +44708,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -42236,7 +45186,7 @@ local function officeUI(body, kit)
 	end
 	n += 1
 	local tb = kit.buttons(kit.row(body, n), 1)
-	for _, t in ipairs({ { "heads", "🏢 Departments" }, { "hr", "👷 Staff" }, { "cfo", "💼 CFO" } }) do
+	for _, t in ipairs({ { "heads", "🏢 Departments" }, { "hr", "👷 Staff" }, { "cfo", "💼 CFO" }, { "wr", "📊 Report" } }) do
 		kit.pill(tb, t[2], ui.tab == t[1] and "solid" or "ghost", function()
 			ui.tab = t[1]
 			kit.repaint()
@@ -42244,6 +45194,12 @@ local function officeUI(body, kit)
 	end
 	local o = type(s.off) == "table" and s.off or {}
 	local d = type(o.d) == "table" and o.d or {}
+	if ui.tab == "wr" then -- web wrHtml (wave 6): weekly empire report
+		for _, l in ipairs(require(Shared:WaitForChild("Report")).Lines(s, now)) do
+			txt(l[1], l[2] == "good" and T.good or l[2] == "bad" and T.bad or l[2] == "ink" and T.ink or T.muted)
+		end
+		return
+	end
 	if ui.tab == "heads" then
 		txt(("Department heads work from your HQ. Salaries %s/day. A head levels up every 24 days (max 5): perks +25%% and salary +10%% a level."):format(kit.money(S.Upkeep(s))))
 		if next(s.hq or {}) == nil then
@@ -42382,7 +45338,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -42874,6 +45830,9 @@ function SM.Hour(s, log)
 			t = SM.S(s, ci)
 			local c = Data.Cities[ci]
 			local tr = SM.TIER[t.tier]
+			if t.alc then -- web smHour -> smAutoLco: keep stocked from my logistics centers
+				pcall(require(Shared:WaitForChild("LcOps")).SmAuto, s, ci, t, log)
+			end
 			local spent = 0
 			for _, g in ipairs(t.ls) do
 				spent += fill(s, ci, t, g, true)
@@ -42943,6 +45902,24 @@ function SM.Act(s, ci, a, x, y)
 		s.cash -= cost
 		t.tier += 1
 		return true, "Upgraded to " .. nx.n
+	elseif a == "alc" then -- web smAct alc: keep stocked from centers on/off (places orders at once when turned on)
+		t.alc = not t.alc or nil
+		if t.alc then
+			local n = require(Shared:WaitForChild("LcOps")).SmAuto(s, ci, t, {})
+			return true, "Keep stocked from centers is on" .. (n > 0 and (": %d order%s placed"):format(n, n > 1 and "s" or "") or "")
+		end
+		return true, "Keep stocked from centers is off"
+	elseif a == "lco" then -- web smAct lco: order good x (y units) from the center in city t2 with its first idle vehicle
+		local Ops = require(Shared:WaitForChild("LcOps"))
+		local src = tonumber(type(y) == "table" and y[1])
+		local q = tonumber(type(y) == "table" and y[2])
+		local v = src and Ops.Vehicles(s, src, ci)[1]
+		if not v then
+			return false, "No idle plane, or truck on the same continent, parked at that center"
+		end
+		return Ops.LcoNew(s, ci, src, x, q, v.id, true, {})
+	elseif a == "lcox" then
+		return require(Shared:WaitForChild("LcOps")).LcoCancel(s, x, {})
 	elseif a == "mk" then
 		t.mk = math.clamp(math.floor(tonumber(x) or 3), 1, 5)
 		return true, SM.MK[t.mk].n .. " prices"
@@ -43114,7 +46091,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -43674,7 +46651,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="98">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -44025,7 +47002,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="99">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -44727,7 +47704,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="100">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -45554,7 +48531,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="101">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -45665,7 +48642,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="96">
+      <Item class="ModuleScript" referent="102">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -46330,7 +49307,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="97">
+      <Item class="ModuleScript" referent="103">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -46522,11 +49499,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="98">
+  <Item class="ServerScriptService" referent="104">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="99">
+    <Item class="Script" referent="105">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -46980,9 +49957,13 @@ function handlers.tut(player, s)
 	s.tut = 1
 	return true
 end
-function handlers.trade(player, s, sym, amt)
+function handlers.trade(player, s, sym, amt, qm)
 	local a = Market.ByS[sym]
 	amt = tonumber(amt)
+	local wq = qm == "q" and amt and amt == amt and math.abs(amt) < 1e15 and (a and a.t == "c" and math.floor(math.abs(amt) * 1e6 + 1e-9) / 1e6 or math.floor(math.abs(amt) + 1e-9)) or nil -- web mkCustom: a typed amount (whole shares, 6 decimals for coins)
+	if qm == "q" and not (wq and wq > 0) then
+		return false, "Enter an amount above 0"
+	end
 	if not a or not amt or amt ~= amt then
 		return false, "Unknown asset"
 	end
@@ -47000,6 +49981,9 @@ function handlers.trade(player, s, sym, amt)
 		XS.OnTrade(s, { uid = player.UserId, name = player.Name, owner = NYSE.owner, now = os.time(), id = function()
 			return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 		end }, v)
+	end
+	if wq and amt > 0 then
+		amt = wq * p * (1 + 1e-9)
 	end
 	if amt > 0 then -- amt = dollars to spend
 		local blk = XS.PubBlock(s, NYSE.owner, player.UserId, dev, sym)
@@ -47021,6 +50005,7 @@ function handlers.trade(player, s, sym, amt)
 		if a.t ~= "c" then
 			q = math.floor(q)
 		end
+		q = wq and math.min(q, wq) or q
 		if q <= 0 then
 			return false, "Not enough for one share"
 		end
@@ -47040,7 +50025,7 @@ function handlers.trade(player, s, sym, amt)
 		m.bd.s[sym] = (m.bd.s[sym] or 0) + p * q
 		return true, ("Bought %s %s"):format(a.t == "c" and ("%.4f"):format(q) or tostring(q), sym)
 	end
-	local q = h.q -- sell all
+	local q = wq and math.min(h.q, wq) or h.q -- sell all (or the typed amount, capped to the holding)
 	if q <= 0 then
 		return false, "You don't hold " .. sym
 	end
@@ -47048,7 +50033,8 @@ function handlers.trade(player, s, sym, amt)
 	s.cash += v
 	onTrade(p * q)
 	m.realized = (m.realized or 0) + (p - h.avg) * q
-	m.hold[sym] = nil
+	h.q -= q
+	m.hold[sym] = h.q > 1e-9 and h or nil
 	return true, ("Sold %s for $%d"):format(sym, math.floor(v))
 end
 
@@ -47867,9 +50853,9 @@ task.spawn(function()
 			do
 				local obLog = {}
 				OB.Tick(s, obLog)
-				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), inc = Bank.IncomeHr(s) })
+				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), px = MKT.px, inc = Bank.IncomeHr(s) })
 				UG.Tick(s, obLog)
-				require(Shared:WaitForChild("Sites")).Tick(s, obLog)
+				require(Shared:WaitForChild("Sites")).Tick(s, obLog, Economy.IsDev(player))
 				for _, line in ipairs(obLog) do
 					logLine(s, line)
 					notice(player, line)
@@ -48021,7 +51007,7 @@ task.spawn(function()
 					Gov.Hour(s, smLog)
 					Antitrust.Hour(s, smLog, Economy.IsDev(player) and not Config.AntitrustTestNoImmunity)
 					War.Hour(s, smLog)
-					Army.Hour(s, smLog)
+					Army.Hour(s, smLog, Economy.IsDev(player))
 					Office.Hour(s, smLog)
 					Pres.Day(s, smLog)
 					Travel.Day(s, smLog)
@@ -48514,6 +51500,7 @@ Players.PlayerAdded:Connect(function(player)
 						return b
 					end,
 					space = Space.Acc,
+					fleet = require(Shared:WaitForChild("Deliv")).Catch,
 					upk = HQ.TotalUpkeep,
 					tax = function(x, h)
 						local reg, un = HQ.Taxable(x, true)
@@ -49422,6 +52409,10 @@ do
 			end,
 			lcSub = function(c, g, q)
 				LC.Sub(LC.Get(s, c), g, q)
+				LC.Log(LC.Get(s, c), ("Listed %s %s for other players"):format(PM.gq(q), string.lower(Data.Goods[g].name)))
+			end,
+			lcLog = function(c, m) -- web lcLog on player-market moves of a center's stock
+				LC.Log(LC.Get(s, c), m)
 			end,
 			-- web pmBack: to the logistics center it came from, else the warehouse. Fuel goes back onto the rigs (web keeps it there
 			-- until an order is filled): Rigs.Tick keeps room on them for my escrowed listing, so it fits. Only if that room is gone
@@ -49443,6 +52434,7 @@ do
 				local L = LC.Get(s, c)
 				if src == "lc" and L then
 					L.inv[g] = (L.inv[g] or 0) + q
+					LC.Log(L, ("Player listing cancelled: %s %s back"):format(PM.gq(q), string.lower(Data.Goods[g] and Data.Goods[g].name or g)))
 					return "logistics center"
 				end
 				wh(c, g, q)
@@ -50273,7 +53265,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="100">
+    <Item class="ModuleScript" referent="106">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -50818,15 +53810,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="101">
+  <Item class="StarterPlayer" referent="107">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="102">
+    <Item class="StarterPlayerScripts" referent="108">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="103">
+      <Item class="LocalScript" referent="109">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -51908,32 +54900,46 @@ local function shopPage(parent, ci)
 			end
 		end
 		section(parent, ("🛒 %s · %d/%d goods on the shelves · %d/%d fixtures · sales ×%.2f"):format(tr.n, #on, SM.Slots(t), #(t.lay or {}), tr.fx, SM.Mult(state, ci)), 150)
-		local rep = t.rep[1]
-		text(parent, ("Last hour: %s units sold · rival %s takes %d%% · loyalty members %d%%%s"):format(rep and rep.u or 0, SM.Rival(ci).n, math.floor(t.rv * 100), math.floor(t.mem * 100), rep and rep.ab > 0 and (" · auto-buy " .. money(rep.ab)) or ""), 12, T.muted, SANS, 151)
+		do -- web SM_TABS (Overview / Shelves / Staff / Upgrades / Marketing); the open tab lives on the module (client only)
+			local tb = buttonRow(parent, 150)
+			for _, k in ipairs({ { "ov", "Overview" }, { "sh", "Shelves" }, { "st", "Staff" }, { "up", "Upgrades" }, { "mk", "Marketing" } }) do
+				local ne = k[1] == "sh" and #SM.Empty(t) or 0
+				pill(tb, k[2] .. (ne > 0 and (" · " .. ne .. " empty") or ""), (SM.tab or "ov") == k[1] and "chipOn" or "chip", function()
+					SM.tab = k[1]
+					render()
+				end)
+			end
+		end
+		local rep = (SM.tab or "ov") == "ov" and t.rep[1]
+		if (SM.tab or "ov") == "ov" then
+			require(Shared:WaitForChild("LcUI")).Sm(parent, ci, t, { state = state, act = act, text = text, pill = pill, buttons = buttonRow, money = money, T = T, SANS = SANS, BOLD = BOLD, repaint = render })
+		end
+		if rep then text(parent, ("Last hour: %s units sold · rival %s takes %d%% · loyalty members %d%%%s"):format(rep and rep.u or 0, SM.Rival(ci).n, math.floor(t.rv * 100), math.floor(t.mem * 100), rep and rep.ab > 0 and (" · auto-buy " .. money(rep.ab)) or ""), 12, T.muted, SANS, 151) end
 		local r1 = buttonRow(parent, 152)
 		local nx = SM.TIER[t.tier + 1]
-		if nx then
+		if nx and SM.tab == "up" then
 			pill(r1, ("Upgrade to %s · %s"):format(nx.n, money(nx.up * Economy.PRICE[c.size or 3])), "solid", sm("tier"))
 		end
-		pill(r1, "📣 Flyer · " .. money(SM.PROMO_FEE * Economy.PRICE[c.size or 3]), "chip", sm("promo"))
+		if SM.tab == "mk" then pill(r1, "📣 Flyer · " .. money(SM.PROMO_FEE * Economy.PRICE[c.size or 3]), "chip", sm("promo"))
 		pill(r1, t.loy and "✓ Loyalty card" or "Start loyalty card", t.loy and "chipOn" or "chip", sm("loy"))
-		pill(r1, t.sb and "✓ Store brand" or ("Store brand · " .. money(SM.SB_FEE * Economy.PRICE[c.size or 3])), t.sb and "chipOn" or "chip", sm("sb"))
+		pill(r1, t.sb and "✓ Store brand" or ("Store brand · " .. money(SM.SB_FEE * Economy.PRICE[c.size or 3])), t.sb and "chipOn" or "chip", sm("sb")) end
 		local r2 = buttonRow(parent, 153)
-		for i, m in ipairs(SM.MK) do
+		for i, m in ipairs(SM.tab == "mk" and SM.MK or {}) do
 			pill(r2, m.n .. " prices", t.mk == i and "chipOn" or "chip", sm("mk", i))
 		end
 		local r3 = buttonRow(parent, 154)
-		for _, j in ipairs(SM.JOB) do
+		for _, j in ipairs(SM.tab == "st" and SM.JOB or {}) do
 			pill(r3, ("− %s"):format(j.n), "ghost", sm("staff", j.k, -1))
 			pill(r3, ("%s: %d +"):format(j.n, t.st[j.k] or 0), "chip", sm("staff", j.k, 1))
 			-- staff skill (web smSkFx / smTrainFee): stars and a Train button
 			pill(r3, SM.SL(t, j.k) >= SM.SLMAX and (string.rep("★", SM.SL(t, j.k)) .. " Max level") or ("%s Train %s"):format(string.rep("★", SM.SL(t, j.k)) .. string.rep("☆", SM.SLMAX - SM.SL(t, j.k)), money(SM.TrainFee(t, j.k, Economy.PRICE[c.size or 3]))), (SM.SL(t, j.k) < SM.SLMAX and (t.st[j.k] or 0) > 0) and "chip" or "ghost", sm("train", j.k))
 		end
-		text(parent, ("Now: cashiers %s · stockers %s · security %s · manager %s"):format(SM.SkFx("cash", SM.SL(t, "cash")), SM.SkFx("stock", SM.SL(t, "stock")), SM.SkFx("sec", SM.SL(t, "sec")), SM.SkFx("mgr", SM.SL(t, "mgr"))), 12, T.muted, SANS, 154)
+		if SM.tab == "st" then text(parent, ("Now: cashiers %s · stockers %s · security %s · manager %s"):format(SM.SkFx("cash", SM.SL(t, "cash")), SM.SkFx("stock", SM.SL(t, "stock")), SM.SkFx("sec", SM.SL(t, "sec")), SM.SkFx("mgr", SM.SL(t, "mgr"))), 12, T.muted, SANS, 154) end
 		local r4 = buttonRow(parent, 155)
-		for _, ad in ipairs(SM.ADD) do
+		for _, ad in ipairs(SM.tab == "up" and SM.ADD or {}) do
 			pill(r4, t.add[ad.k] and ("✓ " .. ad.n) or (ad.n .. " · " .. money(ad.cost * Economy.PRICE[c.size or 3])), t.add[ad.k] and "chipOn" or "chip", sm("add", ad.k))
 		end
+		if SM.tab == "sh" then
 		-- fixtures (web SM_FX), as a list: buy, sell (50% of what you paid back), tap a good on a fixture to take it off
 		text(parent, ("Fixtures (%d/%d). Cold goods sell at 60%% outside a fridge or freezer; an end-cap gives +15%%, a produce stand +10%% to fruit, veg and bread:"):format(#(t.lay or {}), tr.fx), 12, T.muted, SANS, 156)
 		local rf = buttonRow(parent, 157)
@@ -51970,6 +54976,7 @@ local function shopPage(parent, ci)
 			if #em > 0 then
 				text(parent, ("⚠ %d on-sale goods have empty shelves: about %d%% of sales lost. Set keep-at targets or hire a store manager to refill from the depot."):format(#em, SM.EmptyLoss(t)), 12, T.bad, BOLD, 169)
 			end
+		end
 		end
 	end
 	do
@@ -52145,6 +55152,9 @@ local function landPage(parent, ci)
 		vlist(holder, 8)
 		bizList(holder, ci)
 	end
+	pcall(function() -- web gxHtml: goods other players list in this city (Shared/PMarket.lua CityRows)
+		require(Shared:WaitForChild("PMarket")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, make = make }, 70, state, ci)
+	end)
 end
 
 local itemModels = RS:FindFirstChild("ItemModels")
@@ -52501,6 +55511,8 @@ local function depotList(parent, cityIndex)
 					text(parent, R[1] .. " · no data yet", 12, T.muted, SANS, n)
 				end
 			end
+			-- web staff, contracts, docks, center orders and lcLog activity (Shared/LcUI.lua, lazily required)
+			require(Shared:WaitForChild("LcUI")).Render(parent, cityIndex, n, { state = state, act = act, text = text, pill = pill, section = section, buttons = buttonRow, money = money, T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, repaint = render })
 		end
 	elseif depotMode == "Hire" then
 		-- web TPOL / txHubCard: this city's hub picks which contract offers auto-dispatch takes (never changes their pay)
@@ -52516,6 +55528,16 @@ local function depotList(parent, cityIndex)
 						act("hubpol", cityIndex, p[1])
 					end
 				end)
+			end
+			do -- web txHubCard: trucks reserved for this hub and its "most at once" limit (Logistics.SetRes)
+				local h = Logistics.HB(state, cityIndex)
+				local rr = buttonRow(parent, 993)
+				pill(rr, ("Reserved for this hub: %d · room now %d"):format(h.res or 0, Logistics.Room(state, cityIndex)), "ghost", nil)
+				pill(rr, "−", "chip", function() act("hubres", cityIndex, "res", -1) end)
+				pill(rr, "+", "chip", function() act("hubres", cityIndex, "res", 1) end)
+				pill(rr, (h.cap or 0) > 0 and ("Most at once: %d"):format(h.cap) or "Most at once: no limit", "ghost", nil)
+				pill(rr, "−", "chip", function() act("hubres", cityIndex, "cap", -1) end)
+				pill(rr, "+", "chip", function() act("hubres", cityIndex, "cap", 1) end)
 			end
 		end
 		section(parent, "Hire a logistics company", 3)
@@ -54389,6 +57411,8 @@ local function renderPhone(target, appKey, plain)
 					end
 				end
 			end
+			-- web obTabs2 Analytics and Customers sheets (Shared/ObUI.lua, lazily required)
+			n = require(Shared:WaitForChild("ObUI")).Render(body, n, { state = state, text = text, pill = pill, section = section, buttons = buttonRow, money = money, T = T, SANS = SANS, MONO = MONO, repaint = render })
 		end
 	elseif app == "ug" then
 		local u = state.ug or { heat = 0, rep = 0, cd = {}, turf = {}, earned = 0 }
@@ -55458,7 +58482,7 @@ local DESK = {
 		{ "fin", "Finance", "📊" }, { "bdash", "Business dashboard", "💼" }, { "biz", "Businesses", "🏪" }, { "bank", "Money", "🏦" }, { "hq:staff", "Office", "👷" },
 		{ "hq:depots", "Depots", "📦" }, { "hq:logi", "Logistics", "🚚" }, { "freight", "Trucking", "🛻" }, { "hq:net", "HQ network", "🌐" },
 		{ "market", "Market", "🛒" }, { "props", "Properties", "🏠" }, { "stocks", "Stocks", "📈" },
-		{ "exch", "Exchange", "💱" }, { "rig", "Oil rigs", "🛢" }, { "research", "Research", "🔬" },
+		{ "exch", "Exchange", "💱" }, { "rig", "Oil rigs", "🛢" }, { "research", "Research", "🔬" }, { "deliv", "Deliveries", "🚚" }, { "prod", "Production", "🏭" },
 	} },
 	{ "Government", "🏛", {
 		{ "govt", "Government", "🏛" }, { "army", "Army & wars", "🪖" }, { "council", "World Council", "🌐" },
@@ -56116,6 +59140,10 @@ local function bdPage(body)
 	if #rows == 0 then
 		lbl(c, BD.prob and "No problems. Everything is running." or "No businesses here yet.", 13, D.muted, SANS, { LayoutOrder = 2 })
 	end
+	-- web bzdRow grouping (one row per type, ×units, +1/+5..+25) and Hire staff for all: Shared/DashX.lua
+	require(Shared:WaitForChild("DashX")).Biz(body, { state = state, act = act, Retail = Retail, HQ = HQ, money = money, D = D, BOLD = BOLD, SANS = SANS, lbl = lbl, card = dcard, chip = chipBtn, row = function(p, o)
+		return hrow(p, o, 6)
+	end }, BD.city)
 end
 -- Presidential computer (web pcDesk): flag wallpaper, lock screen, app icons, info widgets, taskbar and one app window.
 local PC = { lock = true, img = {} }
@@ -58081,12 +61109,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="104">
+  <Item class="Workspace" referent="110">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="105">
+    <Item class="Part" referent="111">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -58113,7 +61141,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="106">
+    <Item class="SpawnLocation" referent="112">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
