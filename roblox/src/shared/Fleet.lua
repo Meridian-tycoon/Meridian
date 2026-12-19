@@ -1,7 +1,7 @@
 -- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
 -- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk), freight systems (FXT, FXW,
--- fuelM, fxTier, fxHire, fxCap, fxCond, fxUp, fxFee, fxWear, fxTon, fxDay, fxService). Not ported: the HQ Depot / Trucking manager
--- auto-service (fxMgr) and the web lx shipment board (fxCap caps Roblox hired carriers instead).
+-- fuelM, fxTier, fxHire, fxCap, fxCond, fxUp, fxFee, fxWear, fxTon, fxDay, fxService, fxMgr). Not ported: the web lx shipment board
+-- (fxCap caps Roblox hired carriers instead).
 -- Auto-line (Shared/AutoLine.lua) uses Fleet.Idle and the qmax load cap of Fleet.Depart.
 -- Goods live in the city depot where they were made or bought; vehicles move them between cities.
 local Shared = script.Parent
@@ -377,14 +377,30 @@ function Fleet.Ton(s, g, q, log)
 		table.insert(log, ("Freight reputation: %s. Hire fees -%d%%, +%d shipment slots"):format(b.n, rnd(b.disc * 100), b.jobs))
 	end
 end
--- web fxDay upkeep: once per game day while you play (no back-charging for days offline), never more than the cash on hand
-function Fleet.Day(s, now)
+-- web fxDay upkeep: once per game day while you play (no back-charging for days offline), never more than the cash on hand.
+-- The first call of a session only starts the clock (joining at hh:59 used to charge twice within a minute).
+local seen = setmetatable({}, { __mode = "k" })
+function Fleet.Day(s, now, log)
 	local f = Fleet.FX(s)
 	local day = Fleet.GameDay(now)
+	if not seen[s] then
+		seen[s] = true
+		f.day = math.max(f.day, day)
+		return 0
+	end
 	if day <= f.day then
 		return 0
 	end
 	f.day = day
+	for _, v in ipairs(s.fleet or {}) do -- web fxDay: fxMgr on every vehicle once a day
+		Fleet.Mgr(s, v)
+	end
+	-- web fxDay: a fuel spike or crash that starts today is logged ("Fuel prices spike: freight is dearer")
+	local W0 = Fleet.FuelWalk(day - 1)
+	local W = Fleet.FuelWalk(day)
+	if W.ev and not (W0.ev and W0.ev.up == W.ev.up and W0.ev.left == W.ev.left + 1) and log then
+		table.insert(log, W.ev.up and "Fuel prices spike: freight is dearer" or "Fuel prices crash: freight is cheaper")
+	end
 	local tot = 0
 	for _, v in ipairs(s.fleet or {}) do
 		tot += Fleet.Upkeep(v)
@@ -416,6 +432,88 @@ function Fleet.Service(s, id)
 	Fleet.FX(s).svc += fee
 	v.cond = 100
 	return true, ("%s serviced for $%d"):format(vname(v), fee)
+end
+-- web FXMGR / fxMgr: the Depot head services any idle vehicle under 99.5% back to 100%; otherwise the Trucking head services idle
+-- trucks under 45%. Normal fee. Runs before each departure and once a day.
+Fleet.FXMGR = 45
+function Fleet.Mgr(s, v, log)
+	if not (v and not v.arr and Fleet.ByKey[v.type]) then
+		return false
+	end
+	local St = require(Shared:WaitForChild("Staff"))
+	local who
+	if St.Has(s, "depot") and Fleet.Cond(v) < 99.5 then
+		who = "Depot"
+	elseif Fleet.ByKey[v.type].cls == "truck" and St.Has(s, "truck") and Fleet.Cond(v) < Fleet.FXMGR then
+		who = "Trucking"
+	else
+		return false
+	end
+	local fee = Fleet.Fee(s, v)
+	if not (fee > 0) or s.cash < fee then
+		return false
+	end
+	s.cash -= fee
+	local f = Fleet.FX(s)
+	f.svc += fee
+	v.cond = 100
+	if log then
+		table.insert(log, ("%s manager serviced %s ($%d)"):format(who, vname(v), fee))
+	end
+	return true
+end
+-- web fupMaxAll: max both upgrades on every truck, cheapest levels first while the cash lasts
+function Fleet.MaxAll(s)
+	local T = {}
+	for _, v in ipairs(s.fleet or {}) do
+		if Fleet.ByKey[v.type] and Fleet.ByKey[v.type].cls == "truck" then
+			table.insert(T, v)
+		end
+	end
+	if #T == 0 then
+		return false, "No trucks to upgrade"
+	end
+	local function left()
+		local t = 0
+		for _, v in ipairs(T) do
+			for _, k in ipairs(Fleet.FUPK) do
+				t += Fleet.UpMaxCost(v, k)
+			end
+		end
+		return t
+	end
+	if left() <= 0 then
+		return false, "Every truck is already maxed"
+	end
+	local n, spent = 0, 0
+	while true do
+		local b
+		for _, v in ipairs(T) do
+			for _, k in ipairs(Fleet.FUPK) do
+				local l = Fleet.Lv(v, k)
+				if l < Fleet.FUP[k].max then
+					local c = Fleet.UpCostL(k, l)
+					if not b or c < b.c then
+						b = { v = v, k = k, c = c }
+					end
+				end
+			end
+		end
+		if not b or s.cash < b.c then
+			break
+		end
+		s.cash -= b.c
+		spent += b.c
+		b.v.up = type(b.v.up) == "table" and b.v.up or {}
+		b.v.up[b.k] = Fleet.Lv(b.v, b.k) + 1
+		addPaid(b.v, b.c)
+		n += 1
+	end
+	if n == 0 then
+		return false, "Not enough cash for even one upgrade level"
+	end
+	local l = left()
+	return true, l > 0 and ("Bought %d upgrade levels for $%d, as far as your cash went ($%d more to max everything)"):format(n, spent, l) or ("All trucks maxed: %d levels for $%d"):format(n, spent)
 end
 -- web vsvcall: every parked vehicle that needs it, while the cash lasts
 function Fleet.ServiceAll(s)
@@ -517,6 +615,7 @@ function Fleet.Depart(s, v, to, g, qmax, emb)
 	if not from or v.arr then
 		return false, "That vehicle is busy"
 	end
+	Fleet.Mgr(s, v) -- web depart -> fxMgr: the Depot / Trucking head services it before it leaves
 	local ew = emb and g and Fleet.EmbWhy(s, from, to) or ""
 	if ew ~= "" then
 		return false, ew
@@ -549,9 +648,25 @@ function Fleet.Depart(s, v, to, g, qmax, emb)
 	return true, ("%s left %s for %s (%.1f h, fuel $%d)%s"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel), bd and (". " .. bd) or "")
 end
 -- Routes: shuttle good g from -> to and back (optional return good).
+local function unh(s, ci)
+	return require(Shared:WaitForChild("Civil")).Unh(s, ci)
+end
+-- web routeStep / Depot row: a route pauses while either end is uninhabitable
+function Fleet.RouteWhy(s, v)
+	local r = v and v.route
+	if not r then
+		return nil
+	end
+	for _, ci in ipairs({ r.from, r.to }) do
+		if unh(s, ci) then
+			return ("Paused: %s is uninhabitable"):format(Data.Cities[ci].name)
+		end
+	end
+	return nil
+end
 local function routeStep(s, v, log)
 	local r = v.route
-	if not r or v.arr then
+	if not r or v.arr or Fleet.RouteWhy(s, v) then
 		return
 	end
 	if v.city == r.from then
@@ -570,8 +685,24 @@ local function routeStep(s, v, log)
 end
 function Fleet.Run(s)
 	local log, now = {}, os.time()
-	Fleet.Day(s, now)
+	Fleet.Day(s, now, log)
 	for _, v in ipairs(s.fleet or {}) do
+		-- web runFleet: a parked vehicle still holding cargo unloads once its city is habitable again
+		if not v.arr and v.cargo and v.city and not unh(s, v.city) then
+			local left = Fleet.OnDeliver and Fleet.OnDeliver(s, v.city, v.cargo.g, v.cargo.q) or v.cargo.q
+			if left > 0 then
+				Fleet.EnsureWh(s, v.city)
+				local inv = Fleet.Inv(s, v.city)
+				inv[v.cargo.g] = (inv[v.cargo.g] or 0) + left
+			end
+			table.insert(log, ("%s #%d unloaded %d %s in %s"):format(Fleet.ByKey[v.type].name, v.id, math.floor(v.cargo.q), string.lower(Data.Goods[v.cargo.g] and Data.Goods[v.cargo.g].name or v.cargo.g), Data.Cities[v.city].name))
+			v.cargo = nil
+		end
+		if v.arr and now >= v.arr and v.cargo and unh(s, v.dest) then
+			-- web runFleet: arriving at an uninhabitable city, the vehicle parks and keeps its cargo
+			table.insert(log, ("%s #%d holds %d %s: %s is uninhabitable"):format(Fleet.ByKey[v.type].name, v.id, math.floor(v.cargo.q), string.lower(Data.Goods[v.cargo.g] and Data.Goods[v.cargo.g].name or v.cargo.g), Data.Cities[v.dest].name))
+			v.city, v.dest, v.dep, v.arr, v.from = v.dest, nil, nil, nil, nil
+		end
 		if v.arr and now >= v.arr then
 			local d = v.dest
 			if v.cargo then
@@ -592,10 +723,13 @@ function Fleet.Run(s)
 	end
 	return log
 end
+-- web indAssets: vPrice × 0.6 × (0.6 + 0.4 × condition)
 function Fleet.Value(s)
 	local a = 0
 	for _, v in ipairs(s.fleet or {}) do
-		a += (v.paid or Fleet.ByKey[v.type].cost) * 0.6
+		if Fleet.ByKey[v.type] then
+			a += Fleet.Price(v) * 0.6 * (0.6 + 0.4 * Fleet.Cond(v) / 100)
+		end
 	end
 	return a
 end

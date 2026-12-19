@@ -45,6 +45,9 @@ local Research = {
 }
 local Retail = { RIVALS = { { n = "Carrier One" }, { n = "Carrier Two" } } }
 local Shared = { WaitForChild = function(_, n) return n end }
+local Staff = { Has = function(s, k) return (s.heads or {})[k] == true end }
+local Civil = { Unh = function(s, ci) return (s.unhT or {})[ci] == true end }
+local HQs = { Ship = function() return 1 end }
 local function load(src, name, mods)
 	local env = setmetatable({ script = { Parent = Shared }, os = fakeOs, math = fakeMath }, { __index = getfenv(1) })
 	env.require = function(n)
@@ -56,8 +59,8 @@ local function load(src, name, mods)
 	setfenv(f, env)
 	return f()
 end
-local F = load(fleetSrc, "Fleet", { GameData = Data, Research = Research })
-local F2 = load(fleetSrc, "Fleet2", { GameData = Data, Research = Research }) -- a second server
+local F = load(fleetSrc, "Fleet", { GameData = Data, Research = Research, Staff = Staff, Civil = Civil, HQ = HQs })
+local F2 = load(fleetSrc, "Fleet2", { GameData = Data, Research = Research, Staff = Staff, Civil = Civil, HQ = HQs }) -- a second server
 local L = load(logiSrc, "Logistics", { GameData = Data, Research = Research, Retail = Retail, Fleet = F })
 
 for _, n in ipairs({ "FuelWalk", "FuelM", "FX", "Tier", "HireM", "SlotCap", "Upkeep", "Fee", "Wear", "Ton", "Day", "Service", "ServiceAll" }) do

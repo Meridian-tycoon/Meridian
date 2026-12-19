@@ -36,7 +36,26 @@ local DipStub = {
 		return a and b and a ~= b and s.gov and s.gov[a] and s.gov[a].emb and s.gov[a].emb[b] and true or false
 	end,
 }
-local Stubs = { GameData = Data, Research = ResearchStub, Diplomacy = DipStub }
+local Stubs = {
+	GameData = Data,
+	Research = ResearchStub,
+	Diplomacy = DipStub,
+	Staff = {
+		Has = function(s, k)
+			return (s.heads or {})[k] == true
+		end,
+	},
+	Civil = {
+		Unh = function(s, ci)
+			return (s.unhT or {})[ci] == true
+		end,
+	},
+	HQ = {
+		Ship = function(s)
+			return s.hqShip or 1
+		end,
+	},
+}
 local Shared = {
 	WaitForChild = function(_, n)
 		return n
@@ -222,12 +241,52 @@ do
 	check("Depart with goods refused by the embargo", ok == false and msg == why and v.city == A, msg)
 end
 
+-- wave 2: fleet value with condition (indAssets), fxMgr heads, fupMaxAll, uninhabitable cities (runFleet / routeStep), fxDay on join
+do
+	check("value uses condition", math.abs(F.Value(S(0, { { id = 1, type = "truck", city = 1, paid = 60000, cond = 50 } })) - 60000 * 0.6 * 0.8) < 1e-6)
+	check("value full condition", math.abs(F.Value(S(0, { { id = 1, type = "truck", city = 1, paid = 60000 } })) - 36000) < 1e-6)
+	-- Trucking head: idle trucks under 45%; Depot head: any idle vehicle under 99.5%
+	local s = S(1e6, { { id = 1, type = "truck", city = 1, paid = 60000, cond = 50 }, { id = 2, type = "truck", city = 1, paid = 60000, cond = 30 } })
+	s.heads = { truck = true }
+	check("trucking head skips 50%", not F.Mgr(s, s.fleet[1]) and s.fleet[1].cond == 50)
+	check("trucking head services 30%", F.Mgr(s, s.fleet[2]) and s.fleet[2].cond == 100 and s.cash < 1e6)
+	s.heads = { depot = true }
+	check("depot head services 50%", F.Mgr(s, s.fleet[1]) and s.fleet[1].cond == 100)
+	s.heads = {}
+	s.fleet[1].cond = 10
+	check("no head: no service", not F.Mgr(s, s.fleet[1]))
+	-- max all trucks, cheapest levels first, ships untouched
+	local m = S(25000 + 25000 + 1, { { id = 1, type = "truck", city = 1 }, { id = 2, type = "ship", city = 1 } })
+	local ok = F.MaxAll(m)
+	check("max all buys cheapest levels", ok and F.Lv(m.fleet[1], "spd") + F.Lv(m.fleet[1], "cap") >= 1 and F.Lv(m.fleet[2], "spd") == 0, m.cash)
+	check("max all no trucks", not F.MaxAll(S(1e9, { { id = 2, type = "ship", city = 1 } })))
+	-- uninhabitable destination: arrive, park, keep cargo; route paused; unload once habitable
+	local u = S(1e9, { { id = 1, type = "truck", city = nil, from = 1, dest = 2, dep = os.time() - 100, arr = os.time() - 1, cargo = { g = "steel", q = 10 }, route = { from = 1, to = 2, g = "steel" } } })
+	u.inv = {}
+	u.unhT = { [2] = true }
+	local lg = F.Run(u)
+	local v = u.fleet[1]
+	check("holds cargo in an uninhabitable city", v.city == 2 and v.cargo ~= nil and not v.arr and ((u.inv["2"] or {}).steel or 0) == 0, lg[1])
+	check("route paused text", (F.RouteWhy(u, v) or ""):find("uninhabitable") ~= nil)
+	u.unhT = {}
+	F.Run(u)
+	check("unloads once habitable", v.cargo == nil or v.cargo.q ~= 10)
+	-- fxDay: the first call of a session never charges
+	local d = S(1e6, { { id = 1, type = "truck", city = 1, paid = 60000 } })
+	d.fx = { tons = 0, paid = 0, svc = 0, day = 0 }
+	check("join: no charge", F.Day(d, os.time()) == 0 and d.cash == 1e6)
+	check("same day: no charge", F.Day(d, os.time()) == 0)
+	check("next day: charged", F.Day(d, os.time() + 7 * 24 * 3600) > 0)
+end
+
 if type(serverSrc) == "string" then
 	check("server sendveh checks embargoes", serverSrc:find("return Fleet.Depart%(s, v, to, g, nil, true%)") ~= nil)
 	check("server sellveh uses Fleet.Sell", serverSrc:find("function handlers.sellveh%(player, s, id%)%s*return Fleet.Sell%(s, id%)") ~= nil)
 	check("server vup", serverSrc:find("function handlers.vup%(") ~= nil and serverSrc:find("Fleet.UpBuy%(s, id, k%)") ~= nil)
 	check("server vupmax", serverSrc:find("function handlers.vupmax%(") ~= nil and serverSrc:find("Fleet.UpMax%(s, id, k%)") ~= nil)
 	check("server runs fupMig on load", serverSrc:find("Fleet.Mig%(s%)") ~= nil)
+	check("ships sell in every city (web)", serverSrc:find("Ships need a size 3+", 1, true) == nil)
+	check("server vupall", serverSrc:find("Fleet.MaxAll(s)", 1, true) ~= nil)
 	check("old sale price gone", serverSrc:find("%(v.paid or Fleet.ByKey%[v.type%].cost%) %* 0.6") == nil)
 end
 

@@ -533,9 +533,6 @@ function handlers.buyveh(player, s, key, ci, n)
 	if not (V and c) then
 		return false, "Unknown vehicle"
 	end
-	if V.cls == "ship" and (c.size or 3) < 3 then
-		return false, "Ships need a size 3+ port city"
-	end
 	if s.cash < V.cost * n then
 		return false, "Not enough cash"
 	end
@@ -579,6 +576,9 @@ end
 -- web fxService / vsvcall (index.html 11816, 12099-12100): the fee comes from the saved condition, never from the client
 function handlers.vsvc(player, s, id)
 	return Fleet.Service(s, id)
+end
+function handlers.vupall(player, s) -- web fupMaxAll
+	return Fleet.MaxAll(s)
 end
 function handlers.vsvcall(player, s)
 	return Fleet.ServiceAll(s)

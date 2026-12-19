@@ -28,6 +28,16 @@ local hqOK = true
 local bought = 0
 local Stubs = {
 	GameData = Data,
+	Staff = {
+		Has = function(s, k)
+			return (s.heads or {})[k] == true
+		end,
+	},
+	Civil = {
+		Unh = function(s, ci)
+			return (s.unhT or {})[ci] == true
+		end,
+	},
 	Research = {
 		VehCap = function()
 			return 1
@@ -60,6 +70,9 @@ local Stubs = {
 	HQ = {
 		Has = function()
 			return hqOK
+		end,
+		Ship = function()
+			return 1
 		end,
 	},
 	Retail = {

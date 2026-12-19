@@ -1361,7 +1361,7 @@ local function fleetSection(parent, ci, order)
 		text(r, (tr.i > 1 and ("Perks: hire fees -%d%% · +%d shipment slots · service -%d%%"):format(math.floor(tr.disc * 100 + 0.5), tr.jobs, math.floor(tr.sv * 100 + 0.5)) or "Haul goods with your own vehicles to earn perks") .. (nx and (" · next: fees -%d%%, +%d slots"):format(math.floor(nx.disc * 100 + 0.5), nx.jobs) or ""), 12, T.muted, SANS, 2)
 		local band = fm < 0.85 and "cheap" or fm < 1.2 and "normal" or fm < 1.6 and "high" or "very high"
 		local spark = {}
-		for i = math.max(1, #W.h - 11), #W.h do
+		for i = math.max(1, #W.h - 23), #W.h do -- web fxSpark: 24 points
 			table.insert(spark, ("%.2f"):format(W.h[i]))
 		end
 		text(r, ("Fuel price index %.2fx%s · fuel is %s · applies to running costs and part of hire fees"):format(fm, W.ev and (W.ev.up and " · SPIKE" or " · CRASH") or "", band), 13, W.ev and (W.ev.up and T.bad or T.good) or T.ink, BOLD, 3)
@@ -1373,6 +1373,9 @@ local function fleetSection(parent, ci, order)
 				act("vsvcall")
 			end)
 		end
+		pill(buttonRow(r, 8), "Max upgrades on all trucks", "chip", function() -- web fupMaxAll
+			act("vupall")
+		end)
 	end
 	section(parent, "Vehicles here", order)
 	local n = 0
@@ -1384,7 +1387,7 @@ local function fleetSection(parent, ci, order)
 			if v.arr then
 				text(r, ("%s #%d · arriving in %.1f h%s"):format(V.name, v.id, math.max(0, v.arr - os.time()) / 3600, v.cargo and (" with " .. math.floor(v.cargo.q) .. " " .. Data.Goods[v.cargo.g].name) or ""), 14, T.muted, BOLD, 1)
 			else
-				text(r, ("%s #%d · %s t · %d km/day · %d%% condition%s"):format(V.name, v.id, math.floor(V.cap * Fleet.M(v, "cap")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), math.floor(Fleet.Cond(v)), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, Fleet.Cond(v) < 40 and T.bad or T.ink, BOLD, 1)
+				text(r, ("%s #%d · %s t · %d km/day · %d%% condition%s"):format(V.name, v.id, math.floor(Fleet.CapU(v, "steel", state) * Fleet.Tpu("steel")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), math.floor(Fleet.Cond(v)), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name .. (Fleet.RouteWhy(state, v) and (" · " .. Fleet.RouteWhy(state, v)) or "")) or ""), 14, Fleet.Cond(v) < 40 and T.bad or T.ink, BOLD, 1)
 				local br = buttonRow(r, 2)
 				-- web vsvc: service back to 100% (the server prices it)
 				local fee = Fleet.Fee(state, v)
@@ -1471,8 +1474,8 @@ local function fleetSection(parent, ci, order)
 					if sendTo then
 						local q = sendGood and math.min(Fleet.CapU(v, sendGood, state), Fleet.Inv(state, ci)[sendGood] or 0) or 0
 						local km = Fleet.Km(c, Data.Cities[sendTo])
-						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0))
-						text(r, ("%.1f h trip · fuel %s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel)), 12, T.ink, MONO, 7)
+						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0), state, ci, sendTo)
+						text(r, ("%.1f h trip · fuel %s%s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel), HQ.Ship(state, ci, sendTo) < 1 and " (HQ link −25%)" or ""), 12, T.ink, MONO, 7)
 						local gb = buttonRow(r, 8)
 						pill(gb, "Go", "solid", function()
 							act("sendveh", v.id, sendTo, sendGood)
