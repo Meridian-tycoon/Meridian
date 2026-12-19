@@ -65,7 +65,8 @@ local function h32(str)
 	local h = 2166136261
 	for i = 1, #str do
 		h = bit32.bxor(h, string.byte(str, i))
-		h = (h * 16777619) % 4294967296
+		-- web Math.imul(h, 16777619) (spH): split so no product passes 2^53 (same as Space.lua)
+		h = (h * 403 + ((h * 256) % 65536) * 65536) % 4294967296
 	end
 	return h
 end

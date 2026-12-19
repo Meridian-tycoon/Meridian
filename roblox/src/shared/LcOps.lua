@@ -771,7 +771,7 @@ function O.LcoNew(s, dst, src, g, q, vid, sm, log)
 		return false, ("Pick an idle vehicle parked in %s"):format(city(src).name)
 	end
 	s.lcoN = (s.lcoN or 0) + 1
-	local o = { id = s.lcoN, from = src, to = dst, g = g, q = math.floor(q * 100 + 0.5) / 100, done = 0, v = v.id, st = "run", at = os.time(), trips = 0, why = "", sm = sm and 1 or nil }
+	local o = { id = s.lcoN, from = src, to = dst, g = g, q = math.floor(q * 100 + 0.5) / 100, done = 0, v = v.id, st = "run", at = require(Shared:WaitForChild("Fleet")).NOW or os.time(), trips = 0, why = "", sm = sm and 1 or nil }
 	local L = O.List(s)
 	table.insert(L, 1, o)
 	local keep = {}
@@ -786,7 +786,7 @@ function O.LcoNew(s, dst, src, g, q, vid, sm, log)
 		O.LogC(s, dst, ("Order #%d: %s %s requested from %s%s"):format(o.id, gq(o.q), lower(g), city(src).name, sm and " for the supermarket" or ""))
 	end
 	O.LogC(s, src, ("Order #%d: %s %s to ship to %s%s"):format(o.id, gq(o.q), lower(g), sm and "the supermarket in " or "", city(dst).name))
-	O.Step(s, v, os.time(), log or {})
+	O.Step(s, v, require(Shared:WaitForChild("Fleet")).NOW or os.time(), log or {})
 	return true, ("Order #%d placed"):format(o.id)
 end
 local function lcoEnd(s, o, st, log)

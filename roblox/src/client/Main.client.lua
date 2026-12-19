@@ -950,7 +950,7 @@ local function shopPage(parent, ci)
 	local c = Data.Cities[ci]
 	local ev = (state.events or {})[tostring(ci)]
 	if ev then
-		text(parent, ev.m > 1 and ("📈 Tourist boom: sales ×1.6 for %d more h"):format(ev.d) or ("📉 Economic slump: sales ×0.55 for %d more h"):format(ev.d), 13, ev.m > 1 and T.good or T.bad, BOLD, 0)
+		text(parent, ev.m > 1 and ("📈 Tourist boom: sales ×1.6 for %d more h"):format(ev.d) or ("📉 Economic slump: sales ×0.55 for %d more h"):format(ev.d), 13, ev.m > 1 and T.good or T.bad, BOLD, -1)
 	end
 	-- weather storm over the city (web cityHead STORM tag, stormMult x0.85)
 	if WX.StormAt(c, workspace:GetServerTimeNow()) then
@@ -2325,7 +2325,7 @@ local rigPage = setmetatable({ hub = nil, coast = nil }, {
 			local rr = row(body, 10 + i)
 			text(rr, ("%s · Level %d"):format(r.n or "Rig", r.lv), 15, T.ink, BOLD, 1)
 			text(rr, ("%s · %s bbl/day drilled · %s refined on board · self-powered"):format(L.n, N(L.bbl), N(L.bbl * L.ref)), 12, T.muted, SANS, 2)
-			local cp = Rigs.CapU(r)
+			local cp = Rigs.CapU(r, state)
 			text(rr, ('Output worth <font color="#4ade80">%s/day</font> · on board %s crude, %s fuel (≈%s) · %d%% full%s'):format(M(L.val), N(st.oil or 0), N(st.fuel or 0), M((st.oil or 0) * Rigs.Px("oil") + (st.fuel or 0) * Rigs.Px("fuel")), math.floor((st.fuel or 0) / math.max(1, cp.fuel) * 100), (r.sh and #r.sh > 0) and (" · 🚢 " .. #r.sh .. " at sea") or ""), 12, T.muted, SANS, 3)
 			local tk, free = Rigs.Tk(r), Rigs.TkFree(r, now)
 			text(rr, #tk > 0 and ("🛳️ Tankers: %d/%d in port"):format(#free, #tk) or "No tankers yet: oil only leaves the rig by ship", 12, T.muted, SANS, 4)
@@ -4371,7 +4371,7 @@ local function renderPhone(target, appKey, plain)
 			for _, x in ipairs(o) do
 				n += 1
 				local r = row(body, n)
-				text(r, ("%s · %s · %d min · %s"):format(x.n, money(x.price), math.ceil(x.min), x.note), 13, T.ink, SANS, 1)
+				text(r, ("%s · %s · %d min · %s"):format(x.n, money(math.floor(x.price * (Travel.Disc(state, here, tv.dest, x.m)) * 100 + 0.5) / 100), math.ceil(x.min), x.note), 13, T.ink, SANS, 1)
 				local dest = tv.dest
 				pill(buttonRow(r, 2), "Go", "solid", function()
 					act("travel", "go", dest, x.m)
@@ -4441,7 +4441,7 @@ local function renderPhone(target, appKey, plain)
 				end)
 			end
 		end
-		local gs = Travel.GovSt(table.clone(state))
+		local gs = Travel.GovSt(setmetatable({ a1 = table.clone(state.a1 or { own = false, tl = 1 }), g1 = state.g1, s1 = state.s1, luxv = state.luxv }, { __index = state }))
 		n += 1
 		section(body, "🏛 Government transport" .. (Travel.Gov(gs) and "" or " · win an office to use it"), n)
 		n += 1

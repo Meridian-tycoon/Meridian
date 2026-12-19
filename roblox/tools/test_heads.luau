@@ -117,7 +117,7 @@ ok = St.Act(h, { now = now }, "hire", "nrg")
 check("can't hire the same desk twice", not ok and h.cash == 1e9 - 6000 * 5)
 ok = St.Act(h, { now = now }, "hire", "wh")
 check("Warehouse head needs a logistics center", not ok)
-check("new heads draw wages", St.Upkeep(h) == 6000)
+check("new heads draw wages (web ofPay: WAGECUT 0.95)", St.Upkeep(h) == 5700)
 local poor = with(nil)
 poor.cash = 100
 check("no hire without the bonus", not St.Act(poor, { now = now }, "hire", "log") and poor.cash == 100)

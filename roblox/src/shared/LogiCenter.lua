@@ -240,7 +240,7 @@ end
 function LC.Mkt(s, ci)
 	local a = {}
 	for _, x in pairs(((s.pmk or {}).esc) or {}) do
-		if type(x) == "table" and x.c == tonumber(ci) and x.src == "lc" and type(x.q) == "number" and x.q > 0 then
+		if type(x) == "table" and not x.pend and x.c == tonumber(ci) and x.src == "lc" and type(x.q) == "number" and x.q > 0 then
 			table.insert(a, { g = x.g, q = x.q, p = x.px, w = "Other players", sold = 0 })
 		end
 	end
