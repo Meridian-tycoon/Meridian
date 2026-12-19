@@ -2298,6 +2298,7 @@ task.spawn(function()
 				local opd = Economy.OpByKey[b.op]
 				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s, Economy.IsDev(player))
 				up *= (opd and Research.Up(s, opd) or 1) * More.mods.baz.UpMult(s)
+				-- web runIndustry (index.html:1656) output = effHa*thr*ievM*crewF: no govMult/siteLaw on site output
 				upkeep += up -- web indUpkeep: no wage law or staff bonus on sites; siteLaw is on the sale price (Sites.SellGood)
 			end
 			-- auto-sell is per city depot and needs an HQ in that country; 3% handling cut (web S.auto)

@@ -169,7 +169,7 @@ do
 	check("service all twice refused", not F.ServiceAll(s))
 end
 
--- ---------- daily upkeep: once a day, no back-charge, never below zero ----------
+-- ---------- daily upkeep: once per day crossed (web accrue runs fxDay per game hour, offline too), never below zero ----------
 do
 	local s = { cash = 1e6, fleet = { { id = 1, type = "truck", city = 1, paid = 60000, cond = 100 }, { id = 2, type = "ship", city = 1, paid = 12e6, cond = 0 } } }
 	check("old save: no back-charge on first tick", F.Day(s) == 0 and s.cash == 1e6)
@@ -181,7 +181,7 @@ do
 	clock += 3600 * 50
 	local c0 = s.cash
 	F.Day(s)
-	check("50 days offline: charged one day only", near(c0 - s.cash, want))
+	check("50 days offline: charged once per day (web accrue)", near(c0 - s.cash, 50 * want), c0 - s.cash)
 	s.cash = 1000
 	clock += 3600
 	F.Day(s)

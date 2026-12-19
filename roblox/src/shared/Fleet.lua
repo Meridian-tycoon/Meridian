@@ -377,40 +377,47 @@ function Fleet.Ton(s, g, q, log)
 		table.insert(log, ("Freight reputation: %s. Hire fees -%d%%, +%d shipment slots"):format(b.n, rnd(b.disc * 100), b.jobs))
 	end
 end
--- web fxDay upkeep: once per game day while you play (no back-charging for days offline), never more than the cash on hand.
--- The first call of a session only starts the clock (joining at hh:59 used to charge twice within a minute).
-local seen = setmetatable({}, { __mode = "k" })
+-- web fxDay upkeep: accrue (index.html ~4374) runs simDay -> fxDay for every game hour crossed, offline too (capped at OFFCAP=720),
+-- so missed days are charged here once each. Shared/Offline.lua does not charge fleet upkeep, so nothing is charged twice; the
+-- persisted f.day marker (set to the current day for new saves) stops a rejoin from paying the same day again.
+-- Each day's pay is capped by the cash on hand, as on the web.
+Fleet.OFFCAP = 720
 function Fleet.Day(s, now, log)
 	local f = Fleet.FX(s)
 	local day = Fleet.GameDay(now)
-	if not seen[s] then
-		seen[s] = true
-		f.day = math.max(f.day, day)
+	if f.day <= 0 then -- unset marker (blank fx table): start the clock, nothing to back-charge
+		f.day = day
 		return 0
 	end
 	if day <= f.day then
 		return 0
 	end
+	local n = math.min(day - f.day, Fleet.OFFCAP)
 	f.day = day
-	for _, v in ipairs(s.fleet or {}) do -- web fxDay: fxMgr on every vehicle once a day
-		Fleet.Mgr(s, v)
-	end
-	-- web fxDay: a fuel spike or crash that starts today is logged ("Fuel prices spike: freight is dearer")
-	local W0 = Fleet.FuelWalk(day - 1)
-	local W = Fleet.FuelWalk(day)
-	if W.ev and not (W0.ev and W0.ev.up == W.ev.up and W0.ev.left == W.ev.left + 1) and log then
-		table.insert(log, W.ev.up and "Fuel prices spike: freight is dearer" or "Fuel prices crash: freight is cheaper")
-	end
 	local tot = 0
-	for _, v in ipairs(s.fleet or {}) do
-		tot += Fleet.Upkeep(v)
+	for i = 1, n do
+		for _, v in ipairs(s.fleet or {}) do -- web fxDay: fxMgr on every vehicle once a day
+			Fleet.Mgr(s, v)
+		end
+		local d = day - n + i
+		-- web fxDay: a fuel spike or crash that starts today is logged ("Fuel prices spike: freight is dearer")
+		local W0 = Fleet.FuelWalk(d - 1)
+		local W = Fleet.FuelWalk(d)
+		if i == n and W.ev and not (W0.ev and W0.ev.up == W.ev.up and W0.ev.left == W.ev.left + 1) and log then
+			table.insert(log, W.ev.up and "Fuel prices spike: freight is dearer" or "Fuel prices crash: freight is cheaper")
+		end
+		local up = 0
+		for _, v in ipairs(s.fleet or {}) do
+			up += Fleet.Upkeep(v)
+		end
+		local pay = math.min(up, math.max(0, tonumber(s.cash) or 0))
+		if pay > 0 then
+			s.cash -= pay
+			f.paid += pay
+			tot += pay
+		end
 	end
-	local pay = math.min(tot, math.max(0, tonumber(s.cash) or 0))
-	if pay > 0 then
-		s.cash -= pay
-		f.paid += pay
-	end
-	return pay
+	return tot
 end
 -- web fxService: parked vehicles only; the fee is worked out here from the saved condition, never from the client
 function Fleet.Service(s, id)

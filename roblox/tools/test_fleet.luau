@@ -271,7 +271,7 @@ do
 	u.unhT = {}
 	F.Run(u)
 	check("unloads once habitable", v.cargo == nil or v.cargo.q ~= 10)
-	-- fxDay: the first call of a session never charges
+	-- fxDay: an unset day marker (0) starts the clock without charging
 	local d = S(1e6, { { id = 1, type = "truck", city = 1, paid = 60000 } })
 	d.fx = { tons = 0, paid = 0, svc = 0, day = 0 }
 	check("join: no charge", F.Day(d, os.time()) == 0 and d.cash == 1e6)
@@ -289,6 +289,28 @@ if type(serverSrc) == "string" then
 	check("auto-line off after every load (web S.aline = false)", serverSrc:find("s.aline = nil -- web: Auto-line is off after every load", 1, true) ~= nil)
 	check("server vupall", serverSrc:find("Fleet.MaxAll(s)", 1, true) ~= nil)
 	check("old sale price gone", serverSrc:find("%(v.paid or Fleet.ByKey%[v.type%].cost%) %* 0.6") == nil)
+end
+
+-- Fleet.Day: persisted f.day stops double charges; missed days (offline / at join) are charged once each, capped at 720
+do
+	local T = 3600 * 500000
+	local s = S(1e9, { { id = 1, type = "truck", city = 1 } })
+	local f = F.FX(s)
+	f.day = F.GameDay(T)
+	local u = F.Upkeep(s.fleet[1])
+	check("same day: no charge", F.Day(s, T + 10) == 0 and s.cash == 1e9)
+	local c0 = s.cash
+	local p1 = F.Day(s, T + 3600)
+	check("rejoin after one day boundary pays once", math.abs(p1 - u) < 1e-6 and math.abs(s.cash - (c0 - u)) < 1e-6, p1)
+	check("calling again the same day pays nothing", F.Day(s, T + 3700) == 0)
+	-- fresh session table (as after a rejoin) with the saved marker: no repeat charge
+	local s2 = S(1e9, s.fleet)
+	s2.fx = s.fx
+	check("rejoin same day: no double charge", F.Day(s2, T + 3800) == 0 and s2.cash == 1e9)
+	local p3 = F.Day(s, T + 3600 * 4)
+	check("three missed days charged three times", math.abs(p3 - 3 * u) < 1e-3 * u, p3)
+	local p4 = F.Day(s, T + 3600 * 2000)
+	check("missed days capped at 720", math.abs(p4 - 720 * u) < 1e-3 * u, p4)
 end
 
 print(("fleet: %d passed, %d failed"):format(pass, fail))

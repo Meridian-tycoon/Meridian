@@ -147,6 +147,12 @@ function Sites.Install(handlers)
 		if not (b and c and n and n >= 1) then
 			return false, "Unknown business"
 		end
+		do
+			local why = Travel.Here(s, ci)
+			if why then
+				return false, why
+			end
+		end
 		if Retail.Count(s, ci, key) < 1 then
 			return false, "Open the first one yourself"
 		end

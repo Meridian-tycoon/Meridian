@@ -182,6 +182,16 @@ do
 	table.insert(poor.shops, { id = 99, k = "cart", city = C3, level = 1 })
 	H.buyshopn(nil, poor, "cart", C3, 10)
 	check("stops when the cash runs out", #poor.shops == 3 and poor.cash >= 0)
+	-- buyshopn refuses a city you're not in (same Travel.Here guard as buyshop)
+	local away = st()
+	table.insert(away.shops, { id = 98, k = "cart", city = C3, level = 1 })
+	local h0, c1 = Mods.Travel.Here, away.cash
+	Mods.Travel.Here = function()
+		return "Travel there first"
+	end
+	local okA, whyA = H.buyshopn(nil, away, "cart", C3, 5)
+	Mods.Travel.Here = h0
+	check("open N refused away from the city", not okA and whyA == "Travel there first" and #away.shops == 1 and away.cash == c1, whyA)
 	-- sell the city: resale values + half the manager
 	local m = st(0)
 	m.shops = { { id = 1, k = "cart", city = C3, level = 2 }, { id = 2, k = "cart", city = C2 or 1, level = 1 } }
