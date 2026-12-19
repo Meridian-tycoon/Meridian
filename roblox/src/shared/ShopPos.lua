@@ -27,7 +27,21 @@ function SP.Auto(key, c)
 	return c.lat + math.sin(a) * r / 111, c.lon + math.cos(a) * r / 111 / math.cos(math.rad(c.lat))
 end
 function SP.Key(x)
-	return "shop:" .. tostring(x.id)
+	return x.lc and tostring(x.id) or "shop:" .. tostring(x.id)
+end
+-- your shops plus your logistics centers (web entities: key lc:<city>, r [2, 5] km; lcmove moves it), as pin items
+function SP.Items(s)
+	local out = {}
+	for _, x in ipairs(s.shops or {}) do
+		table.insert(out, x)
+	end
+	for k, L in pairs(type(s.lc) == "table" and s.lc or {}) do
+		local ci = tonumber(k)
+		if ci and Data.Cities[ci] and type(L) == "table" then
+			table.insert(out, { id = "lc:" .. ci, city = ci, lc = true, level = tonumber(L.lv) or 1 })
+		end
+	end
+	return out
 end
 -- where shop x sits: {lat, lon, placed}
 function SP.Get(s, x)
@@ -39,21 +53,29 @@ function SP.Get(s, x)
 	if not c then
 		return nil
 	end
-	local la, lo = SP.Auto(SP.Key(x), c)
+	local la, lo
+	if x.lc then
+		local a, r = hash01(SP.Key(x) .. "a") * math.pi * 2, 2 + hash01(SP.Key(x) .. "r") * 3
+		la, lo = c.lat + math.sin(a) * r / 111, c.lon + math.cos(a) * r / 111 / math.cos(math.rad(c.lat))
+	else
+		la, lo = SP.Auto(SP.Key(x), c)
+	end
 	return la, lo, false
 end
 function SP.Km(c, lat, lon)
 	return math.sqrt(((lat - c.lat) * 111) ^ 2 + ((lon - c.lon) * 111 * math.cos(math.rad(c.lat))) ^ 2)
 end
 
--- server: action shoppos (id, lat, lon). Never trusts the client: own shop, finite numbers, within 40 km of its city.
+-- server: action shoppos (id, lat, lon). Never trusts the client: own shop (or "lc:<city>" for your logistics center there),
+-- finite numbers, within 40 km of its city.
 function SP.Set(s, id, lat, lon)
-	id, lat, lon = tonumber(id), tonumber(lat), tonumber(lon)
+	local lcId = type(id) == "string" and #id < 12 and id:match("^lc:(%d+)$")
+	id, lat, lon = lcId and id or tonumber(id), tonumber(lat), tonumber(lon)
 	if not (id and lat and lon) or lat ~= lat or lon ~= lon or math.abs(lat) > 90 or math.abs(lon) > 180 then
 		return false, "Pick a spot on the map"
 	end
 	local x
-	for _, y in ipairs(s.shops or {}) do
+	for _, y in ipairs(SP.Items(s)) do
 		if y.id == id then
 			x = y
 		end
@@ -67,6 +89,9 @@ function SP.Set(s, id, lat, lon)
 	end
 	s.spos = type(s.spos) == "table" and s.spos or {}
 	s.spos[tostring(id)] = { lat = math.floor(lat * 1e6 + 0.5) / 1e6, lon = math.floor(lon * 1e6 + 0.5) / 1e6 }
+	if x.lc then
+		return true, ("Logistics center moved in %s"):format(c.name) -- web lcmove
+	end
 	return true, ("%s placed"):format(Retail().ByKey[x.k] and (x.cn or Retail().ByKey[x.k].name) or "Shop")
 end
 -- drop positions of shops you no longer own (called with the action)
@@ -75,7 +100,7 @@ function SP.Tidy(s)
 		return
 	end
 	local own = {}
-	for _, y in ipairs(s.shops or {}) do
+	for _, y in ipairs(SP.Items(s)) do
 		own[tostring(y.id)] = true
 	end
 	for k in pairs(s.spos) do
@@ -181,7 +206,7 @@ function SP.Sync(s)
 	end
 	local parts = {}
 	if ci then
-		for _, x in ipairs(s.shops or {}) do
+		for _, x in ipairs(SP.Items(s)) do
 			if x.city == ci then
 				local la, lo = SP.Get(s, x)
 				table.insert(parts, ("%s:%s:%s:%s:%s"):format(x.id, x.k, x.level or 1, la, lo))
@@ -210,7 +235,7 @@ function SP.Sync(s)
 		folder.Parent = workspace
 	end
 	local c = Data.Cities[ci]
-	for _, x in ipairs(s.shops or {}) do
+	for _, x in ipairs(SP.Items(s)) do
 		if x.city == ci and #pins < 60 then -- web XMAP: extra buildings beyond 50 a city stay list-only
 			local la, lo, placed = SP.Get(s, x)
 			local dx, dz = SP.XZ(c, la, lo)
@@ -235,7 +260,7 @@ function SP.Sync(s)
 			l.TextSize = 12
 			l.TextTruncate = Enum.TextTruncate.AtEnd
 			local b = Retail().ByKey[x.k]
-			l.Text = ("🏪 %s · Lv %d · %s"):format(x.cn or (b and b.name) or x.k, x.level or 1, SP.Addr(c, la, lo))
+			l.Text = ("%s %s · Lv %d · %s"):format(x.lc and "📦" or "🏪", x.lc and "Logistics center" or x.cn or (b and b.name) or x.k, x.level or 1, SP.Addr(c, la, lo))
 			bb.Size = UDim2.fromOffset(230, 24)
 			l.Parent = bb
 			local cr = Instance.new("UICorner")

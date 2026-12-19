@@ -230,6 +230,9 @@ local function step(s, pj, log, t)
 		d.w += 1
 		return
 	end
+	if w == "rad" and (pj.sk or 0) > 0 then
+		pj.sk -= 1 -- web pj.sk is an end time: a strike runs out even while the city is uninhabitable
+	end
 	if w ~= "" then
 		return
 	end

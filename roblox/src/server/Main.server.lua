@@ -763,15 +763,14 @@ function handlers.mktdev(player, s, kind, ...)
 	if not Economy.IsDev(player) then
 		return false, "Dev only"
 	end
-	if kind == "crash" then
-		MKT.crash = os.clock()
-		for _, st in pairs(states) do
-			logLine(st, "Markets: a crash wipes out most of the value of stocks and crypto")
-		end
-		return true, "Dev: market crash started (recovers over 10 min)"
-	elseif kind == "end" then
-		MKT.crash = nil
-		return true, "Dev: crash ended"
+	if kind == "crash" or kind == "end" then
+		-- web world/mkt px._mktc: every server runs the same crash (MessagingService meridia_rpl, field mc = start time, 0 = end)
+		local t0 = kind == "crash" and os.time() or 0
+		MKT.mcGo(t0)
+		task.spawn(pcall, function()
+			game:GetService("MessagingService"):PublishAsync("meridia_rpl", { mc = t0 })
+		end)
+		return true, t0 > 0 and "Dev: market crash started (recovers over 10 min)" or "Dev: crash ended"
 	end
 	return require(Shared:WaitForChild("MktDev")).Act(MKT, kind, ...)
 end
@@ -2494,7 +2493,7 @@ if not workspace:FindFirstChild("Baseplate") then
 end
 
 -- Market ticks every 10 s: MKT.sm:Run steps the prices on the lease holder only and syncs the shared record (Shared/SharedMarket.lua).
--- The dev crash (MKT.cf) stays per server: it only scales the shown / traded price here.
+-- The dev crash (MKT.cf, start time MKT.crash) reaches every server over meridia_rpl; it scales the shown / traded price.
 task.spawn(function()
 	mktCandles(MKT.sm:Tick(os.time())) -- first read: follow, take the market, or fall back to a local one
 	while true do
@@ -2516,7 +2515,7 @@ task.spawn(function()
 		-- dev market crash (web mktCrashF, MKTC): prices dip to 14% and recover over 10 minutes
 		local cf = 1
 		if MKT.crash then
-			local t = (os.clock() - MKT.crash) / 600
+			local t = (os.time() - MKT.crash) / 600
 			if t >= 1 then
 				MKT.crash = nil
 			elseif t > 0 then
@@ -2570,6 +2569,16 @@ do
 			end)
 		end
 	end
+	MKT.mcGo = function(t0) -- dev crash start (t0 > 0, os.time) or end (0); a start is logged once per server
+		if t0 > 0 and t0 ~= MKT.crash and os.time() - t0 < 600 then
+			MKT.crash = t0
+			for _, st in pairs(states) do
+				logLine(st, "Markets: a crash wipes out most of the value of stocks and crypto")
+			end
+		elseif t0 == 0 then
+			MKT.crash = nil
+		end
+	end
 	Army.OnWmd = function(by)
 		start(by, nil, false)
 	end
@@ -2579,6 +2588,8 @@ do
 				local d = type(m) == "table" and m.Data
 				if type(d) == "table" and type(d.t0) == "number" then
 					start(d.by, d.t0, true)
+				elseif type(d) == "table" and type(d.mc) == "number" then
+					MKT.mcGo(d.mc)
 				end
 			end)
 		end)

@@ -290,6 +290,19 @@ do
 	check("dev deal free", St.Act(s6, { now = now, dev = true }, "deal", 1) and s6.cash == 10)
 end
 
+-- ofEvCost uses ofGain: max(1000, round(max(pay x 5, gain x 3) / 1000) x 1000)
+do
+	local s = { off = { d = { cfo = { at = os.time(), nm = "X" } } } }
+	local d0 = math.floor(os.time() / 3600) * 3600
+	local base = St.EvCost(s, "cfo", d0 + 5)
+	check("deal cost: no gain -> pay x5", base == math.max(1000, math.floor(St.Pay(s, "cfo") * 5 / 1000 + 0.5) * 1000), base)
+	St.Sav(s, "cfo", 5e6, d0 + 10)
+	check("deal cost: gain x3 when larger", St.EvCost(s, "cfo", d0 + 20) == 15e6, St.EvCost(s, "cfo", d0 + 20))
+	s.off.d.hr = { at = os.time(), nm = "H" }
+	local g = St.Gain(s, "hr", d0)
+	check("hr gain = 15% of other heads' base wage", math.abs(g - St.Pay(s, "cfo") / 0.85 * 0.15) < 1e-6, g)
+	check("no head: gain 0", St.Gain(s, "law", d0) == 0)
+end
 print(("heads: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

@@ -348,6 +348,19 @@ ok, msg = CM.TkBuy(B, "Japan", now, {})
 check("tkbuy refused while s.csb holds it", not ok and B.cash == 1e16 and not (B.pol.own and B.pol.own.Japan), msg)
 check("tkbuy other country fine", (CM.TkBuy(B, "Chile", now, {})))
 
+-- opCap: a doc already holding CB.C.opCap results refuses new money ops without writing (the save refunds)
+do
+	local d = deep(store.v)
+	d.ops = {}
+	for i = 1, CB.C.opCap do
+		d.ops["x" .. i] = { a = 1, t = now }
+	end
+	local nd, res = CB.TOp(d, { id = "cap1", c = "Canada", t = "dep", k = "war", amt = 5000, at = now }, 7, now)
+	check("opCap: refused, nothing written", nd == nil and type(res) == "table" and res.a == 0 and (res.why or ""):find("busy") ~= nil, res and res.why)
+	d.ops.x1 = nil
+	local nd2, res2 = CB.TOp(d, { id = "cap2", c = "Canada", t = "dep", k = "war", amt = 5000, at = now }, 7, now)
+	check("opCap: one below the cap applies", nd2 ~= nil and res2.a == 5000, res2 and res2.why)
+end
 print(("cabinet: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("cabinet tests failed")

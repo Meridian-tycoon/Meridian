@@ -729,7 +729,9 @@ end
 
 -- repeat trade runs (web shpRep): at the trade target sell and fly home, at Sol fly back out; anything that stops the run turns repeat off.
 -- dep is when the new leg leaves (the arrival time, no older than the away cap, like the web's max(now, Date.now() - away)).
-repLeg = function(s, g, sh, dep, now, log)
+-- sold: the ship just sold cargo at Sol (web shpArrive calls shpRep only after a sale at the home port, so a ship sent home by
+-- hand with no cargo just docks and keeps the flag).
+repLeg = function(s, g, sh, dep, now, log, sold)
 	local K, rt = D.SHP[sh.k], tonumber(sh.rt)
 	local sy = rt and BY[rt]
 	local function stop(w)
@@ -743,14 +745,17 @@ repLeg = function(s, g, sh, dep, now, log)
 		return -- no trade run yet: repeat stays on until the first sale sets the target (web keeps rp too)
 	end
 	if sh.loc ~= rt and sh.loc ~= 0 then
-		return -- sent somewhere else by hand: carry on once it is back at Sol
+		return -- sent somewhere else by hand: carries on after its next sale at Sol
+	end
+	if sh.loc == 0 and not sold then
+		return
+	end
+	if sy.gi ~= gxOf(0) then -- web shpRep: gxOf(rt) !== gxOf(loc) (home port Sol is in the first galaxy)
+		return stop("the route is in another galaxy")
 	end
 	local st = D.St(s, sy.sp)
 	if not st or st < -20 or hostile(s, sy.gi, now) == sy.sp then
 		return stop(("the %s won't trade"):format(D.SP[sy.sp].n))
-	end
-	if sy.gi > (g.gx or 1) then
-		return stop("the route is in a galaxy you can't reach")
 	end
 	if sh.loc == rt then
 		local ok, m = D.Buy(s, sh)
@@ -1070,11 +1075,12 @@ function D.Tick(s, log, ctx)
 				table.insert(log, ("🚀 %s docked at %s"):format(sh.n, D.SysName(sh.loc)))
 			end
 			D.RtAdd(s, from, sh.loc) -- web shpArrive: rtAdd(sh.from, s.id)
+			local sold = not lost and sh.loc == 0 and type(sh.cg) == "table"
 			if not lost then
 				sell(s, g, sh, log)
 			end
 			if not lost and sh.rp then
-				repLeg(s, g, sh, math.max(arr, now - D.ICS.away * DAY), now, log)
+				repLeg(s, g, sh, math.max(arr, now - D.ICS.away * DAY), now, log, sold)
 			end
 		end
 	end

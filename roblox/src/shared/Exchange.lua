@@ -60,18 +60,32 @@ function X.MgrSal(s)
 	end
 	return math.floor(0.95 * X.C.mgrSal * (1 + 0.1 * (lv - 1)) * (staff().Has(s, "hr") and 0.85 or 1) + 0.5)
 end
--- web exAiVol: AI funds' volume an hour through your exchange (the web's hourly x0.85-1.15 wobble is not ported: Gross stays as before)
-function X.AiVol(s, act)
-	if not X.Own(s) then
-		return 0
+-- web ipoHash (FNV-1a, 0..1), as ExDash.Hash
+local function fnv(str)
+	local h = 2166136261
+	for i = 1, #str do
+		h = bit32.bxor(h, string.byte(str, i))
+		local lo, hi = h % 65536, h // 65536
+		h = (lo * 16777619 + ((hi * 16777619) % 65536) * 65536) % 4294967296
 	end
-	return X.C.ai * act * X.Boost(s)
+	return (h % 100000) / 100000
 end
-function X.Gross(s, act)
+-- web exAiVol: wobble x0.85-1.15 that changes every real hour (ipoHash("exai:" + hour)); the same for every server
+function X.Wob(now)
+	return 0.85 + 0.3 * fnv("exai:" .. math.floor((tonumber(now) or os.time()) / 3600))
+end
+-- web exAiVol: AI funds' volume an hour through your exchange (now optional: os.time())
+function X.AiVol(s, act, now)
 	if not X.Own(s) then
 		return 0
 	end
-	return X.C.base * act * X.Boost(s) + X.AiVol(s, act) * X.C.com
+	return X.C.ai * act * X.Boost(s) * X.Wob(now)
+end
+function X.Gross(s, act, now)
+	if not X.Own(s) then
+		return 0
+	end
+	return X.C.base * act * X.Boost(s) + X.AiVol(s, act, now) * X.C.com
 end
 -- web exDay: today's stats; a new day moves yesterday into the 14-day history. Old saves get the fields here.
 function X.Day(s, now)
@@ -104,11 +118,11 @@ function X.Day(s, now)
 	x.d = d
 	return x
 end
-function X.Hr(s, act)
+function X.Hr(s, act, now)
 	if not X.Own(s) then
 		return 0
 	end
-	return X.Gross(s, act) - X.MgrSal(s)
+	return X.Gross(s, act, now) - X.MgrSal(s)
 end
 function X.Tick(s, hours, act, now)
 	if not X.Own(s) then
@@ -117,13 +131,13 @@ function X.Tick(s, hours, act, now)
 	if s.exch.mgr == 1 and not tonumber(s.exch.mat) then
 		s.exch.mat = os.time() -- old saves: the manager's levels count from now
 	end
-	local v = X.Hr(s, act) * hours
+	local v = X.Hr(s, act, now) * hours
 	s.exch.cap = num(s.exch.cap) + v
 	s.exch.tot = num(s.exch.tot) + math.max(0, v)
 	-- web exTick: fee income, volume (base fees / EXC.take + AI volume) and AI volume of the period go to today's stats
 	local x = X.Day(s, now)
 	local hr = math.max(0, num(hours))
-	local g, ai = X.Gross(s, act) * hr, X.AiVol(s, act) * hr
+	local g, ai = X.Gross(s, act, now) * hr, X.AiVol(s, act, now) * hr
 	x.d.fee += g
 	x.d.vol += (g - ai * X.C.com) / X.C.take + ai
 	x.d.ai += ai

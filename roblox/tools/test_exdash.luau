@@ -79,10 +79,10 @@ do
 	local s = { cash = 0, exch = { name = "Big Board", at = NOW - 5000, mgr = 0, cap = 123, tot = 456 } } -- old save: no d, h, lfee
 	local st = D.Stats(s, { now = NOW, act = act, px = px, open = open })
 	check("stats own", st.own and st.name == "Big Board")
-	check("stats hr = Exchange.Hr", st.hr == X.Hr(s, act))
-	check("stats gross = Exchange.Gross", st.gross == X.Gross(s, act))
-	check("gross = base*act + ai*act*com", near(X.Gross(s, act), 15e6 * act + 15e9 * act * 0.001))
-	check("stats aiHr = AiVol x 0.1%", near(st.aiHr, X.AiVol(s, act) * 0.001) and near(st.aiVol, 15e9 * act))
+	check("stats hr = Exchange.Hr", st.hr == X.Hr(s, act, NOW))
+	check("stats gross = Exchange.Gross", st.gross == X.Gross(s, act, NOW))
+	check("gross = base*act + ai*act*com", near(X.Gross(s, act, NOW), 15e6 * act + 15e9 * act * X.Wob(NOW) * 0.001))
+	check("stats aiHr = AiVol x 0.1%", near(st.aiHr, X.AiVol(s, act, NOW) * 0.001) and near(st.aiVol, 15e9 * act * X.Wob(NOW)))
 	check("stats old save zero today", st.vol == 0 and st.fee == 0 and st.n == 0 and st.ai == 0 and st.com == 0)
 	check("stats account = cap", st.acct == 123 and st.tot == 456)
 	check("stats lfee 0, lists empty", st.lfee == 0 and #st.lst == 0 and #st.cl == 0)
@@ -91,11 +91,11 @@ do
 	check("stats left the save alone", s.exch.d == nil and s.exch.h == nil)
 	-- Tick fills today's stats like web exTick
 	X.Tick(s, 0.5, act, NOW)
-	local g, ai = X.Gross(s, act) * 0.5, X.AiVol(s, act) * 0.5
+	local g, ai = X.Gross(s, act, NOW) * 0.5, X.AiVol(s, act, NOW) * 0.5
 	check("tick fee", near(s.exch.d.fee, g), s.exch.d.fee)
 	check("tick ai", near(s.exch.d.ai, ai))
 	check("tick vol = (g - ai*com)/take + ai", near(s.exch.d.vol, (g - ai * 0.001) / 0.0005 + ai))
-	check("tick cap = Hr x hours", near(s.exch.cap, 123 + X.Hr(s, act) * 0.5))
+	check("tick cap = Hr x hours", near(s.exch.cap, 123 + X.Hr(s, act, NOW) * 0.5))
 	st = D.Stats(s, { now = NOW, act = act, px = px, open = open })
 	check("stats fee today = tick", near(st.fee, g) and near(st.ai, ai))
 	-- a player trade on my own exchange (ExStock OnTrade "me")
@@ -222,8 +222,8 @@ do
 	check("feed commission = 0.1%", ok)
 	check("feed newest first", newest)
 	check("feed only $500K+", big)
-	check("feed trades today = 180 slots x n", f1.tn == 180 * math.clamp(math.floor(X.AiVol(s, act) * 10 / 3600 / 2e7 + 0.5), 1, 4), f1.tn)
-	check("feed volume = AiVol x 30 min", near(f1.vol, X.AiVol(s, act) * 0.5, 1e-9), f1.vol)
+	check("feed trades today = 180 slots x n", f1.tn == 180 * math.clamp(math.floor(X.AiVol(s, act, NOW) * 10 / 3600 / 2e7 + 0.5), 1, 4), f1.tn)
+	check("feed volume = AiVol x 30 min", near(f1.vol, X.AiVol(s, act, NOW) * 0.5, 1e-9), f1.vol)
 	check("feed top traders <= 3 sorted", #f1.tr <= 3 and #f1.tr > 0 and (not f1.tr[2] or f1.tr[1].v >= f1.tr[2].v))
 	D.Forget()
 	c.now = day0 + 3590
@@ -563,6 +563,18 @@ do
 	check("MoneyC on a fund commission", D.MoneyC(250 * X.C.com, m) == "$0.25")
 end
 
+-- web exAiVol wobble: x0.85-1.15, steady within an hour, changes between hours
+do
+	local lo, hi, diff = 9, 0, false
+	for h = 0, 47 do
+		local w = X.Wob(h * 3600 + 5)
+		lo, hi = math.min(lo, w), math.max(hi, w)
+		diff = diff or w ~= X.Wob(5)
+		check("wob same within the hour " .. h, w == X.Wob(h * 3600 + 3500))
+	end
+	check("wob in 0.85..1.15", lo >= 0.85 and hi <= 1.15, lo, hi)
+	check("wob changes by hour", diff)
+end
 print(("test_exdash: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

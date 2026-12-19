@@ -42,5 +42,22 @@ check("address at the centre", SP.Addr(c, c.lat, c.lon) == c.name .. " centre")
 s.shops = {}
 SP.Tidy(s)
 check("sold shops lose their spot", next(s.spos) == nil)
+-- logistics center (web lc:<city>, r 2-5 km, lcmove)
+do
+	local s2 = { shops = {}, lc = { ["1"] = { lv = 3 } } }
+	local L = { id = "lc:1", city = 1, lc = true }
+	local la3, lo3, pl3 = SP.Get(s2, L)
+	local k3 = SP.Km(c, la3, lo3)
+	check("lc auto spot 2-5 km", not pl3 and k3 >= 1.99 and k3 <= 5.01, k3)
+	check("lc in pin items", #SP.Items(s2) == 1 and SP.Items(s2)[1].level == 3)
+	check("refuses a center you don't own", not SP.Set(s2, "lc:2", c.lat, c.lon))
+	check("refuses a junk id", not SP.Set(s2, "lc:1x", c.lat, c.lon))
+	check("moves your center", (SP.Set(s2, "lc:1", c.lat + 0.01, c.lon)) and s2.spos["lc:1"] ~= nil)
+	local _, _, pl4 = SP.Get(s2, L)
+	check("moved center is placed", pl4)
+	s2.lc = {}
+	SP.Tidy(s2)
+	check("sold center loses its spot", next(s2.spos) == nil)
+end
 print(("shoppos: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then error("test_shoppos failed") end
