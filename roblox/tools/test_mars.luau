@@ -126,6 +126,52 @@ if type(M.Dust) == "function" then
 	check("Tick runs the AI even without a Mars base", t.mbai and #t.mbai.g == 1 and #tl == 1)
 end
 
+
+-- globe spots (web mbSpot / mbBuild lng,lat; Roblox AutoSpot for old saves)
+do
+	check("spot pole", M.Spot(0, 81, {}, {}) ~= "")
+	check("spot near mine", M.Spot(0, 0, { { lng = 1, lat = 1 } }, {}) == "Too close to another building")
+	check("spot near other", M.Spot(0, 0, {}, { { lng = 0.5, lat = 0 } }) == "Too close to another player's building")
+	check("spot free", M.Spot(0, 0, { { lng = 3, lat = 0 } }, {}) == "")
+	check("spot lng shrinks with lat (cos)", M.Spot(0, 60, { { lng = 3, lat = 60 } }, {}) ~= "")
+	local s = { name = "Zed", cash = 1e13, pol = { r = 1, c = "A" }, mb = { crew = { at = 0 }, b = { { k = "hab", lv = 1 }, { k = "solar", lv = 1 } } } }
+	check("old save gets spots once", M.Pos(s) == true and tonumber(s.mb.b[1].lng) and M.Pos(s) == false)
+	check("old spots keep the gap", M.Spot(s.mb.b[2].lng, s.mb.b[2].lat, { s.mb.b[1] }, {}) == "")
+	local l1 = s.mb.b[1].lng
+	local s2 = { name = "Zed", mb = { b = { { k = "hab" } } } }
+	M.Pos(s2)
+	check("auto spot deterministic", s2.mb.b[1].lng == l1)
+	local ok, msg = M.Act(s, "build", "hab@" .. s.mb.b[1].lng .. "," .. s.mb.b[1].lat, nil, true, true)
+	check("build on a taken spot refused, no charge", not ok and s.cash == 1e13 and #s.mb.b == 2, msg)
+	ok = M.Act(s, "build", "hab@40,20", nil, true, true)
+	local nb = s.mb.b[3]
+	check("build at a spot pays once and keeps lng/lat", ok and s.cash == 1e13 - M.K.hab[3] and nb.lng == 40 and nb.lat == 20)
+	check("bad coordinates refused", not M.Act(s, "build", "hab@nan,1", nil, true, true) and not M.Act(s, "build", "hab@400,1", nil, true, true) and not M.Act(s, "build", "hab@1,85", nil, true, true) and #s.mb.b == 3)
+	M.Others = function() return { { lng = -100, lat = 0 } } end
+	check("other player's building blocks the spot", not M.Act(s, "build", "hab@-100.5,0", nil, true, true))
+	-- no free spot: refused, nothing charged (web); a crowded neighbourhood is found through the grid
+	local crowd = {}
+	for i = -40, 40 do for j = -40, 40 do table.insert(crowd, { lng = s.mb.b[1].lng + j, lat = math.clamp(s.mb.b[1].lat + i, -89, 89) }) end end
+	M.Others = function() return crowd end
+	local c0, n0 = s.cash, #s.mb.b
+	local sp = M.SPOTS
+	M.SPOTS = 50
+	ok, msg = M.Act(s, "build", "oxy", nil, true, true)
+	M.SPOTS = sp
+	check("no free spot refused, no charge", not ok and msg == "No free spot" and s.cash == c0 and #s.mb.b == n0, msg)
+	local far = {}
+	for i = 1, 3000 do far[i] = { lng = 170, lat = (i % 150) - 75 } end
+	local al, aa = M.AutoSpot({ { lng = 0, lat = 0 } }, far, "x")
+	check("auto spot ignores far others", al and M.Spot(al, aa, { { lng = 0, lat = 0 } }, far) == "")
+	M.Others = nil
+	ok = M.Act(s, "build", "oxy", nil, true, true)
+	local ob = s.mb.b[4]
+	check("bare kind gets a free spot", ok and tonumber(ob.lng) and M.Spot(ob.lng, ob.lat, { s.mb.b[1], s.mb.b[2], s.mb.b[3] }, {}) == "")
+	s.mbai = { g = { { c = "B", at = NOW - 10 * H } }, t = NOW }
+	local o = M.AiObs(s, NOW)[1]
+	check("AI bases carry spots", o and #o.b == o.n and tonumber(o.b[1].lng) and math.abs(o.b[1].lat) <= 78)
+end
+
 print(("mars: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

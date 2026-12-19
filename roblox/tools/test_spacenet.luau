@@ -216,5 +216,30 @@ end
 -- Mars record
 check("mars none", N.MarsRec({ mb = { b = {} } }, 1, "x") == nil)
 local r = N.MarsRec({ pol = { r = 2, c = "Chile" }, mb = { crew = {}, b = { { k = "hab" }, { k = "hab" }, { k = "solar" } } } }, 5, "Zed")
-check("mars rec", r and r.c == "Chile" and r.k.hab == 2 and r.nb == 3 and N.MarsSig(r) == "Chile|hab2,solar1")
+check("mars rec", r and r.c == "Chile" and r.k.hab == 2 and r.nb == 3 and N.MarsSig(r) == "Chile|hab2,solar1|0")
+-- web mbPub b "k|lng|lat": positions ride in the record, and a read keeps only known kinds with sane numbers
+r = N.MarsRec({ mb = { crew = {}, b = { { k = "hab", lng = 10.1234, lat = -5.5 }, { k = "solar" } } } }, 6, "Ann")
+check("mars rec positions", #r.p == 1 and r.p[1] == "hab|10.12|-5.50" and N.MarsSig(r):sub(-2) == "|1", r.p[1])
+mods.Mars.K.hab = { "Habitat dome" }
+local ps = N.MarsPos({ "hab|10.12|-5.50", "evil|1|1", "hab|999|0", "hab|x|1", 5, "ics|-20|30" })
+check("mars pos sanitised", #ps == 2 and ps[1].lng == 10.12 and ps[1].lat == -5.5 and ps[2].k == "ics", #ps)
+local many = {}
+for i = 1, 100 do many[i] = "hab|1|1" end
+check("mars pos capped", #N.MarsPos(many) == N.MBPOS)
+-- MARSP: clients get a compact capped copy, shared fairly between bases
+local big = {}
+for i = 1, 200 do
+	local p = {}
+	for j = 1, 60 do p[j] = { k = "hab", lng = j / 10, lat = -i / 10 } end
+	big[i] = { u = i, c = "C;|x", n = "N\tm", p = p }
+end
+local packed = N.MarsPack(big)
+local un = N.MarsUnpack(packed)
+local tot = 0
+for _, r in ipairs(un) do tot += #r.p end
+check("marsp capped", tot == N.MBCLI and #un == 200 and #packed < 40000, tot .. " " .. #packed)
+check("marsp roundtrip", un[3].u == 3 and un[3].c == "Cx" and un[3].n == "Nm" and un[3].p[2].lng == 0.2 and un[3].p[2].lat == -0.3)
+un = N.MarsUnpack(N.MarsPack({ { u = 1, c = "A", n = "a", p = { big[1].p[1] } }, { u = 2, c = "B", n = "b", p = big[2].p } }, 20))
+check("marsp leftovers go to big bases", #un[1].p == 1 and #un[2].p == 19)
+check("marsp junk", #N.MarsUnpack("x\ty\n5\tA\tb\tevil|1|1") == 1 and #N.MarsUnpack(nil) == 0)
 print(("spacenet: %d passed, %d failed"):format(pass, fail))

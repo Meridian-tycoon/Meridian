@@ -12,7 +12,7 @@
 --     founding / assault landings (m.res), publish its own sites' defence/level/garrison, post its assault flights for the warning.
 --     The transform only ever changes an entry that is the writer's own, a free site it claims, or the entry it attacks.
 --   MemoryStore sorted map "meridia_marsb_v1" key "<UserId>" = {u, n, c, k = {kind = count}, nb, at} (TTL 30 days), written when the
---     base changes (at most every 2 min) or once a day, read every 120 s (200 entries) and mirrored to attribute MARSB.
+--     base changes (at most every 2 min) or once a day, read every 120 s (200 entries); counts mirrored to attribute MARSB, a capped positions copy to MARSP (N.MarsPack).
 -- Save safety: no other player's save is ever written. A defender's server applies what the registry says about its own sites:
 --   a site now held by someone else is removed from its save; a repelled assault (hv counter above x.hv) halves its garrison once.
 --   An assault or founding is applied exactly once: the registry entry records the mission id (m / hm), so a retried transform after
@@ -21,7 +21,7 @@ local Shared = script.Parent
 local function req(n)
 	return require(Shared:WaitForChild(n))
 end
-local N = { BACK = { 5, 15, 60, 300 }, PUB = 600, ASKEEP = 3600, ASMAX = 30, HMMAX = 20, SITEW = 4, MBGAP = 120, MBDAY = 86400, MBTTL = 30 * 86400 }
+local N = { BACK = { 5, 15, 60, 300 }, PUB = 600, ASKEEP = 3600, ASMAX = 30, HMMAX = 20, SITEW = 4, MBGAP = 120, MBPOS = 60, MBCLI = 1500, MBDAY = 86400, MBTTL = 30 * 86400 }
 local function whole(v)
 	v = tonumber(v)
 	if not v or v ~= v or v == math.huge or v == -math.huge then
@@ -324,14 +324,18 @@ function N.MarsRec(s, uid, name)
 	if type(m) ~= "table" or type(m.b) ~= "table" or (#m.b == 0 and not m.crew) then
 		return nil
 	end
-	local k = {}
+	local k, p = {}, {}
 	for _, b in ipairs(m.b) do
 		if type(b) == "table" and type(b.k) == "string" then
 			k[b.k] = (k[b.k] or 0) + 1
+			-- web mbPub b: ["k|lng|lat"] so other players see each building on the Mars globe (capped at N.MBPOS)
+			if #p < N.MBPOS and tonumber(b.lng) and tonumber(b.lat) then
+				table.insert(p, ("%s|%.2f|%.2f"):format(b.k, b.lng, b.lat))
+			end
 		end
 	end
 	local g = s.pol and (s.pol.r or -1) >= 1 and s.pol.c or nil
-	return { u = uid, n = clean(name, 20), c = g and clean(g) or ("🏢 " .. clean(name, 30)), k = k, nb = #m.b }
+	return { u = uid, n = clean(name, 20), c = g and clean(g) or ("🏢 " .. clean(name, 30)), k = k, nb = #m.b, p = p }
 end
 function N.MarsSig(r)
 	if not r then
@@ -342,7 +346,76 @@ function N.MarsSig(r)
 		table.insert(t, k .. v)
 	end
 	table.sort(t)
-	return r.c .. "|" .. table.concat(t, ",")
+	return r.c .. "|" .. table.concat(t, ",") .. "|" .. #(r.p or {})
+end
+
+-- shared record positions (untrusted: other servers wrote them): {k, lng, lat} with a known kind, finite, in range
+function N.MarsPos(p)
+	local out = {}
+	local Mars = req("Mars")
+	for _, q in ipairs(type(p) == "table" and p or {}) do
+		if #out >= N.MBPOS then
+			break
+		end
+		if type(q) == "string" then
+			local k, a, b = q:match("^(%a+)|(-?[%d%.]+)|(-?[%d%.]+)$")
+			a, b = tonumber(a), tonumber(b)
+			if k and (Mars.K[k] or k == "ics") and a and b and math.abs(a) <= 180 and math.abs(b) <= 90 then
+				table.insert(out, { k = k, lng = a, lat = b })
+			end
+		end
+	end
+	return out
+end
+
+-- clients get a compact capped copy of the positions (attribute MARSP), the full list stays on the server for Mars.Others.
+-- One line per base "u<TAB>c<TAB>n<TAB>k|lng|lat;k|lng|lat", at most N.MBCLI positions in all, shared fairly between bases
+-- (each gets an equal quota first, leftovers go to the biggest bases). Your own buildings come from your own save.
+function N.MarsPack(list, cap)
+	cap = cap or N.MBCLI
+	local n = #list
+	local q = n > 0 and math.max(1, cap // n) or 0
+	local take, used = {}, 0
+	for i, r in ipairs(list) do
+		take[i] = math.min(#(r.p or {}), q, cap - used)
+		used += take[i]
+	end
+	for i, r in ipairs(list) do
+		local more = math.min(#(r.p or {}) - take[i], cap - used)
+		if more > 0 then
+			take[i] += more
+			used += more
+		end
+	end
+	local out = {}
+	local function z(x)
+		return (tostring(x or ""):gsub("[%c;|]", ""))
+	end
+	for i, r in ipairs(list) do
+		if take[i] > 0 then
+			local ps = {}
+			for j = 1, take[i] do
+				local q2 = r.p[j]
+				table.insert(ps, q2.k .. "|" .. q2.lng .. "|" .. q2.lat)
+			end
+			table.insert(out, whole(r.u) .. "\t" .. z(r.c) .. "\t" .. z(r.n) .. "\t" .. table.concat(ps, ";"))
+		end
+	end
+	return table.concat(out, "\n")
+end
+function N.MarsUnpack(str)
+	local out = {}
+	for line in tostring(str or ""):gmatch("[^\n]+") do
+		local u, c, n, ps = line:match("^(%d+)\t([^\t]*)\t([^\t]*)\t(.*)$")
+		if u then
+			local p = {}
+			for q in ps:gmatch("[^;]+") do
+				table.insert(p, q)
+			end
+			table.insert(out, { u = tonumber(u), c = c, n = n, p = N.MarsPos(p) })
+		end
+	end
+	return out
 end
 
 -- ===== server =====
@@ -555,6 +628,7 @@ function N.Install(deps)
 			end
 		end
 	end
+	local mbList = {}
 	local function readMars()
 		if not st.mb or not okNow("mb") then
 			return
@@ -576,13 +650,35 @@ function N.Install(deps)
 						k[kk] = whole(n)
 					end
 				end
-				table.insert(list, { u = whole(v.u), n = clean(v.n, 20), c = clean(v.c), k = k, nb = whole(v.nb), at = whole(v.at) })
+				table.insert(list, { u = whole(v.u), n = clean(v.n, 20), c = clean(v.c), k = k, nb = whole(v.nb), at = whole(v.at), p = N.MarsPos(v.p) })
 			end
 		end
 		table.sort(list, function(a, b)
 			return a.nb > b.nb
 		end)
-		set("MARSB", list)
+		-- clients: counts only (phone list) plus the capped positions string; the full positions stay here (Mars.Others)
+		local lite = {}
+		for _, r in ipairs(list) do
+			table.insert(lite, { u = r.u, n = r.n, c = r.c, k = r.k, nb = r.nb, at = r.at })
+		end
+		set("MARSB", lite)
+		pcall(function()
+			RS:SetAttribute("MARSP", N.MarsPack(list))
+		end)
+		mbList = list
+	end
+	-- web mbSpot checks other players' buildings: the server checks a build spot against this server's last read
+	req("Mars").Others = function(s)
+		local me = CO.UidOf and CO.UidOf(s)
+		local out = {}
+		for _, r in ipairs(mbList) do
+			if r.u ~= me then
+				for _, q in ipairs(r.p or {}) do
+					table.insert(out, q)
+				end
+			end
+		end
+		return out
 	end
 	Players.PlayerRemoving:Connect(function(p)
 		sigAt[p.UserId], sig[p.UserId], mbAt[p.UserId], mbSig[p.UserId] = nil, nil, nil, nil

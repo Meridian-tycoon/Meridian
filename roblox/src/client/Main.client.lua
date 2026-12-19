@@ -3988,6 +3988,10 @@ local function renderPhone(target, appKey, plain)
 				else
 					local e, L = Mars.Eco(state), Mars.Life(state)
 					n += 1
+					pill(buttonRow(row(body, n), 1), "🔴 Mars globe", "solid", function() -- web mgOpen (Shared/MarsGlobe.lua)
+						pcall(function() require(Shared:WaitForChild("MarsGlobe")).Open({ get = function() return state end, act = act, money = money }) end)
+					end)
+					n += 1
 					text(body, ("💰 %s/day · 🔆 power %d/%d%s · 👥 %d colonists · life support for %d of %d habitats · +%d%% bonus%s"):format(money(e.day), e.pw, e.need, e.pr < 1 and (" (income at " .. math.floor(e.pr * 100) .. "%)") or "", L.pop, L.ok, L.hab, math.floor(e.bonus * 100), mb.earned and (" · earned " .. money(mb.earned)) or ""), 12, T.good, SANS, n)
 					local cnt = {}
 					for _, b in ipairs(mb.b) do
