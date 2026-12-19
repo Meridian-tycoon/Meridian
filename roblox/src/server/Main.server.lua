@@ -2053,6 +2053,7 @@ task.spawn(function()
 			pcall(function()
 				ods:SetAsync(tostring(player.UserId), math.max(0, math.floor(netWorth(s) / 1000)))
 			end)
+			player:SetAttribute("Sats", math.floor(tonumber(s.sats) or 0)) -- MissionCtl player space programs card
 		end
 		local ok2, pages = pcall(function()
 			return ods:GetSortedAsync(false, 25)
