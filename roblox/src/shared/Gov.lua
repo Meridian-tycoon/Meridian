@@ -385,8 +385,23 @@ function Gov.Act(s, a, n, x, y, isDev)
 		if not isDev and (g.rDen or 0) > os.time() then
 			return false, ("The %s government refused you recently. Try again in %d min."):format(n, math.ceil((g.rDen - os.time()) / 60))
 		end
+		-- wave 7 (Shared/Commons.lua, web rsApply / rsCancel): withdraw a waiting application, self-approve where you govern,
+		-- or apply to the player who governs n (fee held until they decide); nil = no player government there
+		if Gov.PermitHook and (g.rReq or s.cash >= Gov.RSQ) then
+			local r1, r2 = Gov.PermitHook(s, n, isDev)
+			if r1 ~= nil then
+				return r1, r2
+			end
+		elseif g.rReq then
+			return false, "Your application is already waiting"
+		end
 		if s.cash < Gov.RSQ then
 			return false, "Need " .. money(Gov.RSQ) .. " for the licence"
+		end
+		if not g.rReq and s.pol and s.pol.c == n and (s.pol.r or -1) >= 1 then
+			s.cash -= Gov.RSQ
+			g.rPermit = true
+			return true, "You govern here: licence granted"
 		end
 		if isDev or math.random() < Gov.AiOdds(s, n) then
 			s.cash -= Gov.RSQ

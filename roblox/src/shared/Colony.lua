@@ -331,6 +331,8 @@ end
 -- web tfPct / tfMs: Mars terraforming (Shared/Mars.lua s.mb.tf, this save's own meter); read only, no s.mb is created here
 function CO.TfPct(s)
 	local tf = type(s.mb) == "table" and tonumber(s.mb.tf) or 0
+	local okM, Mars = pcall(require, Shared:WaitForChild("Mars"))
+	tf = okM and type(Mars) == "table" and Mars.Tot and Mars.Tot(tf) or tf -- the shared meter when online (Commons.lua)
 	if not (tf > 0) then
 		return 0
 	end
