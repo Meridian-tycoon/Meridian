@@ -2,7 +2,7 @@
 -- God's Scythe (web SCY, developer satellite) and the personal bunker with its vault (web BUNKCFG, VAULT_CAP).
 -- s.deep = {lv, ut, sys = {id = 1 scouted | 2 surveyed}, pr = {{id, due}}, pc = {species}, sp = {i = {c, st, gd, calm}}, ships = {{id, k, n, loc, to, eta, tr}},
 --           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt, tech = {k = species}, rt = {"a|b" = runs}}; ship fields from, rp, rt; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
--- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
+-- Roblox: the galaxy is a list (web glxGen's 150 systems a galaxy, no 3D map); ship fuel is paid in cash at launch; a raid or battle is one roll.
 -- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on the city you stand in
 -- goes through Death.Hit (web bunkPlayer): cash loss and wounds, or GAME OVER for a nuke, H-bomb or ICBM.
 -- Before the bunker roll, an ICBM on the city you're in asks Travel.Evac (Air One Evacuation, web evLand in bunkPlayer): if Air One gets
@@ -23,7 +23,7 @@ local D = { KEY = "deep" }
 local DAY = 3600
 local HR = DAY / 24
 D.ICS = { lvMax = 10, full = 6.75e12, ore = 30000, upk = 2e9, upMul = 0.5, oreUp = 10000, needB = 10, away = 7 }
-D.GLXN = { "Milky Way", "Andromeda Reach", "Cygnus Veil", "Hydra Wheel" }
+D.GLXN = { "Andromeda Reach", "Cygnus Veil", "Hydra Wheel", "Orion Drift" } -- web GLXN
 D.GXT = { { cv = 1, rk = 1 }, { cv = 1.5, rk = 1.25, lv = 6, t = "gatedrive" }, { cv = 2, rk = 1.5, lv = 8, t = "deepgate" }, { cv = 3, rk = 2, lv = 10, t = "fargate" } }
 -- web SHPCFG jump rolls (fail/drift/loss on arrival, rep = repair cost share of the ship price)
 D.JUMP = { fail = 0.06, drift = 0.08, loss = 0.01, rep = 0.02 }
@@ -44,7 +44,7 @@ D.OP = { cost = 4e12, day = 1e11, per = 2, rv = { Iron = 1, ["Water ice"] = 1.1,
 D.RES = { "Iron", "Water ice", "Helium-3", "Rare earths", "Deuterium", "Crystals" }
 D.FUEL = 2e8 -- cash per fuel unit
 D.UNIT = 1.5e6 -- cargo value per unit at a trade
-D.NSYS = 24
+D.NSYS = 149 -- systems a galaxy besides Sol (web glxGen makes 150; Sol is id 0)
 D.SCY = { cost = 50e9, days = 14, nuke = 8e9, plague = 4e9, bs = 20e9, nukeCd = 2, plagueCd = 3, reapCd = 1, sunCd = 1, shel = 2, calm = 0.5, bless = 1.25, scorch = 0.5 }
 -- web SCY.stlCost / laser / flare / drone / gear (scyRestock): bought with cash, kept on s.scy
 D.SCYG = { stl = { 5e9, 8e9, 12e9, 18e9, 25e9 }, laser = 6e9, flare = 3e9, drone = 2e9, gear = { cam = 4e9, shield = 6e9, mirror = 5e9, thr = 7e9 } }
@@ -115,29 +115,73 @@ local function rng(seed)
 		return (x - 1) / 2147483646
 	end
 end
-local SYL = { "ar", "be", "ca", "dor", "el", "fen", "gal", "hy", "is", "jo", "kor", "lu", "mi", "nor", "os", "pra", "qu", "ri", "sol", "tu", "ur", "vel", "xa", "ze" }
-local GAL, BY = {}, {}
--- deterministic galaxies: the same systems for every player and on both sides
-local function gen()
-	if #GAL > 0 then
-		return
+-- Galaxy layout (web glxGen, 1:1): 150 systems a galaxy from the web mulberry32 seed (glxRnd), spiral arms,
+-- web names and star classes. Roblox galaxy gi = web gi + 1; web "0:0" is Sol (id 0). Ids: gi*1000 + web index.
+local U32 = 4294967296
+local function imul(a, b)
+	local al, ah = a % 65536, math.floor(a / 65536) % 65536
+	return (al * b + ((ah * b) % 65536) * 65536) % U32
+end
+local function mb32(seed) -- web glxRnd
+	local a = seed % U32
+	return function()
+		a = (a + 0x6D2B79F5) % U32
+		local t = imul(bit32.bxor(a, bit32.rshift(a, 15)), bit32.bor(1, a))
+		t = bit32.bxor((t + imul(bit32.bxor(t, bit32.rshift(t, 7)), bit32.bor(61, t))) % U32, t)
+		return bit32.bxor(t, bit32.rshift(t, 14)) / U32
 	end
+end
+D.GLXSY = { "ka", "ri", "on", "tel", "va", "xe", "mor", "dra", "sol", "qu", "ae", "zin", "pha", "lo", "ty", "bel", "cor", "nym", "gor", "is" }
+D.GLXCL = { { "O", 2 }, { "B", 5 }, { "A", 9 }, { "F", 14 }, { "G", 20 }, { "K", 24 }, { "M", 26 } }
+D.GLXSF = { "Prime", "Major", "Minor", "IV", "VII", "Nova", "" }
+D.SOL = { 55, 1, -20 }
+local GAL, BY = {}, {}
+local function gen()
 	for gi = 1, #D.GLXN do
-		local r = rng(7700417 + gi * 1013)
-		local list = {}
-		for j = 1, D.NSYS do
-			local a, d = r() * math.pi * 2, 12 + r() * 188
-			local nm = SYL[1 + math.floor(r() * #SYL)] .. SYL[1 + math.floor(r() * #SYL)]
-			if r() < 0.5 then
-				nm ..= SYL[1 + math.floor(r() * #SYL)]
+		local w = gi - 1
+		local r, arms, list = mb32(7700417 + w * 1013), 2 + w % 3, {}
+		local function pos(core)
+			local d = core and r() * 0.25 or r() ^ 0.7
+			local arm = math.floor(r() * arms)
+			local a = arm * 2 * math.pi / arms + d * 4.2 + (r() - 0.5) * (core and 6 or 0.5)
+			local rr = d * 100 + (r() - 0.5) * 5
+			return rr * math.cos(a), (r() - 0.5) * (14 * (1 - d) + 3), rr * math.sin(a)
+		end
+		local o = gi == 1 and D.SOL or { 0, 0, 0 }
+		for i = 0, 149 do
+			local sol = w == 0 and i == 0
+			local x, h, z = 55, 1, -20
+			if not sol then
+				x, h, z = pos(i < 12)
 			end
-			nm = nm:sub(1, 1):upper() .. nm:sub(2) .. (r() < 0.4 and (" " .. tostring(2 + math.floor(r() * 7))) or "")
-			local sy = { id = gi * 100 + j, gi = gi, name = nm, x = math.cos(a) * d, y = math.sin(a) * d, d = d, res = D.RES[1 + math.floor(r() * #D.RES)] }
-			table.insert(list, sy)
-			BY[sy.id] = sy
+			local c, k = r() * 100, 1
+			while c > D.GLXCL[k][2] and k < 7 do
+				c -= D.GLXCL[k][2]
+				k += 1
+			end
+			local name = "Sol"
+			if not sol then
+				local s = ""
+				for _ = 1, 2 + (r() < 0.4 and 1 or 0) do
+					s ..= D.GLXSY[1 + math.floor(r() * #D.GLXSY)]
+				end
+				name = (s:sub(1, 1):upper() .. s:sub(2) .. " " .. D.GLXSF[1 + math.floor(r() * 7)]):gsub("%s+$", "")
+			end
+			local res
+			for _ = 1, 3 + math.floor(r() * 3) do
+				local _t = r()
+				local rs = D.RES[1 + math.floor(r() * #D.RES)]
+				res = res or rs
+			end
+			if not sol then
+				local sy = { id = gi * 1000 + i, gi = gi, name = name, cl = D.GLXCL[k][1], x = x, h = h, z = z, res = res }
+				sy.d = math.floor(math.sqrt((x - o[1]) ^ 2 + (h - o[2]) ^ 2 + (z - o[3]) ^ 2) + 0.5)
+				table.insert(list, sy)
+				BY[sy.id] = sy
+			end
 		end
 		table.sort(list, function(a, b)
-			return a.d < b.d
+			return a.d < b.d or (a.d == b.d and a.id < b.id)
 		end)
 		GAL[gi] = list
 	end
@@ -150,7 +194,7 @@ local function gen()
 		local tries = 0
 		while #sp.sys < 2 and tries < 200 do
 			tries += 1
-			local sy = GAL[gi][1 + math.floor(r() * D.NSYS)]
+			local sy = GAL[gi][1 + math.floor(r() * #GAL[gi])]
 			if not sy.sp then
 				sy.sp = i
 				table.insert(sp.sys, sy.id)
@@ -161,9 +205,125 @@ local function gen()
 end
 gen()
 D.GAL, D.BY = GAL, BY
+-- Save migration (s.deepV 2): the old 24-system list (ids gi*100+j) maps onto the new layout. Species systems go to
+-- the same species' systems; the rest keep their distance rank (rank r of 24 -> the matching rank of 149/150),
+-- moved to the next free system on a clash, so no two old systems share a new id (no outpost or scan is lost).
+D.DEEPV = 2
+local OLDMAP
+function D.OldMap()
+	if OLDMAP then
+		return OLDMAP
+	end
+	OLDMAP = {}
+	local SYL = { "ar", "be", "ca", "dor", "el", "fen", "gal", "hy", "is", "jo", "kor", "lu", "mi", "nor", "os", "pra", "qu", "ri", "sol", "tu", "ur", "vel", "xa", "ze" }
+	local OG = {}
+	for gi = 1, #D.GLXN do
+		local r, l = rng(7700417 + gi * 1013), {}
+		for j = 1, 24 do
+			local _, d = r(), 12 + r() * 188
+			r()
+			r()
+			if r() < 0.5 then
+				r()
+			end
+			if r() < 0.4 then
+				r()
+			end
+			r()
+			table.insert(l, { id = gi * 100 + j, d = d })
+		end
+		table.sort(l, function(a, b)
+			return a.d < b.d
+		end)
+		OG[gi] = l
+	end
+	local r, osp = rng(424243), {}
+	for i = 1, D.AL.n do
+		local gi = (i - 1) % #D.GLXN + 1
+		r()
+		local got, tries = 0, 0
+		while got < 2 and tries < 200 do
+			tries += 1
+			local sy = OG[gi][1 + math.floor(r() * 24)]
+			if not osp[sy.id] then
+				got += 1
+				osp[sy.id] = { i, got }
+			end
+		end
+	end
+	for gi = 1, #D.GLXN do
+		local L, taken = GAL[gi], {}
+		for _, o in ipairs(OG[gi]) do
+			local q = osp[o.id]
+			local nid = q and D.SP[q[1]].sys[q[2]]
+			if nid and not taken[nid] then
+				OLDMAP[o.id], taken[nid] = nid, true
+			end
+		end
+		for rk, o in ipairs(OG[gi]) do
+			if not OLDMAP[o.id] then
+				local ix = math.clamp(math.floor((rk - 0.5) * #L / 24) + 1, 1, #L)
+				while taken[L[ix].id] do
+					ix = ix % #L + 1
+				end
+				OLDMAP[o.id], taken[L[ix].id] = L[ix].id, true
+			end
+		end
+	end
+	return OLDMAP
+end
+function D.Migrate(s, x)
+	if (tonumber(s.deepV) or 0) >= D.DEEPV then
+		return false
+	end
+	s.deepV = D.DEEPV
+	local M = D.OldMap()
+	local function m(v)
+		local n = tonumber(v)
+		return n and M[n] or v
+	end
+	local function keys(t, merge)
+		if type(t) ~= "table" then
+			return t
+		end
+		local o = {}
+		for k, v in pairs(t) do
+			local nk = tostring(m(k))
+			o[nk] = (o[nk] ~= nil and merge) and merge(o[nk], v) or v
+		end
+		return o
+	end
+	x.sys = keys(x.sys, math.max)
+	x.op = keys(x.op)
+	for _, p in ipairs(type(x.pr) == "table" and x.pr or {}) do
+		if type(p) == "table" then
+			p.id = m(p.id)
+		end
+	end
+	for _, sh in ipairs(type(x.ships) == "table" and x.ships or {}) do
+		if type(sh) == "table" then
+			sh.loc, sh.to, sh.from, sh.rt = m(sh.loc), m(sh.to), m(sh.from), m(sh.rt)
+		end
+	end
+	if type(x.rt) == "table" then
+		local o = {}
+		for k, v in pairs(x.rt) do
+			local a, b = tostring(k):match("^(%-?%d+)|(%-?%d+)$")
+			local nk = k
+			if a then
+				a, b = m(tonumber(a)), m(tonumber(b))
+				nk = a < b and (a .. "|" .. b) or (b .. "|" .. a)
+			end
+			o[nk] = math.min(D.RT.max, (tonumber(o[nk]) or 0) + (tonumber(v) or 0))
+		end
+		x.rt = o
+	end
+	return true
+end
 function D.S(s)
 	local x = type(s.deep) == "table" and s.deep or {}
 	s.deep = x
+	D.Migrate(s, x)
 	x.lv = x.lv or 0
 	x.sys = x.sys or {}
 	x.pr = x.pr or {}
@@ -288,7 +448,7 @@ local function dist(a, b)
 	if p.gi ~= q.gi then
 		return p.d + q.d
 	end
-	return math.sqrt((p.x - q.x) ^ 2 + (p.y - q.y) ^ 2)
+	return math.sqrt((p.x - q.x) ^ 2 + (p.h - q.h) ^ 2 + (p.z - q.z) ^ 2)
 end
 local function gxOf(id)
 	return id == 0 and 1 or BY[id].gi
@@ -431,7 +591,7 @@ function D.AiScout(s, now)
 					if #got >= n then
 						break
 					end
-					local id = 100 + 1 + h32(g.c .. ":sc:" .. i) % D.NSYS
+					local id = GAL[1][1 + h32(g.c .. ":sc:" .. i) % #GAL[1]].id
 					if not table.find(got, id) then
 						local t = t0 + #got * D.AISC.gap * DAY
 						table.insert(got, id)
@@ -1534,11 +1694,13 @@ local function galaxyUI(body, kit)
 		local shown = 0
 		for gi = 1, gx do
 			if ui.tab == "op" or gi == math.min(ui.gi, gx) then
+				local unk = 0
 				for _, sy in ipairs(GAL[gi]) do
 					local k = tostring(sy.id)
 					local st = sys[k] or 0
 					local has = ops[k] ~= nil
-					if ui.tab == "map" or has or st >= 2 then
+					unk += st == 0 and 1 or 0
+					if (ui.tab == "map" and (st > 0 or unk <= 30)) or has or st >= 2 then
 						shown += 1
 						n += 1
 						local r = kit.row(body, n)

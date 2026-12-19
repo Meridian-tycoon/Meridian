@@ -108,6 +108,58 @@ do
 	end
 	check("watch caps 12", D.Act(s, dctx, "watch", 5) == false and #s.scy.watch == 12)
 end
+-- wave 14: 150-system galaxy layout (web glxGen parity, values from node on index.html) and the s.deepV 2 save migration
+do
+	local near = function(a, b)
+		return math.abs(a - b) < 1e-3
+	end
+	check("glx 149 systems a galaxy", #D.GAL[1] == 149 and #D.GAL[2] == 150 and #D.GAL[4] == 150)
+	check("glx web 0:1", D.BY[1001].name == "Ricor Minor" and near(D.BY[1001].x, -0.1495), D.BY[1001].name)
+	check("glx web 0:149", D.BY[1149].name == "Vava Prime" and near(D.BY[1149].z, -15.2623))
+	check("glx web class + res", D.BY[1007].cl == "G" and D.BY[1005].res == "Crystals")
+	check("glx web 1:1 trimmed", D.BY[2001].name == "Morqu" and near(D.BY[2001].x, 15.3017))
+	check("glx web 1:149 / 3:1", D.BY[2149].name == "Gorgor Prime" and D.BY[4001].name == "Phaka Prime" and near(D.BY[4001].x, 0.1896))
+	local M, seen, n = D.OldMap(), {}, 0
+	for o, v in pairs(M) do
+		n += 1
+		check("map same galaxy " .. o, D.BY[v] and D.BY[v].gi == math.floor(o / 100))
+		check("map injective " .. o, not seen[v])
+		seen[v] = true
+	end
+	check("map covers 96 old systems", n == 96, n)
+	local spOk = true
+	for i = 1, D.AL.n do
+		for _, id in ipairs(D.SP[i].sys) do
+			spOk = spOk and D.BY[id].sp == i
+		end
+	end
+	check("species on new systems", spOk)
+	local s = { deep = { lv = 3, sys = { ["101"] = 2, ["102"] = 1, ["305"] = 1 }, op = { ["101"] = { at = 1, paid = 5 }, ["102"] = { at = 2, paid = 0 } }, pr = { { id = 305, due = 9 } },
+		ships = { { id = 1, k = "f", n = "A", loc = 101, cg = { q = 7, v = 99 } }, { id = 2, k = "s", n = "B", loc = 0, to = 102, from = 0, eta = 5, rt = 101 } }, rt = { ["0|101"] = 5, ["101|102"] = 3 } } }
+	local g = D.S(s)
+	check("migrated v2", s.deepV == 2)
+	local ops = 0
+	for k, o in pairs(g.op) do
+		ops += 1
+		check("op new id " .. k, D.BY[tonumber(k)] ~= nil and o.at ~= nil)
+	end
+	check("outposts kept", ops == 2 and g.op[tostring(M[101])].paid == 5)
+	check("scans kept", g.sys[tostring(M[101])] == 2 and g.sys[tostring(M[305])] == 1)
+	check("ships remapped", g.ships[1].loc == M[101] and g.ships[1].cg.q == 7 and g.ships[2].to == M[102] and g.ships[2].from == 0 and g.ships[2].rt == M[101])
+	check("probe remapped", g.pr[1].id == M[305])
+	check("routes remapped", D.RtN(s, 0, M[101]) == 5 and D.RtN(s, M[101], M[102]) == 3)
+	local snap = g.ships[1].loc
+	D.S(s)
+	D.S(s)
+	check("idempotent", g.ships[1].loc == snap and g.op[tostring(M[101])].paid == 5 and D.RtN(s, 0, M[101]) == 5)
+	s.deepV = nil
+	D.S(s)
+	check("rerun without deepV is a no-op", g.ships[1].loc == snap and g.sys[tostring(M[101])] == 2 and D.RtN(s, M[101], M[102]) == 3)
+	local fresh = {}
+	D.S(fresh)
+	check("new save v2", fresh.deepV == 2)
+	check("old save without deep", D.Migrate({}, {}) == true)
+end
 print(("deep: %d passed, %d failed"):format(pass, fail))
 	error("tests failed")
 end
@@ -566,6 +618,58 @@ do
 	end
 	check("one more each game day, never your own country", c >= 4 and c <= 6, c)
 	check("old save: nothing", next(D.AiScout({}, t0)) == nil)
+end
+-- wave 14: 150-system galaxy layout (web glxGen parity, values from node on index.html) and the s.deepV 2 save migration
+do
+	local near = function(a, b)
+		return math.abs(a - b) < 1e-3
+	end
+	check("glx 149 systems a galaxy", #D.GAL[1] == 149 and #D.GAL[2] == 150 and #D.GAL[4] == 150)
+	check("glx web 0:1", D.BY[1001].name == "Ricor Minor" and near(D.BY[1001].x, -0.1495), D.BY[1001].name)
+	check("glx web 0:149", D.BY[1149].name == "Vava Prime" and near(D.BY[1149].z, -15.2623))
+	check("glx web class + res", D.BY[1007].cl == "G" and D.BY[1005].res == "Crystals")
+	check("glx web 1:1 trimmed", D.BY[2001].name == "Morqu" and near(D.BY[2001].x, 15.3017))
+	check("glx web 1:149 / 3:1", D.BY[2149].name == "Gorgor Prime" and D.BY[4001].name == "Phaka Prime" and near(D.BY[4001].x, 0.1896))
+	local M, seen, n = D.OldMap(), {}, 0
+	for o, v in pairs(M) do
+		n += 1
+		check("map same galaxy " .. o, D.BY[v] and D.BY[v].gi == math.floor(o / 100))
+		check("map injective " .. o, not seen[v])
+		seen[v] = true
+	end
+	check("map covers 96 old systems", n == 96, n)
+	local spOk = true
+	for i = 1, D.AL.n do
+		for _, id in ipairs(D.SP[i].sys) do
+			spOk = spOk and D.BY[id].sp == i
+		end
+	end
+	check("species on new systems", spOk)
+	local s = { deep = { lv = 3, sys = { ["101"] = 2, ["102"] = 1, ["305"] = 1 }, op = { ["101"] = { at = 1, paid = 5 }, ["102"] = { at = 2, paid = 0 } }, pr = { { id = 305, due = 9 } },
+		ships = { { id = 1, k = "f", n = "A", loc = 101, cg = { q = 7, v = 99 } }, { id = 2, k = "s", n = "B", loc = 0, to = 102, from = 0, eta = 5, rt = 101 } }, rt = { ["0|101"] = 5, ["101|102"] = 3 } } }
+	local g = D.S(s)
+	check("migrated v2", s.deepV == 2)
+	local ops = 0
+	for k, o in pairs(g.op) do
+		ops += 1
+		check("op new id " .. k, D.BY[tonumber(k)] ~= nil and o.at ~= nil)
+	end
+	check("outposts kept", ops == 2 and g.op[tostring(M[101])].paid == 5)
+	check("scans kept", g.sys[tostring(M[101])] == 2 and g.sys[tostring(M[305])] == 1)
+	check("ships remapped", g.ships[1].loc == M[101] and g.ships[1].cg.q == 7 and g.ships[2].to == M[102] and g.ships[2].from == 0 and g.ships[2].rt == M[101])
+	check("probe remapped", g.pr[1].id == M[305])
+	check("routes remapped", D.RtN(s, 0, M[101]) == 5 and D.RtN(s, M[101], M[102]) == 3)
+	local snap = g.ships[1].loc
+	D.S(s)
+	D.S(s)
+	check("idempotent", g.ships[1].loc == snap and g.op[tostring(M[101])].paid == 5 and D.RtN(s, 0, M[101]) == 5)
+	s.deepV = nil
+	D.S(s)
+	check("rerun without deepV is a no-op", g.ships[1].loc == snap and g.sys[tostring(M[101])] == 2 and D.RtN(s, M[101], M[102]) == 3)
+	local fresh = {}
+	D.S(fresh)
+	check("new save v2", fresh.deepV == 2)
+	check("old save without deep", D.Migrate({}, {}) == true)
 end
 print(("deep: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
