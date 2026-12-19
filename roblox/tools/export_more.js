@@ -3,7 +3,7 @@
 const fs=require('fs'),vm=require('vm'),path=require('path');
 const root=path.join(__dirname,'..','..');
 const lines=fs.readFileSync(path.join(root,'index.html'),'utf8').split('\n');
-const NAMES=(process.env.MORE_NAMES||'GEAR,GEARFX,GIGS,RANKS,RIDE_TIER').split(',');
+const NAMES=(process.env.MORE_NAMES||'GEAR,GEARFX,GIGS,RANKS,RIDE_TIER,PRES_ITEMS').split(',');
 const key=k=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)?k:`[${JSON.stringify(k)}]`;
 const lua=v=>{if(v===null||v===undefined)return'nil';if(Array.isArray(v))return'{'+v.map(x=>x===undefined||typeof x==='function'?'false':lua(x)).join(',')+'}';
   if(typeof v==='object')return'{'+Object.entries(v).filter(([,x])=>typeof x!=='function'&&x!==undefined&&x!==null).map(([k,x])=>`${key(k)}=${lua(x)}`).join(',')+'}';

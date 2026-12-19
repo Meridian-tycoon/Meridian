@@ -525,6 +525,9 @@ do
 	DICE = { 0.002, 0.1 }
 	local log = {}
 	A.Retal(s, "China", w, log)
+	check("web wpnRetal: the ICBM is in flight first (180 s warning)", #m.strikes == 0 and m.inc[1] and m.inc[1].k == "icbm" and m.inc[1].at == clock + 180, m.inc[1] and m.inc[1].at)
+	check("nothing lands before its time", A.IncTick(s, log, clock + 179) == 0 and #m.inc == 1)
+	check("it lands when its time comes", A.IncTick(s, log, clock + 180) == 1 and #m.inc == 0)
 	check("ICBM fired back after yours", m.strikes[1] and m.strikes[1].k == "icbm" and m.strikes[1].foe == true, m.strikes[1] and m.strikes[1].k)
 	check("ICBM aimed at the city you're in (35%)", m.strikes[1] and m.strikes[1].city == here)
 	check("ICBM cooldown 120 h", w.rcd == clock + 120 * 3600, w.rcd)

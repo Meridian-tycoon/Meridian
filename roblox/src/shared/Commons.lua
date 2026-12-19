@@ -78,6 +78,16 @@ end
 CM.S = S
 
 -- ===== Player directory (web players/{uid} govC / govR / ad, onPublish) =====
+-- web PCW.ad "Other player governments": how many cities a directory entry defends (PDIR nad, public count only)
+function CM.AdN(ad)
+	local n = 0
+	for _, v in pairs(type(ad) == "table" and ad or {}) do
+		if (tonumber(v) or 0) > 0 then
+			n += 1
+		end
+	end
+	return n > 0 and n or nil
+end
 -- web adPub: batteries over up to 59 cities + the charge count
 function CM.AdPub(s)
 	local m = s.pol and s.pol.mil
@@ -1700,7 +1710,7 @@ function CM.Install(deps)
 			if CM.DirValid(e, now) then
 				d[e.u] = e
 				-- pk/pt/sy: the dev's God's Scythe (parked country / in orbit until), drawn on every globe (GlobeFx.ScyAt, web scyPub)
-				table.insert(pub, { u = e.u, n = e.n, c = e.c, r = e.r, mb = e.mb, sa = tonumber(e.sa), pk = type(e.pk) == "string" and e.pk or nil, pt = tonumber(e.pt), sy = tonumber(e.sy) })
+				table.insert(pub, { u = e.u, n = e.n, c = e.c, r = e.r, mb = e.mb, sa = tonumber(e.sa), pk = type(e.pk) == "string" and e.pk or nil, pt = tonumber(e.pt), sy = tonumber(e.sy), nad = CM.AdN(e.ad) })
 			end
 		end
 		CM.dir = d

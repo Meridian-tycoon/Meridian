@@ -62,7 +62,7 @@ end
 -- Presidential office shop: government tools (web PRES_FX 9802, PRES_ITEMS tools 9812, presFx 9889, presBuy 10404). s.poff = {tools = {k = 1}}.
 -- Bought once by a Leader; the bonuses count only while you are Leader and are capped per kind. "intel" is the Intelligence Agency
 -- (the same $25M purchase as Intel.lua "Found the agency": buying either marks both); "milint" unlocks the Missions page.
--- Not ported: decor items placed in the 3D office (wave 7: needs the room placement UI).
+-- Decor items placed in the 3D office: Shared/PresDecor.lua (wave 18).
 Pres.FX = {
 	cd = { sg = "-", n = "government cooldowns", cap = 0.12 },
 	cost = { sg = "-", n = "government action costs", cap = 0.10 },

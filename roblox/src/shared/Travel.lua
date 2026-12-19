@@ -133,6 +133,11 @@ function T.GovSt(s)
 	end
 	a.cd = (tonumber(a.cd) or 0) > 0 and a.cd or 0
 	a.n = tonumber(a.n) or 0
+	-- web air1(): a.fl = live evacuation {city, to, at, t0, clr, off, j, ok, up, arr}; dropped if malformed (old saves have none)
+	if a.fl ~= nil and (type(a.fl) ~= "table" or not Data.Cities[tonumber(a.fl.city) or 0] or not Data.Cities[tonumber(a.fl.to) or 0]) then
+		a.fl = nil
+	end
+	a.al = type(a.al) == "table" and a.al or nil -- {city, till}: an evacuation alert was shown for this city (no automatic evacuation then)
 	s.g1 = s.g1 or { lv = 0 }
 	s.s1 = s.s1 or { lv = 0 }
 	s.luxv = s.luxv or {}
@@ -312,7 +317,7 @@ function T.Go(s, to, m, jailed, warLvl)
 		s.bunk.inb = false
 	end
 	local dur = opt.min * 60
-	s.trip = { mode = m, n = opt.n, from = from, to = to, dep = now, arr = now + dur }
+	s.trip = { mode = m, n = opt.n, from = from, to = to, dep = now, arr = now + dur, esc = opt.esc } -- esc: web g1Trip t.esc (shared motorcade)
 	local amb = ""
 	if (m == "g1" or m == "s1") and s.pol and s.pol.mil and s.pol.mil.wars and s.pol.mil.wars[dc.country] then
 		local C = m == "g1" and T.G1 or T.S1
@@ -322,6 +327,7 @@ function T.Go(s, to, m, jailed, warLvl)
 				amb = (" · ambushed on the way into %s: your escort fought them off"):format(dc.country)
 			else
 				st.lv -= 1
+				s.trip.esc = st.lv > 0 and C.lv[st.lv].esc or 0 -- web g1Trip: t.esc drops with the level
 				amb = st.lv > 0 and (" · ambushed in %s: you're unhurt but it drops to Level %d (%s)"):format(dc.country, st.lv, C.lv[st.lv].n)
 					or (" · ambushed in %s: you're unhurt but it's written off"):format(dc.country)
 			end
@@ -365,6 +371,106 @@ function T.EvSafe(s, from, now)
 	end
 	return best, bd
 end
+-- web evSafe(from, n): up to n habitable cities that aren't the target and have no strike incoming, nearest first
+function T.EvSafeN(s, from, now, n)
+	local Civil = require(Shared:WaitForChild("Civil"))
+	local inc = {}
+	local m = type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	for _, x in ipairs(m and type(m.inc) == "table" and m.inc or {}) do
+		if type(x) == "table" and T.EV.k[x.k] then
+			inc[tonumber(x.city) or 0] = true
+		end
+	end
+	local L = {}
+	for i in ipairs(Data.Cities) do
+		if i ~= from and not inc[i] and not Civil.Unh(s, i, now) then
+			table.insert(L, { i, T.Km(from, i) })
+		end
+	end
+	table.sort(L, function(a, b)
+		return a[2] < b[2]
+	end)
+	local o = {}
+	for j = 1, math.min(n or 6, #L) do
+		o[j] = L[j][1]
+	end
+	return o
+end
+-- web evStart(x, to): the player pressed "Evacuate on Air One" on the alert for the incoming strike x = {k, city, at, n, t}.
+-- to must be one of the 6 offered safe cities (else the nearest). Takeoff in prep s, clear of the blast zone in prep + clr s.
+function T.EvStart(s, x, to, now)
+	now = now or os.time()
+	local E = T.EV
+	local Tr = T.EvTier(s)
+	local ci = type(x) == "table" and tonumber(x.city)
+	local c = ci and Data.Cities[ci]
+	if not Tr or not c then
+		return false, "You don't have Air One Evacuation"
+	end
+	local a = s.a1
+	if a.fl then
+		return false, "Air One is already flying"
+	end
+	if (a.cd or 0) > now then
+		return false, ("Air One is on cooldown for %dh"):format(math.ceil((a.cd - now) / 3600))
+	end
+	if s.trip ~= nil or T.Loc(s) ~= ci then
+		return false, "You're no longer in the target city"
+	end
+	local safe = T.EvSafeN(s, ci, now, 6)
+	local d = table.find(safe, tonumber(to)) and tonumber(to) or safe[1]
+	if not d then
+		return false, "No safe city to fly to"
+	end
+	if type(s.bunk) == "table" then
+		s.bunk.inb = false -- web bunkExit(1)
+	end
+	local at = tonumber(x.at) or now
+	a.fl = { city = ci, to = d, at = at, t0 = now, clr = now + Tr.prep + E.clr, off = now + Tr.prep, j = Tr.jets, ok = now + Tr.prep + E.clr <= at and 1 or 0 }
+	a.cd = now + Tr.cd * GDAY
+	a.n += 1
+	return true, ("✈ Your security detail is moving you to Air One in %s: takeoff in %ds, clear of the blast zone in %ds, bound for %s%s"):format(c.name, Tr.prep, Tr.prep + E.clr, Data.Cities[d].name, a.fl.ok == 1 and "" or " · the warning is short, you may not make it")
+end
+-- web evClear: Air One clears the blast zone, the player is airborne (an ordinary plane trip flagged a1/ev); escort jets vs fighters
+local function evClear(s, now, log, rnd)
+	local a, E = s.a1, T.EV
+	local f = a.fl
+	local c, d = Data.Cities[f.city], Data.Cities[f.to]
+	f.up = 1
+	local dur = math.max(E.flyS[1], math.min(E.flyS[2], T.Km(f.city, f.to) / E.kmS))
+	s.trip = { mode = "plane", n = "Air One", from = f.city, to = f.to, dep = now, arr = now + dur, a1 = true, ev = true }
+	f.arr = now + dur
+	table.insert(log, ("Government: ✈ Air One is clear of the blast zone over %s, bound for %s"):format(c.name, d.name))
+	local m = s.pol and s.pol.mil
+	if type(m) == "table" and type(m.wars) == "table" and next(m.wars) ~= nil and rnd() < E.atk then
+		if rnd() < math.min(E.maxP, (tonumber(f.j) or 0) * E.jetP) then
+			f.esc = 1
+			table.insert(log, ("Government: ✈ Enemy fighters went after Air One: your %d escort jets drove them off"):format(f.j))
+		else
+			f.hit = 1
+			a.own = false
+			airLose(s, "Air One was shot up by enemy fighters", log)
+			table.insert(log, ("Government: ✈ Enemy fighters hit Air One: it limps on to %s and is written off. You survived."):format(d.name))
+		end
+	end
+end
+-- web evTick (the flight part): clear the blast zone on time, drop a flight you walked away from or that has landed
+function T.EvFly(s, log, now, rnd)
+	T.GovSt(s)
+	local a = s.a1
+	local f = a.fl
+	if not f then
+		return
+	end
+	local here = s.trip == nil and T.Loc(s) == f.city
+	if not f.up and now >= f.clr and here then
+		evClear(s, now, log, rnd or math.random)
+	elseif not f.up and not here and now >= f.clr then
+		a.fl = nil
+	elseif f.up and not (type(s.trip) == "table" and s.trip.a1) then
+		a.fl = nil
+	end
+end
 -- web evStart + evLand + evClear in one step (Roblox strikes land at once, so your detail reacts the moment it is launched):
 -- k lands on city ci while you are there. Returns true if Air One got you out, so the strike's losses are skipped (web bunkPlayer).
 function T.Evac(s, k, ci, now, log, rnd)
@@ -377,6 +483,26 @@ function T.Evac(s, k, ci, now, log, rnd)
 		return false
 	end
 	local a = s.a1
+	-- web evLand: a flight started from the alert (evStart) decides it; an alert you didn't act on means no evacuation
+	local f = a.fl
+	if f and f.city == ci and not f.up then
+		if now >= f.clr then
+			evClear(s, now, log, rnd)
+			return true
+		end
+		local prog = math.clamp((now - f.t0) / math.max(1, f.clr - f.t0), 0, 1)
+		if rnd() < E.short + (1 - E.short) * prog then
+			evClear(s, now, log, rnd)
+			table.insert(log, ("Government: ✈ Air One got airborne just ahead of the blast over %s"):format(c.name))
+			return true
+		end
+		f.lost = 1
+		a.fl = nil
+		return false
+	end
+	if type(a.al) == "table" and a.al.city == ci and now <= (tonumber(a.al.till) or 0) then
+		return false
+	end
 	if (a.cd or 0) > now then
 		table.insert(log, ("Government: ✈ Air One is on cooldown for %dh: it could not get you out of %s"):format(math.ceil((a.cd - now) / 3600), c.name))
 		return false
@@ -416,6 +542,7 @@ function T.Evac(s, k, ci, now, log, rnd)
 end
 function T.Tick(s, log)
 	T.EvTick(s, log)
+	T.EvFly(s, log, os.time())
 	local t = s.trip
 	if not t or os.time() < t.arr then
 		return
