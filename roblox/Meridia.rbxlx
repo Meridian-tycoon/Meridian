@@ -2100,8 +2100,8 @@ return AT
 -- s.pol.mil = {units, morale, supply, wars, occ, cd, rep, log, wpn, wq, strikes, agar = {ally country = infantry stationed there}};
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
--- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
--- (scyGuard), other players' batteries (adPeer), peacetime barrage (wave 11: barrage uses web wmdPeaceOk too), (shared strike feed: Pulse.lua), the ICBM fallout zone,
+-- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick); the parked God's Scythe (Deep.ScyGuard, web scyGuard) is checked
+-- in A.Intercept and fire (wave 15). Not ported: city scorch marks, missile flight animations, other players' batteries (adPeer), peacetime barrage (wave 11: barrage uses web wmdPeaceOk too), (shared strike feed: Pulse.lua), the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
@@ -2414,6 +2414,11 @@ function A.Upkeep(s)
 	end
 	return lead(s) and v * (1 - pfx(s, "upk")) * (1 - 0.02 * blv(s, "bar")) or v * A.C.reserveUp -- web milUpkeep 7482
 end
+-- web Army app unit row (7565): one unit's upkeep an hour, × (1 − presFx upk) as Leader, × reserveUp otherwise
+function A.UnitUp(s, k)
+	local U = A.C.units[k]
+	return U and U.up * (lead(s) and (1 - pfx(s, "upk")) or A.C.reserveUp) or 0
+end
 function A.OccIncome(s)
 	local m = s.pol and s.pol.mil
 	if not m or not m.occ then
@@ -2633,6 +2638,14 @@ function A.Intercept(s, k, ci, dev, rnd)
 	if A.IronDome(s, ci, dev) then
 		return "dome"
 	end
+	local c = Data.Cities[tonumber(ci) or 0]
+	local okD, Dp = pcall(require, Shared:WaitForChild("Deep"))
+	if c and okD and Dp.ScyGuard then -- web scyGuard (parked God's Scythe, yours or another server's via the player directory)
+		local okC, CM = pcall(require, Shared:WaitForChild("Commons"))
+		if Dp.ScyGuard(c.country, s, nil, okC and CM.dir or nil) then
+			return "scy"
+		end
+	end
 	if A.ADRoll(s, k, ci, rnd, dev) then
 		return "ad"
 	end
@@ -2650,7 +2663,7 @@ local function wpnLand(s, n, k, ci, log)
 	end
 	local by = A.Intercept(s, k, ci, A.hourDev == true)
 	if by then
-		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or "")
+		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or by == "scy" and " by the God's Scythe" or "")
 		logm(m, t)
 		table.insert(log, "Government: " .. t)
 		pcall(function() require(Shared:WaitForChild("Pulse")).Strike(s, k, n, ci, true, n .. " government", true) end) -- web sfPost (wave 7 shared feed)
@@ -3329,6 +3342,11 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		local bk = type(s.bunk) == "table" and s.bunk
 		if (x == "icbm" or x == "nuke" or x == "hbomb") and Death.Present(s, ci) and not (bk and bk.inb and bk.city == ci and (bk.lv or 0) > 0) and city ~= 1 then
 			return false, ("You are in %s: a %s here would kill you"):format(c.name, string.lower(W.n)), "sure"
+		end
+		local okD, Dp = pcall(require, Shared:WaitForChild("Deep"))
+		local okC, CM = pcall(require, Shared:WaitForChild("Commons"))
+		if okD and Dp.ScyGuard and Dp.ScyGuard(c.country, s, nil, okC and CM.dir or nil) then -- web wpnFire 7665
+			return false, ("🛰 The God's Scythe is parked over %s: strikes there are blocked"):format(c.country)
 		end
 		-- web wmdPeaceOk 7661: a strike on a country you're not at war with (not yours, not one you control or occupy) uses a
 		-- throwaway war record (front 0, peace): damage, sanctions, approval and loyalty costs apply, no war starts
@@ -6877,14 +6895,14 @@ return BV
 -- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr, pl, fin = {{k, n, left, pay}}};
 -- Item-shop financing (web ISH_DOWN/ISH_INT/ISH_TERM/ISH_MAXFIN, ishBuy fin, ishFinHr, ishTick billing capped at the balance) and shop trucks
 -- in the contract fleet (web s.pl, ishTr clamped to the truck count, ishSpd) are ported; Logistics reads them through Fleet.ShopTrucks/ShopSpd.
--- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
+-- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk, nd}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
 -- Event price moves (web WEVFX prices, wevGoodF, wevFuelF, wevPropF, wevRenoF, wevStk, wevBoom/wevRnd/wevPropAt): GoodF, FuelF, PropF,
 -- RenoF, WevStk, Boom. Every factor comes from the shared week (os.time), never from a per-server roll, so all servers agree; read by
 -- Economy.CityF/BuyPrice (goods, both ways as web cityF), Fleet.FuelM, Props.Mk/RvCost and Market.WevStep.
 -- Story: every fault-line row (web FL), backer-offer echoes, Priya/Ines calls (wave 12), generals, conquest, liberation and occupation
--- lines (wave 14) are in. Not ported: the F2 needle trigger (F2 fires 2 days in).
+-- lines (wave 14) are in. F2 needle trigger (web stNeedle via WarFund.AI) wave 15.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -7768,7 +7786,7 @@ local function stS(s)
 	y.sk = type(y.sk) == "table" and y.sk or {}
 	local r = type(st.rv) == "table" and st.rv or {}
 	st.rv = r
-	for _, k in ipairs({ "feud", "cd", "sk" }) do
+	for _, k in ipairs({ "feud", "cd", "sk", "nd" }) do
 		r[k] = type(r[k]) == "table" and r[k] or {}
 	end
 	return st
@@ -8300,7 +8318,7 @@ function B.StRv(s, quiet, log, now)
 		local hp = feudPair(s, x)
 		local st = hp and stageOf(s, hp[1], hp[2]) or 0
 		fire(f, 1, x)
-		if day >= (f.d0 or 0) + 2 then
+		if (tonumber(r.nd[tostring(x.a)]) or -1) >= (f.d0 or 0) or day >= (f.d0 or 0) + 2 then -- web stNeedle (F2 on a needling donation)
 			fire(f, 2, x)
 		end
 		if st > math.max(f.st or 0, 0) and st >= 1 and st <= 2 then
@@ -8334,6 +8352,11 @@ function B.StRv(s, quiet, log, now)
 	for k, d in pairs(r.cd) do
 		if (tonumber(d) or 0) <= day then
 			r.cd[k] = nil
+		end
+	end
+	for k, d in pairs(r.nd) do
+		if (tonumber(d) or 0) < day - 15 then
+			r.nd[k] = nil
 		end
 	end
 end
@@ -8481,7 +8504,7 @@ function B.IshMove(s, k, from, to)
 			return "Not stored there"
 		end
 		if from == to then
-			return ""
+			return "Already stored there"
 		end
 	elseif B.IshStored(s, k) >= S.own[k] then
 		return "All units are already stored"
@@ -13136,7 +13159,7 @@ return CO
 --   shared terraforming (TF, tfApply, tfFund, world/terra) and Mars licences (MBLIC, mbLicGovs, mbLicFee, mbLicAsk, mbLicDecide,
 --   mbLicSweep), player-decided research licences (RSQ, uranGov, uranIGov, rsApply, rsCancel, rsSweep, uranRule).
 -- Stores (all pcall'd, throttled, retried with backoff; Studio without API access: everything shared is off and the solo rules stay):
---   MemoryStore sorted map "meridia_pdir_v1"   player directory: {u, n, c, r, ad, adc, mb, al, t} per player in government (TTL 3 days),
+--   MemoryStore sorted map "meridia_pdir_v1"   player directory: {u, n, c, r, ad, adc, mb, al, t, pk, pt, sa} per player in government (TTL 3 days),
 --                                              written at most once a minute per player (every 10 min unchanged), read every 60 s.
 --   MemoryStore sorted map "meridia_wfund_v1"  war-funding board records {id, k, to, vs, amt, t} with NO sender (TTL 7 days), read 60 s.
 --   DataStore "meridia_world_v1"               key "terra" {tot, top, feed, ids} (UpdateAsync, idempotent by id), key "rivals"
@@ -13238,7 +13261,10 @@ function CM.DirEntry(s, uid, name, now)
 	local mb = type(s.mb) == "table" and s.mb.crew and type(s.mb.b) == "table" and #s.mb.b > 0 and 1 or nil
 	-- w = net worth in $K and s = time in office for the cabinet seat rules (Shared/Cabinet.lua, web players/{uid} nw / govS)
 	local w = CM.nwOf and math.floor((tonumber(CM.nwOf(s)) or 0) / 1000) or nil
-	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, w = w, s = tonumber(s.pol.since) or 0, t = now }
+	-- pk/pt: the dev's parked God's Scythe (web scyPub pk) so strikes on that country are blocked on every server (Deep.ScyGuard)
+	local z = type(s.scy) == "table" and s.scy
+	local pk = z and z.on == true and type(z.pk) == "string" and (tonumber(z.till) or 0) > now and z.pk or nil
+	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, w = w, s = tonumber(s.pol.since) or 0, t = now, pk = pk, pt = pk and z.till or nil, sa = (tonumber(s.sats) or 0) >= 1 and math.floor(s.sats) or nil }
 end
 function CM.DirValid(e, now)
 	return type(e) == "table" and type(e.u) == "number" and isC(e.c) and type(e.r) == "number" and type(e.t) == "number" and now - e.t < CM.DIR.ttl
@@ -14822,7 +14848,7 @@ function CM.Install(deps)
 			local e = it.value
 			if CM.DirValid(e, now) then
 				d[e.u] = e
-				table.insert(pub, { u = e.u, n = e.n, c = e.c, r = e.r, mb = e.mb })
+				table.insert(pub, { u = e.u, n = e.n, c = e.c, r = e.r, mb = e.mb, sa = tonumber(e.sa) })
 			end
 		end
 		CM.dir = d
@@ -14902,7 +14928,7 @@ function CM.Install(deps)
 		-- directory (web onPublish: at most once a minute, refreshed every 10 min)
 		if st.dir and now - (pubAt[p] or 0) >= CM.DIR.pub then
 			local e = CM.DirEntry(s, p.UserId, p.Name, now)
-			local sig = e and J({ e.c, e.r, e.ad, e.adc, e.mb, e.al }) or "none"
+			local sig = e and J({ e.c, e.r, e.ad, e.adc, e.mb, e.al, e.pk, e.sa }) or "none"
 			if sig ~= pubSig[p] or now - (pubAt[p] or 0) >= CM.DIR.keep then
 				pubAt[p] = now
 				local ok = pcall(function()
@@ -17963,12 +17989,12 @@ D.GAL, D.BY = GAL, BY
 -- the same species' systems; the rest keep their distance rank (rank r of 24 -> the matching rank of 149/150),
 -- moved to the next free system on a clash, so no two old systems share a new id (no outpost or scan is lost).
 D.DEEPV = 2
-local OLDMAP
+local OLDMAP, OLDD
 function D.OldMap()
 	if OLDMAP then
-		return OLDMAP
+		return OLDMAP, OLDD
 	end
-	OLDMAP = {}
+	OLDMAP, OLDD = {}, {}
 	local SYL = { "ar", "be", "ca", "dor", "el", "fen", "gal", "hy", "is", "jo", "kor", "lu", "mi", "nor", "os", "pra", "qu", "ri", "sol", "tu", "ur", "vel", "xa", "ze" }
 	local OG = {}
 	for gi = 1, #D.GLXN do
@@ -17985,6 +18011,7 @@ function D.OldMap()
 			end
 			r()
 			table.insert(l, { id = gi * 100 + j, d = d })
+			OLDD[gi * 100 + j] = d
 		end
 		table.sort(l, function(a, b)
 			return a.d < b.d
@@ -18024,54 +18051,112 @@ function D.OldMap()
 			end
 		end
 	end
-	return OLDMAP
+	return OLDMAP, OLDD
 end
-function D.Migrate(s, x)
+-- All-or-nothing: new tables are built from shallow copies inside pcall; only on success are they assigned and deepV set
+-- (last). On failure the save is left untouched, one warning is logged and D.S keeps working (no migration this load).
+-- In-flight probes/ships keep the remaining fraction of their trip, rescaled to the new distance.
+local migWarned = false
+function D.Migrate(s, x, now)
 	if (tonumber(s.deepV) or 0) >= D.DEEPV then
 		return false
 	end
-	s.deepV = D.DEEPV
-	local M = D.OldMap()
-	local function m(v)
-		local n = tonumber(v)
-		return n and M[n] or v
-	end
-	local function keys(t, merge)
-		if type(t) ~= "table" then
-			return t
+	now = now or os.time()
+	local ok, res = pcall(function()
+		local M, OD = D.OldMap()
+		local function m(v)
+			local n = tonumber(v)
+			return n and M[n] or v
 		end
-		local o = {}
-		for k, v in pairs(t) do
-			local nk = tostring(m(k))
-			o[nk] = (o[nk] ~= nil and merge) and merge(o[nk], v) or v
-		end
-		return o
-	end
-	x.sys = keys(x.sys, math.max)
-	x.op = keys(x.op)
-	for _, p in ipairs(type(x.pr) == "table" and x.pr or {}) do
-		if type(p) == "table" then
-			p.id = m(p.id)
-		end
-	end
-	for _, sh in ipairs(type(x.ships) == "table" and x.ships or {}) do
-		if type(sh) == "table" then
-			sh.loc, sh.to, sh.from, sh.rt = m(sh.loc), m(sh.to), m(sh.from), m(sh.rt)
-		end
-	end
-	if type(x.rt) == "table" then
-		local o = {}
-		for k, v in pairs(x.rt) do
-			local a, b = tostring(k):match("^(%-?%d+)|(%-?%d+)$")
-			local nk = k
-			if a then
-				a, b = m(tonumber(a)), m(tonumber(b))
-				nk = a < b and (a .. "|" .. b) or (b .. "|" .. a)
+		local function keys(t, merge)
+			if type(t) ~= "table" then
+				return t
 			end
-			o[nk] = math.min(D.RT.max, (tonumber(o[nk]) or 0) + (tonumber(v) or 0))
+			local o = {}
+			for k, v in pairs(t) do
+				local nk = tostring(m(k))
+				o[nk] = (o[nk] ~= nil and merge) and merge(o[nk], v) or v
+			end
+			return o
 		end
-		x.rt = o
+		local function ratio(...)
+			for _, v in ipairs({ ... }) do
+				local n = tonumber(v)
+				if n and n ~= 0 and OD[n] and M[n] and BY[M[n]] then
+					return BY[M[n]].d / OD[n]
+				end
+			end
+			return 1
+		end
+		local function rescale(t, r)
+			t = tonumber(t)
+			if not t or t <= now then
+				return t
+			end
+			return now + math.floor((t - now) * r + 0.5)
+		end
+		local out = { sys = keys(x.sys, math.max), op = keys(x.op) }
+		if type(x.pr) == "table" then
+			out.pr = {}
+			for i, p in ipairs(x.pr) do
+				if type(p) == "table" then
+					local c = table.clone(p)
+					c.id, c.due = m(p.id), rescale(p.due, ratio(p.id)) or p.due
+					p = c
+				end
+				out.pr[i] = p
+			end
+		end
+		if type(x.ships) == "table" then
+			out.ships = {}
+			for i, sh in ipairs(x.ships) do
+				if type(sh) == "table" then
+					local c = table.clone(sh)
+					c.loc, c.to, c.from, c.rt = m(sh.loc), m(sh.to), m(sh.from), m(sh.rt)
+					if sh.to and sh.eta then
+						c.eta = rescale(sh.eta, ratio(sh.to, sh.from)) or sh.eta
+					end
+					sh = c
+				end
+				out.ships[i] = sh
+			end
+		end
+		if type(x.rt) == "table" then
+			local o = {}
+			for k, v in pairs(x.rt) do
+				local a, b = tostring(k):match("^(%-?%d+)|(%-?%d+)$")
+				local nk = k
+				if a then
+					a, b = m(tonumber(a)), m(tonumber(b))
+					nk = a < b and (a .. "|" .. b) or (b .. "|" .. a)
+				end
+				o[nk] = math.min(D.RT.max, (tonumber(o[nk]) or 0) + (tonumber(v) or 0))
+			end
+			out.rt = o
+		end
+		if D._migFault then
+			D._migFault()
+		end
+		return out
+	end)
+	if not ok then
+		if not migWarned then
+			migWarned = true
+			warn("[Deep] save migration failed, skipped this load: " .. tostring(res))
+		end
+		return false
 	end
+	x.sys, x.op = res.sys, res.op
+	if res.pr then
+		x.pr = res.pr
+	end
+	if res.ships then
+		x.ships = res.ships
+	end
+	if res.rt then
+		x.rt = res.rt
+	end
+	s.deepV = D.DEEPV
 	return true
 end
 function D.S(s)
@@ -18516,6 +18601,23 @@ end
 function D.ScyOn(s, now)
 	return type(s.scy) == "table" and s.scy.on == true and (s.scy.till or 0) > (now or os.time())
 end
+-- web scyPark / scyGuard: a parked Scythe (s.scy.pk) hovers over one country and blocks every strike on it. Your own (dev) Scythe,
+-- else any directory entry (Commons pdir, field pk with pt = when the Scythe leaves orbit) from another server.
+function D.ScyPark(s, now, dir)
+	now = now or os.time()
+	if D.ScyOn(s, now) and type(s.scy.pk) == "string" then
+		return s.scy.pk
+	end
+	for _, e in pairs(type(dir) == "table" and dir or {}) do
+		if type(e) == "table" and type(e.pk) == "string" and (tonumber(e.pt) or 0) > now then
+			return e.pk
+		end
+	end
+	return nil
+end
+function D.ScyGuard(n, s, now, dir)
+	return type(n) == "string" and D.ScyPark(s, now, dir) == n
+end
 function D.ScyBlocks(s, ci)
 	local now = os.time()
 	if not D.ScyOn(s, now) then
@@ -18940,6 +19042,20 @@ scyAct = function(s, ctx, a, x, y)
 	elseif a == "calm" then
 		z.calm = now + C.calm * DAY
 		return note("The world is calm: no disasters for 12 hours")
+	elseif a == "park" then -- web scyAct park / unpark
+		local okc = false
+		for _, c in ipairs(type(x) == "string" and Data.Cities or {}) do
+			okc = okc or c.country == x
+		end
+		if not okc then
+			return false, "Pick a country"
+		end
+		z.pk = x
+		note(("Holding position over %s. Nothing gets through."):format(x))
+		return true, "🛰 The God's Scythe is now guarding " .. x
+	elseif a == "unpark" then
+		z.pk = nil
+		return note("Back to orbit.")
 	end
 	return false, "Unknown action"
 end
@@ -19013,7 +19129,7 @@ end
 
 function D.Act(s, ctx, a, x, y)
 	local now = ctx.now
-	if a == "sbuild" or a == "sq" or a == "sqx" or a == "restock" or a == "restockall" or a == "watch" or a == "spy" or a == "spyp" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" then
+	if a == "sbuild" or a == "sq" or a == "sqx" or a == "restock" or a == "restockall" or a == "watch" or a == "spy" or a == "spyp" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" or a == "park" or a == "unpark" then
 		return scyAct(s, ctx, a, x, y)
 	end
 	if a == "bbuy" or a == "benter" or a == "bexit" or a == "vin" or a == "vout" then
@@ -19701,6 +19817,18 @@ local function scytheUI(body, kit)
 	kit.pill(b3, "🌤 Calm the world", "chip", function()
 		act("calm")
 	end)
+	n += 1
+	local rk = kit.row(body, n)
+	kit.text(rk, type(z.pk) == "string" and ("🛰 Parked over %s: every strike on it is blocked"):format(z.pk) or "🛰 Defend a country: park the Scythe over it", 12, T.ink, kit.SANS, 1)
+	local bk = kit.buttons(rk, 2)
+	kit.pill(bk, z.pk and "Park over " .. c.country .. " instead" or "Park over " .. c.country, "chip", function()
+		act("park", c.country)
+	end)
+	if z.pk then
+		kit.pill(bk, "Resume orbit", "ghost", function()
+			act("unpark")
+		end)
+	end
 	kit.section(body, "Strike bays (countries your army is fighting)", n + 1)
 	n += 1
 	local any = false
@@ -25281,10 +25409,12 @@ return G
 -- Web sources: drawStorms (storm rings on the globe) + street rain, lnFly / lnFlyPub (strike flights and
 -- interceptions from the shared feed), drawWarMarks (troop marks on countries at war), the "🛡 In bunker" pill
 -- (index.html ~8297). Wave 14: troop marches (troopFly / wlMarch), oil-rig tanker shuttles (rigShip), launch trails (spLaunch) and the
--- landmark night look (landmark(.., night)). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
+-- landmark night look (landmark(.., night)). Wave 15: strike scorch marks and ICBM fallout zones (G.Scorches), street snow (G.WxKind), rig helicopter shuttles (G.RigHub/G.Shuttle). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
 -- Heartbeat that is disconnected by G.Stop(). Markers live under workspace.Planet, so they hide in street view.
 local G = {}
-G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3 }
+G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8, heli = 4 }
+-- wave 15: strike scorch radius (web WPNCFG r, px at zoom 1) and its size on the globe (degrees per px, approximate)
+G.SCR = { r = { msl = 6, clu = 14, gas = 12, nuke = 22, hbomb = 30, emp = 40, icbm = 34 }, deg = 0.12 }
 G.MARCH = 3 -- seconds a troop march (web troopFly / wlMarch) takes
 G.TRAIL = 5 -- seconds a launch trail (web space launch animation) climbs
 G.FLY = 4 -- seconds a strike flight takes on screen
@@ -25478,6 +25608,97 @@ function G.NightHex(hex)
 end
 
 local conn, sfeedConn
+-- wave 15: lingering strike scorches (web drawStrikes: dark core, fading over the strike's days) and ICBM fallout zones (web unhOn:
+-- "UNINHABITABLE" under the ICBM scorch; here every s.unh city still under fallout). {ci, deg, fade (0..1), unh}
+function G.Scorches(s, now, cap)
+	local out, seen = {}, {}
+	cap = cap or G.CAP.scorch
+	local m = type(s) == "table" and type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	for _, x in ipairs(m and type(m.strikes) == "table" and m.strikes or {}) do
+		local ci, t, till = type(x) == "table" and tonumber(x.city), type(x) == "table" and tonumber(x.t), type(x) == "table" and tonumber(x.till)
+		local r = type(x) == "table" and G.SCR.r[x.k]
+		if ci and t and till and r and now < till and till > t and #out < cap then
+			local key = tostring(ci)
+			local unh = x.k == "icbm" and type(s.unh) == "table" and (tonumber(s.unh[key]) or 0) > now or nil
+			table.insert(out, { ci = ci, deg = r * G.SCR.deg, fade = math.clamp((till - now) / (till - t), 0, 1), unh = unh })
+			seen[key] = true
+		end
+	end
+	for key, u in pairs(type(s) == "table" and type(s.unh) == "table" and s.unh or {}) do
+		if not seen[key] and (tonumber(u) or 0) > now and tonumber(key) and #out < cap then
+			table.insert(out, { ci = tonumber(key), deg = G.SCR.r.icbm * G.SCR.deg, fade = 1, unh = true })
+		end
+	end
+	return out
+end
+-- wave 15: rig helicopter shuttles (web drawRigs: 🚁 to the nearest habitable city and back every RIGCFG.heliS = 40 s, offset by r.id x 3)
+G.RIG = { heliS = 40 }
+function G.RigHub(Data, r, s, now)
+	local best, bd = nil, math.huge
+	local la, lo = math.rad(tonumber(r.lat) or 0), math.rad(tonumber(r.lon) or 0)
+	for i, c in ipairs(Data.Cities) do
+		if not (type(s) == "table" and type(s.unh) == "table" and (tonumber(s.unh[tostring(i)]) or 0) > now) then
+			local cb, ca = math.rad(c.lat), math.rad(c.lon)
+			local d = math.acos(math.clamp(math.sin(la) * math.sin(cb) + math.cos(la) * math.cos(cb) * math.cos(ca - lo), -1, 1))
+			if d < bd then
+				best, bd = i, d
+			end
+		end
+	end
+	return best
+end
+-- 0 at the rig, 1 at the hub, back again (web sh(sec, off))
+function G.Shuttle(sec, off, t)
+	local u = ((t + off) % sec) / sec
+	return u < 0.5 and u * 2 or 2 - u * 2
+end
+-- inverse of G.Unit: a unit vector from the globe centre to lat, lon in degrees (the Planet does not rotate; the camera does)
+function G.LatLon(u)
+	return math.deg(math.asin(math.clamp(u.Y, -1, 1))), math.deg(math.atan2(u.X, u.Z))
+end
+-- one-shot globe pick (web map click modes _rigPick / mbaMap): the next click or tap on workspace.Planet calls cb(lat, lon);
+-- Escape or a second call cancels. Returns a cancel function.
+local pickConn
+function G.Pick(Config, cb)
+	if pickConn then
+		pickConn:Disconnect()
+		pickConn = nil
+	end
+	local UIS = game:GetService("UserInputService")
+	pickConn = UIS.InputBegan:Connect(function(io, gp)
+		if io.KeyCode == Enum.KeyCode.Escape then
+			pickConn:Disconnect()
+			pickConn = nil
+			return
+		end
+		if gp or not (io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch) then
+			return
+		end
+		local cam, planet = workspace.CurrentCamera, workspace:FindFirstChild("Planet")
+		if not (cam and planet) then
+			return
+		end
+		local ray = cam:ViewportPointToRay(io.Position.X, io.Position.Y)
+		local rp = RaycastParams.new()
+		rp.FilterType, rp.FilterDescendantsInstances = Enum.RaycastFilterType.Include, { planet }
+		local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, rp)
+		if hit then
+			pickConn:Disconnect()
+			pickConn = nil
+			cb(G.LatLon((hit.Position - Config.GlobeCenter).Unit))
+		end
+	end)
+	return function()
+		if pickConn then
+			pickConn:Disconnect()
+			pickConn = nil
+		end
+	end
+end
+-- web street weather (3682): a storm over a city above 48° latitude snows, elsewhere it rains
+function G.WxKind(lat)
+	return math.abs(tonumber(lat) or 0) > 48 and "snow" or "rain"
+end
 function G.Stop()
 	if conn then
 		conn:Disconnect()
@@ -25520,7 +25741,14 @@ function G.Client(ctx)
 	for i = 1, G.CAP.war do
 		wars[i] = part(Color3.fromRGB(216, 74, 74), Vector3.new(1.4, 1.4, 1.4))
 	end
-	local troops, tankers, trails = {}, {}, {}
+	local troops, tankers, trails, scorch, helis, hubs = {}, {}, {}, {}, {}, {}
+	for i = 1, G.CAP.heli do
+		helis[i] = part(Color3.fromRGB(250, 204, 21), Vector3.new(0.35, 0.35, 0.35))
+	end
+	for i = 1, G.CAP.scorch do
+		scorch[i] = part(Color3.fromRGB(40, 16, 8), Vector3.new(0.1, 1, 1), Enum.PartType.Cylinder)
+		scorch[i].Material = Enum.Material.SmoothPlastic
+	end
 	for i = 1, G.CAP.troop do
 		troops[i] = part(Color3.fromRGB(74, 222, 128), Vector3.new(0.5, 0.5, 0.5))
 	end
@@ -25722,6 +25950,22 @@ function G.Client(ctx)
 					p.Transparency = 1
 				end
 			end
+			-- strike scorches and ICBM fallout zones (wave 15): dark discs fading over the strike's days, a yellow-green zone under fallout
+			local scl = low and {} or G.Scorches(s, now, G.CAP.scorch)
+			for i, p in ipairs(scorch) do
+				local x = scl[i]
+				local c = x and Data.Cities[x.ci]
+				if c then
+					local u = G.Unit(c.lat, c.lon)
+					local d = x.deg / 57.3 * R * 2
+					p.Size = Vector3.new(0.1, d, d)
+					p.CFrame = CFrame.lookAt(C + u * (R + 0.12), C + u * (R + 2)) * CFrame.Angles(0, math.rad(90), 0)
+					p.Color = x.unh and Color3.fromRGB(163, 190, 40) or Color3.fromRGB(40, 16, 8)
+					p.Transparency = x.unh and 0.45 or (0.75 - 0.5 * x.fade)
+				else
+					p.Transparency = 1
+				end
+			end
 			-- war marks (web drawWarMarks): a pulsing dot on the biggest city of each country at clashes / war
 			local wm, i = low and {} or G.WarMarks(s.wars, G.CAP.war), 0
 			for c, l in pairs(wm) do
@@ -25767,6 +26011,28 @@ function G.Client(ctx)
 					p.Transparency = 1
 				end
 			end
+			-- helicopter shuttles from each rig to its nearest habitable city (hub cached per rig for 60 s)
+			local hi = 0
+			for _, r in ipairs(not low and type(s.rigs) == "table" and s.rigs or {}) do
+				if type(r) == "table" and tonumber(r.lat) and tonumber(r.lon) and hi < G.CAP.heli then
+					local hk = tostring(r.id) .. "@" .. tostring(r.lat) .. "," .. tostring(r.lon)
+					local hb = hubs[hk]
+					if not hb or now - hb.t >= 60 then
+						hb = { c = G.RigHub(Data, r, s, now), t = now }
+						hubs[hk] = hb
+					end
+					local hc = hb.c and Data.Cities[hb.c]
+					if hc then
+						hi += 1
+						local a, b = G.Unit(r.lat, r.lon), G.Unit(hc.lat, hc.lon)
+						helis[hi].CFrame = CFrame.new(C + G.Arc(a, b, G.Shuttle(G.RIG.heliS, (tonumber(r.id) or 0) * 3, os.clock()), R).Unit * (R + 0.35))
+						helis[hi].Transparency = 0
+					end
+				end
+			end
+			for i3 = hi + 1, G.CAP.heli do
+				helis[i3].Transparency = 1
+			end
 			-- launch trails for your launches since you joined
 			if not low then
 				for _, l in ipairs(G.NewLaunches(s, joinT, lseen, G.CAP.trail)) do
@@ -25793,6 +26059,16 @@ function G.Client(ctx)
 			-- street-view rain under a storm (Main.client sets workspace "StreetCity" in enterStreets / leaveStreets)
 			local sc = workspace:GetAttribute("StreetCity")
 			local wet = not low and sc and GX.StormAt(Data.Cities[sc], now)
+			local wk = wet and G.WxKind(Data.Cities[sc].lat) or nil
+			if wk and wk ~= rain:GetAttribute("K") then -- web setWx: snow above 48° latitude (slow white flakes), rain elsewhere
+				rain:SetAttribute("K", wk)
+				local sn = wk == "snow"
+				rain.Speed = NumberRange.new(sn and 12 or 90)
+				rain.Lifetime = NumberRange.new(sn and 6 or 1.2)
+				rain.Size = NumberSequence.new(sn and 0.45 or 0.25)
+				rain.Color = ColorSequence.new(sn and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(170, 200, 235))
+				rain.SpreadAngle = sn and Vector2.new(25, 25) or Vector2.new(0, 0)
+			end
 			rain.Enabled = wet and true or false
 			rain.Rate = wet and G.CAP.rain or 0
 			if wet then
@@ -27047,6 +27323,14 @@ function W.mba(body, ctx)
 			B.m(right, "Only a Leader can site the base.")
 		end
 		B.txt(right, "Country · " .. p.c, 13, C.ink, BOLD)
+		B.b(B.row(B.it(right)), "🗺 Pick the spot on the globe", function() -- web mbaMap pick (wave 15): server checks land, country and distance
+			pcall(function()
+				require(Shared:WaitForChild("GlobeFx")).Pick(require(Shared:WaitForChild("Config")), function(la, lo)
+					ctx.act("office", "mbase", { lat = la, lon = lo })
+				end)
+			end)
+		end, nil, not lead(s) or (s.cash or 0) < Office.MB.fee)
+		B.m(right, "Close the computer, then tap your country on the globe (Esc cancels). Or take one of the surveyed plots:")
 		local sites = Office.Sites(p.c)
 		local byCity, order = {}, {}
 		for _, x in ipairs(sites) do
@@ -27770,7 +28054,7 @@ function MXP.mil(body, ctx)
 		local U = Army.C.units[k]
 		local cell = mk("Frame", { BackgroundTransparency = 1, LayoutOrder = i }, g)
 		mk("TextLabel", { BackgroundTransparency = 1, Text = ("%s × %d"):format(U.n, u[k] or 0), TextSize = 13, Font = SANS, TextColor3 = C.ink, TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 18) }, cell)
-		mk("TextLabel", { BackgroundTransparency = 1, Text = ("str %s · %s/hr ea"):format(tostring(U.str), money(U.up)), TextSize = 10, Font = SANS, TextColor3 = C.mut, TextXAlignment = Enum.TextXAlignment.Right, Size = UDim2.new(1, 0, 0, 18) }, cell)
+		mk("TextLabel", { BackgroundTransparency = 1, Text = ("str %s · %s/hr ea"):format(tostring(U.str), money(Army.UnitUp and Army.UnitUp(s, k) or U.up)), TextSize = 10, Font = SANS, TextColor3 = C.mut, TextXAlignment = Enum.TextXAlignment.Right, Size = UDim2.new(1, 0, 0, 18) }, cell)
 		local q = rnd(mk("TextBox", { Text = "5", TextSize = 12, Font = MONO, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("1f2937"), ClearTextOnFocus = false, Position = UDim2.new(0, 0, 0, 22), Size = UDim2.new(0, 36, 0, 30) }, cell), 4)
 		local rb = rnd(mk("TextButton", { Text = "Recruit · " .. money(U.cost) .. " ea", TextSize = 12, Font = MONO, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("991b1b"), Position = UDim2.new(0, 42, 0, 22), Size = UDim2.new(1, -92, 0, 30) }, cell), 4)
 		str(rb, H("ef4444"))
@@ -31198,7 +31482,7 @@ function I.Tick(s, log, ctx)
 				local fail = math.random() < (I.WT.fail[k] or 0.08)
 				local A = require(Shared:WaitForChild("Army"))
 				local t = fail and ("%s's %s test failed over the open sea"):format(by, A.W[k].n:lower()) or ("%s tested a %s over the open sea"):format(by, A.W[k].n:lower())
-				table.insert(W.l, 1, { k = k, by = by, t = now, fail = fail or nil, txt = t })
+				table.insert(W.l, 1, { k = k, by = by, t = now, fail = fail or nil, txt = t, ai = 1 })
 				while #W.l > I.WT.keep do
 					table.remove(W.l)
 				end
@@ -39281,6 +39565,27 @@ function M.FleetRow(x, SP, now)
 	return { id = x.id, t = x.t, orbit = ("%s° · %d min"):format(tostring(o[1]), o[4]), age = f1((now - (x.at or now)) / 3600), hp = math.floor(SP.Hp(x, now) + 0.5), old = x.old }
 end
 
+-- web spDraw "Player space programs" (ON.players with sats): players in this server (Player attribute "Sats", set by the server)
+-- plus player governments in the shared directory (PDIR sa), not me, most satellites first, at most 30. rows = {{u, n, sa}}
+function M.PlayerProgs(me, rows)
+	local by, out = {}, {}
+	for _, r in ipairs(rows or {}) do
+		local u, sa = tonumber(r.u), math.floor(tonumber(r.sa) or 0)
+		if u and u ~= me and sa > 0 and (not by[u] or by[u].sa < sa) then
+			by[u] = { u = u, n = tostring(r.n or "Tycoon"):sub(1, 20), sa = sa }
+		end
+	end
+	for _, r in pairs(by) do
+		table.insert(out, r)
+	end
+	table.sort(out, function(a, b)
+		return a.sa > b.sa or (a.sa == b.sa and a.u < b.u)
+	end)
+	while #out > 30 do
+		table.remove(out)
+	end
+	return out
+end
 -- k = { body, n, text, row, section, buttons, pill, act, money, T, SANS, BOLD, MONO, render, Data }
 function M.UI(state, k)
 	local SP = require(Shared:WaitForChild("Space"))
@@ -39302,6 +39607,24 @@ function M.UI(state, k)
 		k.text(k.body, t, 12, col or T.muted, font or k.SANS, n)
 	end
 	if M.tab == "ov" then
+		pcall(function()
+			local Pl = game:GetService("Players")
+			local rows = {}
+			for _, p in ipairs(Pl:GetPlayers()) do
+				table.insert(rows, { u = p.UserId, n = p.Name, sa = p:GetAttribute("Sats") })
+			end
+			for _, e in ipairs(require(Shared:WaitForChild("Commons")).Attr("PDIR") or {}) do
+				table.insert(rows, e)
+			end
+			local L = M.PlayerProgs(Pl.LocalPlayer and Pl.LocalPlayer.UserId, rows)
+			line("Player space programs", T.ink, k.BOLD)
+			for _, r in ipairs(L) do
+				line(("%s · %d%s 🛰️"):format(r.n, r.sa, r.sa >= 3 and "+" or ""), T.ink)
+			end
+			if #L == 0 then
+				line("No other online player has satellites yet.")
+			end
+		end)
 		line(("🛰️ Satellites in orbit %d (%d worn out) · 📈 demand +%.1f%% of +50%%"):format(K.sats, K.worn, K.bon), T.ink, k.MONO)
 		line(("🚀 Launches ready %d (%s) · ⏱️ %s/day · %d spaceport%s"):format(K.ready, K.ready > 0 and "in spaceport stock" or #K.ports > 0 and ("next in " .. SP.Dur(K.eta)) or "no spaceport yet", f1(K.rate), #K.ports, #K.ports == 1 and "" or "s"), T.ink, k.MONO)
 		line(("📋 Launch log %d/%d successful · 💥 failure %.1f%% · 📡 data fees %s · 🏛 %s per launch"):format(K.ok, K.logN, K.fail * 100, k.money(K.inc), k.money(SP.Pay())), T.ink, k.MONO)
@@ -40770,7 +41093,8 @@ return U
 -- s.mbase = {cty, lat, lon, km, near, sz, cap, pl, b = {[k] = {lv, to}}, at}. The base is sited from a list of candidate plots around
 -- each city of your country (Off.Sites, instead of the web map pick in mbaPlace): land size and plot cap come from the distance to the
 -- nearest city (web MBACFG.sz, mbaNear), plots are cleared one at a time (web mbaPlot, mbaPlotC). Barracks / Airfield / Patriot effects
--- are read in Army.lua (Off.BLv); Radar stays stored (Roblox strikes have no flight time). Not ported: the map pick and the base map.
+-- are read in Army.lua (Off.BLv); Radar stays stored (Roblox strikes have no flight time). Wave 15: the globe pick (web mbaPlace: x = {lat, lon},
+-- GlobeFx.Pick on the client) next to the candidate list. Not ported: the web's country outline map (mbaMap card).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -41526,6 +41850,23 @@ function Off.Act(s, a, x, nw, isDev)
 			return false, "You already have a base"
 		end
 		local st = Off.Site(p.c, x)
+		if type(x) == "table" then -- web mbaPlace(lon, lat): a spot picked on the globe {lat, lon}
+			st = nil
+			local lat, lon = tonumber(x.lat), tonumber(x.lon)
+			if not (lat and lon and lat == lat and lon == lon and math.abs(lat) <= 90 and math.abs(lon) <= 180) then
+				return false, "Pick a spot on the map"
+			end
+			if not Off.InLand(p.c, lat, lon) then
+				local okR, Rg = pcall(require, Shared:WaitForChild("Rigs"))
+				return false, (okR and Rg.IsSea(lat, lon)) and "That's open sea: pick a spot on land" or ("That land is not in " .. tostring(p.c))
+			end
+			local near, km = Off.Near(lat, lon)
+			if km < Off.MB.minKm then
+				return false, ("Too close to %s (%d km): bases need %d km of open land"):format(Data.Cities[near].name, math.floor(km + 0.5), Off.MB.minKm)
+			end
+			local z = Off.Sz(km)
+			st = { lat = math.floor(lat * 1000 + 0.5) / 1000, lon = math.floor(lon * 1000 + 0.5) / 1000, km = math.floor(km + 0.5), near = near, sz = z[2], cap = z[3] }
+		end
 		if not st then
 			return false, "Pick a site in " .. tostring(p.c)
 		end
@@ -49277,17 +49618,31 @@ function R.Act(s, a, x, y, dev)
 		end
 		s.rigPmt = { ok = false, next = now + P.wait * DAY / 24 }
 		return false, "📜 Drilling permit refused. Apply again in " .. R.Dur(P.wait * DAY / 24)
-	elseif a == "build" then
+	elseif a == "build" or a == "buildat" then
+		-- build: off a chosen coastal city (R.SpotNear); buildat: any open-ocean spot picked on the globe (web rigPlace + wtLand)
 		local ci = tonumber(x)
 		local L = C.lv[1]
 		if not (s.rigPmt and s.rigPmt.ok) then
 			return false, "You need an offshore drilling permit first"
-		elseif #R.List(s) >= C.max then
+		end
+		local lat, lon
+		if a == "buildat" then
+			lat, lon = tonumber(x), tonumber(y)
+			if not (lat and lon and lat == lat and lon == lon and math.abs(lat) <= 85 and math.abs(lon) <= 180) then
+				return false, "Pick a spot on the globe"
+			end
+			if not R.IsSea(lat, lon) then
+				return false, "That's land: oil rigs go in the ocean"
+			end
+		end
+		if #R.List(s) >= C.max then
 			return false, ("At most %d oil rigs"):format(C.max)
 		elseif s.cash < L.cost then
 			return false, "An oil rig costs " .. money(L.cost)
 		end
-		local lat, lon = R.SpotNear(ci)
+		if a == "build" then
+			lat, lon = R.SpotNear(ci)
+		end
 		if not lat then
 			return false, "No open ocean near that city: pick a coastal city"
 		end
@@ -54727,7 +55082,7 @@ return UG
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
---   wwPubData / wwPublish (the master world, the developer's save, publishes world/wars {list, ruler, gp}), wwMirror / wwGovMirror (every
+--   wwPubData / wwPublish (the master world, the developer's save, publishes world/wars {list, ruler, gp, tl}), wwMirror / wwGovMirror (every
 --   other save mirrors that list: ids +100000, w.gid = master id, keeps its own invasion war and its own troops in w.al/w.at), wjPub /
 --   wjoin / wlRemote (players who join a shared war add their troops to that side), WWCFG / wwarCount / wwarDay / wwarStocks / wwStory /
 --   wwarBan (the World War: 6+ full wars with 2+ allied starts it, under 1 ends it), tensHtml(null) on the phone Government summary
@@ -54752,6 +55107,7 @@ local Data = req("GameData")
 local WW = {}
 WW.CFG = { on = 6, ally = 2, off = 1, crash = 0.15, safe = 0.1, fuel = 1.4, fuelMin = 1.3, bounce = 0.08, maxWars = 12 } -- web WWCFG
 WW.PUB = { gap = 120, keep = 300, max = 30 }
+WW.TL = { day = 3600, n = 6, fresh = 300 } -- one game day = one real hour; news only for tests under 5 min old
 WW.WJ = { ttl = 3 * 86400, pub = 60, keep = 600, max = 200, nMax = 1e9 }
 WW.KEEP = { "id", "a", "b", "l", "att", "d0", "tr", "t0", "fp", "pu", "bt", "cc", "ev", "al", "at", "inv", "ls" }
 WW.list = {} -- wjoin entries {u, w, s, n, name, c, t} (server: read from the map; client: attribute "WJ")
@@ -54806,7 +55162,14 @@ function WW.PubData(s, now)
 		end
 	end
 	local w = type(s.wwar) == "table" and s.wwar or nil
-	return { list = list, ruler = ruler, gp = gp, ww = w and { d0 = w.d0, n = w.n, peak = w.peak, t0 = w.t0 } or nil, t = now }
+	-- web wwPubData tl: the master's AI weapon tests of the last game day (newest 6), so every server shows the same tests
+	local tl = {}
+	for _, x in ipairs(type(s.wtest) == "table" and type(s.wtest.l) == "table" and s.wtest.l or {}) do
+		if type(x) == "table" and x.ai and not x.g and (tonumber(x.t) or 0) > now - WW.TL.day and #tl < WW.TL.n then
+			table.insert(tl, { k = x.k, by = x.by, t = x.t, fail = x.fail, txt = x.txt })
+		end
+	end
+	return { list = list, ruler = ruler, gp = gp, ww = w and { d0 = w.d0, n = w.n, peak = w.peak, t0 = w.t0 } or nil, tl = tl, t = now }
 end
 
 -- ===== Mirror (web wwMirror + wwGovMirror) =====
@@ -54867,6 +55230,35 @@ function WW.Mirror(s, doc, quiet, log)
 		table.insert(keep, w)
 	end
 	s.wars = keep
+	-- web wwMirror WW.tl: the master's AI weapon tests join this save's test log once (same t and by), news for fresh ones
+	if type(doc.tl) == "table" and #doc.tl > 0 then
+		local W = type(s.wtest) == "table" and s.wtest or { l = {} }
+		W.l = type(W.l) == "table" and W.l or {}
+		s.wtest = W
+		local A, keep, now, add = req("Army"), req("Intel").WT.keep, os.time(), false
+		for _, x in ipairs(doc.tl) do
+			local seen = false
+			for _, y in ipairs(W.l) do
+				seen = seen or (type(y) == "table" and y.t == x.t and y.by == x.by)
+			end
+			if type(x) == "table" and A.W[x.k] and (tonumber(x.t) or 0) > 0 and isC(x.by) and not seen then
+				local t = ("%s %s %s"):format(x.by, x.fail and "failed a" or "tested a", A.W[x.k].n:lower())
+				table.insert(W.l, { k = x.k, by = x.by, t = x.t, fail = x.fail and true or nil, txt = type(x.txt) == "string" and x.txt:sub(1, 120) or t, ai = 1, g = 1 })
+				add = true
+				if not quiet and now - x.t < WW.TL.fresh then
+					table.insert(log, (x.fail and "⚠ " or "☢ ") .. t)
+				end
+			end
+		end
+		if add then
+			table.sort(W.l, function(a, b)
+				return (tonumber(a.t) or 0) > (tonumber(b.t) or 0)
+			end)
+			while #W.l > keep do
+				table.remove(W.l)
+			end
+		end
+	end
 	-- rulers (conquests) follow the master, except your own country
 	if type(doc.ruler) == "table" then
 		local d = req("Diplomacy").S(s)
@@ -56439,6 +56831,10 @@ function WF.AI(s, quiet, log)
 	end
 	if not WF.Apply(s, o, quiet, true, log) then
 		return nil
+	end
+	if fp and o.k == "e" and o.to == fp[1] and o.vs == fp[2] and type(s.story) == "table" and type(s.story.rv) == "table" then -- web stNeedle
+		s.story.rv.nd = type(s.story.rv.nd) == "table" and s.story.rv.nd or {}
+		s.story.rv.nd[tostring(i)] = s.days or 0
 	end
 	local seed = round(((req("Retail").RIVALS[i] or {}).cap or 0) * 1e9) -- web rivalSeed
 	r.nw = math.max(seed * 0.35, r.nw - amt)
@@ -60531,6 +60927,7 @@ task.spawn(function()
 			pcall(function()
 				ods:SetAsync(tostring(player.UserId), math.max(0, math.floor(netWorth(s) / 1000)))
 			end)
+			player:SetAttribute("Sats", math.floor(tonumber(s.sats) or 0)) -- MissionCtl player space programs card
 		end
 		local ok2, pages = pcall(function()
 			return ods:GetSortedAsync(false, 25)
@@ -65137,6 +65534,12 @@ local rigPage = setmetatable({ hub = nil, coast = nil }, {
 			pill(bb, "Build", "solid", function()
 				act("rig", "build", self.hub)
 			end)
+			pill(bb, "📍 Pick on globe", "ghost", function() -- web rigPlace: any open-ocean spot (server checks it is sea)
+				require(Shared:WaitForChild("GlobeFx")).Pick(Config, function(la, lo)
+					act("rig", "buildat", la, lo)
+				end)
+				showToast("Close the phone and tap the ocean on the globe to place the rig (Esc cancels)")
+			end)
 		end
 		-- each rig
 		local depots = {}
@@ -66911,7 +67314,7 @@ local function renderPhone(target, appKey, plain)
 			local U = Army.C.units[k]
 			n += 1
 			local r = row(body, n)
-			text(r, ("%s × %d · str %s · %s/hr each"):format(U.n, u[k] or 0, tostring(U.str), money(U.up)), 13, T.ink, SANS, 1)
+			text(r, ("%s × %d · str %s · %s/hr each"):format(U.n, u[k] or 0, tostring(U.str), money(Army.UnitUp and Army.UnitUp(state, k) or U.up)), 13, T.ink, SANS, 1)
 			local br = buttonRow(r, 2)
 			for _, q in ipairs({ 5, 50 }) do
 				pill(br, ("Recruit %d · %s"):format(q, money(U.cost * q)), "solid", function()
@@ -69312,7 +69715,12 @@ function openCity(i)
 end
 -- 🏰 base pin on the globe (web mbaSync; Shared/BasePin.lua): tap it to turn the globe there and get "Visit base"
 pcall(require(Shared:WaitForChild("BasePin")).Init, { planet = planet, gui = gui, T = T, inset = inset, toast = showToast, fly = focusCity, visit = function(m)
-	enterRoom("base", ("🏰 %s military base"):format(m.cty or ""))
+	-- web mbaView fly-in: the globe turns to the base, then you walk in at the gate
+	pcall(focusCity, m)
+	showToast("🏰 Flying to your military base")
+	task.delay(0.7, function()
+		enterRoom("base", ("🏰 %s military base"):format(m.cty or ""))
+	end)
 end })
 
 -- Tapping the needs bars opens Life in your home city (like the web game).
