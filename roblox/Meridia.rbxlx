@@ -41756,6 +41756,9 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 			end
 		else
 			lng, lat = M.AutoSpot(m.b, others, M.Seed(s))
+			if not lng then
+				return false, "No free spot"
+			end
 		end
 		s.cash -= K[3]
 		table.insert(m.b, { k = x, lv = 1, at = os.time(), lng = lng, lat = lat })
@@ -41863,6 +41866,9 @@ end
 function M.Seed(s)
 	return tostring(s.uid or s.name or s.co or "base")
 end
+-- others are bucketed into a GAP-degree lat/lng grid so each candidate only checks its neighbourhood; nil when no free
+-- spot is found within M.SPOTS tries (the build is then refused, like the web "No free spot")
+M.SPOTS = 600
 function M.AutoSpot(mine, others, seed)
 	local l0, a0
 	for _, b in ipairs(mine or {}) do
@@ -41875,17 +41881,36 @@ function M.AutoSpot(mine, others, seed)
 		local h = spH("mb:" .. tostring(seed))
 		l0, a0 = h % 300 - 150, (h // 512) % 100 - 50
 	end
-	for i = 0, 4000 do
-		local r, t = M.GAP * 1.1 * math.sqrt(i), i * 2.4
+	local G, grid = M.GAP, {}
+	for _, b in ipairs(others or {}) do
+		local bl, ba = tonumber(b.lng), tonumber(b.lat)
+		if bl and ba then
+			local key = (ba // G) .. ":" .. (bl // G)
+			grid[key] = grid[key] or {}
+			table.insert(grid[key], b)
+		end
+	end
+	for i = 0, M.SPOTS do
+		local r, t = G * 1.1 * math.sqrt(i), i * 2.4
 		local lat = math.clamp(a0 + r * math.sin(t), -78, 78)
 		local lng = l0 + r * math.cos(t) / math.max(0.3, math.cos(math.rad(lat)))
 		lng = (lng + 180) % 360 - 180
 		lng, lat = M.R3(lng), M.R3(lat)
-		if M.Spot(lng, lat, mine, others) == "" then
+		local near = {}
+		local span = math.ceil(1 / math.max(0.15, math.cos(math.rad(math.abs(lat) + G))))
+		local ci, cj = lat // G, lng // G
+		for di = -1, 1 do
+			for dj = -span, span do
+				for _, b in ipairs(grid[(ci + di) .. ":" .. (cj + dj)] or {}) do
+					table.insert(near, b)
+				end
+			end
+		end
+		if M.Spot(lng, lat, mine, near) == "" then
 			return lng, lat
 		end
 	end
-	return M.R3(l0), M.R3(a0)
+	return nil
 end
 -- old Roblox buildings (and the Command Station placed by Deep) get a spot once; returns true when any changed
 function M.Pos(s)
@@ -41893,7 +41918,12 @@ function M.Pos(s)
 	local ch = false
 	for _, b in ipairs(m.b) do
 		if type(b) == "table" and not (tonumber(b.lng) and tonumber(b.lat)) then
-			b.lng, b.lat = M.AutoSpot(m.b, nil, M.Seed(s))
+			local l, a = M.AutoSpot(m.b, nil, M.Seed(s))
+			if not l then
+				-- no free spot near the base: keep the building at the base centre (an old save is never left without a spot)
+				l, a = M.AutoSpot({}, nil, M.Seed(s))
+			end
+			b.lng, b.lat = l or 0, a or 0
 			ch = true
 		end
 	end
@@ -42055,7 +42085,6 @@ return M
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local RS = game:GetService("ReplicatedStorage")
-local Http = game:GetService("HttpService")
 local Shared = script.Parent
 local Mars = require(Shared:WaitForChild("Mars"))
 
@@ -42105,13 +42134,26 @@ function M.LL(v)
 	local u = v.Unit
 	return math.deg(math.atan2(u.X, u.Z)), math.deg(math.asin(math.clamp(u.Y, -1, 1)))
 end
--- web mbO list: other players' bases (MARSB) and the AI government bases, each {c, n, b = {{k, lng, lat}}}
+-- web mbO list: other players' bases (capped positions copy MARSP, SpaceNet.MarsPack) and the AI government bases,
+-- each {c, n, b = {{k, lng, lat}}}. The decode is cached and refreshed only when the attribute changes.
+local mpCache
+function M.MarsP()
+	if not mpCache then
+		local ok, l = pcall(function()
+			return require(Shared:WaitForChild("SpaceNet")).MarsUnpack(RS:GetAttribute("MARSP") or "")
+		end)
+		mpCache = ok and l or {}
+		if not M.mpSig then
+			M.mpSig = RS:GetAttributeChangedSignal("MARSP"):Connect(function()
+				mpCache = nil
+			end)
+		end
+	end
+	return mpCache
+end
 function M.Others(s, me)
 	local out = {}
-	local ok, l = pcall(function()
-		return Http:JSONDecode(RS:GetAttribute("MARSB") or "[]")
-	end)
-	for _, r in ipairs(ok and type(l) == "table" and l or {}) do
+	for _, r in ipairs(M.MarsP()) do
 		if type(r) == "table" and r.u ~= me and type(r.p) == "table" then
 			table.insert(out, { c = tostring(r.c or "?"), n = tostring(r.n or ""), b = r.p })
 		end
@@ -42305,7 +42347,7 @@ local function card(kit)
 	end
 	if bd.k == "ics" then
 		t("🛰️ Interplanetary Command Station", "c4b5fd", 14)
-		t(("Level %d · %.1f°, %.1f°"):format(bd.lv or 1, bd.lat or 0, bd.lng or 0), "cbd5e1")
+		t(("Level %d · %.1f°, %.1f°"):format(bd.lv or 1, tonumber(bd.lat) or 0, tonumber(bd.lng) or 0), "cbd5e1")
 		t("Upgrade it, send probes and open the galaxy map from the Galaxy app.", "cbd5e1")
 		return
 	end
@@ -42315,7 +42357,7 @@ local function card(kit)
 	end
 	t(K[2] .. " " .. K[1], "ffffff", 14)
 	t(K[4])
-	t(("Built %s · %.1f°, %.1f°"):format(tonumber(bd.at) and os.date("%Y-%m-%d", bd.at) or "long ago", bd.lat or 0, bd.lng or 0), "cbd5e1")
+	t(("Built %s · %.1f°, %.1f°"):format(tonumber(bd.at) and os.date("%Y-%m-%d", bd.at) or "long ago", tonumber(bd.lat) or 0, tonumber(bd.lng) or 0), "cbd5e1")
 	t(("Level %d / %d · output ×%.1f · invested %s · demolish refund %s"):format(bd.lv or 1, Mars.UP.max, Mars.W(bd), kit.money(Mars.Spent(bd)), kit.money(math.floor(Mars.Spent(bd) * Mars.C.refund + 0.5))), "cbd5e1")
 	local id = m.i .. "@" .. math.floor(tonumber(bd.at) or 0)
 	if (bd.lv or 1) < Mars.UP.max then
@@ -56948,7 +56990,7 @@ return SP
 --     founding / assault landings (m.res), publish its own sites' defence/level/garrison, post its assault flights for the warning.
 --     The transform only ever changes an entry that is the writer's own, a free site it claims, or the entry it attacks.
 --   MemoryStore sorted map "meridia_marsb_v1" key "<UserId>" = {u, n, c, k = {kind = count}, nb, at} (TTL 30 days), written when the
---     base changes (at most every 2 min) or once a day, read every 120 s (200 entries) and mirrored to attribute MARSB.
+--     base changes (at most every 2 min) or once a day, read every 120 s (200 entries); counts mirrored to attribute MARSB, a capped positions copy to MARSP (N.MarsPack).
 -- Save safety: no other player's save is ever written. A defender's server applies what the registry says about its own sites:
 --   a site now held by someone else is removed from its save; a repelled assault (hv counter above x.hv) halves its garrison once.
 --   An assault or founding is applied exactly once: the registry entry records the mission id (m / hm), so a retried transform after
@@ -56957,7 +56999,7 @@ local Shared = script.Parent
 local function req(n)
 	return require(Shared:WaitForChild(n))
 end
-local N = { BACK = { 5, 15, 60, 300 }, PUB = 600, ASKEEP = 3600, ASMAX = 30, HMMAX = 20, SITEW = 4, MBGAP = 120, MBPOS = 60, MBDAY = 86400, MBTTL = 30 * 86400 }
+local N = { BACK = { 5, 15, 60, 300 }, PUB = 600, ASKEEP = 3600, ASMAX = 30, HMMAX = 20, SITEW = 4, MBGAP = 120, MBPOS = 60, MBCLI = 1500, MBDAY = 86400, MBTTL = 30 * 86400 }
 local function whole(v)
 	v = tonumber(v)
 	if not v or v ~= v or v == math.huge or v == -math.huge then
@@ -57304,6 +57346,56 @@ function N.MarsPos(p)
 	return out
 end
 
+-- clients get a compact capped copy of the positions (attribute MARSP), the full list stays on the server for Mars.Others.
+-- One line per base "u<TAB>c<TAB>n<TAB>k|lng|lat;k|lng|lat", at most N.MBCLI positions in all, shared fairly between bases
+-- (each gets an equal quota first, leftovers go to the biggest bases). Your own buildings come from your own save.
+function N.MarsPack(list, cap)
+	cap = cap or N.MBCLI
+	local n = #list
+	local q = n > 0 and math.max(1, cap // n) or 0
+	local take, used = {}, 0
+	for i, r in ipairs(list) do
+		take[i] = math.min(#(r.p or {}), q, cap - used)
+		used += take[i]
+	end
+	for i, r in ipairs(list) do
+		local more = math.min(#(r.p or {}) - take[i], cap - used)
+		if more > 0 then
+			take[i] += more
+			used += more
+		end
+	end
+	local out = {}
+	local function z(x)
+		return (tostring(x or ""):gsub("[%c;|]", ""))
+	end
+	for i, r in ipairs(list) do
+		if take[i] > 0 then
+			local ps = {}
+			for j = 1, take[i] do
+				local q2 = r.p[j]
+				table.insert(ps, q2.k .. "|" .. q2.lng .. "|" .. q2.lat)
+			end
+			table.insert(out, whole(r.u) .. "\t" .. z(r.c) .. "\t" .. z(r.n) .. "\t" .. table.concat(ps, ";"))
+		end
+	end
+	return table.concat(out, "\n")
+end
+function N.MarsUnpack(str)
+	local out = {}
+	for line in tostring(str or ""):gmatch("[^\n]+") do
+		local u, c, n, ps = line:match("^(%d+)\t([^\t]*)\t([^\t]*)\t(.*)$")
+		if u then
+			local p = {}
+			for q in ps:gmatch("[^;]+") do
+				table.insert(p, q)
+			end
+			table.insert(out, { u = tonumber(u), c = c, n = n, p = N.MarsPos(p) })
+		end
+	end
+	return out
+end
+
 -- ===== server =====
 function N.Install(deps)
 	local RS = game:GetService("ReplicatedStorage")
@@ -57542,7 +57634,15 @@ function N.Install(deps)
 		table.sort(list, function(a, b)
 			return a.nb > b.nb
 		end)
-		set("MARSB", list)
+		-- clients: counts only (phone list) plus the capped positions string; the full positions stay here (Mars.Others)
+		local lite = {}
+		for _, r in ipairs(list) do
+			table.insert(lite, { u = r.u, n = r.n, c = r.c, k = r.k, nb = r.nb, at = r.at })
+		end
+		set("MARSB", lite)
+		pcall(function()
+			RS:SetAttribute("MARSP", N.MarsPack(list))
+		end)
 		mbList = list
 	end
 	-- web mbSpot checks other players' buildings: the server checks a build spot against this server's last read
