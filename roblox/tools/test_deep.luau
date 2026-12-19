@@ -67,7 +67,76 @@ local DAY = 3600
 
 check("tech API exists", type(D.TechGive) == "function" and type(D.RtMul) == "function" and type(D.Spd) == "function")
 if type(D.TechGive) ~= "function" or type(D.RtMul) ~= "function" or type(D.Spd) ~= "function" then
-	print(("deep: %d passed, %d failed"):format(pass, fail))
+	-- wave 12: alien fuel market (web alFuelPx / shpFuelBuy) and exotic matter burnt before cash
+do
+	local s = save(1e14)
+	local g = D.S(s)
+	check("not met: no fuel price", D.FuelPx(s, 1, clock) == 0)
+	g.sp["1"] = { c = true, st = 0 }
+	local sp = D.SP[1]
+	local exp = math.floor(1e10 * 1.4 * (sp.t == "Traders" and 0.8 or 1) + 0.5)
+	check("Neutral price 1.4x (Traders -20%)", D.FuelPx(s, 1, clock) == exp, D.FuelPx(s, 1, clock))
+	g.sp["1"].st = 100
+	check("Allied price 0.8x", D.FuelPx(s, 1, clock) == math.floor(1e10 * 0.8 * (sp.t == "Traders" and 0.8 or 1) + 0.5))
+	g.tech = { fu = 1 }
+	check("fuel synthesis -20%", D.FuelPx(s, 1, clock) == math.floor(1e10 * 0.8 * 0.8 * (sp.t == "Traders" and 0.8 or 1) + 0.5))
+	g.tech = {}
+	g.sp["1"].st = -30
+	check("below Neutral: no sale", D.FuelPx(s, 1, clock) == 0 and D.Act(s, ctx(), "fbuy", 1, 10) == false)
+	g.sp["1"].st = 0
+	check("odd pack refused", D.Act(s, ctx(), "fbuy", 1, 7) == false and (g.fuel or 0) == 0)
+	local c0 = s.cash
+	local ok = D.Act(s, ctx(), "fbuy", 1, 10)
+	check("pack of 10 bought once", ok and g.fuel == 10 and c0 - s.cash == 10 * D.FuelPx(s, 1, clock), c0 - s.cash)
+	s.cash = 5
+	check("no cash: refused", D.Act(s, ctx(), "fbuy", 1, 50) == false and g.fuel == 10 and s.cash == 5)
+	s.cash = 1e14
+	table.insert(g.ships, { id = 9, k = "s", n = "S9", loc = 0 })
+	local to = sysOf(1)
+	local c, _, u = D.Trip("s", 0, to, s)
+	c0 = s.cash
+	D.Act(s, ctx(), "send", 9, to)
+	check("send burns exotic matter, no cash", g.fuel == 10 - u and s.cash == c0, g.fuel)
+	g.fuel = 0
+	g.ships[#g.ships].to, g.ships[#g.ships].loc = nil, 0
+	c0 = s.cash
+	D.Act(s, ctx(), "send", 9, to)
+	check("no matter: cash fallback", c0 - s.cash == c)
+	-- raid strips loaded cargo
+	local sh = { id = 10, k = "f", n = "F10", loc = to, cg = { g = "Iron", q = 5, c = 1, v = 2 } }
+	sh.cg = nil
+	check("old ship without cg loads", D.Buy(s, sh) == true and sh.cg ~= nil)
+end
+-- wave 12: Scythe dev controls (web scyQAdd / scyQTick / scyRefill)
+do
+	local s = save(1e14)
+	local dctx = { now = clock, dev = true }
+	check("non-dev can't queue", D.Act(s, { now = clock }, "sq", { a = "calm", x = "all" }, 0) == false)
+	D.Act(s, dctx, "sbuild")
+	check("scythe up", D.ScyOn(s, clock))
+	check("bad wait refused", D.Act(s, dctx, "sq", { a = "calm", x = "all" }, 5) == false)
+	check("bad power refused", D.Act(s, dctx, "sq", { a = "boom", x = "all" }, 0) == false)
+	check("queue calm in 1h", D.Act(s, dctx, "sq", { a = "calm", x = "all" }, 3600) == true and #s.scy.q == 1)
+	for _ = 1, 9 do
+		D.Act(s, dctx, "sq", { a = "bless", x = 1 }, 86400)
+	end
+	check("queue caps at 10", D.Act(s, dctx, "sq", { a = "bless", x = 1 }, 0) == false and #s.scy.q == 10)
+	check("remove a job", D.Act(s, dctx, "sqx", 10) == true and #s.scy.q == 9)
+	local log = {}
+	D.ScyQTick(s, { now = clock + 10, dev = true }, log)
+	check("not due: nothing fires", #s.scy.q == 9 and #log == 0)
+	D.ScyQTick(s, { now = clock + 3601 }, log)
+	check("non-dev tick does nothing", #s.scy.q == 9)
+	D.ScyQTick(s, { now = clock + 3601, dev = true }, log)
+	check("due job fires once", #s.scy.q == 8 and (s.scy.calm or 0) > clock and log[1]:find("Scheduled", 1, true) ~= nil, log[1])
+	s.scy.till = clock + 86400 * 10
+	D.ScyQTick(s, { now = clock + 86400 * 4, dev = true }, log)
+	check("jobs 2 days late are dropped", #s.scy.q == 0, #s.scy.q .. " " .. tostring(s.scy.till - clock))
+	-- dev refill: no mirror cooldown
+	check("bless", D.Act(s, dctx, "bless", 1) == true)
+	check("dev: no cooldown", D.Act(s, dctx, "scorch", 2) == true)
+end
+print(("deep: %d passed, %d failed"):format(pass, fail))
 	error("tests failed")
 end
 
@@ -277,9 +346,15 @@ do
 	check("warships don't repeat", ok == false and not g.ships[2].rp)
 	local ok1, m1 = D.Act(s, ctx(), "rep", 1)
 	check("repeat on before a trade", ok1 and g.ships[1].rp == true and m1:find("start a trade run first", 1, true) ~= nil, m1)
+	local cashB = s.cash
 	local okT = D.Act(s, ctx(), "trade", 1)
-	check("trade sets the target", okT and g.ships[1].rt == a)
-	-- fly home by hand; on arrival at Sol it heads back out by itself
+	local cg = g.ships[1].cg
+	check("trade buys cargo and sets the target", okT and g.ships[1].rt == a and type(cg) == "table" and cg.q == 20000 and cashB - s.cash == cg.c, cashB - s.cash)
+	check("cargo price = px x price level", cg.c == math.floor(20000 * 2e8 * D.PRM[D.Pr(a)] + 0.5), cg.c)
+	check("buying cargo +2 standing", g.sp[tostring(i)].st == 32, g.sp[tostring(i)].st)
+	local okT2 = D.Act(s, ctx(), "trade", 1)
+	check("can't load twice", okT2 == false)
+	-- fly home by hand; on arrival at Sol it sells, then heads back out by itself
 	D.Act(s, ctx(), "send", 1, 0)
 	local sh = g.ships[1]
 	local arr = sh.eta
@@ -291,20 +366,16 @@ do
 	local c1, sec1 = D.Trip("f", 0, a, s)
 	check("at Sol it heads back out", sh.to == a and sh.from == 0, sh.to)
 	check("outbound leg leaves at the arrival time", sh.eta == arr + math.floor(sec1), sh.eta)
-	check("outbound fuel paid", cash0 - s.cash == c1, cash0 - s.cash)
-	-- at the target it sells and flies home
+	check("sold at Sol once, outbound fuel paid", s.cash - cash0 == cg.v - c1 and sh.cg == nil, s.cash - cash0)
+	check("sale value > cost (sm 1.3+)", cg.v > cg.c)
+	-- at the target it buys again and flies home
 	clock = sh.eta + 1
 	cash0 = s.cash
-	local pay = 0
-	do
-		local cp = { loc = a, k = "f" }
-		pay = D.TradePay(s, cp)
-	end
 	local c2 = D.Trip("f", a, 0, s)
 	g.ut = clock
 	D.Tick(s, {}, ctx())
-	check("at the target it sells and heads home", sh.to == 0 and sh.tr == true, sh.to)
-	check("sale minus fuel home", s.cash - cash0 == pay - c2, s.cash - cash0)
+	check("at the target it buys and heads home", sh.to == 0 and type(sh.cg) == "table", sh.to)
+	check("cargo cost plus fuel home", cash0 - s.cash == sh.cg.c + c2, cash0 - s.cash)
 	-- a standing that drops below Neutral stops the run at Sol
 	clock = sh.eta + 1
 	g.sp[tostring(i)].st = -30
@@ -414,6 +485,75 @@ do
 	check("gate days use D.Spd", D.Spd(s) == 1.5)
 end
 
+-- wave 12: alien fuel market (web alFuelPx / shpFuelBuy) and exotic matter burnt before cash
+do
+	local s = save(1e14)
+	local g = D.S(s)
+	check("not met: no fuel price", D.FuelPx(s, 1, clock) == 0)
+	g.sp["1"] = { c = true, st = 0 }
+	local sp = D.SP[1]
+	local exp = math.floor(1e10 * 1.4 * (sp.t == "Traders" and 0.8 or 1) + 0.5)
+	check("Neutral price 1.4x (Traders -20%)", D.FuelPx(s, 1, clock) == exp, D.FuelPx(s, 1, clock))
+	g.sp["1"].st = 100
+	check("Allied price 0.8x", D.FuelPx(s, 1, clock) == math.floor(1e10 * 0.8 * (sp.t == "Traders" and 0.8 or 1) + 0.5))
+	g.tech = { fu = 1 }
+	check("fuel synthesis -20%", D.FuelPx(s, 1, clock) == math.floor(1e10 * 0.8 * 0.8 * (sp.t == "Traders" and 0.8 or 1) + 0.5))
+	g.tech = {}
+	g.sp["1"].st = -30
+	check("below Neutral: no sale", D.FuelPx(s, 1, clock) == 0 and D.Act(s, ctx(), "fbuy", 1, 10) == false)
+	g.sp["1"].st = 0
+	check("odd pack refused", D.Act(s, ctx(), "fbuy", 1, 7) == false and (g.fuel or 0) == 0)
+	local c0 = s.cash
+	local ok = D.Act(s, ctx(), "fbuy", 1, 10)
+	check("pack of 10 bought once", ok and g.fuel == 10 and c0 - s.cash == 10 * D.FuelPx(s, 1, clock), c0 - s.cash)
+	s.cash = 5
+	check("no cash: refused", D.Act(s, ctx(), "fbuy", 1, 50) == false and g.fuel == 10 and s.cash == 5)
+	s.cash = 1e14
+	table.insert(g.ships, { id = 9, k = "s", n = "S9", loc = 0 })
+	local to = sysOf(1)
+	local c, _, u = D.Trip("s", 0, to, s)
+	c0 = s.cash
+	D.Act(s, ctx(), "send", 9, to)
+	check("send burns exotic matter, no cash", g.fuel == 10 - u and s.cash == c0, g.fuel)
+	g.fuel = 0
+	g.ships[#g.ships].to, g.ships[#g.ships].loc = nil, 0
+	c0 = s.cash
+	D.Act(s, ctx(), "send", 9, to)
+	check("no matter: cash fallback", c0 - s.cash == c)
+	-- raid strips loaded cargo
+	local sh = { id = 10, k = "f", n = "F10", loc = to, cg = { g = "Iron", q = 5, c = 1, v = 2 } }
+	sh.cg = nil
+	check("old ship without cg loads", D.Buy(s, sh) == true and sh.cg ~= nil)
+end
+-- wave 12: Scythe dev controls (web scyQAdd / scyQTick / scyRefill)
+do
+	local s = save(1e14)
+	local dctx = { now = clock, dev = true }
+	check("non-dev can't queue", D.Act(s, { now = clock }, "sq", { a = "calm", x = "all" }, 0) == false)
+	D.Act(s, dctx, "sbuild")
+	check("scythe up", D.ScyOn(s, clock))
+	check("bad wait refused", D.Act(s, dctx, "sq", { a = "calm", x = "all" }, 5) == false)
+	check("bad power refused", D.Act(s, dctx, "sq", { a = "boom", x = "all" }, 0) == false)
+	check("queue calm in 1h", D.Act(s, dctx, "sq", { a = "calm", x = "all" }, 3600) == true and #s.scy.q == 1)
+	for _ = 1, 9 do
+		D.Act(s, dctx, "sq", { a = "bless", x = 1 }, 86400)
+	end
+	check("queue caps at 10", D.Act(s, dctx, "sq", { a = "bless", x = 1 }, 0) == false and #s.scy.q == 10)
+	check("remove a job", D.Act(s, dctx, "sqx", 10) == true and #s.scy.q == 9)
+	local log = {}
+	D.ScyQTick(s, { now = clock + 10, dev = true }, log)
+	check("not due: nothing fires", #s.scy.q == 9 and #log == 0)
+	D.ScyQTick(s, { now = clock + 3601 }, log)
+	check("non-dev tick does nothing", #s.scy.q == 9)
+	D.ScyQTick(s, { now = clock + 3601, dev = true }, log)
+	check("due job fires once", #s.scy.q == 8 and (s.scy.calm or 0) > clock and log[1]:find("Scheduled", 1, true) ~= nil, log[1])
+	s.scy.till = clock + 86400 * 10
+	D.ScyQTick(s, { now = clock + 86400 * 4, dev = true }, log)
+	check("jobs 2 days late are dropped", #s.scy.q == 0, #s.scy.q .. " " .. tostring(s.scy.till - clock))
+	-- dev refill: no mirror cooldown
+	check("bless", D.Act(s, dctx, "bless", 1) == true)
+	check("dev: no cooldown", D.Act(s, dctx, "scorch", 2) == true)
+end
 print(("deep: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")
