@@ -2223,8 +2223,9 @@ local function adMine(s, c)
 	return c ~= nil and p ~= nil and (p.r or -1) >= 0 and p.c ~= nil and (c.country == p.c or (p.ctrl ~= nil and p.ctrl[c.country] ~= nil))
 end
 -- web adCover: chance your batteries over city ci shoot down weapon k (levels stack as independent rolls);
--- a Military-base Patriot Site adds 3% per level to Patriot batteries over your own cities (web mbaLv("pat"))
-function A.ADCover(s, k, ci)
+-- a Military-base Patriot Site adds 3% per level to Patriot batteries over your own cities (web mbaLv("pat"));
+-- dev-only batteries (THAAD, GMD) roll only for the dev account (web adOk: !y.dev || devGod())
+function A.ADCover(s, k, ci, dev)
 	local p = s.pol
 	if not p or (p.r or -1) < 0 or not p.c then
 		return 0
@@ -2235,7 +2236,7 @@ function A.ADCover(s, k, ci)
 	end
 	local q = 1
 	for key, y in pairs(A.AD.s) do
-		if y.k[k] and (b[key] or 0) > 0 then
+		if y.k[k] and (b[key] or 0) > 0 and (not y.dev or dev == true or s.devp == true) then
 			q *= (1 - y.p) ^ math.min(A.AD.max, b[key])
 		end
 	end
@@ -2246,8 +2247,8 @@ function A.ADCover(s, k, ci)
 	return 1 - q
 end
 -- web adRoll: one interceptor charge per attempt (none used when nothing covers the city)
-function A.ADRoll(s, k, ci, rnd)
-	local pr = A.ADCover(s, k, ci)
+function A.ADRoll(s, k, ci, rnd, dev)
+	local pr = A.ADCover(s, k, ci, dev)
 	if pr <= 0 then
 		return false
 	end
@@ -2274,7 +2275,7 @@ function A.Intercept(s, k, ci, dev, rnd)
 	if A.IronDome(s, ci, dev) then
 		return "dome"
 	end
-	if A.ADRoll(s, k, ci, rnd) then
+	if A.ADRoll(s, k, ci, rnd, dev) then
 		return "ad"
 	end
 	local ok, Deep = pcall(require, Shared:WaitForChild("Deep"))
@@ -8237,6 +8238,22 @@ end
 function C.DmgWord(l)
 	return l >= C.DMG.dead and "destroyed" or l >= 0.4 and "devastated" or l >= 0.1 and "heavily damaged" or l >= 0.02 and "damaged" or "lightly damaged"
 end
+-- web dmgMult (11452): rent/demand cut by lasting city damage; a Security head softens it (×max(.1, 1 − .3 × level))
+function C.DmgMult(s, ci, now)
+	local l = C.DmgLvl(s, ci, now)
+	if l <= 0 then
+		return 1
+	end
+	local St, sc = require(Shared:WaitForChild("Staff")), 1
+	if St.Has(s, "sec") then
+		sc = math.max(0.1, 1 - 0.3 * St.P(s, "sec"))
+	end
+	return math.max(0.05, 1 - C.DMG.out * l * sc * (s.dmg[tostring(ci)].own and C.DMG.ownHit or 1))
+end
+-- web popDem (2027): shopper demand from the country's population vs its start
+function C.PopDem(s, n)
+	return math.clamp(1 + 2 * (C.PopRatio(s, n) - 1), 0.8, 1.1)
+end
 -- demand multiplier for a city: population, damage, fallout (used by World.EvMult)
 function C.CityMult(s, ci)
 	if not s then
@@ -11109,7 +11126,7 @@ function D.props(body, ctx)
 		local cty = Data.Cities[pj.city]
 		local stg = RE.Stages(pj)
 		local why = RE.Why and RE.Why(s, pj)
-		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Rent(pj)), money(RE.Val(pj))) or ("Stage %d/%d · %d%% · %s"):format(pj.s, stg, math.floor((pj.p or 0) * 100), why or "building")
+		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Rent(pj, s)), money(RE.Val(pj, s))) or ("Stage %d/%d · %d%% · %s"):format(pj.s, stg, math.floor((pj.p or 0) * 100), why or "building")
 		if pj.done then
 			item(c, ("%s %s · %s"):format(T.i or "🏢", T.n or pj.k, cty and cty.name or "?"), sub, "Upgrade · " .. money(RE.UpCost(pj)), function()
 				ctx.act("sky", "upg", pj.id)
@@ -13612,7 +13629,7 @@ function D.Fall(s, by, log)
 	end
 	conquer(s, w or { a = by, b = n }, by, n, log)
 	local lost = Office.Fall(s)
-	table.insert(log, ("Government: %s occupies %s! %s. Occupation levy %s"):format(by, n, lost and ("You lose office as " .. o) or ("You stay on as " .. o), money(lv)))
+	table.insert(log, ("Government: %s occupies %s! %s. Occupation levy %s; your businesses stay but earn %d%% less until it is liberated"):format(by, n, lost and ("You lose office as " .. o) or ("You stay on as " .. o), money(lv), math.floor((1 - D.OCC) * 100 + 0.5)))
 	return lv
 end
 -- web dipInvDay: one game day of the invasion of your country (called from D.Day after the living wars).
@@ -13942,6 +13959,12 @@ function D.Day(s, log)
 		end
 	end
 	s.wars = keep
+end
+-- web dipMult (4851, DIPCFG.occMult): businesses in a country ruled by an AI conqueror earn 8% less until it is liberated
+D.OCC = 0.92
+function D.OccMult(s, c)
+	local r = c and type(s.dip) == "table" and s.dip.ruler
+	return (r and r[c.country]) and D.OCC or 1
 end
 -- embargoes: businesses lose a little from their own country's embargoes and more from embargoes against it
 function D.EmbOn(s, a, b)
@@ -17244,11 +17267,24 @@ function Fleet.LegSec(v, from, to, s)
 	end
 	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / (V.spd * Research.VehSpd(s or {}, V.cls) * Fleet.M(v, "spd")) * 3600 * k
 end
+-- web embWhy (4406): the destination country has an embargo on goods from the origin country ("" when none)
+function Fleet.EmbWhy(s, from, to)
+	local c, d = Data.Cities[from], Data.Cities[to]
+	if c and d and require(Shared:WaitForChild("Diplomacy")).EmbOn(s, d.country, c.country) then
+		return ("%s has an embargo on goods from %s"):format(d.country, c.country)
+	end
+	return ""
+end
 -- Send a vehicle; g loads up to capacity from the depot (and at most qmax units when given: Auto-line loads). Returns ok, message.
-function Fleet.Depart(s, v, to, g, qmax)
+-- emb: a manual dispatch with goods (web dvGo 13546) is refused by an embargo of the destination on the origin.
+function Fleet.Depart(s, v, to, g, qmax, emb)
 	local from = v.city
 	if not from or v.arr then
 		return false, "That vehicle is busy"
+	end
+	local ew = emb and g and Fleet.EmbWhy(s, from, to) or ""
+	if ew ~= "" then
+		return false, ew
 	end
 	if not Fleet.CanGo(v, from, to) then
 		return false, "Trucks can't cross oceans"
@@ -21094,7 +21130,38 @@ function T.Clean(v, id)
 	return x
 end
 
--- prices (web ipoIdle, ipoFairV/ipoFair with the founder-away decay, ipoBase, ipoPx, ipoStat, ipoBid, ipoExec); market mood is 1 on Roblox
+-- web ipoMood (13923): 1 + 0.3 × clamp(average stock move vs today's open, ±10%). px/open by ticker, assets = Market.ASSETS.
+function T.Mood(px, open, assets)
+	local t, n = 0, 0
+	for _, a in ipairs(assets or {}) do
+		local o = open[a.s]
+		if a.t == "s" and type(o) == "number" and o > 0 and type(px[a.s]) == "number" then
+			t += px[a.s] / o - 1
+			n += 1
+		end
+	end
+	return n > 0 and 1 + 0.3 * cl(t / n, -0.1, 0.1) or 1
+end
+-- the shared market (ReplicatedStorage.Market: Value = price, attribute Open) is live on every server and client; cached 1 s
+local MC = { t = -1, v = 1 }
+function T.MoodNow(now)
+	if now == MC.t then
+		return MC.v
+	end
+	MC.t, MC.v = now, 1
+	pcall(function()
+		local mf = game:GetService("ReplicatedStorage"):FindFirstChild("Market")
+		if mf then
+			local px, open = {}, {}
+			for _, v in ipairs(mf:GetChildren()) do
+				px[v.Name], open[v.Name] = v.Value, v:GetAttribute("Open")
+			end
+			MC.v = T.Mood(px, open, require(script.Parent:WaitForChild("Market")).ASSETS)
+		end
+	end)
+	return MC.v
+end
+-- prices (web ipoIdle, ipoFairV/ipoFair with the founder-away decay, ipoBase = fair × mood × noise, ipoPx, ipoStat, ipoBid, ipoExec)
 function T.Idle(x, now)
 	return math.max(0, now - (x.fAt or 0))
 end
@@ -21112,7 +21179,7 @@ function T.Fair(x, now, raw)
 	return v / x.N
 end
 function T.Base(x, now)
-	return T.Fair(x, now) * I.Noise(x.tk or "", now)
+	return T.Fair(x, now) * T.MoodNow(math.floor(now)) * I.Noise(x.tk or "", now)
 end
 function T.Px(x, now)
 	return T.Base(x, now) * I.Sent(x, now)
@@ -25090,10 +25157,15 @@ function Life.JobsIn(cityIndex)
 	end
 	return out
 end
+-- web lifeIncome (1921): wages only while you are in the job's city and not on a trip (or in prison)
+function Life.AtWork(s)
+	local here = s.loc and s.loc.city or (s.home and s.home.city) or (s.shops and s.shops[1] and s.shops[1].city) or (s.biz and s.biz[1] and s.biz[1].city) or 1
+	return s.job ~= nil and not (s.jail and s.jail["until"] > os.time()) and not s.trip and here == s.job.city
+end
 -- Money per real hour from your job minus rent (like lifeIncome()).
 function Life.Income(s)
 	local v = 0
-	if s.job and not (s.jail and s.jail["until"] > os.time()) then
+	if Life.AtWork(s) then
 		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * Life.RankMult(s) * require(script.Parent:WaitForChild("Personal")).HappyMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then
@@ -35541,10 +35613,25 @@ function P.FlipDay(s, log)
 			end
 		end
 	end
+	-- web flipDay war damage (2510-2515): war level, lasting city damage (dmgLvl >= 0.05: +3%) and new AI missile hits since f.ah (+35%)
+	local ah, hits = tonumber(f.ah) or 0, {}
+	for _, x in ipairs(type(s.aim) == "table" and type(s.aim.h) == "table" and s.aim.h or {}) do
+		if type(x) == "table" and (tonumber(x.t) or 0) > (tonumber(f.ah) or 0) then
+			hits[tonumber(x.city) or 0] = true
+			ah = math.max(ah, tonumber(x.t) or 0)
+		end
+	end
+	local okC, Civil = pcall(require, Shared:WaitForChild("Civil"))
 	for _, h in ipairs(f.own) do
 		local c = city(h.city)
 		local wl = War.Lvl(s, c.country)
 		local p = wl >= 4 and 0.05 or wl >= 3 and 0.02 or 0
+		if okC and Civil.DmgLvl(s, h.city) >= 0.05 then
+			p += 0.03
+		end
+		if hits[tonumber(h.city) or 0] then
+			p += 0.35
+		end
 		if p > 0 and math.random() < p then
 			local loss = 0.1 + math.random() * 0.25
 			h.c = math.max(0.05, h.c - loss)
@@ -35554,6 +35641,7 @@ function P.FlipDay(s, log)
 			table.insert(log, ("💥 Your %s in %s was damaged in the fighting (condition −%d)"):format(string.lower(FL.T[h.k].n), c.name, round(loss * 100)))
 		end
 	end
+	f.ah = ah
 	for id in pairs(f.list) do
 		f.pv[id] = P.Mk(s, tonumber(id))
 	end
@@ -35600,12 +35688,13 @@ function P.SellVal(s, pr)
 	local X, c = P.PK[pr.k], city(pr.city)
 	return round(P.Cost(X, c) * math.min(0.95, 0.8 * P.Mk(s, pr.city))) + (pr.furn and round(X.furn * PRICE[sz(c)] * 0.5) or 0)
 end
--- per real hour
+-- per real hour. web propIncome0 (2256): no rent in an uninhabitable city, rent × rentLaw × dmgMult
 function P.Income(s)
 	local t = 0
+	local Civil = require(Shared:WaitForChild("Civil"))
 	for _, pr in ipairs(s.props or {}) do
-		if pr.occ then
-			t += P.AskRent(pr) * Gov.RentLaw(s, city(pr.city))
+		if pr.occ and not Civil.Unh(s, pr.city) then
+			t += P.AskRent(pr) * Gov.RentLaw(s, city(pr.city)) * Civil.DmgMult(s, pr.city)
 		end
 	end
 	for _, h in ipairs((s.flip and s.flip.own) or {}) do
@@ -36002,28 +36091,38 @@ end
 function RE.Settle(pj)
 	return math.floor(RE.Cost(RE.TK[pj.k], city(pj)) * RE.SET + 0.5)
 end
-function RE.Rent(pj)
+-- web skyRent (2326): with a save s, no rent in an uninhabitable city, × popDem (shop types) × dmgMult (rentLaw is in RE.Income)
+function RE.Rent(pj, s)
 	if not pj.done then
 		return 0
 	end
 	local T, c = RE.TK[pj.k], city(pj)
-	return T.rent * P(c) * RE.DEMAND[c.size or 3] * RE.U.r ^ math.min(RE.U.max, pj.u or 0) * RE.OCC
+	local m = 1
+	if s then
+		local Civil = require(Shared:WaitForChild("Civil"))
+		if Civil.Unh(s, pj.city) then
+			return 0
+		end
+		m = (T.shop and Civil.PopDem(s, c.country) or 1) * Civil.DmgMult(s, pj.city)
+	end
+	return T.rent * P(c) * RE.DEMAND[c.size or 3] * RE.U.r ^ math.min(RE.U.max, pj.u or 0) * RE.OCC * m
 end
 function RE.Income(s)
 	local t = 0
 	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, pj in ipairs((s.sky or {}).l or {}) do
-		t += RE.Rent(pj) * Gov.RentLaw(s, city(pj))
+		t += RE.Rent(pj, s) * Gov.RentLaw(s, city(pj))
 	end
 	return t
 end
-function RE.Val(pj)
-	return math.floor(pj.done and (RE.Cost(RE.TK[pj.k], city(pj)) * 0.9 + (pj.up or 0) * 0.6) or (pj.paid * 0.6))
+-- web skyVal (2328): a finished building × the city's house-price factor flipMk (Props.Mk) when the save is given
+function RE.Val(pj, s)
+	return math.floor(pj.done and (RE.Cost(RE.TK[pj.k], city(pj)) * 0.9 + (pj.up or 0) * 0.6) * (s and require(Shared:WaitForChild("Props")).Mk(s, pj.city) or 1) or (pj.paid * 0.6))
 end
 function RE.Assets(s)
 	local t = 0
 	for _, pj in ipairs((s.sky or {}).l or {}) do
-		t += RE.Val(pj)
+		t += RE.Val(pj, s)
 	end
 	return t
 end
@@ -36223,7 +36322,7 @@ function RE.Act(s, a, x, y)
 		pj.sk = 0
 		return true, "Strike settled: crews are back on site"
 	elseif a == "sell" then
-		local v = RE.Val(pj)
+		local v = RE.Val(pj, s)
 		s.cash += v
 		table.remove(sk.l, idx)
 		return true, ("Sold for $%d"):format(v)
@@ -36271,8 +36370,35 @@ function Research.Fx(s, key)
 	return m
 end
 
--- "done" | "open" | "lic" (needs research permit) | "gov" (needs a government) | "locked"
-function Research.State(s, t)
+-- web t.need for the deep-space techs: shpTechWhy (16415: Command Station level 3+ and 3 surveyed systems) and glxNeed (16091:
+-- Command Station level 6/8/10 for the gate techs). "" when met, else what is missing.
+local NEEDLV = { gatedrive = 6, deepgate = 8, fargate = 10 }
+function Research.Need(s, k)
+	local d = type(s.deep) == "table" and s.deep or {}
+	local lv = tonumber(d.lv) or 0
+	if k == "deepspace" then
+		if lv < 3 then
+			return "Command Station level 3+"
+		end
+		local n = 0
+		for _, v in pairs(type(d.sys) == "table" and d.sys or {}) do
+			if (tonumber(v) or 0) >= 2 then
+				n += 1
+			end
+		end
+		return n < 3 and ("3 surveyed systems (%d so far)"):format(n) or ""
+	end
+	local need = NEEDLV[k]
+	return need and lv < need and ("Command Station level %d+"):format(need) or ""
+end
+-- web colGov (14567): you hold an office in a country
+function Research.Gov(s)
+	return s.pol ~= nil and (tonumber(s.pol.r) or -1) >= 0 and s.pol.c ~= nil
+end
+
+-- "done" | "open" | "lic" (needs research permit) | "gov" (needs a government) | "need" (Research.Need) | "locked"
+-- web canResearch (1530): government techs need a player government (colGov) or the dev account (spDev), then t.need.
+function Research.State(s, t, dev)
 	if has(s, t.key) then
 		return "done"
 	end
@@ -36281,8 +36407,11 @@ function Research.State(s, t)
 			return "locked"
 		end
 	end
-	if t.gov or t.need then
+	if t.gov and not (Research.Gov(s) or dev or s.devp) then
 		return "gov"
+	end
+	if t.need and Research.Need(s, t.key) ~= "" then
+		return "need"
 	end
 	if (t.tier == 3 or t.tier == 4) and not (s.rpermit or require(script.Parent:WaitForChild("Gov")).RPermit(s)) then
 		return "lic"
@@ -36375,14 +36504,19 @@ function Research.Rate(s, effHa, crewF)
 	return r
 end
 
-function Research.Buy(s, k)
+-- label for a State that is not "open" (web rsHtml "Needs ..." line, 4313)
+function Research.Why(s, t, st)
+	return st == "need" and "Needs " .. Research.Need(s, t.key) or ({ done = "Already researched", locked = "Research the earlier steps first", lic = "Needs a research permit", gov = "Needs a government: hold an office first" })[st]
+end
+
+function Research.Buy(s, k, dev)
 	local t = Research.ByKey[k]
 	if not t then
 		return false, "Unknown research"
 	end
-	local st = Research.State(s, t)
+	local st = Research.State(s, t, dev)
 	if st ~= "open" then
-		return false, ({ done = "Already researched", locked = "Research the earlier steps first", lic = "Needs a research permit", gov = "Needs a government (coming to Roblox)" })[st]
+		return false, Research.Why(s, t, st)
 	end
 	if (s.rp or 0) < t.rp then
 		return false, "Not enough research points"
@@ -36394,7 +36528,7 @@ function Research.Buy(s, k)
 	s.cash -= t.cash
 	s.tech = s.tech or {}
 	s.tech[k] = true
-	return true, "Researched " .. t.name
+	return true, k == "marsciv" and "Mars Civilization researched. Humanity is multi-planetary." or "Researched " .. t.name
 end
 
 return Research
@@ -40104,7 +40238,7 @@ T.G1 = { base = 500, perKm = 8, atk = 0.25, escP = 0.08, maxP = 0.95, lv = {
 	{ n = "War-zone convoy", cost = 2e9, up = 7e6, esc = 9, kpm = 540, fer = 4, war = true },
 	{ n = "The Beast", cost = 4e9, up = 12e6, esc = 12, kpm = 620, fer = 3, war = true },
 } }
-T.S1 = { base = 800, perKm = 8, atk = 0.25, escP = 0.12, maxP = 0.95, lv = {
+T.S1 = { base = 800, perKm = 8, drive = { [0] = 0, 4, 3.5, 3, 2.5, 2 }, atk = 0.25, escP = 0.12, maxP = 0.95, lv = {
 	{ n = "Patrol yacht", cost = 400e6, up = 1.5e6, esc = 1, kpm = 240 },
 	{ n = "Presidential yacht", cost = 800e6, up = 3e6, esc = 2, kpm = 290 },
 	{ n = "Escorted flagship", cost = 1.6e9, up = 6e6, esc = 3, kpm = 340 },
@@ -40177,6 +40311,29 @@ local function bestBoat(s, km)
 	end
 	return b
 end
+-- web s1Coast (8012): Great Lakes / St Lawrence ports count as coastal; otherwise any of 16 points 50 or 100 km around the city
+-- is open ocean (here the globe map, Rigs.IsSea). Cached per city.
+local COAST = {}
+function T.Coast(ci)
+	local c = Data.Cities[tonumber(ci) or 0]
+	if not c then
+		return false
+	end
+	if COAST[ci] == nil then
+		local r = (c.country == "USA" or c.country == "Canada") and c.lat >= 41 and c.lat <= 49.5 and c.lon >= -92.5 and c.lon <= -66.5
+		local sea = require(Shared:WaitForChild("Rigs")).IsSea
+		for _, km in ipairs({ 50, 100 }) do
+			for i = 0, 7 do
+				local b = i * math.pi / 4
+				if not r and sea(c.lat + km / 111 * math.cos(b), c.lon + km / (111 * math.max(0.2, math.cos(math.rad(c.lat)))) * math.sin(b)) then
+					r = true
+				end
+			end
+		end
+		COAST[ci] = r
+	end
+	return COAST[ci]
+end
 local function govOpts(s, from, to, km, same, o)
 	T.GovSt(s)
 	if T.Gov(s) and s.a1.own then
@@ -40189,11 +40346,13 @@ local function govOpts(s, from, to, km, same, o)
 	end
 	local y = T.S1.lv[s.s1.lv]
 	if T.Gov(s) and y then
-		table.insert(o, { m = "s1", n = "🛥 Sea One", price = math.floor(T.S1.base + T.S1.perKm * km + 0.5), min = 1 + km / y.kpm, note = y.n .. " · " .. y.esc .. " escort ships" .. (y.war and " · can enter war zones" or ""), war = y.war, esc = y.esc })
+		local inl, dr = (T.Coast(from) and 0 or 1) + (T.Coast(to) and 0 or 1), T.S1.drive[s.s1.lv] or 4 -- web s1Opt 8019: drive to the coast
+		table.insert(o, { m = "s1", n = "🛥 Sea One", price = math.floor(T.S1.base + T.S1.perKm * km + 0.5), min = 1 + km / y.kpm + inl * dr, note = y.n .. " · " .. y.esc .. " escort ships" .. (y.war and " · can enter war zones" or "") .. (inl > 0 and (" · incl. %g min drive to the coast"):format(inl * dr) or ""), war = y.war, esc = y.esc })
 	end
-	local b = bestBoat(s, km)
+	-- web luxBoatOpt (1968): both ends coastal, marina fees km × 0.4, 0.5 + km / speed minutes
+	local b = T.Coast(from) and T.Coast(to) and bestBoat(s, km)
 	if b then
-		table.insert(o, { m = "boat", n = "Sail your " .. string.lower(b.n), price = 0, min = km / b.sea, note = "Your own boat · port to port" })
+		table.insert(o, { m = "boat", n = "⛵ Sail your " .. string.lower(b.n), price = math.floor(km * 0.4 + 0.5), min = 0.5 + km / b.sea, note = "Private boat · marina fees only" })
 	end
 end
 function T.Options(s, from, to)
@@ -40569,13 +40728,13 @@ local Life = require(Shared:WaitForChild("Life"))
 local UG = {}
 UG.J = {
 	{ k = "deal", n = "Move knock-off goods", d = "Fake designer bags out of a car trunk.", p = 60, heat = 4, ok = 0.9, cd = 45, sev = 6, reason = "selling counterfeit goods" },
-	{ k = "cards", n = "Run a street card game", d = "Three cards, a folding table, a lookout on the corner.", p = 120, heat = 6, ok = 0.85, cd = 75, sev = 8, reason = "illegal gambling", rep = 2 },
+	{ k = "cards", n = "Run a pop-up stall", d = "Bootleg merch off a folding table, a lookout on the corner.", p = 120, heat = 6, ok = 0.85, cd = 75, sev = 8, reason = "unlicensed street trading", rep = 2 },
 	{ k = "scam", n = "Run a phone scam", d = "A call centre in a basement. Easy money, angry victims.", p = 220, heat = 9, ok = 0.75, cd = 120, sev = 14, reason = "fraud", rep = 5 },
 	{ k = "fence", n = "Fence stolen electronics", d = "No questions asked.", p = 500, heat = 12, ok = 0.7, cd = 240, sev = 16, reason = "handling stolen goods", rep = 15 },
 	{ k = "chop", n = "Strip a stolen car", d = "A back-alley garage sells the parts by morning.", p = 350, heat = 11, ok = 0.72, cd = 180, sev = 18, reason = "vehicle theft", rep = 10 },
 	{ k = "extort", n = "Shake down a shop", d = "Collect 'protection' money. Needs a gang.", p = 900, heat = 18, ok = 0.7, cd = 300, sev = 24, reason = "extortion", gang = 1 },
 	{ k = "smuggle", n = "Smuggle crates through the docks", d = "Unmarked crates, a friendly night guard. Needs real street rep.", p = 1600, heat = 22, ok = 0.65, cd = 480, sev = 30, reason = "smuggling", rep = 25 },
-	{ k = "casino", n = "Run a backroom casino", d = "Cards and dice behind a laundromat. Needs a gang with 6+ members.", p = 3000, heat = 28, ok = 0.65, cd = 720, sev = 36, reason = "running an illegal casino", gang = 6 },
+	{ k = "casino", n = "Run an after-hours lounge", d = "An unlicensed bar behind a laundromat. Needs a gang with 6+ members.", p = 3000, heat = 28, ok = 0.65, cd = 720, sev = 36, reason = "running an unlicensed lounge", gang = 6 },
 	{ k = "heist", n = "Pull off a heist", d = "An armoured truck on a quiet road. Needs a gang with 10+ members.", p = 9000, heat = 45, ok = 0.5, cd = 1800, sev = 72, reason = "armed robbery", gang = 10 },
 }
 UG.BY = {}
@@ -40599,8 +40758,9 @@ function UG.S(s)
 	s.ug = s.ug or { heat = 0, rep = 0, cd = {}, turf = {}, t = os.time(), earned = 0 }
 	return s.ug
 end
+-- web ugCity (6514): the city you stand in (s.loc), else home / job city for saves that never travelled
 function UG.City(s)
-	local ci = (s.home and s.home.city) or (s.job and s.job.city) or 1
+	local ci = (s.loc and tonumber(s.loc.city)) or (s.home and s.home.city) or (s.job and s.job.city) or 1
 	return Data.Cities[ci] or Data.Cities[1], ci
 end
 function UG.Jailed(s)
@@ -40614,10 +40774,30 @@ local function ownsLawFirm(s)
 	end
 	return false
 end
--- web arrest(): a chance to be caught by police, then a sentence in real hours and a bail price
-function UG.Arrest(s, reason, sev, c, sure)
+-- web lawRisk (6176): any law firm ×0.2, Legal head −25% a level (floor 0.1); lawBribe (6178): a law firm halves bail and lawyer fees
+function UG.LawRisk(s)
+	local k = 1
+	local St = require(Shared:WaitForChild("Staff"))
+	if St.Has(s, "law") then
+		k = math.max(0.1, 1 - 0.25 * St.P(s, "law"))
+	end
+	return (ownsLawFirm(s) and 0.2 or 1) * k
+end
+function UG.LawBribe(s)
+	return ownsLawFirm(s) and 0.5 or 1
+end
+-- web polImmune while in office (GOV_IMMUNE): the dev account is never arrested while holding an office
+function UG.Immune(s, dev)
+	return (dev == true or s.devp == true) and s.pol ~= nil and (s.pol.r or -1) >= 0
+end
+-- web arrest(reason, sev, c, quiet, pre) 6179: police catch roll (× lawRisk unless `pre`, the caller already rolled its own risk),
+-- then a sentence in real hours and a bail price; an arrest cancels a trip
+function UG.Arrest(s, reason, sev, c, pre, dev)
+	if UG.Immune(s, dev) then
+		return false
+	end
 	local pol = police(s, c)
-	if not sure and math.random() > UG.POLCATCH[pol] then
+	if math.random() > UG.POLCATCH[pol] * (pre and 1 or UG.LawRisk(s)) then
 		return false
 	end
 	local h = sev * UG.POLMULT[pol] * (ownsLawFirm(s) and 0.5 or 1)
@@ -40629,7 +40809,8 @@ function UG.Arrest(s, reason, sev, c, sure)
 		inc = math.max(0, Life.Income(s))
 	end)
 	local bail = math.floor(math.max(2500, inc * h * 0.6, sev * 1500) * Life.PRICE[c.size or 3] + 0.5)
-	s.jail = { ["until"] = os.time() + math.floor(h * 3600), city = c.name, reason = reason, bail = bail }
+	s.jail = { ["until"] = os.time() + math.floor(h * 3600), city = c.name, reason = reason, bail = bail, lawyer = 0 }
+	s.trip = nil
 	s.rec = s.rec or {}
 	table.insert(s.rec, { t = os.time(), what = reason })
 	if s.job and h > 24 then
@@ -40707,6 +40888,30 @@ function UG.Bribe(s)
 	local c = UG.City(s)
 	return math.floor(800 * Life.COL(c) * (1 + UG.S(s).heat / 20) + 0.5)
 end
+-- web ugHeatTxt (6531): heat cools 50 an hour; time to clear and to drop under the next risk band
+function UG.HeatTxt(u, now)
+	local function t(d)
+		local sec = math.ceil(math.max(0, d) / 50 * 3600)
+		local m = sec // 60
+		return (m >= 60 and (m // 60) .. "h " or "") .. (m % 60) .. "m " .. ("%02d"):format(sec % 60) .. "s"
+	end
+	local h = math.max(0, (u.heat or 0) - ((now or os.time()) - (u.t or now or os.time())) / 3600 * 50)
+	if h < 0.5 then
+		return "Heat 0% · all clear", h
+	end
+	local x = ("Heat %d%% · clear in %s"):format(math.floor(h + 0.5), t(h))
+	if h > 66 then
+		x ..= " · high arrest risk drops in " .. t(h - 66)
+	elseif h > 33 then
+		x ..= " · arrest risk eases in " .. t(h - 33)
+	end
+	return x .. " · the higher it is, the likelier an arrest", h
+end
+-- jail fees after lawBribe: bail, lawyer (40% of bail)
+function UG.Fees(s)
+	local J, k = s.jail or { bail = 0 }, UG.LawBribe(s)
+	return math.floor(J.bail * k + 0.5), math.floor(J.bail * 0.4 * k + 0.5)
+end
 function UG.RecruitCost(u)
 	return math.floor(3000 * 1.12 ^ u.gang.m + 0.5)
 end
@@ -40714,16 +40919,35 @@ end
 function UG.Act(s, a, x, isDev)
 	local u, c = UG.S(s), UG.City(s)
 	local now = os.time()
-	if a == "bail" then
+	if a == "bail" or a == "lawyer" then
 		if not UG.Jailed(s) then
 			return false, "You're not in prison"
 		end
-		if s.cash < s.jail.bail then
-			return false, "Bail is " .. money(s.jail.bail)
+		local bl, lc = UG.Fees(s)
+		local J = s.jail
+		if a == "bail" then
+			if s.cash < bl then
+				return false, "Bail is " .. money(bl)
+			end
+			s.cash -= bl
+			s.jail = nil
+			return true, "Bail posted. You're free."
 		end
-		s.cash -= s.jail.bail
-		s.jail = nil
-		return true, "Bail paid. You're free."
+		-- web jail "lawyer" (6303): one appeal per sentence, 55% to cut the time left to 40% and halve bail
+		if (J.lawyer or 0) ~= 0 then
+			return false, "Your lawyer already appealed this sentence"
+		end
+		if s.cash < lc then
+			return false, "A lawyer costs " .. money(lc)
+		end
+		s.cash -= lc
+		J.lawyer = 1
+		if math.random() < 0.55 then
+			J["until"] = now + math.floor((J["until"] - now) * 0.4)
+			J.bail = math.floor(J.bail * 0.5 + 0.5)
+			return true, "Your lawyer got the sentence cut"
+		end
+		return false, "Appeal denied"
 	end
 	if UG.Jailed(s) and not isDev then
 		return false, "Not from prison"
@@ -40747,7 +40971,7 @@ function UG.Act(s, a, x, isDev)
 		local caught = math.random() < (u.heat / 100) * 0.5 * pol
 		if caught or math.random() > UG.Ok(u, j) then
 			u.heat = math.min(100, u.heat + UG.Heat(u, j) * 1.5)
-			local got, h = UG.Arrest(s, j.reason, j.sev, c)
+			local got, h = UG.Arrest(s, j.reason, j.sev, c, nil, isDev)
 			if got then
 				u.rep = math.max(0, u.rep - 3)
 				return false, ("Arrested for %s: %d h in prison (bail %s)"):format(j.reason, math.floor(h + 0.5), money(s.jail.bail))
@@ -40770,8 +40994,8 @@ function UG.Act(s, a, x, isDev)
 			u.heat = math.max(0, u.heat - 35)
 			return true, "The detective looks the other way"
 		end
-		local _, h = UG.Arrest(s, "bribing a police officer", 18, c, true)
-		return false, ("The cop was wired! %d h in prison"):format(math.floor(h + 0.5))
+		local got, h = UG.Arrest(s, "bribing a police officer", 18, c, nil, isDev)
+		return false, got and ("The cop was wired! %d h in prison"):format(math.floor(h + 0.5)) or "The cop was wired! You slipped away."
 	elseif a == "join" then
 		local g = UG.GANGS[tonumber(x) or 0]
 		if not g then
@@ -40891,7 +41115,7 @@ function War.Lvl(s, n)
 	return m
 end
 function War.Mult(s, c)
-	return War.MULT[War.Lvl(s, c.country)] * require(Shared:WaitForChild("Army")).CityMult(s, c) * require(Shared:WaitForChild("Diplomacy")).EmbMult(s, c)
+	return War.MULT[War.Lvl(s, c.country)] * require(Shared:WaitForChild("Army")).CityMult(s, c) * require(Shared:WaitForChild("Diplomacy")).EmbMult(s, c) * require(Shared:WaitForChild("Diplomacy")).OccMult(s, c)
 end
 function War.Site(s, c)
 	return War.SITE[War.Lvl(s, c.country)]
@@ -44035,7 +44259,7 @@ function handlers.sendveh(player, s, id, to, g)
 	if g ~= nil and not Data.Goods[g] then
 		g = nil
 	end
-	return Fleet.Depart(s, v, to, g)
+	return Fleet.Depart(s, v, to, g, nil, true)
 end
 function handlers.route(player, s, id, to, g, back)
 	local v = vehById(s, tonumber(id))
@@ -44595,7 +44819,7 @@ function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
 end
 function handlers.research(player, s, k)
-	return Research.Buy(s, k)
+	return Research.Buy(s, k, Economy.IsDev(player))
 end
 function handlers.whbuy(player, s, ci)
 	local c = Data.Cities[ci]
@@ -49102,7 +49326,7 @@ local function shopPage(parent, ci)
 				local r = row(parent, n)
 				local why = RE.Why(state, pj)
 				if pj.done then
-					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Rent(pj))), 14, T.own, BOLD, 1)
+					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Rent(pj, state))), 14, T.own, BOLD, 1)
 				else
 					local st = RE.Stages(pj)[pj.s]
 					local extra = ""
@@ -49131,7 +49355,7 @@ local function shopPage(parent, ci)
 						act("sky", "settle", pj.id)
 					end)
 				end
-				pill(br, "Sell · " .. money(RE.Val(pj)), "ghost", function()
+				pill(br, "Sell · " .. money(RE.Val(pj, state)), "ghost", function()
 					act("sky", "sell", pj.id)
 				end)
 			end
@@ -50985,7 +51209,7 @@ local function renderPhone(target, appKey, plain)
 			return Economy.CrewF(b, state)
 		end)
 		text(body, ("%d RP · earning %.1f RP/day · %d / %d researched"):format(math.floor(state.rp or 0), rate, done, #Research.TECH), 13, T.ink, MONO, 1)
-		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need an advanced research licence (any city's Gov tab). Government techs need you to hold office (coming to Roblox).", 12, T.muted, SANS, 2)
+		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need an advanced research licence (any city's Gov tab). Government techs need you to hold an office (any country).", 12, T.muted, SANS, 2)
 		local n = 2
 		for ti, tn in ipairs(Research.TIERS) do
 			n += 1
@@ -50993,14 +51217,14 @@ local function renderPhone(target, appKey, plain)
 			for _, t in ipairs(Research.TECH) do
 				if t.tier == ti - 1 then
 					n += 1
-					local st = Research.State(state, t)
+					local st = Research.State(state, t, isDev)
 					local r = row(body, n)
 					text(r, (st == "done" and "✓ " or "") .. t.name, 14, st == "done" and T.good or T.ink, BOLD, 1)
 					text(r, t.desc, 12, T.muted, SANS, 2)
 					if st ~= "done" then
 						local ok = st == "open" and (state.rp or 0) >= t.rp and state.cash >= t.cash
 						local lbl = st == "open" and ("Research · %d RP + %s"):format(t.rp, money(t.cash))
-							or ({ locked = "Locked: research earlier steps", lic = "Needs research permit", gov = "Needs a government" })[st]
+							or st == "locked" and "Locked: research earlier steps" or Research.Why(state, t, st)
 						pill(buttonRow(r, 3), lbl, ok and "solid" or "ghost", function()
 							act("research", t.key)
 						end)
@@ -51420,16 +51644,23 @@ local function renderPhone(target, appKey, plain)
 	elseif app == "ug" then
 		local u = state.ug or { heat = 0, rep = 0, cd = {}, turf = {}, earned = 0 }
 		local c, ci = UG.City(state)
-		local heat = math.max(0, u.heat - (os.time() - (u.t or os.time())) / 3600 * 50)
-		text(body, ("%s · street rep %d · heat %d%% (cools 50%% an hour)"):format(c.name, u.rep, math.floor(heat + 0.5)), 13, heat > 66 and T.bad or T.ink, MONO, 1)
+		local htx, heat = UG.HeatTxt(u, os.time())
+		text(body, ("%s · street rep %d · %s"):format(c.name, u.rep, htx), 13, heat > 66 and T.bad or T.ink, MONO, 1)
 		local n = 1
 		if state.jail and state.jail["until"] > os.time() then
 			n += 1
 			local r = row(body, n)
 			text(r, ("⛓ In prison for %s · %d h %d m left"):format(state.jail.reason, (state.jail["until"] - os.time()) // 3600, ((state.jail["until"] - os.time()) % 3600) // 60), 14, T.bad, BOLD, 1)
-			pill(buttonRow(r, 2), "Pay bail · " .. money(state.jail.bail), "solid", function()
+			local bl, lc = UG.Fees(state)
+			local br = buttonRow(r, 2)
+			pill(br, "Post bail · " .. money(bl), "solid", function()
 				act("ug", "bail")
 			end)
+			if (state.jail.lawyer or 0) == 0 then
+				pill(br, "Hire lawyer · " .. money(lc), "ghost", function()
+					act("ug", "lawyer")
+				end)
+			end
 		end
 		if u.gang then
 			local ok, ht = UG.Cover(u)
