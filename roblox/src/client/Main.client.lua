@@ -973,6 +973,12 @@ local function shopPage(parent, ci)
 				.. (" Above %d%% the %s government may open an antitrust case."):format(math.floor(AT.D.probe * 100 + 0.5), c.country)
 				.. (cd > os.time() and (" Cleared for %s."):format(AT.Dur(cd - os.time())) or ""), 12, T.muted, SANS, 3)
 			local pr = m.pr
+			-- a case waiting on another player who leads this country (web mlLine)
+			local cs = m.cs
+			if type(cs) == "table" and tonumber(cs.city) == ci then
+				text(r, cs.st == "s" and ("⚖️ Antitrust case waiting on %s, Leader of %s (%s left)."):format(string.gsub(tostring(cs.name or "the Leader"):sub(1, 20), "[<>&\"']", ""), c.country, AT.Dur(math.max(0, (tonumber(cs.at) or 0) + AT.D.wait - os.time())))
+					or "⚖️ Antitrust case opened: finding who rules on it…", 12, T.muted, SANS, 4)
+			end
 			if isDev and not pr then
 				pill(buttonRow(row(parent, 0), 1), "🧪 Dev: force antitrust probe", "chip", function()
 					act("antitrustforce", ci)
@@ -3205,6 +3211,27 @@ local function renderPhone(target, appKey, plain)
 			text(body, "Own a business first.", 12, T.muted, SANS, n)
 		end
 	elseif app == "govt" then
+		-- the Leader's antitrust case card (web mlPhone): cases against other players in the country you lead (Shared/ATCase.lua)
+		local ib = type(state.ml) == "table" and type(state.ml.ib) == "table" and state.ml.ib or {}
+		if #ib > 0 then
+			local AT = require(Shared:WaitForChild("Antitrust"))
+			text(body, "⚖️ Antitrust cases", 13, Color3.fromHex("fca5a5"), BOLD, 0)
+			for _, x in ipairs(ib) do
+				local c = Data.Cities[tonumber(x.city) or 0]
+				local fine = math.max(0, tonumber(x.fine) or 0)
+				local r = row(body, 0)
+				text(r, ("<b>%s</b> owns %d%% of business types in %s (%s/hr). <font color=\"#fbbf24\">%s to rule</font>, then the AI decides.")
+					:format(string.gsub(tostring(x.nm or "A tycoon"):sub(1, 20), "[<>&\"']", ""), math.clamp(tonumber(x.share) or 0, 0, 100), c and c.name or "?", money(tonumber(x.inc) or 0), AT.Dur(math.max(0, (tonumber(x.at) or 0) + AT.D.wait - os.time()))), 12, T.ink, SANS, 1)
+				local br = buttonRow(r, 2)
+				for _, b in ipairs({ { "o", "Open probe · fine " .. money(fine), "b91c1c" }, { "w", "Wave through · approval −" .. AT.D.wave, "374151" }, { "d", ("Take a deal · %s, scandal risk"):format(money(fine * AT.D.bribe)), "a16207" } }) do
+					local pb = pill(br, b[2], "solid", function()
+						act("atrule", x.id, b[1])
+					end)
+					pb.BackgroundColor3 = Color3.fromHex(b[3])
+					pb.TextColor3 = Color3.new(1, 1, 1)
+				end
+			end
+		end
 		if state.pol and (state.pol.r or -1) >= #Office.O then
 			enterBtn(body, 0, "🏛 Enter presidential office", "pres", "🏛 Presidential office")
 			local pb = pill(buttonRow(body, 0), "🖥 Presidential computer", "solid", function()
