@@ -948,6 +948,38 @@ do
 	end)())
 end
 
+
+-- wave 17: dev market event (web dvm) through the lease path: a follower queues it in the record (dvq), the runner applies it once
+-- on its next write and stores dv; followers adopt dv; a stop from the follower undoes it
+do
+	local st = newStore()
+	local now = 1.9e9
+	local A = server(st, "A", now)
+	tick(A, now)
+	local B = server(st, "B", now + 1)
+	tick(B, now + 1)
+	check("dvm: A runs, B follows", A.sm.mode == "run" and B.sm.mode == "follow", A.sm.mode .. "/" .. B.sm.mode)
+	local q = Market.DvmReq("b", "MRC", 100, 5, now + 2)
+	q.id = "q1"
+	local ok, how = B.sm:DevMkt(q)
+	check("dvm: follower queues", ok and how == "queued" and st.val.dvq and st.val.dvq.id == "q1")
+	local px0 = A.MKT.px.MRC
+	for k = 1, 8 do
+		tick(A, now + 2 + k * 15)
+	end
+	check("dvm: runner applied and stored dv, dvq cleared", A.MKT.dv ~= nil and st.val.dv ~= nil and st.val.dvq == nil)
+	check("dvm: MRC boomed", A.MKT.px.MRC > px0 * 1.5, A.MKT.px.MRC / px0)
+	for k = 1, 8 do
+		tick(B, now + 130 + k * 15)
+	end
+	check("dvm: follower adopted dv", B.MKT.dv ~= nil and B.MKT.dv.s == "MRC")
+	local ok2, how2 = A.sm:DevMkt({ stop = true, t0 = now + 300, id = "q2" })
+	check("dvm: runner stops at once", ok2 and how2 == "now" and A.MKT.dv == nil)
+	check("dvm: same id never applied twice", A.sm:dvApply({ stop = true, id = "q2" }) == false)
+	local raw = SMod.Clean({ v = SMod.VER, px = {}, dv = { t0 = now, dur = 300, d = 1, z = 5000, s = "*", lf = 2 } }, now)
+	check("dvm: Clean caps a hostile record", raw and raw.dv and raw.dv.z == 100, raw and raw.dv and raw.dv.z)
+end
+
 print(("test_sharedmarket: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failures")

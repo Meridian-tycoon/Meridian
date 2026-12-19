@@ -276,6 +276,49 @@ do
 	check("65 candles fit an attribute", #M.Enc(m.dk.MRC) < 4000)
 end
 
+
+-- wave 17: war drift by sector (web mktStep drift with tension()) and the dev market event (web dvmF / dvmStep / dvmStop)
+do
+	local by = M.ByS
+	check("no drift at 20% tension or unknown", M.WarDrift(by.AEGS, 20) == 0 and M.WarDrift(by.AEGS, nil) == 0)
+	check("defence +0.002 x war", near(M.WarDrift(by.AEGS, 50), 0.001))
+	check("energy +0.002 x war", near(M.WarDrift(by.HRBR, 100), 0.002))
+	check("travel -0.003 x war", near(M.WarDrift(by.SKYW, 50), -0.0015))
+	check("others -0.0008 x war", near(M.WarDrift(by.LUMN, 50), -0.0004) and near(M.WarDrift(by.MRC, 50), -0.0004))
+	-- with the pull, a lasting war lifts defence and sinks travel
+	M.TENS = 100
+	local m = MK()
+	for _ = 1, 3000 do
+		M.Step(m.px, nil, m)
+	end
+	M.TENS = nil
+	check("war: defence settles above p0", m.px.AEGS > by.AEGS.p0, m.px.AEGS)
+	check("war: travel settles below p0", m.px.SKYW < by.SKYW.p0, m.px.SKYW)
+	-- dvm
+	check("req: crash capped at 95%", M.DvmReq("c", "*", 500, 5, T0).z == 0.95)
+	check("req: boom capped at +10000%", M.DvmReq("b", "MRC", 1e9, 5, T0).z == 100)
+	check("req: 1..60 min", M.DvmReq("b", "*", 50, 0, T0).dur == 60 and M.DvmReq("b", "*", 50, 600, T0).dur == 3600)
+	check("req: bad symbol / kind / NaN", M.DvmReq("b", "NOPE", 50, 5, T0) == nil and M.DvmReq("x", "*", 50, 5, T0) == nil and M.DvmReq("b", "*", 0 / 0, 5, T0) == nil)
+	local v = M.DvmReq("c", "*", 50, 5, T0)
+	check("dvmF 1 at start", M.DvmF(v, T0) == 1)
+	check("dvmF holds at -50% mid-way", near(M.DvmF(v, T0 + 0.4 * 300), 0.5))
+	check("dvmF back to 1 at the end", M.DvmF(v, T0 + 300) == 1)
+	local m2 = MK()
+	m2.dv = v
+	M.DvmStep(m2, T0 + 120)
+	check("step applies the crash", near(m2.px.LUMN, by.LUMN.p0 * 0.5))
+	M.DvmStep(m2, T0 + 130)
+	check("step is incremental (no compounding)", near(m2.px.LUMN, by.LUMN.p0 * 0.5))
+	local endLine = M.DvmStep(m2, T0 + 300)
+	check("ends: news and prices back", endLine ~= nil and m2.dv == nil and near(m2.px.LUMN, by.LUMN.p0))
+	local m3 = MK()
+	m3.dv = M.DvmReq("b", "MRC", 100, 5, T0)
+	M.DvmStep(m3, T0 + 120)
+	check("one symbol only", near(m3.px.MRC, by.MRC.p0 * 2) and m3.px.LUMN == by.LUMN.p0)
+	M.DvmStop(m3)
+	check("stop undoes the factor", near(m3.px.MRC, by.MRC.p0) and m3.dv == nil)
+end
+
 print(("market: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("market tests failed")

@@ -100,7 +100,7 @@ function GX.Val(s, ci)
 	for _, x in ipairs(s.shops or {}) do
 		local bz = Retail.ByKey[x.k]
 		if x.city == ci and bz then
-			v += Retail.Value(bz, c, x.level or 1) / 0.75
+			v += Retail.Value(bz, c, x.level or 1, x.ls) / 0.75
 		end
 	end
 	return v

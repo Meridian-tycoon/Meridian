@@ -320,7 +320,7 @@ local function netWorth()
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
 	for _, x in ipairs(state.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1, x.ls) * (x.cm or 1)
 	end
 	for _, b in ipairs(state.biz) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -893,9 +893,14 @@ shopRows = function(parent, filterCity, order)
 					act("upshop", x.id)
 				end)
 			end
-			pill(br, "Sell " .. money(Retail.Value(b, c, x.level) * (x.cm or 1)), "ghost", function()
+			pill(br, "Sell " .. money(Retail.Value(b, c, x.level, x.ls) * (x.cm or 1)), "ghost", function()
 				act("sellshop", x.id)
 			end)
+			if x.ls then -- web "Rented · $/hr" tag and data-own (pay the other 80%)
+				pill(br, ("Rented · %s/hr · Own premises %s"):format(money(Retail.Rent(b, c, x.city, state)), money(Retail.Cost(b, c) * (1 - Retail.FIT))), "chip", function()
+					act("ownshop", x.k, x.city)
+				end)
+			end
 			do
 				local cs = (state.cos and state.cos.l) or {}
 				if #cs > 1 then
@@ -924,7 +929,8 @@ shopRows = function(parent, filterCity, order)
 				text(r, ("%s: %d %s (%.1f h left)%s"):format(S.n, math.floor(x.stock or 0), S.u, hrs, ((x.opf or 1) < 1 and " · running below full speed" or "") .. (x.ord and " · order on the way" or "")), 12, hrs < 2 and T.bad or T.muted, SANS, 7)
 				local sr = buttonRow(r, 8)
 				local q = math.ceil(rate * 12)
-				pill(sr, ("Restock 12 h %s"):format(money(q * Retail.UnitCost(x, c) * Retail.SupFee(state, x.city))), "chip", function()
+				local dq = x.k == "gasstation" and math.min(q, math.floor(((state.inv or {})[tostring(x.city)] or {}).fuel or 0)) or 0 -- server: depot fuel first, fee only on (q - depot)
+				pill(sr, ("Restock 12 h %s"):format(money((q - dq) * Retail.UnitCost(x, c) * Retail.SupFee(state, x.city))), "chip", function()
 					act("restock", x.id, 12)
 				end)
 				pill(sr, state.supMode == "own" and (Retail.OwnSup(state, x.city) and "Own trucks: free, half time" or "Own network (no trucking here: carrier +6%)") or "Hired carrier +6%", "chip", function()
@@ -1252,6 +1258,12 @@ local function shopPage(parent, ci)
 				sheetBody:SetAttribute("buyH", sheetBody.AbsoluteCanvasSize.Y)
 				act("buyshop", b.key, ci)
 			end)
+			if Retail.Count(state, ci, b.key) == 0 then -- web data-rent: 20% fit-out now + hourly rent; ⚠ when rent exceeds Lv1 profit
+				local fit, rn = Retail.Cost(b, c) * Retail.FIT, Retail.Rent(b, c, ci, state)
+				pill(buttonRow(r, 4), ("Rent · %s + %s/hr%s"):format(money(fit), money(rn), rn > est and " ⚠" or ""), state.cash >= fit and "chip" or "ghost", function()
+					act("rentshop", b.key, ci)
+				end)
+			end
 			if Retail.Count(state, ci, b.key) > 0 then -- web buyN: +5 to +25
 				local br5 = buttonRow(r, 5)
 				for _, k in ipairs({ 5, 10, 15, 20, 25 }) do
@@ -4454,7 +4466,7 @@ local function renderPhone(target, appKey, plain)
 		local here = state.loc and state.loc.city or Travel.Loc(table.clone(state))
 		local tr = state.trip
 		if tr then
-			text(body, ("✈ %s to %s · arriving in %d min"):format(tr.n, Data.Cities[tr.to].name, math.max(0, math.ceil((tr.arr - os.time()) / 60))), 15, T.ink, BOLD, 1)
+			text(body, tr.lcl and ("🚗 %s to %s · arriving in %ds"):format(tr.n, tostring(tr.lbl), math.max(0, math.ceil(tr.arr - os.time()))) or ("✈ %s to %s · arriving in %d min"):format(tr.n, Data.Cities[tr.to].name, math.max(0, math.ceil((tr.arr - os.time()) / 60))), 15, T.ink, BOLD, 1)
 		else
 			text(body, ("📍 You're in %s, %s. You must be there in person to buy or rent somewhere."):format(Data.Cities[here].name, Data.Cities[here].country), 14, T.ink, BOLD, 1)
 		end
@@ -4523,6 +4535,7 @@ local function renderPhone(target, appKey, plain)
 			filter()
 		end)
 		filter()
+		n = require(Shared:WaitForChild("TravelUI")).Rides(body, n, { row = row, text = text, pill = pill, buttonRow = buttonRow, section = section, act = act, money = money, T = T, SANS = SANS, state = state, city = Data.Cities[here].name })
 		n += 1
 		section(body, "🚗 Cars", n)
 		for _, c in ipairs(Travel.CARS) do
@@ -4576,15 +4589,8 @@ local function renderPhone(target, appKey, plain)
 			end
 		end
 		n += 1
-		section(body, "🛩 Private jets and boats", n)
-		for _, x in ipairs(Travel.LUX) do
-			n += 1
-			local rl = row(body, n)
-			local mine = table.find(gs.luxv, x.k) ~= nil
-			text(rl, ("%s · %s · %s/day%s%s"):format(x.n, money(x.cost), money(x.up), x.spd and (" · flights free, " .. math.floor((1 - x.spd) * 100) .. "% faster") or (" · sail " .. x.sea .. " km/min" .. (x.max and (" up to " .. x.max .. " km") or "")), mine and " · yours" or ""), 12, mine and T.good or T.ink, SANS, 1)
-			local k = x.k
-			pill(buttonRow(rl, 2), mine and "Sell (80%)" or "Buy", mine and "ghost" or "solid", function() act("travel", mine and "luxsell" or "luxbuy", k) end)
-		end
+		section(body, "🛩 Luxury: homes, jets, boats, cruise ship", n)
+		n = require(Shared:WaitForChild("TravelUI")).Lux(body, n, { row = row, text = text, pill = pill, buttonRow = buttonRow, section = section, act = act, money = money, T = T, SANS = SANS, state = state })
 	elseif app == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}
@@ -5283,7 +5289,7 @@ local function bdPage(body)
 		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
 		if b and c and (BD.city == nil or x.city == BD.city) then
 			local p = HQ.ShopProfit(state, x)
-			local v = Retail.Value(b, c, x.level) * (x.cm or 1)
+			local v = Retail.Value(b, c, x.level, x.ls) * (x.cm or 1)
 			local pr = {}
 			if x.nostaff then
 				table.insert(pr, "No staff")

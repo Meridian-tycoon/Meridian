@@ -486,9 +486,47 @@ Retail.XFREE = 20
 function Retail.XCost(b, c, s, ci)
 	return math.floor(Retail.Cost(b, c) * (1 + math.max(0, Retail.Count(s, ci, b.key) - Retail.XFREE) * 0.03) + 0.5)
 end
--- Resale value: 75% of everything paid in.
-function Retail.Value(b, c, lv)
-	local x = Retail.Cost(b, c)
+-- web renting (index.html ~791): RENT = value / 60 per hour, FIT = 20% fit-out paid up front; transport hubs (tr) pay at most 80%
+-- of baseline Lv1 profit. x.ls marks a rented unit (web S.lease[city][k]); one lease per type per city, like the web.
+Retail.RENT, Retail.FIT = 1 / 60, 0.2
+Retail.TR = { taxico = true, busline = true, trucking = true, rail = true, port = true, airline = true, airport = true } -- web BIZ tr:1
+-- web rentBase
+function Retail.RentBase(b, c)
+	local sz = c.size or 3
+	local f = (b.key == "airport" or b.key == "airline") and (sz >= 5 and 1.25 or sz <= 2 and 0.8 or 1) or 1
+	return math.floor(b.gross * 0.85 * f * Retail.DEMAND[sz] - b.up * 1.15 * Retail.PRICE[sz] + 0.5)
+end
+-- web bizRent; potential(b,c,1) = this city's Lv1 profit (Retail.Profit of a fresh unit)
+function Retail.Rent(b, c, ci, s)
+	local r = math.floor(Retail.Cost(b, c) * Retail.RENT + 0.5)
+	if not Retail.TR[b.key] then
+		return r
+	end
+	local pot = Retail.Profit({ k = b.key, city = ci, level = 1 }, s, 1)
+	return math.max(0, math.min(r, math.floor(math.min(Retail.RentBase(b, c), pot) * 0.8 + 0.5)))
+end
+-- web rentTotal (shop half): rented units pay rent, not in an uninhabitable city
+function Retail.RentTotal(s)
+	local r = 0
+	for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+		if x.ls and b and c and not (s.unh and require(Shared:WaitForChild("Civil")).Unh(s, x.city)) then
+			r += Retail.Rent(b, c, x.city, s)
+		end
+	end
+	return r
+end
+function Retail.Leased(s, ci, k)
+	for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+		if x.ls and x.city == ci and x.k == k then
+			return x
+		end
+	end
+	return nil
+end
+-- Resale value: 75% of everything paid in (web uVal: a rented unit counts only its fit-out).
+function Retail.Value(b, c, lv, ls)
+	local x = Retail.Cost(b, c) * (ls and Retail.FIT or 1)
 	for l = 1, lv - 1 do
 		x += Retail.UpCost(b, c, l)
 	end

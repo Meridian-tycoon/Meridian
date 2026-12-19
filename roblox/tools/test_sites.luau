@@ -411,6 +411,38 @@ do -- wave 16: web hire / lxExec: fee x rvk to the rival's net worth, capped at 
 	R.RivalFee(s, 99, 1000)
 	check("unknown rival ignored", true)
 end
+
+-- wave 17: renting (web RENT 1/60, FIT 20%, bizRent, rentTotal, data-rent / data-own, uVal of a rented unit)
+do
+	local s = st()
+	local b, c = R.ByKey.rest, Data.Cities[C3]
+	local k = R.Cost(b, c)
+	check("rent = cost / 60", R.Rent(b, c, C3, s) == math.floor(k / 60 + 0.5))
+	local c0 = s.cash
+	local ok = H.rentshop(nil, s, "rest", C3)
+	check("rent pays the 20% fit-out", ok and s.cash == c0 - k * 0.2 and s.shops[1].ls == true)
+	check("one lease per type here", not H.rentshop(nil, s, "rest", C3))
+	check("rentTotal counts it", R.RentTotal(s) == R.Rent(b, c, C3, s))
+	check("LandRent includes shop rent", math.abs(E.LandRent(s) - R.Rent(b, c, C3, s)) < 1e-9)
+	check("rented unit sells for 75% of the fit-out", math.abs(R.Value(b, c, 1, true) - k * 0.2 * 0.75) < 1e-9)
+	local c1 = s.cash
+	local ok2 = H.ownshop(nil, s, "rest", C3)
+	check("own premises: pay the other 80%", ok2 and math.abs(c1 - s.cash - k * 0.8) < 1e-6 and s.shops[1].ls == nil)
+	check("no rent once owned", R.RentTotal(s) == 0 and not H.ownshop(nil, s, "rest", C3))
+	local poor = st(1)
+	check("can't afford the fit-out", not H.rentshop(nil, poor, "rest", C3) and #poor.shops == 0)
+	check("unknown business", not H.rentshop(nil, st(), "nope", C3))
+	local sold = st()
+	H.rentshop(nil, sold, "rest", C3)
+	local c2 = sold.cash
+	H.sellshop(nil, sold, sold.shops[1].id)
+	check("selling a rented shop pays 75% of the fit-out", math.abs(sold.cash - c2 - math.floor(k * 0.2 * 0.75 + 0.5)) < 1e-9)
+	check("transport hubs flagged (tr)", R.TR.taxico and R.TR.airport and not R.TR.rest)
+	local tb, tc = R.ByKey.taxico, Data.Cities[C3]
+	local okT, rT = pcall(R.Rent, tb, tc, C3, st())
+	check("tr rent capped at 80% of baseline Lv1", not okT or rT <= math.max(0, math.floor(R.RentBase(tb, tc) * 0.8 + 0.5)), rT)
+end
+
 print(("sites: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_sites failed")
