@@ -1755,7 +1755,11 @@ local function depotList(parent, cityIndex)
 			local r = row(parent, 3 + i)
 			itemPreview(r, g)
 			text(r, ("%s · %s"):format(Data.Goods[g].name, qty(n)), 15, T.ink, BOLD, 1)
-			text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city)), city.name, money(Economy.SellPrice(g, city) * n)), 12, T.muted, SANS, 2)
+			if Data.Goods[g].gov then -- web govOK: fixed price to government buyers (size 4+, Defense contractor licence, HQ)
+				text(r, require(Shared:WaitForChild("Sites")).GovWhy(state, g, cityIndex) or ("Government buyers pay %s each · %s total"):format(money(Data.Goods[g].price), money(Data.Goods[g].price * n)), 12, T.muted, SANS, 2)
+			else -- web sellGood: × siteLaw (tariff law, war) on the sale price
+				text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city) * Gov.SiteLaw(state, city)), city.name, money(Economy.SellPrice(g, city) * Gov.SiteLaw(state, city) * n)), 12, T.muted, SANS, 2)
+			end
 			local br = buttonRow(r, 3)
 			pill(br, "Sell all", "solid", function()
 				act("sell", g, n, cityIndex)

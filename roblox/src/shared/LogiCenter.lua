@@ -104,11 +104,12 @@ function LC.Sell(s, ci, g, q)
 	if type(q) ~= "number" or q ~= q or q <= 0 then
 		return 0, "Bad amount"
 	end
-	if G.gov then
-		return 0, "Can't be sold here"
+	local why = G.gov and require(Shared:WaitForChild("Sites")).GovWhy(s, g, tonumber(ci), true)
+	if why then -- web lcSell: government goods only where govOK (size 4+, Defense contractor licence)
+		return 0, why
 	end
 	q = math.min(q, L.inv[g])
-	local v = Economy.SellPrice(g, c) * q
+	local v = G.gov and G.price * q or Economy.SellPrice(g, c) * q * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
 	if not (v > 0) then
 		return 0, "Nothing to sell"
 	end

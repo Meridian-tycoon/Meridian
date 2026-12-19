@@ -49,6 +49,13 @@ local Fleet = {
 	SlotCap = function() return 5 end,
 	ShopTrucks = function() return 0 end,
 	ShopSpd = function() return 1 end,
+	Inv = function(s, ci)
+		s.inv = s.inv or {}
+		s.inv[tostring(ci)] = s.inv[tostring(ci)] or {}
+		return s.inv[tostring(ci)]
+	end,
+	HasWh = function() return true end,
+	Room = function() return 1e9 end,
 }
 local Economy = {
 	PRICE = { 0.6, 0.8, 1, 1.35, 1.8 },
@@ -69,7 +76,20 @@ local function load(src, name, mods)
 	return f()
 end
 local L = load(logiSrc, "Logistics", { GameData = Data, Research = Research, Retail = Retail, Fleet = Fleet })
-local LC = load(lcSrc, "LogiCenter", { GameData = Data, Fleet = Fleet, Economy = Economy, Staff = { WhK = function() return 1 end } })
+local SMstub = {
+	Lv = function() return 1 end,
+	S = function(s, ci) return s.smkt[tostring(ci)] end,
+	Cap = function() return 30 end,
+}
+local LC = load(lcSrc, "LogiCenter", {
+	GameData = Data,
+	Fleet = Fleet,
+	Economy = Economy,
+	Staff = { WhK = function() return 1 end, Has = function(s, k) return (s.heads or {})[k] == true end },
+	Sites = { GovWhy = function(s, g) return (g == "launches" or not s.govok) and "no government buyer" or nil end },
+	Gov = { SiteLaw = function() return 1 end },
+	Supermarket = SMstub,
+})
 
 for _, n in ipairs({ "HubPol", "Pick", "SetPol" }) do
 	check("Logistics." .. n .. " exists", type(L[n]) == "function")
@@ -203,9 +223,48 @@ do -- player-market listings from this center
 end
 
 -- ---------- server wiring ----------
+-- ---------- wave 2: forklift jobs, center sale value, Warehouse Manager keep-at and supermarket unload, government goods ----------
+do
+	local P = Economy.PRICE[Data.Cities[1].size or 3]
+	local s = { cash = 0, lc = { ["1"] = { lv = 2, inv = { steel = 500 }, upg = {} } } }
+	local pays = {}
+	for i = 1, 5 do
+		local p = LC.JobDone(s, 1, nil, 7)
+		pays[i] = p
+	end
+	check("3 full-pay jobs a day", pays[1] == math.floor(1500 * P + 0.5) and pays[3] == pays[1], pays[1])
+	check("then -30% per job", pays[4] == math.floor(1500 * P * 0.7 + 0.5) and pays[5] == math.floor(1500 * P * 0.49 + 0.5), pays[4])
+	check("new day resets the job count", LC.JobPay(s, 1, 8) == pays[1])
+	local c0 = s.cash
+	local _, msg = LC.JobDone(s, 1, "steel", 9)
+	check("a job ships one pallet (a quarter bay)", s.lc["1"].inv.steel == 450 and s.cash > c0 + pays[1], msg)
+	check("sale value: half of build + expansion + upgrades", LC.SellV(s, 1) == math.floor((LC.Cost(1) + LC.UpCost(1, 1)) * 0.5 + 0.5))
+	s.lc["1"].spent = 1000
+	check("sale value counts upgrade spend", LC.SellV(s, 1) == math.floor((LC.Cost(1) + LC.UpCost(1, 1) + 1000) * 0.5 + 0.5))
+	-- keep-at needs the Warehouse Manager head
+	local k = { cash = 0, lc = { ["1"] = { lv = 1, inv = {}, upg = {}, keep = { steel = 40 } } }, inv = { ["1"] = { steel = 100 } } }
+	local lg = {}
+	LC.KeepTick(k, lg)
+	check("no head: no refill", (k.lc["1"].inv.steel or 0) == 0)
+	k.heads = { wh = true }
+	LC.KeepTick(k, lg)
+	check("keep-at refills from the depot", k.lc["1"].inv.steel == 40 and k.inv["1"].steel == 60 and #lg == 1)
+	-- supermarket unload: only what the shelves can still use
+	local m = { cash = 0, heads = { wh = true }, lc = { ["1"] = { lv = 1, inv = { bread = 100 }, upg = {} } }, inv = { ["1"] = { bread = 5 } }, smkt = { ["1"] = { ls = { "bread" }, sh = { bread = 10 } } } }
+	LC.SmUnload(m, {})
+	check("unload what the shelves can use", m.inv["1"].bread == 20 and m.lc["1"].inv.bread == 85, m.inv["1"].bread)
+	-- government goods: govOK only
+	local gv = { cash = 0, lc = { ["1"] = { lv = 1, inv = { armored = 2 }, upg = {} } } }
+	check("gov goods refused without govOK", LC.Sell(gv, 1, "armored", 1) == 0 and gv.lc["1"].inv.armored == 2)
+	gv.govok = true
+	check("gov goods sell at the fixed price", LC.Sell(gv, 1, "armored", 1) == Data.Goods.armored.price and gv.lc["1"].inv.armored == 1)
+end
+
 if type(serverSrc) == "string" and #serverSrc > 1000 then
 	check("server sells from the center through LC.Sell", serverSrc:find("LC.Sell(s, ci, g,", 1, true) ~= nil)
 	check("server only accepts the web shares", serverSrc:find('f ~= nil and f ~= 0.25 and f ~= 1', 1, true) ~= nil)
+	check("server has the forklift job handler", serverSrc:find("function handlers.lcjob", 1, true) ~= nil and serverSrc:find("Sites.JOB_GAP", 1, true) ~= nil)
+	check("server sells the center when empty", serverSrc:find("function handlers.lcsell", 1, true) ~= nil and serverSrc:find('"Empty it first"', 1, true) ~= nil)
 	check("server has the hubpol handler", serverSrc:find("function handlers.hubpol", 1, true) ~= nil and serverSrc:find("Logistics.SetPol(s, ci, p)", 1, true) ~= nil)
 	check("old inline full-stack sale is gone", serverSrc:find("L.inv[g] = nil\n\t\ts.cash += v", 1, true) == nil)
 end

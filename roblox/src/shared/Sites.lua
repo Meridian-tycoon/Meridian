@@ -17,7 +17,8 @@ end
 
 -- web govOK + action sell: government goods (armored vehicles, engines, satellites, moon goods) sell at their fixed price to
 -- government buyers in size 4+ cities, with the Defense contractor licence (govlic) and an HQ there. Launches never sell (noSell).
-function Sites.GovWhy(s, good, ci)
+-- noHq: the logistics center sale (web lcSell) checks govOK only, not the HQ
+function Sites.GovWhy(s, good, ci, noHq)
 	local g, c = Data.Goods[good], Data.Cities[ci]
 	if not (g and g.gov and c) then
 		return nil
@@ -31,7 +32,7 @@ function Sites.GovWhy(s, good, ci)
 	if (c.size or 3) < 4 then
 		return "Government buyers are only in cities of size 4+"
 	end
-	if not require(Shared:WaitForChild("HQ")).Has(s, c) then
+	if not noHq and not require(Shared:WaitForChild("HQ")).Has(s, c) then
 		return "Government contracts need a registered company: open an HQ here"
 	end
 	return nil
