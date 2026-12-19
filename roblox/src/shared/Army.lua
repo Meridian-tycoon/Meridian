@@ -237,12 +237,15 @@ function A.AgHour(s, log)
 		end
 	end
 end
-function A.Str(s, ter)
+-- only (optional): one unit type's share of the same total (the base view's unit labels, BaseView.UnitLabels)
+function A.Str(s, ter, only)
 	local m = A.M(s)
 	local v = 0
 	for k, U in pairs(A.C.units) do
-		local c = k == "inf" and math.max(0, m.units.inf - A.Gar(s)) or m.units[k]
-		v += c * U.str * (ter and U.t[ter] or 1)
+		if not only or k == only then
+			local c = k == "inf" and math.max(0, m.units.inf - A.Gar(s)) or m.units[k]
+			v += c * U.str * (ter and U.t[ter] or 1)
+		end
 	end
 	return v * (1 + 0.03 * blv(s, "bar"))
 end

@@ -570,7 +570,11 @@ do
 	BV.Tick(NOW + 3725)
 	check("silo finished: no labels", #find(workspaceStub:GetChildren()[1], "TextLabel") == 0)
 	local P = BM.Layout(s.mbase, 125, NOW + 3725, false)
-	check("built part count matches the finished layout", #find(workspaceStub:GetChildren()[1], "Buildings")[1]:GetChildren() == #P, #P)
+	local nk = 0
+	for _, c in ipairs(find(workspaceStub:GetChildren()[1], "Buildings")[1]:GetChildren()) do
+		nk += c.Name == "Units" and 0 or 1 -- PR 3: the parked units sit in their own "Units" model inside Buildings
+	end
+	check("built part count matches the finished layout", nk == #P, #P)
 	-- the server's state arrives: same sig -> nothing rebuilt; a new level -> rebuilt
 	local s2 = copy(s)
 	s2.mbase.b.bar, s2.mbase.b.sil = { lv = 3 }, { lv = 1 }
