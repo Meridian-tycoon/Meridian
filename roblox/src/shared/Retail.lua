@@ -155,6 +155,13 @@ end
 function Retail.RivalBuyout(r, i, k)
 	r.nw = math.max(Retail.RivalSeed(i) * 0.35, r.nw - k * 0.5 * Retail.Rvk(i))
 end
+-- web hire (6483) / lxExec (11708): a carrier fee paid to rival i adds fee x rvk to its net worth (cap NWCAP 1e14)
+function Retail.RivalFee(s, i, fee)
+	local r = Retail.Rivals(s)[i]
+	if r and Retail.RIVALS[i] and (tonumber(fee) or 0) > 0 then
+		r.nw = math.min(1e14, (tonumber(r.nw) or Retail.RivalSeed(i)) + fee * Retail.Rvk(i))
+	end
+end
 function Retail.RivalHour(s)
 	local log = {}
 	local owned = {}
@@ -295,9 +302,27 @@ function Retail.Alerts(s, now, out)
 	end
 end
 -- web supplier order: stock arrives after ORDER_MIN real minutes
-function Retail.Order(x, q, now)
+-- half: own trucks deliver in half the time (web ORDER_MIN*60000*(own?.5:1))
+function Retail.Order(x, q, now, half)
 	x.ord = type(x.ord) == "table" and x.ord or {}
-	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S })
+	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S * (half and 0.5 or 1) })
+end
+-- web supMode / supHtml: "hire" (default) = a carrier delivers stock orders for a 6% fee; "own" with your own trucking
+-- company in that city = free and half the time (no trucking there falls back to the hired carrier)
+Retail.CARRIER_FEE = 1.06
+function Retail.OwnSup(s, ci)
+	if not (s and s.supMode == "own") then
+		return false
+	end
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "trucking" and x.city == ci then
+			return true
+		end
+	end
+	return false
+end
+function Retail.SupFee(s, ci)
+	return Retail.OwnSup(s, ci) and 1 or Retail.CARRIER_FEE
 end
 -- web shopStep manager half: a city manager AND the business's auto switch; under 2 h of stock buy 6 h as a supplier order
 -- (+10% fee, Staff.Fee); gas stations take free depot fuel first and buy at the market only after MGR_WAIT empty;

@@ -354,9 +354,10 @@ function Sites.Install(handlers)
 			inv = (s.inv or {})[tostring(x.city)]
 			dep = math.min(q, math.floor(inv and inv.fuel or 0))
 		end
-		local cost = (q - dep) * Retail.UnitCost(x, c)
+		local own = Retail.OwnSup(s, x.city)
+		local cost = (q - dep) * Retail.UnitCost(x, c) * (own and 1 or Retail.CARRIER_FEE) -- web orderStock (own ? 1 : 1.06)
 		if s.cash < cost then
-			return false, "Not enough cash"
+			return false, ("That order costs $%d"):format(math.ceil(cost))
 		end
 		s.cash -= cost
 		if dep > 0 then
@@ -367,9 +368,14 @@ function Sites.Install(handlers)
 			x.stock = (x.stock or 0) + dep
 		end
 		if q - dep > 0 then
-			Retail.Order(x, q - dep, os.time())
+			Retail.Order(x, q - dep, os.time(), own)
 		end
-		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. Carrier delivers in %d min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), Retail.ORDER_S / 60)
+		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. %s in %s min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), own and "Your trucks deliver" or "Carrier delivers", tostring(Retail.ORDER_S / 60 * (own and 0.5 or 1)))
+	end
+	-- web data-supm: switch supplier deliveries between a hired carrier (6% fee) and your own trucking network
+	function handlers.supmode(player, s)
+		s.supMode = s.supMode == "own" and "hire" or "own"
+		return true, s.supMode == "own" and "Using your own logistics network" or "Using a hired carrier"
 	end
 	function handlers.autostock(player, s, id)
 		local x = shopById(s, id)

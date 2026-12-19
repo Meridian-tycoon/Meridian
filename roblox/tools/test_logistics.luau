@@ -41,6 +41,10 @@ local fakeMath = setmetatable({
 }, { __index = math })
 local Research = { VehSpd = function() return 1 end }
 local Retail = { RIVALS = { { n = "Carrier One" }, { n = "Carrier Two" } } }
+local feeLog = {}
+function Retail.RivalFee(s, i, fee) -- the rule itself is checked against the real Retail.lua in test_sites.luau
+	table.insert(feeLog, { i, fee })
+end
 local Fleet = {
 	Tpu = function() return 1 end,
 	Km = function() return 1000 end,
@@ -300,6 +304,12 @@ if type(serverSrc) == "string" and #serverSrc > 1000 then
 	check("old inline full-stack sale is gone", serverSrc:find("L.inv[g] = nil\n\t\ts.cash += v", 1, true) == nil)
 end
 
+do -- wave 16: web hire (6483): the carrier fee goes to that rival's company
+	local s = { cash = 1e9, inv = { ["1"] = { steel = 50 } }, lg = nil }
+	local ok = L.Hire(s, 2, 1, 2, "steel", 50)
+	check("hire ok", ok)
+	check("hire credits the rival with the fee", #feeLog == 1 and feeLog[1][1] == 2 and feeLog[1][2] == 1e9 - s.cash, feeLog[1] and feeLog[1][2])
+end
 print(("logistics: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("logistics tests failed")

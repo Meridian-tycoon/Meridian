@@ -130,6 +130,7 @@ function L.Hire(s, i, from, to, g, q)
 		return false, "Not enough cash"
 	end
 	s.cash -= Q.price
+	Retail.RivalFee(s, i, Q.price) -- web hire (6483): what you pay goes to that rival's company
 	inv[g] -= q
 	if inv[g] < 1e-6 then
 		inv[g] = nil

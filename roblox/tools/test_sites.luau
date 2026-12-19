@@ -352,6 +352,20 @@ do
 	mm.shops = { w }
 	local ok = H.restock(nil, mm, 4, 12)
 	check("manual restock arrives as an order", ok and w.stock == 0 and w.ord and w.ord[1].q == math.ceil(r * 12))
+	-- web orderStock / supMode: hired carrier +6%; own network with a trucking company here = free and half time
+	local uc = math.ceil(r * 12) * R.UnitCost(w, Data.Cities[C3])
+	check("hired carrier charges +6%", math.abs((1e9 - mm.cash) - uc * 1.06) < 1e-3, 1e9 - mm.cash)
+	check("hired carrier: full ORDER_MIN", w.ord[1].arr - os.time() > R.ORDER_S - 5)
+	local mo = st(1e9)
+	local w2 = { id = 6, k = "cart", city = C3, level = 1, stock = 0 }
+	mo.shops = { w2 }
+	check("supmode toggles to own", (H.supmode(nil, mo)) and mo.supMode == "own")
+	check("own network without trucking here falls back to +6%", R.SupFee(mo, C3) == 1.06)
+	table.insert(mo.shops, { id = 7, k = "trucking", city = C3, level = 1 })
+	H.restock(nil, mo, 6, 12)
+	check("own trucks: no fee", math.abs((1e9 - mo.cash) - uc) < 1e-3, 1e9 - mo.cash)
+	check("own trucks: half time", w2.ord and w2.ord[1].arr - os.time() <= R.ORDER_S / 2 + 1)
+	check("supmode toggles back", (H.supmode(nil, mo)) and mo.supMode == "hire" and R.SupFee(mo, C3) == 1.06)
 	-- stock alerts: only when worse, not when covered
 	local a = st(1e9)
 	local u = { id = 5, k = "cart", city = C3, level = 1, stock = r * 5 }
@@ -384,6 +398,18 @@ do -- wave 6: web bzd "Hire staff for all" (one city, or 0 = everywhere)
 	check("hireall one city", (H.hireall({}, s, 1)) and s.shops[1].nostaff == nil and s.shops[2].nostaff == true)
 	check("hireall everywhere", (H.hireall({}, s, 0)) and s.shops[2].nostaff == nil)
 	check("hireall nothing to do", not H.hireall({}, s, 0))
+end
+do -- wave 16: web hire / lxExec: fee x rvk to the rival's net worth, capped at 1e14
+	local s = {}
+	local rv = R.Rivals(s)
+	local n0 = rv[1].nw
+	R.RivalFee(s, 1, 1000)
+	check("rival fee adds fee x rvk", math.abs(rv[1].nw - (n0 + 1000 * R.Rvk(1))) < 1e-6)
+	rv[1].nw = 1e14 - 1
+	R.RivalFee(s, 1, 1e9)
+	check("rival fee capped", rv[1].nw == 1e14)
+	R.RivalFee(s, 99, 1000)
+	check("unknown rival ignored", true)
 end
 print(("sites: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then

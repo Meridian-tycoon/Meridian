@@ -44,6 +44,7 @@ local Research = {
 	Wh = function() return 1 end,
 }
 local Retail = { RIVALS = { { n = "Carrier One" }, { n = "Carrier Two" } } }
+function Retail.RivalFee() end -- wave 16 (rule tested in test_sites.luau)
 local Shared = { WaitForChild = function(_, n) return n end }
 local Staff = { Has = function(s, k) return (s.heads or {})[k] == true end }
 local Civil = { Unh = function(s, ci) return (s.unhT or {})[ci] == true end }
