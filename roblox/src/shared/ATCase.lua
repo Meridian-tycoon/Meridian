@@ -368,8 +368,10 @@ function C.Sweep(s, ctx, st)
 			elseif d.st == "p" and now - d.at > D.wait then
 				ch = true
 				m.cs = nil
-				drop(st, n, now, D, cs.id, "u", me, { p = true })
+				-- the AI ruling lands in s before drop() yields (as the "w" branch closes before its drop), so a save taken
+				-- while the drop is in flight has both the closed case and the ruling
 				AT.Ai(s, ci, cs.fine, log, ("No ruling from the Leader in 24 h: the %s government"):format(n))
+				drop(st, n, now, D, cs.id, "u", me, { p = true })
 			end
 		end
 	end

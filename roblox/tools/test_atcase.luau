@@ -940,6 +940,48 @@ do
 	check("14c: stale bribe capped at 40% of the save's fine", sb.cash == c4 - 400, c4 - sb.cash)
 end
 
+-- ---------- 15. no ruling in 24 h: the AI ruling is in s before the drop yields (reviewer should-fix) ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	local sa = player(1e7)
+	openCase(sa)
+	clock += D.wait + 5
+	local S = session(sa)
+	local function onUpd(k)
+		if k == "upd" then
+			S.leave() -- left while the drop was in flight
+		else
+			store.hook = onUpd -- the read before it: wait for the drop's write
+		end
+	end
+	store.hook = onUpd
+	force(0) -- AI opens a probe
+	Case.Sweep(sa, S.ctx(), ST)
+	store.hook = nil
+	check("15: left during the drop: saved case closed with the AI's probe", S.disk.ml.cs == nil and S.disk.ml.pr ~= nil and S.disk.ml.pr.cid == nil)
+	check("15: case dropped from the record", cases() == 0)
+	-- the AI waves it through instead: the saved state has the cooldown
+	clock += D.cd + 10
+	local sb = player(1e7)
+	openCase(sb)
+	clock += D.wait + 5
+	local S2 = session(sb)
+	local function onUpd(k)
+		if k == "upd" then
+			S2.leave()
+		else
+			store.hook = onUpd -- the read before it: wait for the drop's write
+		end
+	end
+	store.hook = onUpd
+	force(0.999) -- AI waves it through
+	Case.Sweep(sb, S2.ctx(), ST)
+	store.hook = nil
+	check("15: left during the drop: saved case closed with the AI's wave (cooldown)", S2.disk.ml.cs == nil and S2.disk.ml.pr == nil and S2.disk.ml.cd[tostring(CI)] ~= nil)
+end
+
 print(("atcase: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("atcase tests failed")
