@@ -13,7 +13,8 @@
 --   No money moves through it: a write is queued by the server from its own state (own ICBM, own won/cancelled/finished job), never
 --   from a client value; reads are checked (known city, finite times within the fallout/rebuild window) before they touch a save.
 -- Not ported: royalty offers between players (royoffer), court claims from the online player freight board (crtFrMiss, crtFrLost:
--- Roblox has no player freight board), the news feed lines (stNews) and the cancelled trip into a city that a shared ICBM hits.
+-- Roblox has no player freight board), the offline verdict summary (crtOffNote) and the cancelled trip into a city that a shared ICBM hits.
+-- Court news (web stNews in crtFile/crtVerdict) goes to the story journal through Bazaar.StNews.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local C = { KEY = "civil" }
@@ -24,7 +25,7 @@ C.POP = {
 }
 C.CAUSE = { "Natural / old age", "Sickness", "Accidents", "War" }
 C.WPN = { msl = { 0.05, 0.01, 1 }, clu = { 0.8, 0.03, 0.4 }, gas = { 2, 0.02, 0.3 }, nuke = { 50, 0.45, 1 }, hbomb = { 200, 0.5, 1 }, emp = { 0, 0, 0 }, icbm = { 500, 0.6, 1 } } -- area km2, mortality, structures wrecked
-C.DEATH = { mult = { msl = 1.5, gas = 2, nuke = 6, icbm = 12 }, cap = { msl = 0.02, gas = 0.1, nuke = 0.6, icbm = 0.9 } }
+C.DEATH = { mult = { msl = 1.5, gas = 2, nuke = 6, icbm = 12 }, cap = { msl = 0.02, gas = 0.1, nuke = 0.6, icbm = 0.9 }, wound = { msl = 3, gas = 4, nuke = 2, icbm = 1.5 } }
 C.DMG = { core = { 10, 25, 60, 120, 250 }, k = 1.5, rep = { 7, 113 }, out = 0.9, dead = 0.9, ownHit = 0.5 }
 C.UNH_DAYS = 180
 C.UNHB = { min = 800e9, perBn = 10e9 }
@@ -310,7 +311,11 @@ local function strike(s, x, now, log, dev)
 	local dead = popKill(s, c.country, 4, math.min(pop * (C.DEATH.cap[k] or 1), pop * dmgHit(k, c) * C.WPN[k][2] * (C.DEATH.mult[k] or 1) * (0.8 + math.random() * 0.4)), now, true)
 	wdLog(s, { k = k, city = ci, c = c.country, n = dead }, now)
 	if dead > 0 then
-		table.insert(log, ("☠ Strike on %s, %s: %s killed"):format(c.name, c.country, fmtPop(dead)))
+		-- web deathPop card: Killed / Wounded (DEATHCFG.wound) / Death rate, as one log line
+		local inj = math.floor(dead * (C.DEATH.wound[k] or 2) + 0.5)
+		local r = dead / math.max(1, pop)
+		local rate = r < 1e-4 and "<0.01" or (r < 0.01 and ("%.2f"):format(r * 100) or ("%.1f"):format(r * 100))
+		table.insert(log, ("☠ Strike on %s, %s: %s killed · %s wounded · death rate %s%%"):format(c.name, c.country, fmtPop(dead), fmtPop(inj), rate))
 	end
 	-- an enemy strike on a city where you run businesses gives grounds to sue that government
 	if x.foe and x.from then
@@ -557,6 +562,19 @@ local function money(v)
 	end
 	return ("$%d"):format(math.floor(a + 0.5))
 end
+-- web crtBy / crtMe: who you are in court
+function C.CrtBy(s, c)
+	if c.court == "int" then
+		return (s.pol and s.pol.c) or "your government"
+	end
+	return string.sub(tostring(s.name or "Meridian Holdings"), 1, 24)
+end
+-- web stNews: a journal line in the story app (Bazaar.StNews); the court's own log line is written separately
+function C.News(s, t)
+	pcall(function()
+		require(Shared:WaitForChild("Bazaar")).StNews(s, {}, t)
+	end)
+end
 local function verdict(s, c, log, now)
 	local x, K = C.Court(s), C.CRT
 	local win = math.random() < C.Odds(c)
@@ -598,6 +616,17 @@ local function verdict(s, c, log, now)
 	end
 	s.cash += cash
 	crtEnd(s, c, win and "won" or "lost", cash - c.spent, txt, log)
+	-- web crtVerdict stNews lines (journal)
+	local cn = c.court == "int" and "International Court" or "National Court"
+	local by = C.CrtBy(s, c)
+	local t
+	if not c.def then
+		t = win and ("%s fines %s %s%s, ruling for %s"):format(cn, c.n, money(math.floor(c.amt * (c.rem == "inj" and K.injCut or 1) + 0.5)), c.rem == "inj" and " and grants an injunction" or "", by)
+			or ("%s throws out the case against %s brought by %s"):format(cn, c.n, by)
+	else
+		t = win and ("%s dismisses %s's case against %s"):format(cn, c.n, by) or ("%s orders %s to pay %s %s"):format(cn, by, c.n, money(c.amt))
+	end
+	C.News(s, "⚖️ " .. t)
 end
 function C.Inj(s, key)
 	local j = s.court and s.court.inj
@@ -960,6 +989,7 @@ function C.Act(s, ctx, a, x, y, z)
 		table.remove(K.claims, at)
 		local c = { id = cl.id, k = cl.k, who = cl.who, n = cl.n, amt = cl.amt, ev = C.Ev(s, cl), txt = cl.txt, t = now, at = now + C.CRT.hear[court] * DAY, lw = tier, def = false, fee = fee, spent = cost, so = 0, court = court, rem = z == "inj" and "inj" or "dmg" }
 		table.insert(K.cases, 1, c)
+		C.News(s, ("⚖️ %s sues %s at the %s: %s"):format(C.CrtBy(s, c), c.n, court == "int" and "International Court" or "National Court", c.txt)) -- web crtFile stNews
 		return true, ("Case filed against %s: %d%% to win"):format(c.n, math.floor(C.Odds(c) * 100 + 0.5))
 	elseif a == "lawyer" then
 		local c = caseById(C.Court(s), x)

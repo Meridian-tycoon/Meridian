@@ -869,6 +869,7 @@ local function news(s, log, t, from)
 	end
 	table.insert(log, from and ("📨 " .. from .. ": " .. t) or ("📰 " .. t))
 end
+B.StNews = news -- other modules' story/news lines (Civil court news)
 local function tens(s)
 	return type(s.wf) == "table" and type(s.wf.tens) == "table" and s.wf.tens or {}
 end

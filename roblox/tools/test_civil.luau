@@ -321,6 +321,18 @@ do
 	C.Tick(s2, {}, { now = clock })
 	check("enemy ICBM is not shared", s2.civo == nil or #s2.civo == 0)
 	check("enemy ICBM still local fallout", C.Unh(s2, ci2, clock + 1))
+	-- wave 5: death-toll line (web deathPop: Killed / Wounded = dead × DEATHCFG.wound / Death rate)
+	local s3 = newS()
+	s3.pol.mil = { strikes = { { city = CI, k = "nuke", t = clock, from = PC } } }
+	local lg = {}
+	C.Tick(s3, lg, { now = clock })
+	local line
+	for _, l in ipairs(lg) do
+		line = line or (l:find("killed", 1, true) and l)
+	end
+	check("death-toll line has wounded and death rate", line and line:find("wounded", 1, true) and line:find("death rate", 1, true), line)
+	check("DEATHCFG.wound", C.DEATH.wound.nuke == 2 and C.DEATH.wound.icbm == 1.5)
+	check("crtBy: company name at the national court, country at the international court", C.CrtBy({ name = "Acme" }, { court = "nat" }) == "Acme" and C.CrtBy({ pol = { c = "Peru" } }, { court = "int" }) == "Peru" and C.CrtBy({}, { court = "nat" }) == "Meridian Holdings")
 end
 
 -- ---------- merge: fallout from another player ----------
