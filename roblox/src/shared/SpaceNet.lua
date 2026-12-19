@@ -21,7 +21,7 @@ local Shared = script.Parent
 local function req(n)
 	return require(Shared:WaitForChild(n))
 end
-local N = { BACK = { 5, 15, 60, 300 }, PUB = 600, ASKEEP = 3600, ASMAX = 30, HMMAX = 20, SITEW = 4, MBGAP = 120, MBDAY = 86400, MBTTL = 30 * 86400 }
+local N = { BACK = { 5, 15, 60, 300 }, PUB = 600, ASKEEP = 3600, ASMAX = 30, HMMAX = 20, SITEW = 4, MBGAP = 120, MBPOS = 60, MBDAY = 86400, MBTTL = 30 * 86400 }
 local function whole(v)
 	v = tonumber(v)
 	if not v or v ~= v or v == math.huge or v == -math.huge then
@@ -324,14 +324,18 @@ function N.MarsRec(s, uid, name)
 	if type(m) ~= "table" or type(m.b) ~= "table" or (#m.b == 0 and not m.crew) then
 		return nil
 	end
-	local k = {}
+	local k, p = {}, {}
 	for _, b in ipairs(m.b) do
 		if type(b) == "table" and type(b.k) == "string" then
 			k[b.k] = (k[b.k] or 0) + 1
+			-- web mbPub b: ["k|lng|lat"] so other players see each building on the Mars globe (capped at N.MBPOS)
+			if #p < N.MBPOS and tonumber(b.lng) and tonumber(b.lat) then
+				table.insert(p, ("%s|%.2f|%.2f"):format(b.k, b.lng, b.lat))
+			end
 		end
 	end
 	local g = s.pol and (s.pol.r or -1) >= 1 and s.pol.c or nil
-	return { u = uid, n = clean(name, 20), c = g and clean(g) or ("🏢 " .. clean(name, 30)), k = k, nb = #m.b }
+	return { u = uid, n = clean(name, 20), c = g and clean(g) or ("🏢 " .. clean(name, 30)), k = k, nb = #m.b, p = p }
 end
 function N.MarsSig(r)
 	if not r then
@@ -342,7 +346,26 @@ function N.MarsSig(r)
 		table.insert(t, k .. v)
 	end
 	table.sort(t)
-	return r.c .. "|" .. table.concat(t, ",")
+	return r.c .. "|" .. table.concat(t, ",") .. "|" .. #(r.p or {})
+end
+
+-- shared record positions (untrusted: other servers wrote them): {k, lng, lat} with a known kind, finite, in range
+function N.MarsPos(p)
+	local out = {}
+	local Mars = req("Mars")
+	for _, q in ipairs(type(p) == "table" and p or {}) do
+		if #out >= N.MBPOS then
+			break
+		end
+		if type(q) == "string" then
+			local k, a, b = q:match("^(%a+)|(-?[%d%.]+)|(-?[%d%.]+)$")
+			a, b = tonumber(a), tonumber(b)
+			if k and (Mars.K[k] or k == "ics") and a and b and math.abs(a) <= 180 and math.abs(b) <= 90 then
+				table.insert(out, { k = k, lng = a, lat = b })
+			end
+		end
+	end
+	return out
 end
 
 -- ===== server =====
@@ -555,6 +578,7 @@ function N.Install(deps)
 			end
 		end
 	end
+	local mbList = {}
 	local function readMars()
 		if not st.mb or not okNow("mb") then
 			return
@@ -576,13 +600,27 @@ function N.Install(deps)
 						k[kk] = whole(n)
 					end
 				end
-				table.insert(list, { u = whole(v.u), n = clean(v.n, 20), c = clean(v.c), k = k, nb = whole(v.nb), at = whole(v.at) })
+				table.insert(list, { u = whole(v.u), n = clean(v.n, 20), c = clean(v.c), k = k, nb = whole(v.nb), at = whole(v.at), p = N.MarsPos(v.p) })
 			end
 		end
 		table.sort(list, function(a, b)
 			return a.nb > b.nb
 		end)
 		set("MARSB", list)
+		mbList = list
+	end
+	-- web mbSpot checks other players' buildings: the server checks a build spot against this server's last read
+	req("Mars").Others = function(s)
+		local me = CO.UidOf and CO.UidOf(s)
+		local out = {}
+		for _, r in ipairs(mbList) do
+			if r.u ~= me then
+				for _, q in ipairs(r.p or {}) do
+					table.insert(out, q)
+				end
+			end
+		end
+		return out
 	end
 	Players.PlayerRemoving:Connect(function(p)
 		sigAt[p.UserId], sig[p.UserId], mbAt[p.UserId], mbSig[p.UserId] = nil, nil, nil, nil

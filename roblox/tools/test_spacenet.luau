@@ -216,5 +216,14 @@ end
 -- Mars record
 check("mars none", N.MarsRec({ mb = { b = {} } }, 1, "x") == nil)
 local r = N.MarsRec({ pol = { r = 2, c = "Chile" }, mb = { crew = {}, b = { { k = "hab" }, { k = "hab" }, { k = "solar" } } } }, 5, "Zed")
-check("mars rec", r and r.c == "Chile" and r.k.hab == 2 and r.nb == 3 and N.MarsSig(r) == "Chile|hab2,solar1")
+check("mars rec", r and r.c == "Chile" and r.k.hab == 2 and r.nb == 3 and N.MarsSig(r) == "Chile|hab2,solar1|0")
+-- web mbPub b "k|lng|lat": positions ride in the record, and a read keeps only known kinds with sane numbers
+r = N.MarsRec({ mb = { crew = {}, b = { { k = "hab", lng = 10.1234, lat = -5.5 }, { k = "solar" } } } }, 6, "Ann")
+check("mars rec positions", #r.p == 1 and r.p[1] == "hab|10.12|-5.50" and N.MarsSig(r):sub(-2) == "|1", r.p[1])
+mods.Mars.K.hab = { "Habitat dome" }
+local ps = N.MarsPos({ "hab|10.12|-5.50", "evil|1|1", "hab|999|0", "hab|x|1", 5, "ics|-20|30" })
+check("mars pos sanitised", #ps == 2 and ps[1].lng == 10.12 and ps[1].lat == -5.5 and ps[2].k == "ics", #ps)
+local many = {}
+for i = 1, 100 do many[i] = "hab|1|1" end
+check("mars pos capped", #N.MarsPos(many) == N.MBPOS)
 print(("spacenet: %d passed, %d failed"):format(pass, fail))

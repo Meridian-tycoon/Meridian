@@ -8,7 +8,8 @@
 -- (never yours), one every 2 game days, each base grows by one building every 2 game days up to 40. Display only: no cash or goods.
 -- Up/Demolish take a kind (the lowest-level one of that kind) or a building's index in s.mb.b (web mbUpgrade/mbDemolish by id);
 -- a demolish that leaves life support short warns first (M.DemoWarn) and needs a second tap.
--- Not ported: the Mars globe and shared online Mars list (AI bases are listed in the Space phone instead).
+-- Globe spots: every building has lng/lat (web mbBuild); build takes "kind@lng,lat" checked by M.Spot (web mbSpot, 2° gap from
+-- your and other players' buildings, |lat| <= 80); old saves get spots once (M.Pos / M.AutoSpot). The globe is Shared/MarsGlobe.lua.
 local Data = require(script.Parent:WaitForChild("GameData"))
 local M = {}
 local H = 3600
@@ -245,6 +246,17 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		return false, "Only a player government or a licensed company can build on Mars"
 	end
 	if a == "build" then
+		-- web mbBuild(lng, lat): "kind@lng,lat" places at a globe spot (checked with mbSpot); a bare kind takes the next free spot
+		local lng, lat
+		if type(x) == "string" then
+			local k, a1, a2 = x:match("^(%a+)@(-?[%d%.]+),(-?[%d%.]+)$")
+			if k then
+				x, lng, lat = k, tonumber(a1), tonumber(a2)
+				if not (lng and lat and lng == lng and lat == lat and math.abs(lng) <= 180 and math.abs(lat) <= 90) then
+					return false, "Pick a spot on the planet"
+				end
+			end
+		end
 		local K = M.K[x]
 		if not K then
 			return false, "Pick a building"
@@ -253,8 +265,19 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		elseif s.cash < K[3] then
 			return false, K[1] .. " costs " .. money(K[3])
 		end
+		M.Pos(s)
+		local others = M.Others and M.Others(s) or {}
+		if lng then
+			lng, lat = M.R3(lng), M.R3(lat)
+			local why = M.Spot(lng, lat, m.b, others)
+			if why ~= "" then
+				return false, why
+			end
+		else
+			lng, lat = M.AutoSpot(m.b, others, M.Seed(s))
+		end
 		s.cash -= K[3]
-		table.insert(m.b, { k = x, lv = 1, at = os.time() })
+		table.insert(m.b, { k = x, lv = 1, at = os.time(), lng = lng, lat = lat })
 		return true, K[2] .. " " .. K[1] .. " built on Mars"
 	elseif a == "up" or a == "demo" then
 		if x == "ics" then
@@ -325,6 +348,75 @@ local function spH(u)
 		h = (h * 16777619) % 4294967296
 	end
 	return h
+end
+M.spH = spH
+
+-- ===== globe spots (web mbSpot / mbBuild lng,lat; Roblox: AutoSpot for old saves and builds without a spot) =====
+M.GAP = 2 -- web MBCFG.gap (degrees)
+function M.R3(v)
+	return math.floor(v * 1000 + 0.5) / 1000 -- web +v.toFixed(3)
+end
+-- web mbSpot: "" when the spot is free; others = flat list of {lng, lat} from other players' bases
+function M.Spot(lng, lat, mine, others)
+	if math.abs(lat) > 80 then
+		return "Too close to the pole: the ice cap can't hold a building"
+	end
+	local cl = math.cos(math.rad(lat))
+	local function near(b)
+		local bl, ba = tonumber(b.lng), tonumber(b.lat)
+		return bl and ba and math.sqrt(((bl - lng) * cl) ^ 2 + (ba - lat) ^ 2) < M.GAP
+	end
+	for _, b in ipairs(others or {}) do
+		if near(b) then
+			return "Too close to another player's building"
+		end
+	end
+	for _, b in ipairs(mine or {}) do
+		if near(b) then
+			return "Too close to another building"
+		end
+	end
+	return ""
+end
+-- base centre for a save with no placed building: from the company / player name, like the web AI bases (mbAiObs lng0/lat0)
+function M.Seed(s)
+	return tostring(s.uid or s.name or s.co or "base")
+end
+function M.AutoSpot(mine, others, seed)
+	local l0, a0
+	for _, b in ipairs(mine or {}) do
+		if tonumber(b.lng) and tonumber(b.lat) then
+			l0, a0 = tonumber(b.lng), tonumber(b.lat)
+			break
+		end
+	end
+	if not l0 then
+		local h = spH("mb:" .. tostring(seed))
+		l0, a0 = h % 300 - 150, (h // 512) % 100 - 50
+	end
+	for i = 0, 4000 do
+		local r, t = M.GAP * 1.1 * math.sqrt(i), i * 2.4
+		local lat = math.clamp(a0 + r * math.sin(t), -78, 78)
+		local lng = l0 + r * math.cos(t) / math.max(0.3, math.cos(math.rad(lat)))
+		lng = (lng + 180) % 360 - 180
+		lng, lat = M.R3(lng), M.R3(lat)
+		if M.Spot(lng, lat, mine, others) == "" then
+			return lng, lat
+		end
+	end
+	return M.R3(l0), M.R3(a0)
+end
+-- old Roblox buildings (and the Command Station placed by Deep) get a spot once; returns true when any changed
+function M.Pos(s)
+	local m = M.S(s)
+	local ch = false
+	for _, b in ipairs(m.b) do
+		if type(b) == "table" and not (tonumber(b.lng) and tonumber(b.lat)) then
+			b.lng, b.lat = M.AutoSpot(m.b, nil, M.Seed(s))
+			ch = true
+		end
+	end
+	return ch
 end
 local function countries()
 	return require(script.Parent:WaitForChild("Diplomacy")).COUNTRIES
@@ -405,12 +497,18 @@ function M.AiObs(s, now)
 		if type(x) == "table" and type(x.c) == "string" then
 			local at = tonumber(x.at) or now
 			local n = math.clamp(M.AI.b0 + math.floor(math.max(0, now - at) / (M.AI.grow * H)), M.AI.b0, M.AI.bMax)
-			local cnt = {}
+			local cnt, bs = {}, {}
+			-- web mbAiObs: base centre from spH("mbai:"..c), buildings on a spiral around it
+			local h = spH("mbai:" .. x.c)
+			local lng0, lat0 = h % 300 - 150, (h // 512) % 100 - 50
 			for j = 0, n - 1 do
-				local k = j < 2 and (j == 1 and "lander" or "hab") or M.KS[spH(x.c .. ":" .. j) % #M.KS + 1]
+				local q = spH(x.c .. ":" .. j)
+				local k = j < 2 and (j == 1 and "lander" or "hab") or M.KS[q % #M.KS + 1]
 				cnt[k] = (cnt[k] or 0) + 1
+				local r, t = 2.2 * math.sqrt(j + 1), j * 2.4 + (q % 100) / 100
+				table.insert(bs, { k = k, lng = M.R3(lng0 + r * math.cos(t) / math.max(0.3, math.cos(math.rad(lat0)))), lat = M.R3(math.clamp(lat0 + r * math.sin(t), -78, 78)) })
 			end
-			table.insert(out, { c = x.c, at = at, n = n, cnt = cnt })
+			table.insert(out, { c = x.c, at = at, n = n, cnt = cnt, b = bs })
 		end
 	end
 	return out
@@ -431,6 +529,7 @@ function M.Tick(s, log)
 	if not m.crew then
 		return
 	end
+	pcall(M.Pos, s)
 	if not m.inT then
 		m.inT = now
 		return

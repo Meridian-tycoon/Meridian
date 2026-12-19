@@ -28,5 +28,21 @@ check("tints like web tintOf", R.Tint("coal") == "3f3f46" and R.Tint("fuel") == 
 local bx = R.Boxes({ bays = { { g = "bread", row = 0, bay = 0, f = 1 }, { g = "fuel", row = 0, bay = 1, f = 0.1 }, { g = "bread", row = 1, bay = 0, f = 1 } } }, tpu)
 -- full carton bay: 3 levels x 2 positions x (pallet + carton) = 12; fuel 10%: 1 level, 1 position (part .34 < .5) = pallet + 4 drums = 5; row B not drawn
 check("boxes per bay follow the fill", #bx == 17, #bx)
+local Vector3 = Vector3 or { new = function(x, y, z) return { X = x, Y = y, Z = z } end }
+-- the hall grows with the level (web W.rows / blkX / HW / zBack, lcRowName)
+check("rows A-Z then blocks", R.Rows(1) == 1 and R.Rows(200) == 130 and R.BlkX(1) == R.BPITCH and R.BlkX(2) == -R.BPITCH and R.BlkX(3) == 2 * R.BPITCH)
+local hw1, z1 = R.HallSize(1)
+check("level-1 hall = exported room", hw1 == 17.5 and math.abs(z1 + 6.8) < 1e-9, hw1)
+local hw, z0 = R.HallSize(30)
+check("30 rows: 26 deep, two blocks wide", math.abs(z0 - (-(26 * 4.8) - 2)) < 1e-9 and hw == 17.5 + R.BPITCH)
+check("level 1 adds nothing", #R.Hall(1) == 0)
+local h2 = R.Hall(2)
+check("level 2 adds floor, roof, walls and one row frame", #h2 == 2 + 3 + 11 + 3, #h2)
+check("row names like web lcRowName", R.RowName(0) == "A" and R.RowName(25) == "Z" and R.RowName(26) == "AA" and R.RowName(130) == "EA")
+check("row 27 is in the right block", R.BayX(0, 27) > hw1 and R.RowZ(27) == R.RowZ(1))
+check("old back wall hidden when deeper", R.HideOld(Vector3.new(0, 17.5, -24.325), Vector3.new(124.6, 35, 1.05), 2) and not R.HideOld(Vector3.new(0, 17.5, -24.325), Vector3.new(124.6, 35, 1.05), 1))
+check("old side walls hidden only when wider", R.HideOld(Vector3.new(61.775, 17.5, 30.1), Vector3.new(1.05, 35, 107.8), 30) and not R.HideOld(Vector3.new(61.775, 17.5, 30.1), Vector3.new(1.05, 35, 107.8), 20))
+local bx2 = R.Boxes({ bays = { { g = "bread", row = 1, bay = 0, f = 1 } } }, tpu, 2)
+check("row B pallets drawn when the hall has it", #bx2 == 12, #bx2)
 print(("lcracks: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then error("test_lcracks failed") end
