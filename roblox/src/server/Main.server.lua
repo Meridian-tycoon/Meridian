@@ -2604,6 +2604,7 @@ do
 	end
 	joinSyncing = syncing
 	require(Shared:WaitForChild("Pulse")).Install({ states = states, joinOk = function(p) return not syncing(p) end }) -- wave 7 shared strike feed / gov announcements
+	require(Shared:WaitForChild("GovMove")).Install({ states = states, joinOk = function(p) return not syncing(p) end }) -- shared motorcades / Air One
 	XF.st = {
 		qget = function(uid)
 			return pcall(function()

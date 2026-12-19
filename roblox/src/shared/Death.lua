@@ -52,8 +52,8 @@ function D.Present(s, ci)
 end
 
 -- web bunkPlayer(k, c, by, quiet, mine): apply a landed strike k on city ci to the player. by = the government that fired;
--- mine = your own strike; dev = server-verified developer. rnd for tests. Returns {here, inside, surv, alive, dome, evac, dead}.
-function D.Hit(s, k, ci, by, mine, dev, log, rnd, now)
+-- mine = your own strike; dev = server-verified developer. rnd for tests. sid = in-flight strike id (evac alert match). Returns {here, inside, surv, alive, dome, evac, dead}.
+function D.Hit(s, k, ci, by, mine, dev, log, rnd, now, sid)
 	rnd = rnd or math.random
 	now = now or os.time()
 	local c = Data.Cities[ci]
@@ -80,7 +80,7 @@ function D.Hit(s, k, ci, by, mine, dev, log, rnd, now)
 		local okT, Travel = pcall(function()
 			return require(Shared:WaitForChild("Travel"))
 		end)
-		if okT and type(Travel) == "table" and Travel.Evac and Travel.Evac(s, k, ci, now, log) then
+		if okT and type(Travel) == "table" and Travel.Evac and Travel.Evac(s, k, ci, now, log, nil, sid) then
 			return { here = 0, evac = 1 }
 		end
 	end

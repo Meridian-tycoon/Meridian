@@ -3,7 +3,7 @@
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {}, wxAt = setmetatable({}, { __mode = "k" }) }
-M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine", "Report", "Commons", "Cabinet", "SpaceNet", "Aurora", "Airfield" }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine", "Report", "Commons", "Cabinet", "SpaceNet", "Aurora", "Airfield", "GovMove", "PresDecor" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m

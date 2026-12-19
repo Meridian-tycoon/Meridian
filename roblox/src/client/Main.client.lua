@@ -438,6 +438,14 @@ local function enterRoom(key, title)
 	roomUI.gui.Enabled = true
 	if key == "lc" and roomUI.office then
 		roomUI.office()
+	elseif key == "pres" then -- presidential decor (Shared/PresDecor.lua, web PRES_ITEMS decor)
+		pcall(function()
+			require(Shared:WaitForChild("PresDecor")).Mount({ gui = roomUI.gui, model = workspace:FindFirstChild("MeridiaInterior_Pres"), origin = Interior.ORIGIN, state = function() return state end, money = money, act = function(...) return act("more", "pdec", ...) end, pos = function()
+				local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+				local p = hrp and hrp.Position - Interior.ORIGIN or Vector3.zero
+				return p.X / 3.5, p.Z / 3.5
+			end })
+		end)
 	end
 end
 local function enterBtn(parent, order, label, key, title)
@@ -7223,4 +7231,5 @@ task.spawn(function() -- shared strike feed + government announcements (Shared/P
 	require(Shared:WaitForChild("Pulse")).Client({ toast = showToast, state = function() return state end, seen = function(id) Action:InvokeServer("more", "cmn", "gaseen", id) end }) -- persisted gaSeen
 	require(Shared:WaitForChild("Commons")).Client({ toast = showToast, state = function() return state end }) -- launch warnings, shared terraforming
 	pcall(function() require(Shared:WaitForChild("GlobeFx")).Client({ state = function() return state end, Data = Data, Config = Config, GX = require(Shared:WaitForChild("WorldExtras")), Deep = require(Shared:WaitForChild("Deep")) }) end) -- storms, strike flights, war marks, rain, bunker pill
+	pcall(function() require(Shared:WaitForChild("GovMove")).Client({ state = function() return state end, Config = Config, toast = showToast, act = function(...) return Action:InvokeServer("more", "gmv", ...) end, bunk = function() Action:InvokeServer("more", "deep", "benter") end }) end) -- evac alert, shared motorcades, routes, tension lines
 end)

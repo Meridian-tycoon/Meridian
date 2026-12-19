@@ -1143,6 +1143,35 @@ function G.AdView(s, ct, sel)
 		chgDis = adc >= AD.chg.max or cash < AD.chg.cost or not ld,
 	}
 end
+-- web PCW.ad "Other player governments" card (adGovs): directory rows (PDIR) of other players' governments with air defence
+function G.AdOthers(dir, me)
+	local o = {}
+	for _, e in ipairs(type(dir) == "table" and dir or {}) do
+		if type(e) == "table" and e.u ~= me and type(e.c) == "string" and (tonumber(e.nad) or 0) > 0 then
+			table.insert(o, { n = tostring(e.n or "Player"):sub(1, 24), c = e.c, nad = math.floor(tonumber(e.nad)) })
+		end
+	end
+	table.sort(o, function(a, b)
+		return a.nad > b.nad
+	end)
+	return o
+end
+local function adOthersCard(body)
+	local it = B.it(body)
+	B.head(it, "Other player governments")
+	local dir = {}
+	pcall(function()
+		dir = require(Shared:WaitForChild("Commons")).Attr("PDIR") or {}
+	end)
+	local L = G.AdOthers(dir, game:GetService("Players").LocalPlayer.UserId)
+	for _, g in ipairs(L) do
+		B.m(it, ("%s · %s — 🛡 %d cit%s defended"):format(g.n, g.c, g.nad, g.nad == 1 and "y" or "ies"))
+	end
+	if #L == 0 then
+		B.m(it, "No other player government has air defence yet.")
+	end
+	B.m(it, "Their batteries can shoot down your strikes on their cities, and yours stop theirs.")
+end
 function W.ad(body, ctx)
 	local s = ctx.state
 	local v = G.AdView(s, ADP.ct, ADP.sel)
@@ -1231,12 +1260,13 @@ function W.ad(body, ctx)
 			ctx.act("army", "adbuy", key, cid)
 		end, nil, x.dis)
 	end
+	adOthersCard(body)
 end
 
 -- Arsenal & WMD (web PCW.ars 10354 -> wpnHtml 8383): stock, build queue and strikes on cities of countries you are at war with.
 -- Buttons only send the existing army "buildn" / "fire" / "barrage" actions; Army.Act checks Leader, air wings, Rocketry,
--- the nuclear licence, the nukes/ICBMs queue, cash, stock and the war on the server. Not ported: strike without war and
--- weapon tests (no server action on Roblox), city damage notes.
+-- the nuclear licence, the nukes/ICBMs queue, cash, stock and the war on the server. Wave 18: "Test" (globe pick ->
+-- Intel.WtPlayer) and the city damage notes (G.CityDmg, web strikeMult x dmgMult).
 function G.ArsView(s, now, roc)
 	now = now or os.time()
 	local p = type(s.pol) == "table" and s.pol or {}
@@ -1286,6 +1316,21 @@ function G.ArsView(s, now, roc)
 	return { rows = rows, have = have, cnt = cnt, wars = wars, nf = nf, qlen = #wq, ld = ld, msl = math.floor(tonumber(wpn.msl) or 0), sanc = sanc }
 end
 G.ARS = { peace = "" }
+-- web strikeMult(c) * dmgMult(c): the city damage note in the Arsenal strike list
+function G.CityDmg(s, ci, now)
+	local m = type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil or {}
+	local f = 1
+	for _, x in ipairs(type(m.strikes) == "table" and m.strikes or {}) do
+		if type(x) == "table" and x.city == ci and (tonumber(x.till) or 0) > now and x.till > (x.t or 0) then
+			f *= 1 - (tonumber(x.dmg) or 0) * math.max(0, (x.till - now) / (x.till - x.t))
+		end
+	end
+	f = math.max(0.1, f)
+	pcall(function()
+		f *= require(Shared:WaitForChild("Civil")).DmgMult(s, ci, now)
+	end)
+	return tonumber(f) or 1
+end
 -- web wpnFire 7664: true when firing k at city i would need "sure" (you stand there, outside your bunker)
 function G.FireSure(s, k, i)
 	local bk = type(s.bunk) == "table" and s.bunk
@@ -1308,6 +1353,11 @@ function W.ars(body, ctx)
 			local q = math.floor(tonumber(box.Text) or 1)
 			ctx.act("army", "buildn", k, q == q and math.clamp(q, 1, Army.BUILDN) or 1)
 		end, "red", x.dis)
+		if require(Shared:WaitForChild("Intel")).WT.fail[k] then -- web wpnHtml "Test" (wtStart): pick a site on the globe
+			B.b(r, "Test", function()
+				require(Shared:WaitForChild("Intel")).PickTest(k, ctx.toast, ctx.act)
+			end, "warn", not v.ld or x.n < 1)
+		end
 	end
 	-- web wtPlayer / wmdPeaceOk: strike a country you're not at war with (the server checks it). Type a country name.
 	local tgt = {}
@@ -1337,7 +1387,8 @@ function W.ars(body, ctx)
 		for i, c in ipairs(Data.Cities) do
 			if c.country == n then
 				local it = B.it(body)
-				B.txt(it, c.name, 12, C.ink, BOLD)
+				local sm = G.CityDmg(s, i, now) -- web wpnHtml: strikeMult(c) * dmgMult(c), "damaged −X%"
+				B.txt(it, c.name .. (sm < 1 and ('  <font color="#f87171">damaged −%d%%</font>'):format(math.floor((1 - sm) * 100 + 0.5)) or ""), 12, C.ink, BOLD)
 				local r = B.row(it)
 				for _, k in ipairs(v.have) do
 					B.b(r, ("%s %d"):format(Army.W[k].i, v.cnt[k]), function()

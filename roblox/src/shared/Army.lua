@@ -174,6 +174,7 @@ function A.M(s)
 	m.cd = m.cd or 0
 	m.wpn, m.wq, m.strikes, m.sanc = m.wpn or {}, m.wq or {}, m.strikes or {}, m.sanc or {}
 	m.agar = type(m.agar) == "table" and m.agar or {}
+	m.inc = type(m.inc) == "table" and m.inc or {} -- web mil.inc: enemy strikes in flight {n, k, city, t, at} (old saves: none)
 	for k in pairs(A.W) do
 		m.wpn[k] = m.wpn[k] or 0
 	end
@@ -459,6 +460,7 @@ local function sanction(m, k)
 		m.sanc.till = math.max(m.sanc.till, now) + x.days * H
 	end
 end
+A.Sanction = function(m, k) sanction(m, k) end -- (Intel weapon tests: web wpnSanction)
 -- demand/profit multiplier for a city: strikes there (fade to 0 over their days) and world sanctions on all your cities
 function A.CityMult(s, ci)
 	if type(ci) == "table" then
@@ -591,7 +593,7 @@ function A.Intercept0(s, k, ci, dev, rnd)
 	end
 	return nil
 end
-local function wpnLand(s, n, k, ci, log)
+local function wpnLand(s, n, k, ci, log, sid, at)
 	local m, p = A.M(s)
 	local W, E = A.W[k], A.WC.ret.hit[k]
 	if require(Shared:WaitForChild("Intel")).Foil(s, n, k, log) then
@@ -605,7 +607,7 @@ local function wpnLand(s, n, k, ci, log)
 		pcall(function() require(Shared:WaitForChild("Pulse")).Strike(s, k, n, ci, true, n .. " government", true) end) -- web sfPost (wave 7 shared feed)
 		return
 	end
-	local now = os.time()
+	local now = at or os.time()
 	local w = m.wars[n]
 	for i = #m.strikes, 1, -1 do
 		if m.strikes[i].city == ci and m.strikes[i].k == k then
@@ -625,7 +627,9 @@ local function wpnLand(s, n, k, ci, log)
 	end
 	local t = ("%s %s struck %s with a %s%s, approval %d · businesses there are hit"):format(W.i, n, c.name, string.lower(W.n), w and (", front −" .. E.front) or "", E.appr)
 	logm(m, t)
-	table.insert(log, "Government: " .. t)
+	table.insert(log, "Government: " .. t)	-- web wpnLand 7757 bunkPlayer(k,c,n,quiet,0): the strike hits you if you're in the city (Iron Dome for the server-verified
+	-- developer, Air One evacuation, bunker survival inside Death.Hit). sid = the in-flight strike id (GovMove.Id) for the evac alert.
+	require(Shared:WaitForChild("Death")).Hit(s, k, ci, n, false, A.hourDev == true, log, nil, now, sid)
 end
 -- A government used a WMD: the server sets A.OnWmd (the RPL rally, Market.RplGo); nil on the client and in tests. Never fails the strike.
 function A.Wmd(by)
@@ -675,9 +679,46 @@ local function retal(s, n, w, log)
 	if k == "icbm" and here and table.find(cs, here) and math.random() < C.aim then
 		ci = here -- web: here && Math.random() < BUNKCFG.aim
 	end
-	wpnLand(s, n, k, ci, log)
+	-- web wpnRetal 7747: the strike is launched now and lands after BUNKCFG.warn s (+3 s per Military Base radar level); A.IncTick lands it.
+	-- The warning is what the evacuation alert (Shared/GovMove.lua, web evAlert) and the bunker give you time for.
+	local wn = (A.WARN[k] or 90) + 3 * blv(s, "rad")
+	table.insert(m.inc, { n = n, k = k, city = ci, t = now, at = now + wn })
+	while #m.inc > 20 do
+		local d = table.remove(m.inc, 1)
+		warn(("[Army.Retal] 20 strikes in flight: dropped %s %s at city %s"):format(tostring(d.n), tostring(d.k), tostring(d.city)))
+	end
 end
 A.Retal = retal -- (tests)
+A.WlStrike = function(s, k, ci) wlStrike(s, k, ci) end -- (Intel weapon tests)
+A.WARN = { msl = 90, clu = 90, gas = 90, emp = 120, nuke = 120, hbomb = 150, icbm = 180 } -- web BUNKCFG.warn (seconds)
+-- web polTick 7813: land the strikes whose time has come (every 5 s from GovMove.Tick). dev = server-verified developer.
+function A.IncTick(s, log, now, dev)
+	local p = s.pol
+	local m = p and p.mil
+	if type(m) ~= "table" or type(m.inc) ~= "table" or #m.inc == 0 then
+		return 0
+	end
+	A.M(s)
+	local due, keep = {}, {}
+	for _, x in ipairs(m.inc) do
+		if type(x) == "table" and A.W[x.k] and Data.Cities[tonumber(x.city) or 0] then
+			table.insert((tonumber(x.at) or 0) <= now and due or keep, x)
+		end
+	end
+	m.inc = keep
+	A.hourDev = dev == true
+	for _, x in ipairs(due) do
+		-- each landing on its own: one error must not drop the others (they're already off m.inc)
+		local ok, err = pcall(wpnLand, s, tostring(x.n), x.k, tonumber(x.city), log, tostring(x.city) .. ":" .. tostring(x.t), now)
+		if not ok then
+			warn("[Army.IncTick] landing failed: " .. tostring(err))
+		end
+		if s.dead then
+			break
+		end
+	end
+	return #due
+end
 -- every real hour
 -- dev = server-verified developer (Economy.IsDev): Iron Dome / dev-only batteries on AI retaliation strikes (TODO wave5 low)
 function A.Hour(s, log, dev)

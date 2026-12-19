@@ -19,6 +19,9 @@ local function check(name, cond, extra)
 end
 
 local clock = 1.8e9
+HITS, HITERR = {}, false
+WARNS = 0
+warn = function() WARNS += 1 end
 local fakeOs = setmetatable({
 	time = function(t)
 		return t and os.time(t) or clock
@@ -27,7 +30,7 @@ local fakeOs = setmetatable({
 local govs = {}
 local Mods = {
 	GameData = Data,
-	Death = { Present = function() return false end, Hit = function() return { here = 0 } end }, -- tested in test_wave5.luau
+	Death = { Present = function() return false end, Hit = function(...) local a = { ... } if HITERR then HITERR = false error("boom") end table.insert(HITS, a) return { here = 0 } end }, -- tested in test_wave5.luau
 	Intel = {
 		NLCK = { nuke = true, hbomb = true, icbm = true },
 		NlcNeed = function(s, dev)
@@ -524,7 +527,13 @@ do
 	s.loc.city = here
 	DICE = { 0.002, 0.1 }
 	local log = {}
+	HITS = {}
 	A.Retal(s, "China", w, log)
+	check("web wpnRetal: the ICBM is in flight first (180 s warning)", #m.strikes == 0 and m.inc[1] and m.inc[1].k == "icbm" and m.inc[1].at == clock + 180, m.inc[1] and m.inc[1].at)
+	check("nothing lands before its time", A.IncTick(s, log, clock + 179) == 0 and #m.inc == 1)
+	check("it lands when its time comes", A.IncTick(s, log, clock + 180) == 1 and #m.inc == 0)
+	check("landing calls Death.Hit (web bunkPlayer) with the strike id", #HITS == 1 and HITS[1][2] == "icbm" and HITS[1][3] == here and HITS[1][5] == false and HITS[1][10] == here .. ":" .. clock, #HITS)
+	check("no double landing", A.IncTick(s, log, clock + 400) == 0 and #HITS == 1)
 	check("ICBM fired back after yours", m.strikes[1] and m.strikes[1].k == "icbm" and m.strikes[1].foe == true, m.strikes[1] and m.strikes[1].k)
 	check("ICBM aimed at the city you're in (35%)", m.strikes[1] and m.strikes[1].city == here)
 	check("ICBM cooldown 120 h", w.rcd == clock + 120 * 3600, w.rcd)
@@ -550,6 +559,22 @@ do
 	m.wars.China = { since = clock, front = 50, enemyStr = 100, enemyMax = 100, terrain = "plains", weariness = 0, battles = {}, pcd = 0 }
 	A.Act(s, "fire", "icbm", cn)
 	check("firing an ICBM marks the war (w.ic)", m.wars.China and m.wars.China.ic == true)
+	-- intercepted strikes never reach the player; one failing landing doesn't drop the next
+	HITS = {}
+	local s7, m7 = leader()
+	local myc
+	for i, c in ipairs(Data.Cities) do
+		if c.country == s7.pol.c then
+			myc = i
+			break
+		end
+	end
+	m7.inc = { { n = "China", k = "msl", city = myc, t = clock, at = clock } }
+	A.IncTick(s7, {}, clock, true)
+	check("Iron Dome intercept (dev): Death.Hit not called", #HITS == 0 and #m7.strikes == 0)
+	m7.inc = { { n = "China", k = "msl", city = myc, t = clock, at = clock }, { n = "China", k = "gas", city = myc, t = clock + 1, at = clock } }
+	HITERR = true
+	check("each landing pcall'd: second lands after the first errors", A.IncTick(s7, {}, clock, false) == 2 and #HITS == 1 and HITS[1][2] == "gas" and WARNS > 0, #HITS)
 	DICE = {}
 end
 
