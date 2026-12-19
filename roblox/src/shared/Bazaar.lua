@@ -4,14 +4,14 @@
 -- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr, pl, fin = {{k, n, left, pay}}};
 -- Item-shop financing (web ISH_DOWN/ISH_INT/ISH_TERM/ISH_MAXFIN, ishBuy fin, ishFinHr, ishTick billing capped at the balance) and shop trucks
 -- in the contract fleet (web s.pl, ishTr clamped to the truck count, ishSpd) are ported; Logistics reads them through Fleet.ShopTrucks/ShopSpd.
--- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
+-- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk, nd}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
 -- Event price moves (web WEVFX prices, wevGoodF, wevFuelF, wevPropF, wevRenoF, wevStk, wevBoom/wevRnd/wevPropAt): GoodF, FuelF, PropF,
 -- RenoF, WevStk, Boom. Every factor comes from the shared week (os.time), never from a per-server roll, so all servers agree; read by
 -- Economy.CityF/BuyPrice (goods, both ways as web cityF), Fleet.FuelM, Props.Mk/RvCost and Market.WevStep.
 -- Story: every fault-line row (web FL), backer-offer echoes, Priya/Ines calls (wave 12), generals, conquest, liberation and occupation
--- lines (wave 14) are in. Not ported: the F2 needle trigger (F2 fires 2 days in).
+-- lines (wave 14) are in. F2 needle trigger (web stNeedle via WarFund.AI) wave 15.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -895,7 +895,7 @@ local function stS(s)
 	y.sk = type(y.sk) == "table" and y.sk or {}
 	local r = type(st.rv) == "table" and st.rv or {}
 	st.rv = r
-	for _, k in ipairs({ "feud", "cd", "sk" }) do
+	for _, k in ipairs({ "feud", "cd", "sk", "nd" }) do
 		r[k] = type(r[k]) == "table" and r[k] or {}
 	end
 	return st
@@ -1427,7 +1427,7 @@ function B.StRv(s, quiet, log, now)
 		local hp = feudPair(s, x)
 		local st = hp and stageOf(s, hp[1], hp[2]) or 0
 		fire(f, 1, x)
-		if day >= (f.d0 or 0) + 2 then
+		if (tonumber(r.nd[tostring(x.a)]) or -1) >= (f.d0 or 0) or day >= (f.d0 or 0) + 2 then -- web stNeedle (F2 on a needling donation)
 			fire(f, 2, x)
 		end
 		if st > math.max(f.st or 0, 0) and st >= 1 and st <= 2 then
@@ -1461,6 +1461,11 @@ function B.StRv(s, quiet, log, now)
 	for k, d in pairs(r.cd) do
 		if (tonumber(d) or 0) <= day then
 			r.cd[k] = nil
+		end
+	end
+	for k, d in pairs(r.nd) do
+		if (tonumber(d) or 0) < day - 15 then
+			r.nd[k] = nil
 		end
 	end
 end
