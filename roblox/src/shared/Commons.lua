@@ -924,7 +924,7 @@ function CM._act(s, ctx, srv, uid, a, x, y, z)
 			return false, "Already accepted"
 		end
 		-- an rp request left unanswered past the wait settles like the sender pass (web rsSweep -> rsAiDecide): the AI government decides, fee spent
-		if rec.k == "rp" and ((not mine and (res == "x" or res == "gone")) or (mine and due(rec, ctx.now))) then
+		if rec.k == "rp" and rec.w == 1 and ((not mine and (res == "x" or res == "gone")) or (mine and due(rec, ctx.now))) then
 			local log = {}
 			CM.SApply(s, rec, "gone", nil, ctx.now, log, ctx.dev == true)
 			srv.save(ctx.player, s)
