@@ -6279,7 +6279,7 @@ function openCity(i)
 	render()
 end
 -- 🏰 base pin on the globe (web mbaSync; Shared/BasePin.lua): tap it to turn the globe there and get "Visit base"
-require(Shared:WaitForChild("BasePin")).Init({ planet = planet, gui = gui, T = T, toast = showToast, fly = focusCity, visit = function(m)
+pcall(require(Shared:WaitForChild("BasePin")).Init, { planet = planet, gui = gui, T = T, inset = inset, toast = showToast, fly = focusCity, visit = function(m)
 	enterRoom("base", ("🏰 %s military base"):format(m.cty or ""))
 end })
 
@@ -6523,6 +6523,7 @@ local function enterStreets(i)
 	if street then
 		return
 	end
+	pcall(require(Shared:WaitForChild("BasePin")).Close)
 	task.spawn(function()
 		Action:InvokeServer("streets", i)
 	end)
@@ -6774,7 +6775,8 @@ UIS.InputEnded:Connect(function(input)
 	if dragMoved > 6 then
 		return
 	end
-	if require(Shared:WaitForChild("BasePin")).Tap(input.Position, street) then
+	local okT, hitT = pcall(require(Shared:WaitForChild("BasePin")).Tap, input.Position, street)
+	if okT and hitT then
 		return -- the 🏰 base pin took the tap (not the city under it)
 	end
 	local ci = pickCity(Vector2.new(input.Position.X, input.Position.Y))

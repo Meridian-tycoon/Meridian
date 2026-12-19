@@ -386,6 +386,11 @@ check("sig: no base", BP.Sig({}) == "")
 check("sig: lat,lon", BP.Sig(base("Small")) == "55,-100")
 check("sig: junk lat", BP.Sig({ mbase = { lat = "x", lon = 3 } }) == "")
 check("sig: NaN lon", BP.Sig({ mbase = { lat = 1, lon = 0 / 0 } }) == "")
+check("sig: inf lat", BP.Sig({ mbase = { lat = math.huge, lon = 3 } }) == "")
+check("sig: lat out of range", BP.Sig({ mbase = { lat = 200, lon = 3 } }) == "")
+check("sig: lon out of range", BP.Sig({ mbase = { lat = 10, lon = -181 } }) == "")
+check("sig: edge values ok", BP.Sig({ mbase = { lat = -90, lon = 180 } }) == "-90,180")
+check("close hides the offer", type(BP.Close) == "function")
 check("sig: missing lon", BP.Sig({ mbase = { lat = 1 } }) == "")
 
 -- ---------- Hit (pure) ----------
@@ -619,10 +624,10 @@ do
 		end
 		return nil
 	end
-	local tapL, pickL = line("BasePin\"%)%)%.Tap%(input%.Position, street%)"), line("local ci = pickCity%(Vector2")
+	local tapL, pickL = line("BasePin\"%)%)%.Tap, input%.Position, street%)"), line("local ci = pickCity%(Vector2")
 	check("client: the pin's tap is checked before pickCity", tapL and pickL and tapL < pickL and pickL - tapL <= 4)
 	check("client: State handler syncs the pin", line("BasePin\"%)%)%.Sync%(s%)") ~= nil)
-	local initL, focusL = line("BasePin\"%)%)%.Init%("), line("^local function focusCity")
+	local initL, focusL = line("BasePin\"%)%)%.Init, {"), line("^local function focusCity")
 	check("client: Init after focusCity, flying with focusCity and visiting through enterRoom", initL and focusL and initL > focusL and clientLines:find("fly = focusCity", 1, true) ~= nil)
 	check("client: focusCity takes a { lat, lon }", line("local c = type%(i%) == \"table\" and i or Data%.Cities%[i%]") ~= nil)
 	check("client: no new top-level local for the pin", clientLines:find("\nlocal BasePin", 1, true) == nil and clientLines:find(":local [%w_]+ = require%(Shared:WaitForChild%(\"BasePin\"") == nil)

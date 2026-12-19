@@ -37,8 +37,8 @@ function BP.Sig(s)
 		return ""
 	end
 	local la, lo = tonumber(m.lat), tonumber(m.lon)
-	if not la or not lo or la ~= la or lo ~= lo then
-		return ""
+	if not la or not lo or la ~= la or lo ~= lo or math.abs(la) > 90 or math.abs(lo) > 180 then
+		return "" -- NaN, inf and out-of-range coordinates draw no pin
 	end
 	return la .. "," .. lo
 end
@@ -103,6 +103,8 @@ local function hideOffer()
 	end
 end
 
+BP.Close = hideOffer -- the client closes the offer when street view opens
+
 -- New state (the client's State handler; before BP.Init it is only kept). Rebuilds the pin only when BP.Sig changes;
 -- with no base the pin and the offer go away. Returns true if the pin was rebuilt or removed.
 function BP.Sync(s)
@@ -153,7 +155,7 @@ local function offerUI()
 	local d = st.deps
 	local T = d.T or {}
 	local f = new("Frame", {
-		Name = "BasePinOffer", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 118), Size = UDim2.new(1, -24, 0, 92),
+		Name = "BasePinOffer", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, (d.inset or 10) + 108), Size = UDim2.new(1, -24, 0, 92),
 		BackgroundColor3 = T.panel or hex("141f21"), BackgroundTransparency = 0.05, ZIndex = 20, Visible = false,
 	}, d.gui)
 	new("UISizeConstraint", { MaxSize = Vector2.new(340, 92) }, f) -- fits a 390 px phone with 12 px either side
