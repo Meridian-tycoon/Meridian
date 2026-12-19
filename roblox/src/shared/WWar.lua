@@ -161,8 +161,11 @@ function WW.Mirror(s, doc, quiet, log)
 	-- governments follow the master (party, next election); a government you run yourself keeps its own laws
 	if type(doc.gp) == "table" then
 		local Gov = req("Gov")
+		local pol = type(s.pol) == "table" and s.pol or {}
+		local myC = (tonumber(pol.r) or 0) >= 1 and pol.c or nil -- the country this player governs
+		local own = type(pol.own) == "table" and pol.own or {}
 		for n, x in pairs(doc.gp) do
-			if isC(n) and type(x) == "table" and Gov.PARTIES[x[1]] then
+			if isC(n) and n ~= myC and own[n] == nil and type(x) == "table" and Gov.PARTIES[x[1]] then
 				local g = Gov.G(s, n)
 				if (tonumber(x[2]) or 0) > 0 then
 					g.next = math.floor(x[2])
@@ -367,6 +370,7 @@ function WW.Install(deps)
 	War.Remote = function(s, w, sd)
 		return WW.Remote(s, w, sd, deps.uidOf and deps.uidOf(s))
 	end
+	local docOk = false -- true once "wars" was read (or written) successfully; a failed read keeps the last doc
 	local doc, applied, pubAt, pubSig, jAt, jSig = nil, {}, 0, nil, {}, {}
 	local back = {}
 	local function okNow(k)
@@ -376,11 +380,12 @@ function WW.Install(deps)
 		back[k] = os.clock() + (n or 60)
 	end
 	local function setWW(ww)
-		local v = type(ww) == "table" and tonumber(ww.d0) and { d0 = ww.d0, n = ww.n } or nil
+		-- Market.WW: nil = unknown (no good read yet; WwStep does nothing), false = confirmed no war, table = war
+		local v = type(ww) == "table" and tonumber(ww.d0) and { d0 = ww.d0, n = ww.n } or false
 		req("Market").WW = v
-		req("Fleet").WW = v ~= nil
+		req("Fleet").WW = v ~= false
 		pcall(function()
-			RS:SetAttribute("WWAR", J(v or false))
+			RS:SetAttribute("WWAR", J(v))
 		end)
 	end
 	task.spawn(function()
@@ -427,7 +432,8 @@ function WW.Install(deps)
 						return st.ds:GetAsync("wars")
 					end)
 					if ok then
-						doc = type(d) == "table" and d or doc
+						docOk = true
+						doc = type(d) == "table" and d or nil
 					else
 						fail("wr")
 					end
@@ -441,14 +447,18 @@ function WW.Install(deps)
 							st.ds:SetAsync("wars", d)
 						end)
 						if ok then
-							pubAt, pubSig, doc = now, sig, d
+							pubAt, pubSig, doc, docOk = now, sig, d, true
 						else
 							fail("ww")
 						end
 					end
 				end
 			end
-			setWW(master and master.wwar or (doc and doc.ww))
+			if master then
+				setWW(master.wwar)
+			elseif docOk then
+				setWW(doc and doc.ww)
+			end -- else unknown: Market.WW stays as it was (nil before the first good read)
 			for p, s in pairs(deps.states) do
 				if deps.joinOk == nil or deps.joinOk(p) then
 					local okP, err = pcall(function()

@@ -26,7 +26,7 @@ local Data = req("GameData")
 
 local CB = { KEY = "cab", APP = { "cabinet", "Cabinet", "7f1d1d", "🏛️" } }
 CB.SEATS = { 6, 3, 1 } -- web CAB (index 0..2 there, office 1..3 here)
-CB.C = { billHrs = 24 * 3600, warWin = 0.42, warCost = 0.5, maxFund = 1e12, open = 8, keep = 20, min = 1000, opKeep = 30 * 86400, cabA = 60 }
+CB.C = { billHrs = 24 * 3600, warWin = 0.42, warCost = 0.5, maxFund = 1e12, open = 8, keep = 20, min = 1000, opKeep = 400 * 86400, opMax = 300 * 86400, cabA = 60 }
 CB.W = { max = 2, win = 60 } -- writes per player per rolling minute
 CB.Back = { 5, 15, 60, 300 }
 CB.FUNDS = { "war", "arms", "wto" }
@@ -320,6 +320,14 @@ function CB.TOp(old, op, uid, now)
 	if had then
 		return nil, had
 	end
+	-- stale op rule: results are kept opKeep (400 d) and an op older than opMax (300 d) with no stored result is refused, never applied
+	-- (a deposit is refunded, a withdrawal or bill run cancelled). opMax < opKeep, so an op that WAS applied still finds its result above
+	-- and is never refunded; one that never reached the doc can't re-apply against a much later fund.
+	if now - (tonumber(op.at) or now) > CB.C.opMax then
+		local r = { a = 0, why = "the request is too old", t = now }
+		doc.ops[op.id] = r
+		return doc, r
+	end
 	local k = op.k
 	if not table.find(CB.FUNDS, k) then
 		return nil, { a = 0, why = "bad fund" }
@@ -368,6 +376,14 @@ function CB.TOp(old, op, uid, now)
 	res.t = now
 	doc.ops[op.id] = res
 	return doc, res
+end
+-- re-check the Leader right of a withdrawal on this server's own save at apply time: a player who lost the Leader seat after queueing
+-- only takes back what they deposited (op.lead cleared before CB.TOp)
+function CB.Recheck(s, op)
+	if type(op) == "table" and op.t == "wd" and op.lead and not leader(s) then
+		op.lead = false
+	end
+	return op
 end
 -- apply an op's stored result to the save once (the op leaves s.cabq in the same change). Returns a message.
 function CB.Settle(s, op, res, ctx, log)
@@ -711,6 +727,7 @@ function CB.Install(deps)
 		if not okNow("o" .. op.id) then
 			return nil
 		end
+		CB.Recheck(s, op)
 		local res
 		local ok = srv.cupd(op.c, function(old)
 			local nd

@@ -311,3 +311,5 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-tester] (medium, roblox-commons) add test: cancelling an undelivered rp application (rec.w ~= 1) gives a full refund with no rDen
 - [x] [meridian-builder] (low, roblox/tkcfg) roblox/src/shared/Commons.lua CM.TkBuy: refuse a country with a pending s.csb purchase (buyer otherwise pays twice for one country) — done 2026-12-19: CM.CsbOn in TkWhy and the accept path; test_cabinet
 - [ ] [meridian-tester] (high, roblox/wave8) Studio check country sales with 2 accounts: AI buy/sell, offer -> buy (money and country move once), decline, cancel vs accept race, Leader salary per owned country, gov announcement close persists
+- [ ] [meridian-roblox-porter] WWar.Install setWW/docOk loop (nil = unknown, false = no war) has no unit test (needs DataStore stub); only Market.WwStep nil/false is tested.
+- [ ] [meridian-roblox-porter] Cabinet doc.ops now kept 400 days (CB.C.opKeep): watch the "c<country>" doc size on busy countries; cap the ops count if it nears the 4 MB DataStore limit.

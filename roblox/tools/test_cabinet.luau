@@ -246,6 +246,41 @@ local before = store.v.f.arms
 local _, ra = ua(w3, 9)
 local _, rb = ua(w3, 9)
 check("racing retries pay once", ra.a == rb.a and ra.a == 1e9 and store.v.f.arms == before - 1e9)
+-- stale ops: older than opMax with no stored result are refused (deposit refunded); an applied one still reads its result
+do
+	check("opMax < opKeep", CB.C.opMax < CB.C.opKeep and CB.C.opKeep >= 365 * 86400)
+	local fw = store.v.f.war
+	local sd = { id = "s1", c = "Canada", t = "dep", k = "war", amt = 1e6, at = now - CB.C.opMax - 1 }
+	P.cash -= sd.amt
+	P.cabq.s1 = sd
+	local c0 = P.cash
+	local _, rs = ua(sd, 7)
+	check("stale deposit refused", rs.a == 0 and store.v.f.war == fw)
+	CB.Settle(P, sd, rs, {}, {})
+	check("stale deposit refunded once", P.cash == c0 + 1e6 and P.cabq.s1 == nil)
+	local sw = { id = "s2", c = "Canada", t = "wd", k = "war", want = 1e6, lead = true, at = now - CB.C.opMax - 1 }
+	local _, rw = ua(sw, 7)
+	check("stale withdrawal cancelled", rw.a == 0 and store.v.f.war == fw)
+	-- applied long ago (within opKeep): the stored result wins, no refund
+	store.v.ops.s3 = { a = 5e5, t = now - CB.C.opMax - 10 }
+	local s3 = { id = "s3", c = "Canada", t = "dep", k = "war", amt = 5e5, at = now - CB.C.opMax - 20 }
+	local _, r3 = ua(s3, 7)
+	check("old applied op keeps its result", r3.a == 5e5)
+	local fresh = { id = "s4", c = "Canada", t = "dep", k = "war", amt = 1e3, at = now - 10 }
+	local _, r4 = ua(fresh, 7)
+	check("fresh op applies", r4.a == 1e3 and store.v.f.war == fw + 1e3)
+end
+-- leader withdrawal re-checked at apply time on the server's own save
+do
+	local Lx = { pol = { r = #CB.SEATS, c = "Canada" } }
+	local wl = { id = "l1", t = "wd", k = "war", want = 1e9, lead = true }
+	check("leader keeps lead", CB.Recheck(Lx, wl).lead == true)
+	Lx.pol.r = 1
+	check("demoted loses lead", CB.Recheck(Lx, wl).lead == false)
+	store.v.f.war = 1e9
+	local _, rl = ua(wl, 4242) -- no deposit for 4242
+	check("demoted leader can't take beyond own deposit", rl.a == 0 and store.v.f.war == 1e9)
+end
 -- run a passed bill once (war: win roll)
 store.v.f.war = 1e9
 store.v.b = { mkBill("W", "war", 1) }

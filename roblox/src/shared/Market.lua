@@ -251,6 +251,9 @@ end
 -- stocks bounce 8%. The Roblox pull to p0 (Market.REV) then fades both, like any other shock.
 Market.WWCFG = { crash = 0.15, safe = 0.1, bounce = 0.08 }
 function Market.WwStep(MK, ww)
+	if ww == nil then
+		return false -- unknown (no good read of the shared doc yet): never treat as an armistice
+	end
 	local id = type(ww) == "table" and tonumber(ww.d0) or nil
 	local C = Market.WWCFG
 	local function ap(f, safe)

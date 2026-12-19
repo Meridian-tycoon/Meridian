@@ -73,8 +73,20 @@ for _, w in ipairs(P.wars) do
 end
 check("mirror keeps own war, drops local AI wars, adds shared", ids[1] and not ids[5] and ids[100001] and ids[100001].gid == 1)
 check("mirror rulers follow master", P.dip.ruler[cD] == cA and P.dip.ruler[cB] == nil)
-check("mirror leaves a government you run alone", P.gov[cC].party == "lab" and P.gov[cC].laws.tax == 1 and P.gov[cC].next == 50)
+check("mirror leaves a government you run alone", P.gov[cC].party == "lab" and P.gov[cC].laws.tax == 1 and P.gov[cC].next == nil)
 check("mirror sets other parties", P.gov[cA].party == "con" and P.gov[cA].laws.tax == 0)
+do -- gp mirror skips the governed country (pol.r >= 1) and owned countries (pol.own), even without g.ctrl
+	local Q = { pol = { r = 1, c = cB, own = { [cD] = { since = 1 } } }, wars = {}, dip = { day = 10, ruler = {} }, gov = {} }
+	local d2 = WW.PubData(M, 6)
+	d2.gp[cB], d2.gp[cD], d2.gp[cC] = { "con", 70 }, { "con", 71 }, { "con", 72 }
+	WW.Mirror(Q, d2, true, {})
+	check("gp: governed country untouched", Q.gov[cB] == nil)
+	check("gp: owned country untouched", Q.gov[cD] == nil)
+	check("gp: other country follows", Q.gov[cC] and Q.gov[cC].party == "con" and Q.gov[cC].next == 72)
+	local R = { pol = { r = -1, c = cB }, wars = {}, dip = { day = 10, ruler = {} }, gov = {} }
+	WW.Mirror(R, d2, true, {})
+	check("gp: out of office follows everywhere", R.gov[cB] and R.gov[cB].party == "con")
+end
 -- the player joins the shared war; the next mirror keeps the side and the troops
 ids[100001].al = { [cC] = "a" }
 d.list[1].cc = { [tostring(1)] = "b" }
@@ -140,8 +152,18 @@ for _, a in ipairs(Market.ASSETS) do
 end
 check("crash", Market.WwStep(MK, { d0 = 5 }) and math.abs(MK.px[st.s] - st.p0 * 0.85) < 1e-6 and math.abs(MK.px[def.s] - def.p0 * 1.1) < 1e-6)
 check("crash once", not Market.WwStep(MK, { d0 = 5 }) and math.abs(MK.px[st.s] - st.p0 * 0.85) < 1e-6)
-check("bounce at the armistice", Market.WwStep(MK, nil) and math.abs(MK.px[st.s] - st.p0 * 0.85 * 1.08) < 1e-6 and MK.wwx == nil)
-check("bounce once", not Market.WwStep(MK, nil))
+check("unknown (nil) never bounces", not Market.WwStep(MK, nil) and MK.wwx == 5 and math.abs(MK.px[st.s] - st.p0 * 0.85) < 1e-6)
+check("bounce at the armistice", Market.WwStep(MK, false) and math.abs(MK.px[st.s] - st.p0 * 0.85 * 1.08) < 1e-6 and MK.wwx == nil)
+check("bounce once", not Market.WwStep(MK, false))
+do -- failed read between good reads: nil keeps state, the war re-reads without a second crash
+	local p0 = MK.px[st.s]
+	check("ww: start again", Market.WwStep(MK, { d0 = 9 }))
+	local p1 = MK.px[st.s]
+	check("ww: unknown mid-war keeps the war", not Market.WwStep(MK, nil) and MK.wwx == 9 and MK.px[st.s] == p1)
+	check("ww: good read after unknown, no re-crash", not Market.WwStep(MK, { d0 = 9 }) and MK.px[st.s] == p1 and p1 < p0)
+	local MK2 = { px = {}, hist = {} }
+	check("ww: unknown before first read, no state", not Market.WwStep(MK2, nil) and MK2.wwx == nil)
+end
 
 print(("wwar: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
