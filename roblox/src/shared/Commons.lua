@@ -923,6 +923,13 @@ function CM._act(s, ctx, srv, uid, a, x, y, z)
 		if res == "y" then
 			return false, "Already accepted"
 		end
+		-- an rp request left unanswered past the wait settles like the sender pass (web rsSweep -> rsAiDecide): the AI government decides, fee spent
+		if rec.k == "rp" and ((not mine and (res == "x" or res == "gone")) or (mine and due(rec, ctx.now))) then
+			local log = {}
+			CM.SApply(s, rec, "gone", nil, ctx.now, log, ctx.dev == true)
+			srv.save(ctx.player, s)
+			return true, log[1] or "Application closed"
+		end
 		-- mine: this call closed the entry; otherwise it is gone/declined/expired and no sender pass has refunded it yet
 		rec.done = true
 		if rec.k == "rp" and s.gov and s.gov[rec.c] then
@@ -1006,6 +1013,64 @@ end
 
 -- ===== Tick (More registry, every 5 s, in the player's server): nothing shared here; the server loop does the I/O =====
 function CM.Tick(s, log, ctx) end
+
+-- deep copy (entries too): RPass edits the box it is given in place
+local function dcopy(v)
+	if type(v) ~= "table" then
+		return v
+	end
+	local o = {}
+	for k, x in pairs(v) do
+		o[k] = dcopy(x)
+	end
+	return o
+end
+CM.dcopy = dcopy
+-- receiver round on my own box (srv: dget, dupd, save, saved). Returns ok, the read box after a local pass (a copy), log
+function CM.RRound(player, s, srv, uid, now)
+	local okG, box = srv.dget(uid)
+	if not okG then
+		return false
+	end
+	box = dcopy(box)
+	local log = {}
+	S(s)
+	CM.RAlly(s, box, uid, log)
+	local view = dcopy(box)
+	local _, credit = CM.RPass(view, uid, s, srv.saved, now)
+	for _, e in ipairs(credit) do
+		CM.Credit(s, e, now, log)
+	end
+	local need = false
+	for id in pairs(s.dpaid) do
+		if not srv.saved[id] then
+			need = true
+		end
+	end
+	if need or #log > 0 then
+		if srv.save(player, s) then
+			for id in pairs(s.dpaid) do
+				srv.saved[id] = true
+			end
+		end
+	end
+	-- write only when a pass over a copy of the read shows a change (gp marks, drops, ended alliances); the write re-runs RPass on the stored value
+	local ended = {}
+	if CM.RPass(dcopy(box), uid, s, srv.saved, now) ~= nil then
+		srv.dupd(uid, function(old)
+			local nb, _, en = CM.RPass(old, uid, s, srv.saved, now)
+			ended = en
+			return nb
+		end)
+	end
+	for _, id in ipairs(ended) do
+		if s.pal[id] then
+			table.insert(log, ("Alliance with %s ended"):format(s.pal[id].c or s.pal[id].n))
+			s.pal[id] = nil
+		end
+	end
+	return true, view, log
+end
 
 -- ===== Server =====
 -- deps = { states, joinOk(player), dev(player), save(player, s) -> ok, report(player, s, log), army(player, s, ...) }
@@ -1127,48 +1192,12 @@ function CM.Install(deps)
 		if not okNow("r" .. uid) then
 			return
 		end
-		local okG, box = srv.dget(uid)
+		local okG, box, log = CM.RRound(player, s, srv, uid, os.time())
 		if not okG then
 			fail("r" .. uid)
 			return
 		end
 		good("r" .. uid)
-		local log = {}
-		S(s)
-		CM.RAlly(s, box, uid, log)
-		local _, credit = CM.RPass(box, uid, s, srv.saved, os.time())
-		for _, e in ipairs(credit) do
-			CM.Credit(s, e, os.time(), log)
-		end
-		local need = false
-		for id in pairs(s.dpaid) do
-			if not srv.saved[id] then
-				need = true
-			end
-		end
-		if need or #log > 0 then
-			if srv.save(player, s) then
-				for id in pairs(s.dpaid) do
-					srv.saved[id] = true
-				end
-			end
-		end
-		local ended = {}
-		-- write only when the read shows a change (gp marks, drops); RPass on a fresh table copy keeps `box` for the list below
-		local probe = type(box) == "table" and type(box.q) == "table" and { q = table.clone(box.q) } or nil
-		if CM.RPass(probe, uid, s, srv.saved, os.time()) ~= nil then
-			srv.dupd(uid, function(old)
-				local nb, _, en = CM.RPass(old, uid, s, srv.saved, os.time())
-				ended = en
-				return nb
-			end)
-		end
-		for _, id in ipairs(ended) do
-			if s.pal[id] then
-				table.insert(log, ("Alliance with %s ended"):format(s.pal[id].c or s.pal[id].n))
-				s.pal[id] = nil
-			end
-		end
 		-- forget paid ids a month old that are no longer in the box
 		local inb = {}
 		for _, e in ipairs(type(box) == "table" and type(box.q) == "table" and box.q or {}) do

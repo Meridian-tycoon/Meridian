@@ -322,4 +322,63 @@ do
 	check("budget well under 10/min", CM.SCAP + 2 + math.ceil(60 / CM.TFGAP) + 2 < 10)
 	CM.srv = nil
 end
+-- receiver round end-to-end: the write-only-on-change probe must see gp marks and drops (RPass edits its box in place)
+do
+	local store = { [2] = { q = {
+		{ id = "m1", k = "ml", st = "y", to = 2, f = 1, amt = 5, c = "Spain", at = now },
+		{ id = "m2", k = "wo", st = "y", to = 2, f = 1, amt = 5, c = "Spain", at = now, sd = 1 },
+		{ id = "a9", k = "al", st = "e", to = 2, f = 1, at = now },
+		{ id = "p1", k = "ml", st = "p", to = 2, f = 1, amt = 5, c = "Spain", at = now },
+	} } }
+	local writes = 0
+	local rs = { saved = { m1 = true, m2 = true } }
+	rs.dget = function(uid) return true, store[uid] end
+	rs.dupd = function(uid, fn)
+		writes += 1
+		local nb = fn(CM.dcopy(store[uid]))
+		if nb then store[uid] = nb end
+		return true
+	end
+	rs.save = function() return true end
+	local SR = { cash = 0, dpaid = { m1 = now, m2 = now }, pal = { a9 = { u = 1, c = "Italy", n = "A" } } }
+	local ok, view, log = CM.RRound({ UserId = 2 }, SR, rs, 2, now + 10)
+	local q = store[2].q
+	local byId = {}
+	for _, e in ipairs(q) do byId[e.id] = e end
+	check("rround ok", ok and writes == 1)
+	check("rround gp written", byId.m1 and byId.m1.gp == 1)
+	check("rround dropped gp+sd and ended", not byId.m2 and not byId.a9 and byId.p1 and #q == 2)
+	check("rround ended alliance logged", SR.pal.a9 == nil and #log >= 1)
+	check("rround no credit twice", SR.cash == 0 and #view.q == 2)
+	writes = 0
+	CM.RRound({ UserId = 2 }, SR, rs, 2, now + 20)
+	check("rround no write when unchanged", writes == 0)
+end
+-- cancel of an expired, unanswered rp application: the AI government decides with the fee spent (web rsSweep -> rsAiDecide)
+do
+	local boxes = {}
+	local fsrv = { saved = {} }
+	fsrv.dupd = function(uid, fn)
+		local nb = fn(boxes[uid])
+		if nb then boxes[uid] = nb end
+		return true
+	end
+	fsrv.save = function() return true end
+	fsrv.ping = function() end
+	CM.srv = fsrv
+	local function go(dev)
+		boxes = {}
+		local S1 = { cash = 2e12 }
+		local r = CM.Make(S1, ctx(1), "rp", 2, "Gov", CM.RSQ or 1e9, "Spain")
+		local cash0 = S1.cash
+		local snap, out
+		fsrv.dupd(2, function(old) local nb nb, snap, out = CM.SPass(old, r, now) return nb end)
+		CM.SApply(S1, r, out, snap, now, {}, false)
+		local ok = CM.Act(S1, { player = { UserId = 1 }, now = now + CM.DL.wait + 100, dev = dev }, "cancel", r.id)
+		return S1, r, cash0, ok
+	end
+	local S1, r, cash0, ok = go(true)
+	check("rp expired cancel: AI grants, fee spent", ok and r.done and S1.cash == cash0 and S1.gov.Spain.rPermit and not S1.gov.Spain.rReq)
+	CM.srv = nil
+end
 print(("%d passed, %d failed"):format(pass, fail))
