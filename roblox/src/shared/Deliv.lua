@@ -517,7 +517,7 @@ function D.Catch(s, h, t)
 	end)
 	Fleet.NOW = nil
 	if not ok then
-		error(err)
+		warn("Deliv.Catch: " .. tostring(err))
 	end
 end
 
