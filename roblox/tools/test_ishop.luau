@@ -144,6 +144,29 @@ do
 	clock = nil
 end
 
+-- wave 14: item storage (web ishMove, ishLoc, ishSell storage step)
+do
+	local s = save(1e9)
+	s.shops = { { k = "trucking", city = 3 }, { k = "trucking", city = 5 } }
+	s.ish = { own = { tractor = 3, pickup = 1 }, val = { tractor = 300, pickup = 1 }, st = {}, pl = 0 }
+	check("store: vehicles not storable", B.IshMove(s, "pickup", nil, 3) == "Nothing to move")
+	check("store: needs a hub", B.IshMove(s, "tractor", nil, 9) == "Buy a Trucking company there first")
+	check("store: one in 3", B.IshMove(s, "tractor", nil, 3) == "" and B.IshStored(s, "tractor") == 1)
+	B.IshMove(s, "tractor", nil, 3)
+	B.IshMove(s, "tractor", nil, 5)
+	check("store: all stored", B.IshMove(s, "tractor", nil, 5) == "All units are already stored" and B.IshStored(s, "tractor") == 3)
+	check("store: not stored there", B.IshMove(s, "tractor", 9, 3) == "Not stored there")
+	check("store: move 3 -> 5", B.IshMove(s, "tractor", 3, 5) == "" and B.IshLoc(s, "tractor")["5"] == 2 and B.IshLoc(s, "tractor")["3"] == 1)
+	local ok = act(s, "isell", "tractor")
+	check("store: sell takes the last sent city", ok and B.IshLoc(s, "tractor")["5"] == 1 and B.IshLoc(s, "tractor")["3"] == 1, B.IshLocTxt(s, "tractor"))
+	s.shops = { { k = "trucking", city = 3 } }
+	check("store: lost hub no longer counts", B.IshStored(s, "tractor") == 1)
+	check("store: act imove", (act(s, "imove", "tractor", nil, 3)) == true and B.IshStored(s, "tractor") == 2)
+	act(s, "isell", "tractor")
+	act(s, "isell", "tractor")
+	check("store: sold out clears", s.ish.loc.tractor == nil)
+	check("store: bad input", (act(s, "imove", {}, "x", "y")) == false)
+end
 print(("ishop: %d passed, %d failed"):format(pass, fail))
 	error("ishop API missing")
 end
@@ -356,6 +379,29 @@ do
 	clock = nil
 end
 
+-- wave 14: item storage (web ishMove, ishLoc, ishSell storage step)
+do
+	local s = save(1e9)
+	s.shops = { { k = "trucking", city = 3 }, { k = "trucking", city = 5 } }
+	s.ish = { own = { tractor = 3, pickup = 1 }, val = { tractor = 300, pickup = 1 }, st = {}, pl = 0 }
+	check("store: vehicles not storable", B.IshMove(s, "pickup", nil, 3) == "Nothing to move")
+	check("store: needs a hub", B.IshMove(s, "tractor", nil, 9) == "Buy a Trucking company there first")
+	check("store: one in 3", B.IshMove(s, "tractor", nil, 3) == "" and B.IshStored(s, "tractor") == 1)
+	B.IshMove(s, "tractor", nil, 3)
+	B.IshMove(s, "tractor", nil, 5)
+	check("store: all stored", B.IshMove(s, "tractor", nil, 5) == "All units are already stored" and B.IshStored(s, "tractor") == 3)
+	check("store: not stored there", B.IshMove(s, "tractor", 9, 3) == "Not stored there")
+	check("store: move 3 -> 5", B.IshMove(s, "tractor", 3, 5) == "" and B.IshLoc(s, "tractor")["5"] == 2 and B.IshLoc(s, "tractor")["3"] == 1)
+	local ok = act(s, "isell", "tractor")
+	check("store: sell takes the last sent city", ok and B.IshLoc(s, "tractor")["5"] == 1 and B.IshLoc(s, "tractor")["3"] == 1, B.IshLocTxt(s, "tractor"))
+	s.shops = { { k = "trucking", city = 3 } }
+	check("store: lost hub no longer counts", B.IshStored(s, "tractor") == 1)
+	check("store: act imove", (act(s, "imove", "tractor", nil, 3)) == true and B.IshStored(s, "tractor") == 2)
+	act(s, "isell", "tractor")
+	act(s, "isell", "tractor")
+	check("store: sold out clears", s.ish.loc.tractor == nil)
+	check("store: bad input", (act(s, "imove", {}, "x", "y")) == false)
+end
 print(("ishop: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("ishop tests failed")
