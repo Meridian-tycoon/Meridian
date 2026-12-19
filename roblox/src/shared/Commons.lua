@@ -1916,6 +1916,11 @@ function CM.Install(deps)
 	if not okC then warn("Cabinet install:", errC) end
 	local okW, errW = pcall(function() req("WWar").Install(cdeps) end)
 	if not okW then warn("WWar install:", errW) end
+	-- wave 10: shared auction house + event board, Moon PvP + Mars list, Station Aurora (own modules, same deps)
+	for _, n in ipairs({ "Weekly", "SpaceNet", "Aurora" }) do
+		local okX, errX = pcall(function() req(n).Install(cdeps) end)
+		if not okX then warn(n .. " install:", errX) end
+	end
 	req("Office").SeatHook = function(s, n, r, isDev)
 		local uid = uidOf[s]
 		if not uid then

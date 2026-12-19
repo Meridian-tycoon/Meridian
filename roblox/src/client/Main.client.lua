@@ -3740,7 +3740,7 @@ local function renderPhone(target, appKey, plain)
 				end
 				for i, site in ipairs(Colony.SITES) do
 					local x = Colony.Get(state, i)
-					local ai = not x and Colony.Ai(state, i) or nil
+					local ai = not x and (Colony.Held(state, i) or Colony.Ai(state, i)) or nil
 					n += 1
 					local r = row(body, n)
 					local d
@@ -4569,6 +4569,7 @@ local function renderPhone(target, appKey, plain)
 		else
 			text(body, "A classified facility deep in the Antarctic interior. Only moderators have clearance.", 12, T.muted, SANS, 2)
 		end
+		require(Shared:WaitForChild("Aurora")).UI(body, { text = text, pill = pill, buttons = buttonRow, act = act, T = T, SANS = SANS, BOLD = BOLD, dev = isDev })
 	elseif app == "rig" then
 		rigPage(body)
 	elseif app == "bank" then
