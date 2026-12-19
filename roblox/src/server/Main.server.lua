@@ -1343,7 +1343,9 @@ task.spawn(function()
 				changed = true
 			end
 			Retail.Rivals(s)
-			Retail.Step(s, hours)
+			for _, m in ipairs(select(2, Retail.Step(s, hours)) or {}) do
+				logLine(s, m)
+			end
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
 			Space.Acc(s, hours)
 			do
@@ -1958,8 +1960,8 @@ Players.PlayerAdded:Connect(function(player)
 					inc = function(x, t)
 						return Life.Income(x, t) - Economy.LandRent(x) + RealEstate.Income(x)
 					end,
-					shops = function(x, h)
-						Retail.Step(x, h)
+					shops = function(x, h, t)
+						Retail.Step(x, h, t)
 						Companies.Acc(x, h)
 					end,
 					bal = function(x)

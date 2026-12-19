@@ -317,6 +317,7 @@ function Sites.Install(handlers)
 		x.nostaff = not x.nostaff or nil
 		return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you are in this city." or "Staff hired. Wages start now."
 	end
+	-- web orderStock: a supplier order that arrives after ORDER_MIN (3 min); gas stations take depot fuel first (no wait)
 	function handlers.restock(player, s, id, hours)
 		local x = shopById(s, id)
 		if not (x and Retail.SUP[x.k]) then
@@ -324,13 +325,27 @@ function Sites.Install(handlers)
 		end
 		local c = Data.Cities[x.city]
 		local q = math.ceil(Retail.UseRate(x, c) * math.clamp(tonumber(hours) or 12, 1, 72))
-		local cost = q * Retail.UnitCost(x, c)
+		local dep, inv = 0, nil
+		if x.k == "gasstation" then
+			inv = (s.inv or {})[tostring(x.city)]
+			dep = math.min(q, math.floor(inv and inv.fuel or 0))
+		end
+		local cost = (q - dep) * Retail.UnitCost(x, c)
 		if s.cash < cost then
 			return false, "Not enough cash"
 		end
 		s.cash -= cost
-		x.stock = (x.stock or 0) + q
-		return true, ("Bought %d %s for $%d"):format(q, Retail.SUP[x.k].u, math.floor(cost))
+		if dep > 0 then
+			inv.fuel -= dep
+			if inv.fuel < 1e-6 then
+				inv.fuel = nil
+			end
+			x.stock = (x.stock or 0) + dep
+		end
+		if q - dep > 0 then
+			Retail.Order(x, q - dep, os.time())
+		end
+		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. Carrier delivers in %d min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), Retail.ORDER_S / 60)
 	end
 	function handlers.autostock(player, s, id)
 		local x = shopById(s, id)
@@ -338,7 +353,7 @@ function Sites.Install(handlers)
 			return false, "Business not found"
 		end
 		x.auto = not x.auto or nil
-		return true, x.auto and "Auto-restock on (+10% fee)" or "Auto-restock off"
+		return true, x.auto and (Retail.HasMgr(s, x.city) and "Auto-restock on: the city manager buys 6 h under 2 h left (+10% fee)" or "Auto-restock on: hire a city manager here so it runs") or "Auto-restock off"
 	end
 	function handlers.buyout(player, s, ci, idx)
 		local c = Data.Cities[ci]

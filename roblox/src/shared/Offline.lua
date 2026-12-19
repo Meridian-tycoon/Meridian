@@ -86,7 +86,7 @@ function O.Run(s, d, ctx)
 			end
 		end
 		if ctx.shops then
-			ctx.shops(s, h)
+			ctx.shops(s, h, ctx.t0 and ctx.t0 + done * 3600)
 		end
 		if ctx.space then
 			ctx.space(s, h)

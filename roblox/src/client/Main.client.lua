@@ -921,13 +921,13 @@ shopRows = function(parent, filterCity, order)
 			if Retail.SUP[x.k] then
 				local S, rate = Retail.SUP[x.k], Retail.UseRate(x, c)
 				local hrs = rate > 0 and (x.stock or 0) / rate or 0
-				text(r, ("%s: %d %s (%.1f h left)%s"):format(S.n, math.floor(x.stock or 0), S.u, hrs, (x.opf or 1) < 1 and " · running below full speed" or ""), 12, hrs < 2 and T.bad or T.muted, SANS, 7)
+				text(r, ("%s: %d %s (%.1f h left)%s"):format(S.n, math.floor(x.stock or 0), S.u, hrs, ((x.opf or 1) < 1 and " · running below full speed" or "") .. (x.ord and " · order on the way" or "")), 12, hrs < 2 and T.bad or T.muted, SANS, 7)
 				local sr = buttonRow(r, 8)
 				local q = math.ceil(rate * 12)
 				pill(sr, ("Restock 12 h %s"):format(money(q * Retail.UnitCost(x, c))), "chip", function()
 					act("restock", x.id, 12)
 				end)
-				pill(sr, x.auto and "Auto-restock on" or "Auto-restock off", x.auto and "chipOn" or "chip", function()
+				pill(sr, x.auto and (Retail.HasMgr(state, x.city) and "Auto-restock on" or "Auto-restock on (needs a city manager)") or "Auto-restock off", x.auto and "chipOn" or "chip", function()
 					act("autostock", x.id)
 				end)
 			end
