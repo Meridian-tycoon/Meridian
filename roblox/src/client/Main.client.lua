@@ -1077,32 +1077,46 @@ local function shopPage(parent, ci)
 			end
 		end
 		section(parent, ("🛒 %s · %d/%d goods on the shelves · %d/%d fixtures · sales ×%.2f"):format(tr.n, #on, SM.Slots(t), #(t.lay or {}), tr.fx, SM.Mult(state, ci)), 150)
-		local rep = t.rep[1]
-		text(parent, ("Last hour: %s units sold · rival %s takes %d%% · loyalty members %d%%%s"):format(rep and rep.u or 0, SM.Rival(ci).n, math.floor(t.rv * 100), math.floor(t.mem * 100), rep and rep.ab > 0 and (" · auto-buy " .. money(rep.ab)) or ""), 12, T.muted, SANS, 151)
+		do -- web SM_TABS (Overview / Shelves / Staff / Upgrades / Marketing); the open tab lives on the module (client only)
+			local tb = buttonRow(parent, 150)
+			for _, k in ipairs({ { "ov", "Overview" }, { "sh", "Shelves" }, { "st", "Staff" }, { "up", "Upgrades" }, { "mk", "Marketing" } }) do
+				local ne = k[1] == "sh" and #SM.Empty(t) or 0
+				pill(tb, k[2] .. (ne > 0 and (" · " .. ne .. " empty") or ""), (SM.tab or "ov") == k[1] and "chipOn" or "chip", function()
+					SM.tab = k[1]
+					render()
+				end)
+			end
+		end
+		local rep = (SM.tab or "ov") == "ov" and t.rep[1]
+		if (SM.tab or "ov") == "ov" then
+			require(Shared:WaitForChild("LcUI")).Sm(parent, ci, t, { state = state, act = act, text = text, pill = pill, buttons = buttonRow, money = money, T = T, SANS = SANS, BOLD = BOLD, repaint = render })
+		end
+		if rep then text(parent, ("Last hour: %s units sold · rival %s takes %d%% · loyalty members %d%%%s"):format(rep and rep.u or 0, SM.Rival(ci).n, math.floor(t.rv * 100), math.floor(t.mem * 100), rep and rep.ab > 0 and (" · auto-buy " .. money(rep.ab)) or ""), 12, T.muted, SANS, 151) end
 		local r1 = buttonRow(parent, 152)
 		local nx = SM.TIER[t.tier + 1]
-		if nx then
+		if nx and SM.tab == "up" then
 			pill(r1, ("Upgrade to %s · %s"):format(nx.n, money(nx.up * Economy.PRICE[c.size or 3])), "solid", sm("tier"))
 		end
-		pill(r1, "📣 Flyer · " .. money(SM.PROMO_FEE * Economy.PRICE[c.size or 3]), "chip", sm("promo"))
+		if SM.tab == "mk" then pill(r1, "📣 Flyer · " .. money(SM.PROMO_FEE * Economy.PRICE[c.size or 3]), "chip", sm("promo"))
 		pill(r1, t.loy and "✓ Loyalty card" or "Start loyalty card", t.loy and "chipOn" or "chip", sm("loy"))
-		pill(r1, t.sb and "✓ Store brand" or ("Store brand · " .. money(SM.SB_FEE * Economy.PRICE[c.size or 3])), t.sb and "chipOn" or "chip", sm("sb"))
+		pill(r1, t.sb and "✓ Store brand" or ("Store brand · " .. money(SM.SB_FEE * Economy.PRICE[c.size or 3])), t.sb and "chipOn" or "chip", sm("sb")) end
 		local r2 = buttonRow(parent, 153)
-		for i, m in ipairs(SM.MK) do
+		for i, m in ipairs(SM.tab == "mk" and SM.MK or {}) do
 			pill(r2, m.n .. " prices", t.mk == i and "chipOn" or "chip", sm("mk", i))
 		end
 		local r3 = buttonRow(parent, 154)
-		for _, j in ipairs(SM.JOB) do
+		for _, j in ipairs(SM.tab == "st" and SM.JOB or {}) do
 			pill(r3, ("− %s"):format(j.n), "ghost", sm("staff", j.k, -1))
 			pill(r3, ("%s: %d +"):format(j.n, t.st[j.k] or 0), "chip", sm("staff", j.k, 1))
 			-- staff skill (web smSkFx / smTrainFee): stars and a Train button
 			pill(r3, SM.SL(t, j.k) >= SM.SLMAX and (string.rep("★", SM.SL(t, j.k)) .. " Max level") or ("%s Train %s"):format(string.rep("★", SM.SL(t, j.k)) .. string.rep("☆", SM.SLMAX - SM.SL(t, j.k)), money(SM.TrainFee(t, j.k, Economy.PRICE[c.size or 3]))), (SM.SL(t, j.k) < SM.SLMAX and (t.st[j.k] or 0) > 0) and "chip" or "ghost", sm("train", j.k))
 		end
-		text(parent, ("Now: cashiers %s · stockers %s · security %s · manager %s"):format(SM.SkFx("cash", SM.SL(t, "cash")), SM.SkFx("stock", SM.SL(t, "stock")), SM.SkFx("sec", SM.SL(t, "sec")), SM.SkFx("mgr", SM.SL(t, "mgr"))), 12, T.muted, SANS, 154)
+		if SM.tab == "st" then text(parent, ("Now: cashiers %s · stockers %s · security %s · manager %s"):format(SM.SkFx("cash", SM.SL(t, "cash")), SM.SkFx("stock", SM.SL(t, "stock")), SM.SkFx("sec", SM.SL(t, "sec")), SM.SkFx("mgr", SM.SL(t, "mgr"))), 12, T.muted, SANS, 154) end
 		local r4 = buttonRow(parent, 155)
-		for _, ad in ipairs(SM.ADD) do
+		for _, ad in ipairs(SM.tab == "up" and SM.ADD or {}) do
 			pill(r4, t.add[ad.k] and ("✓ " .. ad.n) or (ad.n .. " · " .. money(ad.cost * Economy.PRICE[c.size or 3])), t.add[ad.k] and "chipOn" or "chip", sm("add", ad.k))
 		end
+		if SM.tab == "sh" then
 		-- fixtures (web SM_FX), as a list: buy, sell (50% of what you paid back), tap a good on a fixture to take it off
 		text(parent, ("Fixtures (%d/%d). Cold goods sell at 60%% outside a fridge or freezer; an end-cap gives +15%%, a produce stand +10%% to fruit, veg and bread:"):format(#(t.lay or {}), tr.fx), 12, T.muted, SANS, 156)
 		local rf = buttonRow(parent, 157)
@@ -1139,6 +1153,7 @@ local function shopPage(parent, ci)
 			if #em > 0 then
 				text(parent, ("⚠ %d on-sale goods have empty shelves: about %d%% of sales lost. Set keep-at targets or hire a store manager to refill from the depot."):format(#em, SM.EmptyLoss(t)), 12, T.bad, BOLD, 169)
 			end
+		end
 		end
 	end
 	do

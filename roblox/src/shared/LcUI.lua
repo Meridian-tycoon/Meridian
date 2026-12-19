@@ -163,4 +163,60 @@ function U.Render(parent, ci, n, c)
 	return n
 end
 
+-- Supermarket Overview extras: the 7-hour sales chart (web smChart) and "Order from my logistics centers" (web smLcoTile)
+function U.Sm(parent, ci, t, c)
+	local s, act, text, pill, buttons, money, T = c.state, c.act, c.text, c.pill, c.buttons, c.money, c.T
+	local rep = t.rep or {}
+	if #rep > 0 then
+		local mx = 0
+		for _, r in ipairs(rep) do
+			mx = math.max(mx, r.u or 0)
+		end
+		for i = #rep, 1, -1 do
+			local r = rep[i]
+			local w = mx > 0 and math.floor((r.u or 0) / mx * 24 + 0.5) or 0
+			text(parent, ("%s %s %s units · %d goods%s"):format(i == 1 and "now " or ("-%dh "):format(i - 1), string.rep("█", w) .. string.rep("░", 24 - w), tostring(r.u or 0), r.n or 0, (r.ab or 0) > 0 and (" · auto-buy " .. money(r.ab)) or ""), 11, T.muted, Enum.Font.Code, 151)
+		end
+	end
+	pill(buttons(parent, 151), t.alc and "✓ Keep stocked from centers: ON" or "Keep stocked from centers: OFF", t.alc and "chipOn" or "chip", function()
+		act("sm", ci, "alc")
+	end)
+	local srcs = O.SmSrcs(s, ci)
+	if #srcs == 0 then
+		text(parent, "Own a logistics center in another city to ship its stock here.", 12, T.muted, c.SANS, 151)
+	else
+		if not table.find(srcs, U.smSrc) then
+			U.smSrc = srcs[1]
+		end
+		local sr = buttons(parent, 151)
+		for _, id in ipairs(srcs) do
+			pill(sr, "From " .. Data.Cities[id].name, id == U.smSrc and "chipOn" or "chip", function()
+				U.smSrc = id
+				c.repaint()
+			end)
+		end
+		local vs = O.Vehicles(s, U.smSrc, ci)
+		local SL = LC.Get(s, U.smSrc)
+		text(parent, #vs > 0 and ("%d idle vehicle%s parked in %s. Uses the first one; you pay its fuel. ★ = on sale here. Goods land in your depot here and fill the shelves."):format(#vs, #vs > 1 and "s" or "", Data.Cities[U.smSrc].name) or ("No idle plane, or truck on the same continent, parked in %s. Park one there to order."):format(Data.Cities[U.smSrc].name), 12, T.muted, c.SANS, 151)
+		local gr = buttons(parent, 151)
+		for g, q in pairs(SL and SL.inv or {}) do
+			if q >= 1 and #vs > 0 then
+				local amt = math.max(1, math.min(math.floor(q), require(Shared:WaitForChild("Supermarket")).Cap(s, ci, t)))
+				pill(gr, ("🚚 %s%s · %d"):format(gn(g), table.find(t.ls or {}, g) and " ★" or "", amt), "chip", function()
+					act("sm", ci, "lco", g, { U.smSrc, amt })
+				end)
+			end
+		end
+	end
+	for _, o in ipairs(O.List(s)) do
+		if o.to == ci and o.st == "run" and o.sm then
+			local rr = buttons(parent, 151)
+			pill(rr, ("#%d %s %s from %s · %s delivered%s"):format(o.id, O.Gq(o.q), string.lower(gn(o.g)), Data.Cities[o.from].name, O.Gq(o.done), (o.why or "") ~= "" and (" · " .. o.why) or ""), "ghost", nil)
+			pill(rr, "Cancel", "ghost", function()
+				act("sm", ci, "lcox", o.id)
+			end)
+		end
+	end
+end
+
 return U
