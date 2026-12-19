@@ -227,6 +227,7 @@ do
 	local s = store()
 	local t = SM.S(s, ci)
 	local g = t.ls[1]
+	t.keep[g] = SM.Cap(s, ci, t) -- web smFill: fills go up to the keep-at target
 	t.sh = { [g] = 1 }
 	s.inv[tostring(ci)] = { [g] = 1000 }
 	-- first fill (auto-buy off) takes depot stock up to cap, sales take some, the 2nd restock tops it back up only at level 2
@@ -238,6 +239,70 @@ do
 	R.q = { 0.99 }
 	SM.Hour(s, {})
 	check("level 2 stockers: 2nd restock", near(t.sh[g] or 0, cap), t.sh[g])
+end
+
+-- wave 2: tier staff caps, keep-at targets, daily auto-buy cap, store manager pull, empty-shelf alert (web smAct staff, smKeepT,
+-- smFill, smMgrPull, smEmpty, smEmptyLoss)
+do
+	local s = store()
+	local t = SM.S(s, ci)
+	check("new store: no keep targets (web smS)", next(t.keep) == nil and t.cap == math.floor(SM.CAP0 * Economy.PRICE[Data.Cities[ci].size or 3] + 0.5))
+	check("cashier cap tier 1 = 6", SM.StaffMax(t, "cash") == 6 and SM.StaffMax(t, "stock") == 4 and SM.StaffMax(t, "sec") == 6 and SM.StaffMax(t, "mgr") == 1)
+	for _ = 1, 10 do
+		SM.Act(s, ci, "staff", "cash", 1)
+	end
+	check("hiring stops at the tier cap", t.st.cash == 6, t.st.cash)
+	t.tier = 3
+	check("hypermarket cashier cap 22", SM.StaffMax(t, "cash") == 22 and SM.StaffMax(t, "stock") == 14)
+	t.tier = 1
+	-- no keep target: the hourly fill leaves the shelf alone
+	local g = t.ls[1]
+	t.sh[g] = 0
+	s.inv[tostring(ci)] = { [g] = 50 }
+	SM.Fill(s, ci, t, g, true)
+	check("no keep target: nothing filled", (t.sh[g] or 0) == 0 and s.inv[tostring(ci)][g] == 50)
+	SM.Act(s, ci, "keep", g, 10)
+	check("keep-at fills from the depot", t.sh[g] == 10 and s.inv[tostring(ci)][g] == 40, t.sh[g])
+	check("keep target never above the cap", (SM.Act(s, ci, "keep", g, 1e9)) and t.keep[g] == SM.Cap(s, ci, t))
+	-- auto-buy within the daily limit
+	local g2 = t.ls[2]
+	t.sh[g2] = 0
+	t.keep[g2] = 20
+	t.ab[g2] = true
+	t.cap = 10 * 1.05 * 5 -- 5 units' worth
+	local c0 = s.cash
+	SM.Fill(s, ci, t, g2, true)
+	check("auto-buy capped by today's limit", t.sh[g2] == 5 and math.abs((c0 - s.cash) - 52.5) < 1e-6, t.sh[g2])
+	SM.Fill(s, ci, t, g2, true)
+	check("limit spent: no more today", t.sh[g2] == 5)
+	s.hrs += 1
+	SM.S(s, ci)
+	SM.Fill(s, ci, t, g2, true)
+	check("next day: limit resets", t.sh[g2] == 10, t.sh[g2])
+	check("cap action validated", not SM.Act(s, ci, "cap", -5) and SM.Act(s, ci, "cap", 5000) and t.cap == 5000)
+	-- store manager: pulls on-sale goods without a keep target to the full shelf
+	local g3 = t.ls[3]
+	t.sh[g3] = 0
+	t.keep[g3] = nil
+	s.inv[tostring(ci)][g3] = 500
+	SM.MgrPull(s)
+	check("no manager: no pull", t.sh[g3] == 0)
+	t.st.mgr = 1
+	SM.MgrPull(s)
+	check("manager pulls to the cap", t.sh[g3] == SM.Cap(s, ci, t) and s.inv[tostring(ci)][g3] == 500 - SM.Cap(s, ci, t), t.sh[g3])
+	-- empty shelves
+	for _, x in ipairs(t.ls) do
+		t.sh[x] = 5
+	end
+	check("no empties, no loss", #SM.Empty(t) == 0 and SM.EmptyLoss(t) == 0)
+	t.sh[t.ls[1]] = 0
+	check("one empty shelf: a loss estimate", #SM.Empty(t) == 1 and SM.EmptyLoss(t) >= 1)
+	-- old saves: keep every good at max (Roblox always refilled to the full shelf)
+	local o = store()
+	local t0 = SM.S(o, ci)
+	t0.keep = nil
+	SM.S(o, ci)
+	check("old save: keep all at max", t0.keep[t0.ls[1]] == SM.Cap(o, ci, t0))
 end
 
 print(("supermarket: %d passed, %d failed"):format(pass, fail))
