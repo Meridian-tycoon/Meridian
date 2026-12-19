@@ -181,5 +181,19 @@ local s2 = { lx = { jobs = { { id = 3, from = 1, to = 999, g = g, left = 7 } }, 
 FX.Load(s2)
 check("load: bad job goods returned", #s2.lx.jobs == 0 and s2.inv["1"].steel == 7 and #s2.lx.sh == 0)
 check("worth counts goods in transit", FX.Worth({ lx = { jobs = { { g = g, left = 10 } }, sh = {} } }) > 0)
+-- Overview / History display data (web lxSnap, lxLevels, lxOverview, lxHistTab route table)
+local s3 = { cash = 0, wh = { ["1"] = 0, ["2"] = 0 }, inv = { ["1"] = { [g] = 380 }, ["2"] = { [g] = 20 } }, fleet = {}, lx = { jobs = {}, sh = {}, ord = {}, hist = {}, rt = {} } }
+for d = 1, 33 do FX.Snap(s3, d) end
+check("snap keeps last 30", #s3.lx.sth == 30 and s3.lx.sth[1].d == 4 and s3.lx.sth[30].d == 33)
+FX.Snap(s3, 33)
+check("snap same day replaces", #s3.lx.sth == 30 and s3.lx.sth[30].u == 400 and s3.lx.sth[30].c == 800 and s3.lx.sth[30].v == 2000)
+local ws, pts = FX.Levels(s3)
+check("levels fullest first", #ws == 2 and ws[1].p == 95 and ws[2].p == 5 and #pts == 30)
+check("level colours", FX.Lvl(95) == "dc2626" and FX.Lvl(75) == "d97706" and FX.Lvl(5) == "94a3b8" and FX.Lvl(50) == "16a34a")
+local ov = FX.Overview(s3)
+check("overview totals", ov.used == 400 and ov.cap == 800 and ov.whn == 2 and ov.val == 2000 and #ov.items == 1 and ov.cities[1].ci == "1")
+s3.lx.rt = { a = { g = g, from = 1, to = 2, n = 1, q = 1, cost = 10, val = 100, base = 50 }, b = { g = g, from = 2, to = 1, n = 1, q = 1, cost = 90, val = 50, base = 50 } }
+local rts = FX.Routes(s3)
+check("routes sorted by net", #rts == 2 and rts[1].net == 40 and rts[2].net == -90)
 print(("lx: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then error("test_lx failed") end

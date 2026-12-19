@@ -957,6 +957,163 @@ function FX.Worth(s)
 	return a
 end
 
+-- web lxSnap (simDay): one warehouse-level point a game day {d, u tonnes, c capacity, v stock value}, last 30 kept
+function FX.Snap(s, day)
+	local F = req("Fleet")
+	local X = FX.X(s)
+	if type(X.sth) ~= "table" then
+		X.sth = {}
+	end
+	local u, c, v = 0, 0, 0
+	for ci in pairs(s.wh or {}) do
+		if city(ci) then
+			c += F.Cap(s, ci)
+			u += F.Stored(s, ci)
+		end
+	end
+	for ci, inv in pairs(s.inv or {}) do
+		if city(ci) and type(inv) == "table" then
+			for g, q in pairs(inv) do
+				if type(q) == "number" and q > 0 and Data.Goods[g] then
+					v += q * lxPx(s, ci, g)
+				end
+			end
+		end
+	end
+	local r = { d = day or 0, u = math.round(u * 10) / 10, c = math.round(c), v = math.round(v) }
+	local l = X.sth[#X.sth]
+	if type(l) == "table" and l.d == r.d then
+		X.sth[#X.sth] = r
+	else
+		table.insert(X.sth, r)
+	end
+	while #X.sth > 30 do
+		table.remove(X.sth, 1)
+	end
+	return r
+end
+-- web lxLevels: per-warehouse fill {ci, cp, u, p} sorted fullest first, and the valid history points
+function FX.Levels(s)
+	local F = req("Fleet")
+	local ws = {}
+	for ci in pairs(s.wh or {}) do
+		if city(ci) then
+			local cp, u = F.Cap(s, ci), F.Stored(s, ci)
+			table.insert(ws, { ci = ci, cp = cp, u = u, p = cp > 0 and math.min(100, u / cp * 100) or 0 })
+		end
+	end
+	table.sort(ws, function(a, b)
+		return a.p > b.p
+	end)
+	local a = {}
+	for _, r in ipairs(type(s.lx) == "table" and type(s.lx.sth) == "table" and s.lx.sth or {}) do
+		if type(r) == "table" and type(r.u) == "number" then
+			table.insert(a, r)
+		end
+	end
+	return ws, a
+end
+-- web lxLvl colour band
+function FX.Lvl(p)
+	return p >= 90 and "dc2626" or p >= 70 and "d97706" or p < 15 and "94a3b8" or "16a34a"
+end
+-- web lxOverview totals and Stock everywhere rows (by item, by city)
+function FX.Overview(s)
+	local F, R = req("Fleet"), req("Retail")
+	local X = type(s.lx) == "table" and s.lx or {}
+	local o = { used = 0, cap = 0, whn = 0, val = 0, trN = 0, trV = 0, items = {}, cities = {} }
+	for ci in pairs(s.wh or {}) do
+		if city(ci) then
+			o.whn += 1
+			o.cap += F.Cap(s, ci)
+			o.used += F.Stored(s, ci)
+		end
+	end
+	local by = {}
+	local function e(g)
+		by[g] = by[g] or { g = g, q = 0, v = 0, at = {}, tr = 0 }
+		return by[g]
+	end
+	for ci, inv in pairs(s.inv or {}) do
+		if city(ci) and type(inv) == "table" then
+			local n, cv, gs = 0, 0, {}
+			for g, q in pairs(inv) do
+				if type(q) == "number" and q >= 0.05 and Data.Goods[g] then
+					local v = q * lxPx(s, ci, g)
+					o.val += v
+					cv += v
+					n += q
+					table.insert(gs, { g, q })
+					local r = e(g)
+					r.q += q
+					r.v += v
+					table.insert(r.at, { ci, q })
+				end
+			end
+			if #gs > 0 then
+				table.sort(gs, function(a, b)
+					return a[2] > b[2]
+				end)
+				table.insert(o.cities, { ci = ci, n = n, cv = cv, gs = gs })
+			end
+		end
+	end
+	local function addT(g, q)
+		if Data.Goods[g] and type(q) == "number" and q > 0 then
+			o.trV += q * Data.Goods[g].price
+			e(g).tr += q
+		end
+	end
+	for _, v in ipairs(s.fleet or {}) do
+		if type(v) == "table" and type(v.cargo) == "table" and v.arr then
+			o.trN += 1
+			addT(v.cargo.g, v.cargo.q)
+		end
+	end
+	for _, j in ipairs(X.jobs or {}) do
+		if (j.left or 0) > 0 then
+			addT(j.g, j.left)
+		end
+	end
+	for _, sh in ipairs(X.sh or {}) do
+		o.trN += 1
+		if sh.k == "g" then
+			addT(sh.g, sh.q)
+		else
+			o.trV += (sh.q or 0) * ((R.SUP[sh.g] or {}).c or 1)
+		end
+	end
+	for _, r in pairs(by) do
+		if r.q >= 0.05 or r.tr > 0 then
+			table.sort(r.at, function(a, b)
+				return a[2] > b[2]
+			end)
+			table.insert(o.items, r)
+		end
+	end
+	table.sort(o.items, function(a, b)
+		return a.v > b.v
+	end)
+	table.sort(o.cities, function(a, b)
+		return a.cv > b.cv
+	end)
+	return o
+end
+-- web lxHistTab route table: routes sorted by net (value - origin price - freight), top 25
+function FX.Routes(s)
+	local X = type(s.lx) == "table" and s.lx or {}
+	local rs = {}
+	for _, r in pairs(type(X.rt) == "table" and X.rt or {}) do
+		if type(r) == "table" then
+			r.net = (r.val or 0) - (r.base or 0) - (r.cost or 0)
+			table.insert(rs, r)
+		end
+	end
+	table.sort(rs, function(a, b)
+		return a.net > b.net
+	end)
+	return rs
+end
 -- More.Tick every 5 s: arrivals and job legs; once a game day the standing orders
 function FX.Tick(s, log, ctx)
 	local X = s.lx
@@ -976,6 +1133,7 @@ function FX.Tick(s, log, ctx)
 	if X.dk ~= dk then
 		X.dk = dk
 		FX.Day(s)
+		pcall(FX.Snap, s, dk)
 	end
 end
 
@@ -1085,7 +1243,7 @@ end
 
 -------------------------------------------------------------------------------------------------------------------------------
 -- Phone app "Freight exchange" (web lxPage tabs Overview / Send / Orders / Fleet / History). Client side picks only.
-local ui = { tab = "send", it = nil, from = nil, to = nil, kind = "wh", spec = nil, q = "", og = nil, ok = "wh", oc = nil, osc = "all", ocar = "auto" }
+local ui = { tab = "ov", ov = "item", it = nil, from = nil, to = nil, kind = "wh", spec = nil, q = "", og = nil, ok = "wh", oc = nil, osc = "all", ocar = "auto" }
 local function box(kit, parent, order, ph, val, on)
 	local T = kit.T
 	local b = kit.make("TextBox", { Text = val, PlaceholderText = ph, ClearTextOnFocus = false, TextSize = 14, Font = kit.SANS, TextColor3 = T.ink, PlaceholderColor3 = T.muted, BackgroundColor3 = T.chip, TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = order }, parent)
@@ -1340,20 +1498,168 @@ local function fleetTab(body, kit, nx)
 		kit.text(body, "Nothing on the road.", 12, T.muted, kit.SANS, nx())
 	end
 end
+-- small frames for the Overview (web lx-bar, lxSpark)
+local function inst(c, props, parent)
+	local o = Instance.new(c)
+	for k, v in pairs(props) do
+		o[k] = v
+	end
+	o.Parent = parent
+	return o
+end
+local function bar(parent, order, pct, hex, h)
+	local f = inst("Frame", { BackgroundColor3 = Color3.fromHex("334155"), BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, h or 8), LayoutOrder = order }, parent)
+	inst("UICorner", { CornerRadius = UDim.new(0, 4) }, f)
+	local i = inst("Frame", { BackgroundColor3 = Color3.fromHex(hex), BorderSizePixel = 0, Size = UDim2.new(math.clamp(pct / 100, 0, 1), 0, 1, 0) }, f)
+	inst("UICorner", { CornerRadius = UDim.new(0, 4) }, i)
+	return f
+end
+-- web lxSpark: one column per recorded day; for tonnes a grey tick marks capacity (web dashed line)
+local function spark(kit, parent, order, a, k, hex)
+	if #a < 2 then
+		kit.text(parent, ("Chart fills in as game days pass (%d/2 days recorded)."):format(#a), 11, kit.T.muted, kit.SANS, order)
+		return
+	end
+	local mx = 1
+	for _, r in ipairs(a) do
+		mx = math.max(mx, r[k], k == "u" and (r.c or 0) or 0)
+	end
+	local f = inst("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 64), LayoutOrder = order }, parent)
+	for i, r in ipairs(a) do
+		local x, w = (i - 1) / #a, 1 / #a
+		inst("Frame", { BackgroundColor3 = Color3.fromHex(hex), BackgroundTransparency = 0.25, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(x, 0, 1, 0), Size = UDim2.new(w, -1, math.max(0.02, r[k] / mx), 0) }, f)
+		if k == "u" then
+			inst("Frame", { BackgroundColor3 = Color3.fromHex("94a3b8"), BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(x, 0, 1 - (r.c or 0) / mx, 0), Size = UDim2.new(w, -1, 0, 2) }, f)
+		end
+	end
+	kit.text(parent, ("Day %s → Day %s"):format(tostring(a[1].d), tostring(a[#a].d)), 11, kit.T.muted, kit.SANS, order + 1)
+end
+local function tn(t)
+	return gq(t) .. " t"
+end
+local function ovTab(body, kit, nx)
+	local s, T = kit.state, kit.T
+	local X = type(s.lx) == "table" and s.lx or {}
+	local o = FX.Overview(s)
+	local on = 0
+	for _, x in ipairs(X.ord or {}) do
+		on += x.on and 1 or 0
+	end
+	local k = kit.row(body, nx())
+	kit.text(k, ("Stored %s of %s · %d warehouse%s"):format(tn(o.used), tn(o.cap), o.whn, o.whn == 1 and "" or "s"), 13, T.ink, kit.BOLD, 1)
+	kit.text(k, ("Stock value %s at local prices · In transit %d loads (%s)"):format(money(o.val), o.trN, money(o.trV)), 12, T.muted, kit.SANS, 2)
+	kit.text(k, ("Standing orders %d/%d · %d shipments of yours"):format(on, #(X.ord or {}), #(X.jobs or {}) + #(X.sh or {})), 12, T.muted, kit.SANS, 3)
+	-- web lxLevels
+	local ws, a = FX.Levels(s)
+	if #ws > 0 or #a > 0 then
+		local c = kit.row(body, nx())
+		kit.text(c, "Stock levels  (grey low · green OK · amber 70%+ · red 90%+)", 13, T.ink, kit.BOLD, 1)
+		local n = 1
+		for i = 1, math.min(12, #ws) do
+			local w = ws[i]
+			n += 1
+			kit.text(c, ("%s  %s / %s · %d%%"):format(cname(w.ci), tn(w.u), tn(w.cp), math.round(w.p)), 12, T.ink, kit.SANS, n)
+			n += 1
+			bar(c, n, w.p, FX.Lvl(w.p), 10)
+		end
+		if #ws > 12 then
+			n += 1
+			kit.text(c, ("+%d more warehouses"):format(#ws - 12), 11, T.muted, kit.SANS, n)
+		end
+		local l, f = a[#a], a[1]
+		local du = (l and #a > 1) and (" · %s%s"):format(l.u >= f.u and "+" or "", tn(l.u - f.u)) or ""
+		local dv = (l and #a > 1) and (" · %s%s"):format(l.v >= f.v and "+" or "−", money(math.abs(l.v - f.v))) or ""
+		kit.text(c, ("Tonnes stored · last %d day%s%s%s"):format(#a, #a == 1 and "" or "s", du, #a > 1 and " · grey = capacity" or ""), 12, T.muted, kit.SANS, 50)
+		spark(kit, c, 51, a, "u", "2563eb")
+		kit.text(c, "Stock value" .. dv, 12, T.muted, kit.SANS, 53)
+		spark(kit, c, 54, a, "v", "0f766e")
+	end
+	-- Stock everywhere
+	local st = kit.row(body, nx())
+	kit.text(st, "Stock everywhere", 13, T.ink, kit.BOLD, 1)
+	local br = kit.buttons(st, 2)
+	for _, x in ipairs({ { "item", "By item" }, { "city", "By city" } }) do
+		kit.pill(br, x[2], (ui.ov or "item") == x[1] and "chipOn" or "chip", function()
+			ui.ov = x[1]
+			kit.repaint()
+		end)
+	end
+	if ui.ov == "city" then
+		if #o.cities == 0 then
+			kit.text(body, "No stock in any warehouse yet. Mines, farms and factories deliver into the warehouse of their city.", 12, T.muted, kit.SANS, nx())
+		end
+		for i = 1, math.min(40, #o.cities) do
+			local x = o.cities[i]
+			local cp, u = req("Fleet").Cap(s, x.ci), req("Fleet").Stored(s, x.ci)
+			local pc = cp > 0 and math.min(100, u / cp * 100) or 0
+			local r = kit.row(body, nx())
+			kit.text(r, cname(x.ci), 13, T.ink, kit.BOLD, 1)
+			kit.text(r, ("%s / %s · %s units · %s"):format(tn(u), tn(cp), gq(x.n), money(x.cv)), 12, T.muted, kit.SANS, 2)
+			bar(r, 3, pc, FX.Lvl(pc))
+			local gs = {}
+			for j = 1, math.min(5, #x.gs) do
+				table.insert(gs, gname(x.gs[j][1]) .. " " .. gq(x.gs[j][2]))
+			end
+			kit.text(r, table.concat(gs, " · ") .. (#x.gs > 5 and (" · +%d more"):format(#x.gs - 5) or ""), 11, T.muted, kit.SANS, 4)
+		end
+	else
+		if #o.items == 0 then
+			kit.text(body, "Nothing in stock. Build mines, farms or factories, or buy goods in a city market.", 12, T.muted, kit.SANS, nx())
+		end
+		for _, it in ipairs(o.items) do
+			local r = kit.row(body, nx())
+			kit.text(r, gname(it.g), 13, T.ink, kit.BOLD, 1)
+			kit.text(r, ("%s units · %s%s"):format(gq(it.q), money(it.v), it.tr > 0 and (" · %s in transit"):format(gq(it.tr)) or ""), 12, T.muted, kit.SANS, 2)
+			bar(r, 3, o.val > 0 and math.max(2, it.v / o.val * 100) or 0, "0f766e")
+			local at = {}
+			for j = 1, math.min(4, #it.at) do
+				table.insert(at, cname(it.at[j][1]) .. " " .. gq(it.at[j][2]))
+			end
+			kit.text(r, (o.val > 0 and (math.round(it.v / o.val * 100) .. "% of stock value · ") or "") .. table.concat(at, " · ") .. (#it.at > 4 and (" · +%d more"):format(#it.at - 4) or ""), 11, T.muted, kit.SANS, 4)
+		end
+	end
+end
 local function histTab(body, kit, nx)
 	local s, T = kit.state, kit.T
 	local X = type(s.lx) == "table" and s.lx or {}
-	local tc, tv, tb = 0, 0, 0
-	for _, r in pairs(X.rt or {}) do
-		tc += r.cost
-		tv += r.val
-		tb += r.base
+	local rts = FX.Routes(s)
+	local tc, tv, tb, tq = 0, 0, 0, 0
+	for _, r in ipairs(rts) do
+		tc += r.cost or 0
+		tv += r.val or 0
+		tb += r.base or 0
+		tq += r.q or 0
 	end
-	kit.text(body, ("Routes: cost %s · value delivered %s · value at source %s"):format(money(tc), money(tv), money(tb)), 12, T.muted, kit.SANS, nx())
-	for _, e in ipairs(X.hist or {}) do
+	local net = tv - tb - tc
+	local k = kit.row(body, nx())
+	kit.text(k, ("Freight spent %s · Value moved %s (%s units)"):format(money(tc), money(tv), gq(tq)), 13, T.ink, kit.BOLD, 1)
+	kit.text(k, ("Gain vs origin %s%s · %d routes · %d recent shipments"):format(net < 0 and "-" or "+", money(math.abs(net)), #rts, #(X.hist or {})), 12, net >= 0 and T.good or T.bad, kit.SANS, 2)
+	-- web lxHistTab "Route profitability" table: Route | Units | Freight | Net, best first, 25 rows
+	kit.text(body, "Route profitability", 13, T.ink, kit.BOLD, nx())
+	if #rts == 0 then
+		kit.text(body, "Finished shipments are tracked per route here.", 12, T.muted, kit.SANS, nx())
+	else
+		local function line(p, c1, c2, c3, c4, col, font)
+			local f = inst("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nx() }, p)
+			local x = { { c1, 0, 0.52, Enum.TextXAlignment.Left, T.ink }, { c2, 0.52, 0.14, Enum.TextXAlignment.Right, T.muted }, { c3, 0.66, 0.17, Enum.TextXAlignment.Right, T.muted }, { c4, 0.83, 0.17, Enum.TextXAlignment.Right, col or T.ink } }
+			for _, c in ipairs(x) do
+				inst("TextLabel", { BackgroundTransparency = 1, Text = c[1], TextWrapped = true, RichText = false, Font = font or kit.SANS, TextSize = 12, TextColor3 = c[5], TextXAlignment = c[4], Position = UDim2.new(c[2], 0, 0, 0), Size = UDim2.new(c[3], -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, f)
+			end
+		end
+		local tb2 = kit.row(body, nx())
+		line(tb2, "Route", "Units", "Freight", "Net", T.muted, kit.BOLD)
+		for i = 1, math.min(25, #rts) do
+			local r = rts[i]
+			line(tb2, ("%s\n%s → %s · %d×"):format(gname(r.g), cname(r.from), cname(r.to), r.n or 0), gq(r.q), money(r.cost or 0), (r.net < 0 and "-" or "+") .. money(math.abs(r.net)), r.net >= 0 and T.good or T.bad)
+		end
+	end
+	kit.text(body, "Shipment log", 13, T.ink, kit.BOLD, nx())
+	for i = 1, math.min(25, #(X.hist or {})) do
+		local e = X.hist[i]
 		local r = kit.row(body, nx())
-		kit.text(r, ("%s %s: %s → %s"):format(gq(e.q), lower(e.g), cname(e.from), cname(e.to)), 13, e.ok and T.ink or T.bad, kit.BOLD, 1)
-		kit.text(r, ("%s · cost %s · value %s%s"):format(e.mode == "own" and "Own fleet" or "Hired", money(e.cost), money(e.val), (e.why or "") ~= "" and (" · " .. e.why) or ""), 12, T.muted, kit.SANS, 2)
+		kit.text(r, ("%s · %s → %s%s"):format(gname(e.g), cname(e.from), cname(e.to), e.ok and "" or (e.mode == "hire" and "  FAILED" or "  STOPPED")), 13, e.ok and T.ink or T.bad, kit.BOLD, 1)
+		kit.text(r, ("%s units · %s · freight %s · %s %s"):format(gq(e.q), e.mode == "hire" and "hired" or "own fleet", money(e.cost or 0), e.k == "mkt" and "sold for" or "worth", money(e.val or 0)), 12, T.muted, kit.SANS, 2)
+		kit.text(r, ("Day %s%s%s"):format(tostring(e.day or "?"), (e.why or "") ~= "" and (" · " .. e.why) or "", e.ord and " · standing order" or ""), 11, T.muted, kit.SANS, 3)
 	end
 	if #(X.hist or {}) == 0 then
 		kit.text(body, "No shipments finished yet.", 12, T.muted, kit.SANS, nx())
@@ -1372,7 +1678,7 @@ function FX.UI(body, kit)
 		on += o.on and 1 or 0
 	end
 	local br = kit.buttons(kit.row(body, nx()), 1)
-	for _, t in ipairs({ { "send", "Send" }, { "ord", ("Orders (%d)"):format(on) }, { "fleet", ("Fleet (%d)"):format(#(X.jobs or {}) + #(X.sh or {})) }, { "hist", "History" } }) do
+	for _, t in ipairs({ { "ov", "Overview" }, { "send", "Send" }, { "ord", ("Orders (%d)"):format(on) }, { "fleet", ("Fleet (%d)"):format(#(X.jobs or {}) + #(X.sh or {})) }, { "hist", "History" } }) do
 		kit.pill(br, t[2], ui.tab == t[1] and "chipOn" or "chip", function()
 			ui.tab = t[1]
 			kit.repaint()
@@ -1384,6 +1690,8 @@ function FX.UI(body, kit)
 		fleetTab(body, kit, nx)
 	elseif ui.tab == "hist" then
 		histTab(body, kit, nx)
+	elseif ui.tab == "ov" then
+		ovTab(body, kit, nx)
 	else
 		sendTab(body, kit, nx)
 	end
