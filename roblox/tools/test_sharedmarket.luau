@@ -851,6 +851,34 @@ do
 	check("the runner's own running rally wins over ours", F3.MKT.xb2.t0 == T0)
 end
 
+-- ---------- a kept rally of our own restarts its factor on the record's prices ----------
+do
+	local s = newStore()
+	local R = server(s, "R", T0)
+	R.sm:Tick(T0)
+	Market.RplGo(R.MKT, T0 + 5, T0 + 5) -- WMD on the runner, not written yet
+	Market.RplStep(R.MKT, T0 + 30)
+	check("own rally: stepped (lf > 1)", R.MKT.xb2.lf > 1)
+	-- another server holds a fresh lease: R's write is refused and it adopts the record (no rally there), keeping its own
+	s.val.lease = { id = "B", t = T0 + 30 }
+	s.ver += 1
+	R.sm.lastW = -math.huge
+	R.sm:Tick(T0 + 31)
+	check("own rally: demoted, rally kept", R.sm.mode == "follow" and R.MKT.xb2.t0 == T0 + 5)
+	check("own rally: factor restarts at 1 on the record's price", R.MKT.xb2.lf == 1 and R.MKT.px.RPL == SMod.Clean(s.val, T0 + 31).px.RPL)
+	-- B vanishes; R re-claims mid-rally and its next step applies the whole factor to the stored price
+	local t = T0 + 5 + 59 -- still inside the minute a rally of our own is kept; B's lease is backdated so it has expired
+	s.val.lease = { id = "B", t = t - SMod.LEASE - 1 }
+	s.ver += 1
+	R.sm.lastR = -math.huge
+	R.sm:Tick(t)
+	check("own rally: re-claimed mid-rally", R.sm.mode == "run" and R.MKT.xb2.t0 == T0 + 5 and R.MKT.xb2.lf == 1)
+	local before = R.MKT.px.RPL
+	Market.RplStep(R.MKT, t)
+	local want = math.max(Market.ByS.RPL.p0 * 0.05, before * Market.RplF({ t0 = T0 + 5 }, t))
+	check("own rally: re-claim keeps the full rally (RPL not dropped by lf)", math.abs(R.MKT.px.RPL / want - 1) < 1e-9 and R.MKT.px.RPL > before, R.MKT.px.RPL / before)
+end
+
 -- ---------- world-event factor: applied once, by the runner ----------
 do
 	local s = newStore()

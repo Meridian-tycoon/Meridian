@@ -255,6 +255,9 @@ function SM:adopt(rec, now, force)
 	end
 	if not keep then
 		MK.xb2 = rb and { t0 = rb.t0, lf = rb.lf, ["end"] = rb["end"] } or nil
+	else
+		-- the prices just copied don't carry our rally factor: the next RplStep must apply all of it, not divide ours out
+		mine.lf = 1
 	end
 	MK.noFill, MK.filled, self.filled = true, nil, nil
 	self.rseq = rec.seq
