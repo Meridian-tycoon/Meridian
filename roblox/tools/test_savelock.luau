@@ -55,10 +55,11 @@ local function wait(s)
 	end
 end
 local warns = {}
-local function mk(ds, id, nowf)
+local function mk(ds, id, nowf, onLost)
 	return L.new({
 		ds = ds,
 		id = id,
+		onLost = onLost,
 		now = nowf or now,
 		wait = wait,
 		warn = function(...)
@@ -72,8 +73,8 @@ local function reset()
 end
 
 -- a mini save(): Main's guard (write only while the lock is held)
-local function save(lock, saves, uid, v)
-	if not lock.Held(uid) then
+local function save(lock, saves, uid, v, tok)
+	if not lock.Held(uid, tok) then
 		return false
 	end
 	saves[uid] = v
@@ -100,7 +101,7 @@ do
 	reset()
 	local ds = newStore()
 	local A, B = mk(ds, "A"), mk(ds, "B")
-	check("A acquires", A.Acquire(1) == true)
+	check("A acquires", A.Acquire(1) ~= false)
 	check("A holds", A.Held(1))
 	check("stored", ds.vals["l1"].j == "A" and ds.vals["l1"].t == clock.t)
 	local t0 = clock.t
@@ -108,8 +109,8 @@ do
 	check("B waited WAIT s", clock.t - t0 >= L.WAIT and clock.t - t0 <= L.WAIT + L.RETRY, clock.t - t0)
 	check("B not held", not B.Held(1))
 	check("A still owner", ds.vals["l1"].j == "A")
-	check("A reacquire ok", A.Acquire(1) == true and A.Held(1))
-	check("other uid free for B", B.Acquire(2) == true and B.Held(2))
+	check("A reacquire ok", A.Acquire(1) ~= false and A.Held(1))
+	check("other uid free for B", B.Acquire(2) ~= false and B.Held(2))
 end
 
 -- ---------- TTL expiry lets B take over; A then loses it at its heartbeat and stops saving ----------
@@ -121,7 +122,7 @@ do
 	A.Acquire(1)
 	check("A saves", save(A, saves, 1, "a1"))
 	clock.t += L.TTL -- A froze (no heartbeat) for TTL s
-	check("B takes expired lock", B.Acquire(1) == true and ds.vals["l1"].j == "B")
+	check("B takes expired lock", B.Acquire(1) ~= false and ds.vals["l1"].j == "B")
 	A.Beat()
 	check("A lost after heartbeat", A.Held(1) == false)
 	check("lost warned", #warns >= 1)
@@ -145,7 +146,7 @@ do
 	A.Release(1)
 	check("A released", not A.Held(1) and ds.vals["l1"].j == nil)
 	local t0 = clock.t
-	check("B acquires at once", B.Acquire(1) == true and clock.t == t0 and ds.vals["l1"].j == "B")
+	check("B acquires at once", B.Acquire(1) ~= false and clock.t == t0 and ds.vals["l1"].j == "B")
 	A.Release(1)
 	check("A release after B took it does nothing", ds.vals["l1"].j == "B")
 end
@@ -179,7 +180,7 @@ do
 		end
 	end
 	local t0 = clock.t
-	check("B acquires after A releases", B.Acquire(1) == true)
+	check("B acquires after A releases", B.Acquire(1) ~= false)
 	check("after ~6 s", clock.t - t0 == 3 * L.RETRY, clock.t - t0)
 	check("B owner", ds.vals["l1"].j == "B" and B.Held(1) and not A.Held(1))
 	clock.hook = nil
@@ -191,7 +192,7 @@ do
 	local ds = newStore()
 	ds.fail = true
 	local A = mk(ds, "A")
-	check("error fails open", A.Acquire(1) == true and A.Held(1))
+	check("error fails open", A.Acquire(1) ~= false and A.Held(1))
 	check("warned once", #warns == 1)
 	A.Acquire(2)
 	check("still one warning", #warns == 1)
@@ -205,7 +206,7 @@ do
 
 	reset()
 	local N = mk(nil, "A")
-	check("no store: acquire true", N.Acquire(5) == true)
+	check("no store: acquire true", N.Acquire(5) ~= false)
 	check("no store: held (fail open)", N.Held(5) and N.Held(6))
 	N.Release(5)
 	N.ReleaseAll()
@@ -252,6 +253,222 @@ do
 	clock.t += L.BEAT - 1
 	A.Beat()
 	check("skewed B refused while A beats", B.Acquire(1) == false and A.Held(1))
+end
+
+-- ---------- B1: rejoin on the same server while the old session's PlayerRemoving is still saving ----------
+do
+	reset()
+	local ds = newStore()
+	local A = mk(ds, "A")
+	local saves = {}
+	local t1 = A.Acquire(1, nil, true)
+	check("token is a number", type(t1) == "number")
+	check("loaded", A.Loaded(1, t1) == true)
+	save(A, saves, 1, "v1", t1)
+	A.Closing(1, t1) -- PlayerRemoving starts; its save() yields
+	local n, seen = 0, nil
+	clock.hook = function()
+		n += 1
+		if n == 1 then -- the old save lands, then the old Release
+			save(A, saves, 1, "v2", t1)
+			A.Release(1, t1)
+		end
+	end
+	local t0 = clock.t
+	local t2 = A.Acquire(1, nil, true) -- rejoin
+	seen = saves[1] -- load() after Acquire
+	clock.hook = nil
+	check("rejoin waited for the old release", t2 and clock.t - t0 == L.RETRY, clock.t - t0)
+	check("new session token", t2 ~= t1)
+	check("rejoin loads the old session's last save", seen == "v2", seen)
+	check("rejoin holds", A.Held(1) and A.Held(1, t2) and ds.vals["l1"].j == "A")
+	check("old token no longer held", not A.Held(1, t1))
+	check("old token save refused", save(A, saves, 1, "stale", t1) == false and saves[1] == "v2")
+	A.Release(1, t1) -- a late duplicate of the old release
+	check("old release is a no-op", A.Held(1, t2) and ds.vals["l1"].j == "A")
+	A.Loaded(1, t2)
+	check("new session saves", save(A, saves, 1, "v3", t2) and saves[1] == "v3")
+end
+
+-- ---------- B1: rejoin lands before the old PlayerRemoving starts ----------
+do
+	reset()
+	local ds = newStore()
+	local A = mk(ds, "A")
+	local t1 = A.Acquire(1, nil, true)
+	A.Loaded(1, t1)
+	local t0 = clock.t
+	local t2 = A.Acquire(1, nil, true)
+	check("rejoin first: acquires at once", t2 and t2 ~= t1 and clock.t == t0)
+	A.Loaded(1, t2)
+	A.Closing(1, t1) -- the old PlayerRemoving, late
+	A.Release(1, t1)
+	check("old release keeps the rejoin's lock", A.Held(1, t2) and ds.vals["l1"].j == "A" and ds.vals["l1"].t ~= nil)
+	check("old closing did not block", A.pending[1] == nil)
+	local t3 = A.Acquire(1, nil, true)
+	check("no wait for a stale closing", t3 and clock.t == t0)
+
+	-- a closing that never releases: a rejoin waits at most WAIT s, then gives up (kick)
+	reset()
+	local B = mk(newStore(), "B")
+	local u1 = B.Acquire(2, nil, true)
+	B.Loaded(2, u1)
+	B.Closing(2, u1)
+	t0 = clock.t
+	check("stuck closing: rejoin refused after WAIT", B.Acquire(2, nil, true) == false and clock.t - t0 >= L.WAIT)
+end
+
+-- ---------- S1: a heartbeat queued before a release can't re-stamp the released lock ----------
+do
+	reset()
+	local ds = newStore()
+	local A = mk(ds, "A")
+	A.Acquire(1)
+	local orig = ds.UpdateAsync
+	local once = true
+	ds.UpdateAsync = function(self, key, fn)
+		if once then
+			once = false
+			ds.UpdateAsync = orig
+			A.Release(1) -- the release lands while the heartbeat request is queued
+		end
+		return orig(self, key, fn)
+	end
+	local w0 = #warns
+	A.Beat()
+	check("stale heartbeat cancelled", ds.vals["l1"].j == nil and not A.Held(1))
+	check("stale heartbeat is not a loss", #warns == w0)
+end
+
+-- ---------- S2: player leaves during the offline catch-up ----------
+do
+	reset()
+	local ds = newStore()
+	local A = mk(ds, "A")
+	local saves = {}
+	local gone = false
+	local tok = A.Acquire(1, function()
+		return gone
+	end, true)
+	-- catch-up running (yields); the player leaves: PlayerRemoving (no state yet, so its save writes nothing)
+	gone = true
+	A.Closing(1, tok)
+	A.Release(1, tok)
+	check("release deferred while loading", A.Held(1, tok) and ds.vals["l1"].j == "A")
+	-- a rejoin meanwhile waits for the catch-up's own save
+	local rejoin
+	clock.hook = function()
+		if not rejoin then
+			rejoin = true
+			check("loader sees the leave", A.Loaded(1, tok) == false)
+			check("catch-up save allowed", save(A, saves, 1, "caught-up", tok))
+			A.Release(1, tok, true)
+		end
+	end
+	local t2 = A.Acquire(1, nil, true)
+	clock.hook = nil
+	check("loader released after its save", rejoin and saves[1] == "caught-up")
+	check("rejoin after the catch-up save", t2 and A.Held(1, t2) and not A.Held(1, tok))
+	A.Release(1, tok, true)
+	A.Release(1, tok)
+	check("released exactly once (no-op repeats)", A.Held(1, t2) and ds.vals["l1"].j == "A")
+
+	-- no leave: Loaded true, PlayerRemoving releases normally
+	reset()
+	local ds2 = newStore()
+	local C = mk(ds2, "C")
+	local tc = C.Acquire(5, nil, true)
+	check("Loaded true", C.Loaded(5, tc) == true)
+	C.Closing(5, tc)
+	C.Release(5, tc)
+	check("normal release after load", not C.Held(5) and ds2.vals["l5"].j == nil and C.pending[5] == nil)
+	-- left during the load / ledger write (before the catch-up): exit path releases
+	local td = C.Acquire(6, nil, true)
+	C.Closing(6, td)
+	C.Release(6, td)
+	C.Release(6, td, true)
+	check("load exit path releases", not C.Held(6) and ds2.vals["l6"].j == nil and C.pending[6] == nil)
+end
+
+-- ---------- S3: a lost lock kicks the player (onLost) ----------
+do
+	reset()
+	local ds = newStore()
+	local kicked = {}
+	local A = mk(ds, "A", nil, function(uid)
+		table.insert(kicked, uid)
+	end)
+	local B = mk(ds, "B")
+	A.Acquire(1)
+	A.Acquire(2)
+	clock.t += L.TTL
+	B.Acquire(1)
+	A.Beat()
+	check("onLost called once for the lost uid", #kicked == 1 and kicked[1] == 1)
+	A.Beat()
+	check("no second kick", #kicked == 1)
+	check("other uid kept", A.Held(2))
+	A.onLost = function()
+		error("kick failed")
+	end
+	clock.t += L.TTL
+	B.Acquire(2)
+	local ok = pcall(A.Beat)
+	check("onLost error does not break the heartbeat", ok and A.Held(2) == false)
+end
+
+-- ---------- N1: cancel predicate ----------
+do
+	reset()
+	local ds = newStore()
+	local A, B = mk(ds, "A"), mk(ds, "B")
+	A.Acquire(1)
+	local n = 0
+	clock.hook = function()
+		n += 1
+	end
+	local t0 = clock.t
+	check("cancel stops the wait", B.Acquire(1, function()
+		return n >= 2
+	end) == false and clock.t - t0 == 2 * L.RETRY)
+	clock.hook = nil
+	check("cancelled: no lock for B", not B.Held(1) and ds.vals["l1"].j == "A")
+	-- cancel turns true while the request runs: the lock is given back
+	local gone = false
+	local orig = ds.UpdateAsync
+	ds.UpdateAsync = function(self, key, fn)
+		ds.UpdateAsync = orig
+		gone = true
+		return orig(self, key, fn)
+	end
+	check("cancel after take returns false", B.Acquire(3, function()
+		return gone
+	end, true) == false)
+	check("cancel after take leaves no lock", not B.Held(3) and ds.vals["l3"].j == nil)
+end
+
+-- ---------- N3: Studio ids; N4: rate-limited warning ----------
+do
+	reset()
+	check("JobId used", L.Id("job-1", "x") == "job-1")
+	local s1, s2 = L.Id("", "a1"), L.Id("", "b2")
+	check("studio ids differ", s1 ~= s2 and s1:sub(1, 7) == "studio-")
+	local ds = newStore()
+	local S1, S2 = mk(ds, s1), mk(ds, s2)
+	S1.Acquire(1)
+	check("two Studio sessions exclude each other", S2.Acquire(1) == false)
+
+	reset()
+	local bad = newStore()
+	bad.fail = true
+	local A = mk(bad, "A")
+	A.Acquire(1)
+	clock.t += 10
+	A.Acquire(2)
+	check("warn rate-limited", #warns == 1)
+	clock.t += L.WARNGAP
+	A.Acquire(3)
+	check("warns again after WARNGAP", #warns == 2)
 end
 
 print(("savelock: %d passed, %d failed"):format(pass, fail))

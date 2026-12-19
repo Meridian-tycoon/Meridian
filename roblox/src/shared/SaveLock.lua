@@ -2,16 +2,23 @@
 -- server at a time, so a server-hopper's old server can't overwrite (or double-count) the new server's changes with its late
 -- PlayerRemoving save. ATCase and Send Money can rely on "the save is only written by the server that holds the lock".
 --
--- Record: DataStore "meridia_lock_v1", key "l<UserId>", value { j = JobId ("studio" in Studio), t = os.time of last write }.
+-- Record: DataStore "meridia_lock_v1", key "l<UserId>", value { j = server id, t = os.time of last write }.
 -- Every write is an UpdateAsync, so two servers can never both win the lock.
---   Acquire(uid)  takes the lock unless another server holds a live one (t less than TTL s ago); while locked it retries every RETRY s
---                 for up to WAIT s (the old server frees it at PlayerRemoving), then returns false (Main kicks the player).
---   Held(uid)     true while we hold it; false once lost (the heartbeat found another server's live lock) or released. Main's save()
---                 and the other player-save writers write nothing while it is false.
---   Release(uid)  clears the key only when it is still ours (j == our id); ReleaseAll() at BindToClose.
---   Beat()        every BEAT s (one task loop) rewrites t for every held uid with the same transform; finding another server's live
---                 lock marks that uid lost.
--- Fail open: no DataStore (Studio without API access) or a request that errors = the lock counts as held (warned once), so the game
+--   Acquire(uid, cancel, loading) -> token or false. Takes the lock unless another server holds a live one (t less than TTL s ago) or this
+--                 server is still closing the same player's last session (Closing .. Release: its last save lands first, so the
+--                 rejoin never loads stale data); while blocked it retries every RETRY s for up to WAIT s, then returns false
+--                 (Main kicks). cancel() true (player gone) stops it: false, no lock left. Each Acquire starts a new session (token);
+--                 loading = true: PlayerAdded's session, loading until Loaded.
+--   Held(uid [, tok]) true while the current session holds it (tok given: only that session); false once lost or released.
+--   Closing(uid, tok) PlayerRemoving's first step (before its save): a rejoin's Acquire waits until Release(uid, tok).
+--   Release(uid, tok [, loader]) clears the key when still ours; a token of an older session is a no-op (a slow PlayerRemoving
+--                 can't free a rejoin's lock). While PlayerAdded still loads (Acquire .. Loaded) PlayerRemoving's Release is
+--                 deferred: PlayerAdded's exit path releases with loader = true, after its own save. Released once per session.
+--   Loaded(uid, tok) PlayerAdded is done loading; false = the player already left (do the exit path instead).
+--   Beat()        every BEAT s rewrites t for every held uid (a transform that cancels unless that session still holds it);
+--                 finding another server's live lock marks the uid lost and calls onLost(uid) (Main kicks the player).
+-- Fail open: no DataStore (Studio without API access) or a request that errors = the lock counts as held (warned at most every
+-- WARNGAP s), so the game
 -- keeps working exactly as before this module; a heartbeat error never marks a lock lost.
 -- Clock skew: a lock stamped up to SKEW s ahead of our clock (the holder's clock runs fast) is live (now - t < 0 < TTL); further ahead
 -- is junk and free, so a crashed server with a far-fast clock can't block a player forever. A holder whose clock runs SLOWER than
@@ -24,6 +31,12 @@ L.BEAT = 30 -- heartbeat rewrite interval
 L.RETRY = 2 -- s between tries while another server holds it
 L.WAIT = 25 -- s to wait for the other server to release before giving up
 L.SKEW = 600 -- a stamp up to this far ahead of our clock is live; further ahead is junk (free)
+L.WARNGAP = 30 -- s between fail-open warnings
+
+-- server id: the JobId; in Studio (empty JobId) "studio-" plus a per-session random suffix, so two Studio sessions exclude each other
+function L.Id(job, rnd)
+	return job ~= "" and job or ("studio-" .. tostring(rnd))
+end
 
 function L.Key(uid)
 	return "l" .. tostring(uid)
@@ -43,25 +56,32 @@ function L.Take(old, me, now)
 	return { j = me, t = now }
 end
 
--- o = { ds (DataStore or nil), id (server id), now (function -> s), wait (function(s)), warn (function) }
+-- o = { ds (DataStore or nil), id (server id), now (function -> s), wait (function(s)), warn (function), onLost (function(uid)) }
 function L.new(o)
-	local self = { held = {}, want = {}, failOpen = o.ds == nil }
+	-- sess[uid] = current session token, held[uid] = true / false (lost) / nil, want[uid] = Acquires in progress,
+	-- pending[uid] = token being closed, loading[uid] = token still in PlayerAdded, deferred[uid] = token whose Release waits for it
+	local self = { held = {}, want = {}, sess = {}, pending = {}, loading = {}, deferred = {}, failOpen = o.ds == nil, onLost = o.onLost }
 	local ds, me, now, wait = o.ds, o.id, o.now, o.wait
-	local wrn, warned = o.warn or function() end, false
+	local wrn, lastW, n = o.warn or function() end, -math.huge, 0
 	local function note(err)
-		if not warned then
-			warned = true
+		local t = now()
+		if t - lastW >= L.WARNGAP then
+			lastW = t
 			wrn("Meridia: save lock store not reachable, saves run unlocked:", err)
 		end
 	end
 	if self.failOpen then
 		note("no DataStore")
 	end
-	-- one try: "ok", "locked" or "err"
-	local function try(uid)
-		local got = false
+	-- one try: "ok", "locked", "gone" (tok given and that session no longer holds it) or "err"
+	local function try(uid, tok)
+		local got, gone = false, false
 		local ok, err = pcall(function()
 			ds:UpdateAsync(L.Key(uid), function(old)
+				if tok and (self.held[uid] ~= true or self.sess[uid] ~= tok) then
+					gone = true -- released or lost meanwhile: never re-stamp
+					return nil
+				end
 				local new = L.Take(old, me, now())
 				got = new ~= nil
 				return new
@@ -71,55 +91,92 @@ function L.new(o)
 			note(err)
 			return "err"
 		end
-		return got and "ok" or "locked"
+		return gone and "gone" or got and "ok" or "locked"
 	end
-	function self.Acquire(uid)
-		if self.failOpen then
-			return true
-		end
-		self.want[uid] = true
+	function self.Acquire(uid, cancel, loading)
+		self.want[uid] = (self.want[uid] or 0) + 1
 		local t0 = now()
 		while true do
-			local r = try(uid)
+			if cancel and cancel() then
+				self.want[uid] -= 1
+				return false
+			end
+			local r = "locked"
+			if not self.pending[uid] then
+				r = self.failOpen and "ok" or try(uid)
+			end
 			if r ~= "locked" then -- "ok", or "err" = fail open
-				self.want[uid] = nil
-				self.held[uid] = true
-				return true
+				n += 1
+				local tok = n
+				self.sess[uid], self.held[uid], self.loading[uid], self.deferred[uid] = tok, true, loading and tok or nil, nil
+				self.want[uid] -= 1
+				if cancel and cancel() then -- left while the request ran: give it back
+					self.Release(uid, tok, true)
+					return false
+				end
+				return tok
 			end
 			if now() - t0 >= L.WAIT then
-				self.want[uid] = nil
+				self.want[uid] -= 1
 				return false
 			end
 			wait(L.RETRY)
 		end
 	end
-	function self.Held(uid)
-		return self.failOpen or self.held[uid] == true
+	function self.Held(uid, tok)
+		return (tok == nil or self.sess[uid] == tok) and (self.failOpen or self.held[uid] == true)
 	end
-	function self.Release(uid)
-		self.held[uid] = nil
-		if self.failOpen then
-			return
+	function self.Closing(uid, tok)
+		if tok and self.sess[uid] == tok and self.held[uid] ~= nil then
+			self.pending[uid] = tok
 		end
-		pcall(function()
-			ds:UpdateAsync(L.Key(uid), function(old)
-				-- re-acquired on this server meanwhile (fast rejoin), or not ours: keep it
-				if self.held[uid] or self.want[uid] or type(old) ~= "table" or old.j ~= me then
-					return nil
-				end
-				return {} -- cleared (an empty table, so no other server's lock is ever mistaken for it)
+	end
+	function self.Loaded(uid, tok)
+		if self.deferred[uid] == tok then
+			return false
+		end
+		if self.loading[uid] == tok then
+			self.loading[uid] = nil
+		end
+		return true
+	end
+	function self.Release(uid, tok, loader)
+		tok = tok or self.sess[uid]
+		if tok == nil or self.sess[uid] ~= tok or self.held[uid] == nil then
+			return -- an older session, or already released
+		end
+		if self.loading[uid] == tok then
+			if not loader then
+				self.deferred[uid] = tok -- PlayerAdded is still loading: its exit path releases
+				return
+			end
+			self.loading[uid], self.deferred[uid] = nil, nil
+		end
+		self.held[uid] = nil
+		if not self.failOpen then
+			pcall(function()
+				ds:UpdateAsync(L.Key(uid), function(old)
+					-- re-acquired on this server meanwhile (fast rejoin), or not ours: keep it
+					if self.sess[uid] ~= tok or self.held[uid] or (self.want[uid] or 0) > 0 or type(old) ~= "table" or old.j ~= me then
+						return nil
+					end
+					return {} -- cleared (an empty table, so no other server's lock is ever mistaken for it)
+				end)
 			end)
-		end)
+		end
+		if self.pending[uid] == tok then
+			self.pending[uid] = nil
+		end
 	end
 	function self.ReleaseAll()
 		local u = {}
 		for uid, h in pairs(self.held) do
-			if h then
+			if h ~= nil then
 				table.insert(u, uid)
 			end
 		end
 		for _, uid in ipairs(u) do
-			self.Release(uid)
+			self.Release(uid, nil, true)
 		end
 	end
 	function self.Beat()
@@ -128,29 +185,32 @@ function L.new(o)
 		end
 		local u = {}
 		for uid, h in pairs(self.held) do
-			if h then
-				table.insert(u, uid)
+			if h == true then
+				table.insert(u, { uid, self.sess[uid] })
 			end
 		end
-		for _, uid in ipairs(u) do
-			local r = self.held[uid] and try(uid)
-			if r == "locked" and self.held[uid] then -- still held after the yield (not released meanwhile)
+		for _, e in ipairs(u) do
+			local uid, tok = e[1], e[2]
+			if try(uid, tok) == "locked" and self.held[uid] == true and self.sess[uid] == tok then
 				self.held[uid] = false -- lost: another server took it; this server must not save this player again
 				wrn("Meridia: save lock lost for", uid, "- another server has this save open; not saving here")
+				if self.onLost then
+					pcall(self.onLost, uid)
+				end
 			end
 		end
 	end
 	return self
 end
 
--- the live server's instance: DataStore "meridia_lock_v1", this server's JobId ("studio" in Studio), heartbeat loop started
+-- the live server's instance: DataStore "meridia_lock_v1", L.Id server id, heartbeat loop started
 function L.Roblox()
 	local ok, ds = pcall(function()
 		return game:GetService("DataStoreService"):GetDataStore("meridia_lock_v1")
 	end)
 	local self = L.new({
 		ds = ok and ds or nil,
-		id = game.JobId ~= "" and game.JobId or "studio",
+		id = L.Id(game.JobId, game:GetService("HttpService"):GenerateGUID(false)),
 		now = os.time,
 		wait = task.wait,
 		warn = warn,

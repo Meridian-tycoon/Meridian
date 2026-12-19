@@ -100,6 +100,12 @@ if not okStore then
 	warn("Meridia: DataStores unavailable (turn on Studio API access in Game Settings > Security). Progress won't save.")
 end
 local SL = require(Shared:WaitForChild("SaveLock")).Roblox() -- one server per save (Shared/SaveLock.lua)
+SL.onLost = function(uid)
+	local p = Players:GetPlayerByUserId(uid)
+	if p then
+		p:Kick("Your save was opened on another server. Rejoin to continue.")
+	end
+end
 
 -- One stock exchange per server (web world/nyse): owner's user id in the DataStore, mirrored to ReplicatedStorage.NyseOwner.
 -- known = this server has read (or atomically written) world_nyse at least once; until then it never claims or takes the exchange
@@ -332,7 +338,7 @@ local function save(player)
 	if not (s and store) then
 		return
 	end
-	if not SL.Held(player.UserId) then
+	if not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 		warn("Meridia: save lock not held, not saving", player.Name)
 		return false
 	end
@@ -2301,13 +2307,13 @@ Players.PlayerAdded:Connect(function(player)
 		-- Offline catch-up (Shared/Offline.lua, web catchUp/accrue/saleTick, OFFCAP 30 days): once per join, the window starts at
 		-- the later of the save's stamp and a per-player ledger moved forward by one atomic UpdateAsync, so a stale or duplicate
 		-- save never pays the same hours twice; no ledger (DataStore off or error) = no catch-up.
-		if not SL.Acquire(player.UserId) then
-			player:Kick("Your save is open on another server. Wait a minute and rejoin.")
-			return
-		elseif not player.Parent then
-			SL.Release(player.UserId)
-			return
+		local tok = SL.Acquire(player.UserId, function()
+			return not player.Parent
+		end, true)
+		if not tok then
+			return player.Parent and player:Kick("Your save is open on another server. Wait a minute and rejoin.")
 		end
+		player:SetAttribute("SLk", tok)
 		local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
 		local prev, okL = nil, false
 		if store then
@@ -2319,7 +2325,7 @@ Players.PlayerAdded:Connect(function(player)
 			end)
 		end
 		if not player.Parent then
-			return
+			return SL.Release(player.UserId, tok, true)
 		end
 		local d, capped = 0, false
 		if okL then
@@ -2381,13 +2387,12 @@ Players.PlayerAdded:Connect(function(player)
 			end
 		end
 		s.offT = now
-		if not player.Parent then
-			-- left during the catch-up (it yields): PlayerRemoving found no state, so save this one here and drop it
+		if not player.Parent or not SL.Loaded(player.UserId, tok) then
+			-- left during the catch-up (it yields): PlayerRemoving found no state and left the lock to us; save here and drop it
 			states[player] = s
 			save(player)
 			states[player] = nil
-			SL.Release(player.UserId)
-			return
+			return SL.Release(player.UserId, tok, true)
 		end
 		states[player] = s
 	end
@@ -2636,12 +2641,13 @@ end
 
 local civLeave -- (player, s): writes the player's queued shared fallout / rebuild-job ops; set by the shared fallout loop below
 Players.PlayerRemoving:Connect(function(player)
-	local s0 = states[player]
+	local s0, tk = states[player], player:GetAttribute("SLk") or 0
+	SL.Closing(player.UserId, tk) -- a rejoin here waits for this save
 	if civLeave and s0 then
 		pcall(civLeave, player, s0)
 	end
 	save(player)
-	SL.Release(player.UserId)
+	SL.Release(player.UserId, tk)
 	states[player] = nil
 	NYSE.ls[player.UserId] = nil -- LostCheck note: a rejoin starts over
 	PA.qAt[player.UserId] = nil
@@ -2649,10 +2655,18 @@ Players.PlayerRemoving:Connect(function(player)
 end)
 
 game:BindToClose(function()
+	local n, t = 0, os.clock()
 	for _, p in ipairs(Players:GetPlayers()) do
-		save(p)
+		n += 1
+		task.spawn(function()
+			save(p)
+			SL.Release(p.UserId, p:GetAttribute("SLk") or 0, true)
+			n -= 1
+		end)
 	end
-	SL.ReleaseAll()
+	while n > 0 and os.clock() - t < 25 do
+		task.wait(0.2)
+	end
 end)
 game:BindToClose(function()
 	MKT.sm:Release(os.time()) -- the market runner frees the lease
@@ -3752,13 +3766,10 @@ task.spawn(function()
 	end
 end)
 
--- Dev grant cash (web gcSend / gcTick, the "☠ Revive or 💰 grant cash" dev row): Shared/Online.lua O.Grant. Writes an entry marked g = 1
--- into the recipient's Send Money inbox (DataStore "meridia_xfer_v1", same key, UpdateAsync, idempotent id); only a server-verified dev
--- (Economy.IsDev) can send one, and the recipient's server pays it on its normal sweep (join after the Online.JOIN window / 60 s / ping),
--- capped at Online.DEVCAP because the entry's sender is the dev UserId. An undelivered grant stays in the dev's s.xfo and the Send Money
--- 60 s flush retries it (no refund: nothing was taken). The dev gets a history row (g = 1, "granted"); a recipient in this server is
--- swept at once (Economy.XfSweep); a failed grant save warns. Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
--- cash, Shared/Deep.lua), so there is nobody to bring back.
+-- Dev grant cash (web gcSend / gcTick): Shared/Online.lua O.Grant writes an entry marked g = 1 into the recipient's Send Money inbox
+-- (same DataStore and key, idempotent id); only a server-verified dev (Economy.IsDev) sends one; the recipient's server pays it on its
+-- normal sweep, capped at Online.DEVCAP. An undelivered grant stays in s.xfo and the 60 s flush retries it. Revive is not ported
+-- (Roblox has no GAME OVER state).
 do
 	local GO = require(Shared:WaitForChild("Online"))
 	local gds
@@ -3867,12 +3878,9 @@ do
 end
 
 -- Exchange stock (Shared/ExStock.lua; web exiDo / exiTx world/exinv / exiCollect exfill / exiAcctPub exacct / exiPool / exOnTrade excom):
--- the owner stocks the exchange and other players buy from / sell back to that stock with the 0.4% fee. One exchange for every server:
--- DataStore "meridia_exch_v1" key "inv" (the stock, owner, per-player trade ids; one UpdateAsync a trade), key "acct" (published
--- accounts) and the owner's fill / commission inbox "f<UserId>" (Online.Deliver format). Board mirrored to ReplicatedStorage.ExInv
--- (JSON) every 60 s and 5 s after a trade here; ExAcct only while the owner plays in this server. The exchange owner (world_nyse) is
--- re-read every 60 s so every server routes fills to the same owner. Players with open trades, waiting fills or an unpublished account,
--- and the owner, are swept every 30 s (never in the Online.JOIN window). Without DataStores the exchange stock is unavailable.
+-- the owner stocks the exchange, others buy / sell back with the 0.4% fee. DataStore "meridia_exch_v1": "inv" (stock, owner, trade ids;
+-- one UpdateAsync a trade), "acct" and the owner's inbox "f<UserId>". Board to ReplicatedStorage.ExInv every 60 s and after a trade;
+-- the owner (world_nyse) is re-read every 60 s. Traders and the owner are swept every 30 s. No DataStores = unavailable.
 do
 	local XS = require(Shared:WaitForChild("ExStock"))
 	-- jd[player] = the join sale-payment check ran (weak keys: a rejoin is a new Player, so it checks again)
