@@ -2,10 +2,12 @@
 -- Web sources: drawStorms (storm rings on the globe) + street rain, lnFly / lnFlyPub (strike flights and
 -- interceptions from the shared feed), drawWarMarks (troop marks on countries at war), the "🛡 In bunker" pill
 -- (index.html ~8297). Wave 14: troop marches (troopFly / wlMarch), oil-rig tanker shuttles (rigShip), launch trails (spLaunch) and the
--- landmark night look (landmark(.., night)). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
+-- landmark night look (landmark(.., night)). Wave 15: strike scorch marks and ICBM fallout zones (G.Scorches), street snow (G.WxKind), rig helicopter shuttles (G.RigHub/G.Shuttle). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
 -- Heartbeat that is disconnected by G.Stop(). Markers live under workspace.Planet, so they hide in street view.
 local G = {}
-G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3 }
+G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8, heli = 4 }
+-- wave 15: strike scorch radius (web WPNCFG r, px at zoom 1) and its size on the globe (degrees per px, approximate)
+G.SCR = { r = { msl = 6, clu = 14, gas = 12, nuke = 22, hbomb = 30, emp = 40, icbm = 34 }, deg = 0.12 }
 G.MARCH = 3 -- seconds a troop march (web troopFly / wlMarch) takes
 G.TRAIL = 5 -- seconds a launch trail (web space launch animation) climbs
 G.FLY = 4 -- seconds a strike flight takes on screen
@@ -199,6 +201,97 @@ function G.NightHex(hex)
 end
 
 local conn, sfeedConn
+-- wave 15: lingering strike scorches (web drawStrikes: dark core, fading over the strike's days) and ICBM fallout zones (web unhOn:
+-- "UNINHABITABLE" under the ICBM scorch; here every s.unh city still under fallout). {ci, deg, fade (0..1), unh}
+function G.Scorches(s, now, cap)
+	local out, seen = {}, {}
+	cap = cap or G.CAP.scorch
+	local m = type(s) == "table" and type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	for _, x in ipairs(m and type(m.strikes) == "table" and m.strikes or {}) do
+		local ci, t, till = type(x) == "table" and tonumber(x.city), type(x) == "table" and tonumber(x.t), type(x) == "table" and tonumber(x.till)
+		local r = type(x) == "table" and G.SCR.r[x.k]
+		if ci and t and till and r and now < till and till > t and #out < cap then
+			local key = tostring(ci)
+			local unh = x.k == "icbm" and type(s.unh) == "table" and (tonumber(s.unh[key]) or 0) > now or nil
+			table.insert(out, { ci = ci, deg = r * G.SCR.deg, fade = math.clamp((till - now) / (till - t), 0, 1), unh = unh })
+			seen[key] = true
+		end
+	end
+	for key, u in pairs(type(s) == "table" and type(s.unh) == "table" and s.unh or {}) do
+		if not seen[key] and (tonumber(u) or 0) > now and tonumber(key) and #out < cap then
+			table.insert(out, { ci = tonumber(key), deg = G.SCR.r.icbm * G.SCR.deg, fade = 1, unh = true })
+		end
+	end
+	return out
+end
+-- wave 15: rig helicopter shuttles (web drawRigs: 🚁 to the nearest habitable city and back every RIGCFG.heliS = 40 s, offset by r.id x 3)
+G.RIG = { heliS = 40 }
+function G.RigHub(Data, r, s, now)
+	local best, bd = nil, math.huge
+	local la, lo = math.rad(tonumber(r.lat) or 0), math.rad(tonumber(r.lon) or 0)
+	for i, c in ipairs(Data.Cities) do
+		if not (type(s) == "table" and type(s.unh) == "table" and (tonumber(s.unh[tostring(i)]) or 0) > now) then
+			local cb, ca = math.rad(c.lat), math.rad(c.lon)
+			local d = math.acos(math.clamp(math.sin(la) * math.sin(cb) + math.cos(la) * math.cos(cb) * math.cos(ca - lo), -1, 1))
+			if d < bd then
+				best, bd = i, d
+			end
+		end
+	end
+	return best
+end
+-- 0 at the rig, 1 at the hub, back again (web sh(sec, off))
+function G.Shuttle(sec, off, t)
+	local u = ((t + off) % sec) / sec
+	return u < 0.5 and u * 2 or 2 - u * 2
+end
+-- inverse of G.Unit: a unit vector from the globe centre to lat, lon in degrees (the Planet does not rotate; the camera does)
+function G.LatLon(u)
+	return math.deg(math.asin(math.clamp(u.Y, -1, 1))), math.deg(math.atan2(u.X, u.Z))
+end
+-- one-shot globe pick (web map click modes _rigPick / mbaMap): the next click or tap on workspace.Planet calls cb(lat, lon);
+-- Escape or a second call cancels. Returns a cancel function.
+local pickConn
+function G.Pick(Config, cb)
+	if pickConn then
+		pickConn:Disconnect()
+		pickConn = nil
+	end
+	local UIS = game:GetService("UserInputService")
+	pickConn = UIS.InputBegan:Connect(function(io, gp)
+		if io.KeyCode == Enum.KeyCode.Escape then
+			pickConn:Disconnect()
+			pickConn = nil
+			return
+		end
+		if gp or not (io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch) then
+			return
+		end
+		local cam, planet = workspace.CurrentCamera, workspace:FindFirstChild("Planet")
+		if not (cam and planet) then
+			return
+		end
+		local ray = cam:ViewportPointToRay(io.Position.X, io.Position.Y)
+		local rp = RaycastParams.new()
+		rp.FilterType, rp.FilterDescendantsInstances = Enum.RaycastFilterType.Include, { planet }
+		local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, rp)
+		if hit then
+			pickConn:Disconnect()
+			pickConn = nil
+			cb(G.LatLon((hit.Position - Config.GlobeCenter).Unit))
+		end
+	end)
+	return function()
+		if pickConn then
+			pickConn:Disconnect()
+			pickConn = nil
+		end
+	end
+end
+-- web street weather (3682): a storm over a city above 48° latitude snows, elsewhere it rains
+function G.WxKind(lat)
+	return math.abs(tonumber(lat) or 0) > 48 and "snow" or "rain"
+end
 function G.Stop()
 	if conn then
 		conn:Disconnect()
@@ -241,7 +334,14 @@ function G.Client(ctx)
 	for i = 1, G.CAP.war do
 		wars[i] = part(Color3.fromRGB(216, 74, 74), Vector3.new(1.4, 1.4, 1.4))
 	end
-	local troops, tankers, trails = {}, {}, {}
+	local troops, tankers, trails, scorch, helis, hubs = {}, {}, {}, {}, {}, {}
+	for i = 1, G.CAP.heli do
+		helis[i] = part(Color3.fromRGB(250, 204, 21), Vector3.new(0.35, 0.35, 0.35))
+	end
+	for i = 1, G.CAP.scorch do
+		scorch[i] = part(Color3.fromRGB(40, 16, 8), Vector3.new(0.1, 1, 1), Enum.PartType.Cylinder)
+		scorch[i].Material = Enum.Material.SmoothPlastic
+	end
 	for i = 1, G.CAP.troop do
 		troops[i] = part(Color3.fromRGB(74, 222, 128), Vector3.new(0.5, 0.5, 0.5))
 	end
@@ -443,6 +543,22 @@ function G.Client(ctx)
 					p.Transparency = 1
 				end
 			end
+			-- strike scorches and ICBM fallout zones (wave 15): dark discs fading over the strike's days, a yellow-green zone under fallout
+			local scl = low and {} or G.Scorches(s, now, G.CAP.scorch)
+			for i, p in ipairs(scorch) do
+				local x = scl[i]
+				local c = x and Data.Cities[x.ci]
+				if c then
+					local u = G.Unit(c.lat, c.lon)
+					local d = x.deg / 57.3 * R * 2
+					p.Size = Vector3.new(0.1, d, d)
+					p.CFrame = CFrame.lookAt(C + u * (R + 0.12), C + u * (R + 2)) * CFrame.Angles(0, math.rad(90), 0)
+					p.Color = x.unh and Color3.fromRGB(163, 190, 40) or Color3.fromRGB(40, 16, 8)
+					p.Transparency = x.unh and 0.45 or (0.75 - 0.5 * x.fade)
+				else
+					p.Transparency = 1
+				end
+			end
 			-- war marks (web drawWarMarks): a pulsing dot on the biggest city of each country at clashes / war
 			local wm, i = low and {} or G.WarMarks(s.wars, G.CAP.war), 0
 			for c, l in pairs(wm) do
@@ -488,6 +604,28 @@ function G.Client(ctx)
 					p.Transparency = 1
 				end
 			end
+			-- helicopter shuttles from each rig to its nearest habitable city (hub cached per rig for 60 s)
+			local hi = 0
+			for _, r in ipairs(not low and type(s.rigs) == "table" and s.rigs or {}) do
+				if type(r) == "table" and tonumber(r.lat) and tonumber(r.lon) and hi < G.CAP.heli then
+					local hk = tostring(r.id) .. "@" .. tostring(r.lat) .. "," .. tostring(r.lon)
+					local hb = hubs[hk]
+					if not hb or now - hb.t >= 60 then
+						hb = { c = G.RigHub(Data, r, s, now), t = now }
+						hubs[hk] = hb
+					end
+					local hc = hb.c and Data.Cities[hb.c]
+					if hc then
+						hi += 1
+						local a, b = G.Unit(r.lat, r.lon), G.Unit(hc.lat, hc.lon)
+						helis[hi].CFrame = CFrame.new(C + G.Arc(a, b, G.Shuttle(G.RIG.heliS, (tonumber(r.id) or 0) * 3, os.clock()), R).Unit * (R + 0.35))
+						helis[hi].Transparency = 0
+					end
+				end
+			end
+			for i3 = hi + 1, G.CAP.heli do
+				helis[i3].Transparency = 1
+			end
 			-- launch trails for your launches since you joined
 			if not low then
 				for _, l in ipairs(G.NewLaunches(s, joinT, lseen, G.CAP.trail)) do
@@ -514,6 +652,16 @@ function G.Client(ctx)
 			-- street-view rain under a storm (Main.client sets workspace "StreetCity" in enterStreets / leaveStreets)
 			local sc = workspace:GetAttribute("StreetCity")
 			local wet = not low and sc and GX.StormAt(Data.Cities[sc], now)
+			local wk = wet and G.WxKind(Data.Cities[sc].lat) or nil
+			if wk and wk ~= rain:GetAttribute("K") then -- web setWx: snow above 48° latitude (slow white flakes), rain elsewhere
+				rain:SetAttribute("K", wk)
+				local sn = wk == "snow"
+				rain.Speed = NumberRange.new(sn and 12 or 90)
+				rain.Lifetime = NumberRange.new(sn and 6 or 1.2)
+				rain.Size = NumberSequence.new(sn and 0.45 or 0.25)
+				rain.Color = ColorSequence.new(sn and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(170, 200, 235))
+				rain.SpreadAngle = sn and Vector2.new(25, 25) or Vector2.new(0, 0)
+			end
 			rain.Enabled = wet and true or false
 			rain.Rate = wet and G.CAP.rain or 0
 			if wet then

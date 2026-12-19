@@ -1,5 +1,5 @@
 -- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
---   wwPubData / wwPublish (the master world, the developer's save, publishes world/wars {list, ruler, gp}), wwMirror / wwGovMirror (every
+--   wwPubData / wwPublish (the master world, the developer's save, publishes world/wars {list, ruler, gp, tl}), wwMirror / wwGovMirror (every
 --   other save mirrors that list: ids +100000, w.gid = master id, keeps its own invasion war and its own troops in w.al/w.at), wjPub /
 --   wjoin / wlRemote (players who join a shared war add their troops to that side), WWCFG / wwarCount / wwarDay / wwarStocks / wwStory /
 --   wwarBan (the World War: 6+ full wars with 2+ allied starts it, under 1 ends it), tensHtml(null) on the phone Government summary
@@ -24,6 +24,7 @@ local Data = req("GameData")
 local WW = {}
 WW.CFG = { on = 6, ally = 2, off = 1, crash = 0.15, safe = 0.1, fuel = 1.4, fuelMin = 1.3, bounce = 0.08, maxWars = 12 } -- web WWCFG
 WW.PUB = { gap = 120, keep = 300, max = 30 }
+WW.TL = { day = 3600, n = 6, fresh = 300 } -- one game day = one real hour; news only for tests under 5 min old
 WW.WJ = { ttl = 3 * 86400, pub = 60, keep = 600, max = 200, nMax = 1e9 }
 WW.KEEP = { "id", "a", "b", "l", "att", "d0", "tr", "t0", "fp", "pu", "bt", "cc", "ev", "al", "at", "inv", "ls" }
 WW.list = {} -- wjoin entries {u, w, s, n, name, c, t} (server: read from the map; client: attribute "WJ")
@@ -78,7 +79,14 @@ function WW.PubData(s, now)
 		end
 	end
 	local w = type(s.wwar) == "table" and s.wwar or nil
-	return { list = list, ruler = ruler, gp = gp, ww = w and { d0 = w.d0, n = w.n, peak = w.peak, t0 = w.t0 } or nil, t = now }
+	-- web wwPubData tl: the master's AI weapon tests of the last game day (newest 6), so every server shows the same tests
+	local tl = {}
+	for _, x in ipairs(type(s.wtest) == "table" and type(s.wtest.l) == "table" and s.wtest.l or {}) do
+		if type(x) == "table" and x.ai and not x.g and (tonumber(x.t) or 0) > now - WW.TL.day and #tl < WW.TL.n then
+			table.insert(tl, { k = x.k, by = x.by, t = x.t, fail = x.fail, txt = x.txt })
+		end
+	end
+	return { list = list, ruler = ruler, gp = gp, ww = w and { d0 = w.d0, n = w.n, peak = w.peak, t0 = w.t0 } or nil, tl = tl, t = now }
 end
 
 -- ===== Mirror (web wwMirror + wwGovMirror) =====
@@ -139,6 +147,35 @@ function WW.Mirror(s, doc, quiet, log)
 		table.insert(keep, w)
 	end
 	s.wars = keep
+	-- web wwMirror WW.tl: the master's AI weapon tests join this save's test log once (same t and by), news for fresh ones
+	if type(doc.tl) == "table" and #doc.tl > 0 then
+		local W = type(s.wtest) == "table" and s.wtest or { l = {} }
+		W.l = type(W.l) == "table" and W.l or {}
+		s.wtest = W
+		local A, keep, now, add = req("Army"), req("Intel").WT.keep, os.time(), false
+		for _, x in ipairs(doc.tl) do
+			local seen = false
+			for _, y in ipairs(W.l) do
+				seen = seen or (type(x) == "table" and type(y) == "table" and y.t == x.t and y.by == x.by)
+			end
+			if type(x) == "table" and A.W[x.k] and (tonumber(x.t) or 0) > 0 and isC(x.by) and not seen then
+				local t = ("%s %s %s"):format(x.by, x.fail and "failed a" or "tested a", A.W[x.k].n:lower())
+				table.insert(W.l, { k = x.k, by = x.by, t = x.t, fail = x.fail and true or nil, txt = type(x.txt) == "string" and x.txt:sub(1, 120) or t, ai = 1, g = 1 })
+				add = true
+				if not quiet and now - x.t < WW.TL.fresh then
+					table.insert(log, (x.fail and "⚠ " or "☢ ") .. t)
+				end
+			end
+		end
+		if add then
+			table.sort(W.l, function(a, b)
+				return (tonumber(a.t) or 0) > (tonumber(b.t) or 0)
+			end)
+			while #W.l > keep do
+				table.remove(W.l)
+			end
+		end
+	end
 	-- rulers (conquests) follow the master, except your own country
 	if type(doc.ruler) == "table" then
 		local d = req("Diplomacy").S(s)

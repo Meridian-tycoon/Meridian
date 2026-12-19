@@ -339,6 +339,17 @@ do
 	check("feud against you", x and x.a == 1 and x.b == -1 and x["end"] > clock)
 	check("feud files a court claim", #claims == 1 and claims[1].k == "feud" and claims[1].amt == 25000 * 2)
 	check("feud hit in shared city", WF.FeudHit(s, 8) == C.cr.hit and WF.FeudHit(s, 1) == 1)
+	s.story = { rv = { feud = {}, cd = {}, sk = {} } }
+	s.days = 7
+	s.rivals[1].nw = 1e12
+	for _ = 1, 40 do
+		force(0.01, 0.0, 0.5, 0.1, 0.9, 0.9, 0.9)
+		WF.AI(s, true, {})
+		if s.story.rv.nd and s.story.rv.nd["1"] then
+			break
+		end
+	end
+	check("needling donation marks the story (web stNeedle)", s.story.rv.nd and s.story.rv.nd["1"] == 7)
 	flags.shield = true
 	check("counter-intel shield blocks the hit", WF.FeudHit(s, 8) == 1)
 	flags.shield = false

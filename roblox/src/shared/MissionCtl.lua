@@ -38,6 +38,27 @@ function M.FleetRow(x, SP, now)
 	return { id = x.id, t = x.t, orbit = ("%s° · %d min"):format(tostring(o[1]), o[4]), age = f1((now - (x.at or now)) / 3600), hp = math.floor(SP.Hp(x, now) + 0.5), old = x.old }
 end
 
+-- web spDraw "Player space programs" (ON.players with sats): players in this server (Player attribute "Sats", set by the server)
+-- plus player governments in the shared directory (PDIR sa), not me, most satellites first, at most 30. rows = {{u, n, sa}}
+function M.PlayerProgs(me, rows)
+	local by, out = {}, {}
+	for _, r in ipairs(rows or {}) do
+		local u, sa = tonumber(r.u), math.floor(tonumber(r.sa) or 0)
+		if u and u ~= me and sa > 0 and (not by[u] or by[u].sa < sa) then
+			by[u] = { u = u, n = tostring(r.n or "Tycoon"):sub(1, 20), sa = sa }
+		end
+	end
+	for _, r in pairs(by) do
+		table.insert(out, r)
+	end
+	table.sort(out, function(a, b)
+		return a.sa > b.sa or (a.sa == b.sa and a.u < b.u)
+	end)
+	while #out > 30 do
+		table.remove(out)
+	end
+	return out
+end
 -- k = { body, n, text, row, section, buttons, pill, act, money, T, SANS, BOLD, MONO, render, Data }
 function M.UI(state, k)
 	local SP = require(Shared:WaitForChild("Space"))
@@ -59,6 +80,24 @@ function M.UI(state, k)
 		k.text(k.body, t, 12, col or T.muted, font or k.SANS, n)
 	end
 	if M.tab == "ov" then
+		pcall(function()
+			local Pl = game:GetService("Players")
+			local rows = {}
+			for _, p in ipairs(Pl:GetPlayers()) do
+				table.insert(rows, { u = p.UserId, n = p.Name, sa = p:GetAttribute("Sats") })
+			end
+			for _, e in ipairs(require(Shared:WaitForChild("Commons")).Attr("PDIR") or {}) do
+				table.insert(rows, e)
+			end
+			local L = M.PlayerProgs(Pl.LocalPlayer and Pl.LocalPlayer.UserId, rows)
+			line("Player space programs", T.ink, k.BOLD)
+			for _, r in ipairs(L) do
+				line(("%s · %d%s 🛰️"):format(r.n, r.sa, r.sa >= 3 and "+" or ""), T.ink)
+			end
+			if #L == 0 then
+				line("No other online player has satellites yet.")
+			end
+		end)
 		line(("🛰️ Satellites in orbit %d (%d worn out) · 📈 demand +%.1f%% of +50%%"):format(K.sats, K.worn, K.bon), T.ink, k.MONO)
 		line(("🚀 Launches ready %d (%s) · ⏱️ %s/day · %d spaceport%s"):format(K.ready, K.ready > 0 and "in spaceport stock" or #K.ports > 0 and ("next in " .. SP.Dur(K.eta)) or "no spaceport yet", f1(K.rate), #K.ports, #K.ports == 1 and "" or "s"), T.ink, k.MONO)
 		line(("📋 Launch log %d/%d successful · 💥 failure %.1f%% · 📡 data fees %s · 🏛 %s per launch"):format(K.ok, K.logN, K.fail * 100, k.money(K.inc), k.money(SP.Pay())), T.ink, k.MONO)

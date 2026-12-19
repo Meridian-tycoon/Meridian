@@ -2342,6 +2342,12 @@ local rigPage = setmetatable({ hub = nil, coast = nil }, {
 			pill(bb, "Build", "solid", function()
 				act("rig", "build", self.hub)
 			end)
+			pill(bb, "📍 Pick on globe", "ghost", function() -- web rigPlace: any open-ocean spot (server checks it is sea)
+				require(Shared:WaitForChild("GlobeFx")).Pick(Config, function(la, lo)
+					act("rig", "buildat", la, lo)
+				end)
+				showToast("Close the phone and tap the ocean on the globe to place the rig (Esc cancels)")
+			end)
 		end
 		-- each rig
 		local depots = {}
@@ -4116,7 +4122,7 @@ local function renderPhone(target, appKey, plain)
 			local U = Army.C.units[k]
 			n += 1
 			local r = row(body, n)
-			text(r, ("%s × %d · str %s · %s/hr each"):format(U.n, u[k] or 0, tostring(U.str), money(U.up)), 13, T.ink, SANS, 1)
+			text(r, ("%s × %d · str %s · %s/hr each"):format(U.n, u[k] or 0, tostring(U.str), money(Army.UnitUp and Army.UnitUp(state, k) or U.up)), 13, T.ink, SANS, 1)
 			local br = buttonRow(r, 2)
 			for _, q in ipairs({ 5, 50 }) do
 				pill(br, ("Recruit %d · %s"):format(q, money(U.cost * q)), "solid", function()
@@ -6517,7 +6523,12 @@ function openCity(i)
 end
 -- 🏰 base pin on the globe (web mbaSync; Shared/BasePin.lua): tap it to turn the globe there and get "Visit base"
 pcall(require(Shared:WaitForChild("BasePin")).Init, { planet = planet, gui = gui, T = T, inset = inset, toast = showToast, fly = focusCity, visit = function(m)
-	enterRoom("base", ("🏰 %s military base"):format(m.cty or ""))
+	-- web mbaView fly-in: the globe turns to the base, then you walk in at the gate
+	pcall(focusCity, m)
+	showToast("🏰 Flying to your military base")
+	task.delay(0.7, function()
+		enterRoom("base", ("🏰 %s military base"):format(m.cty or ""))
+	end)
 end })
 
 -- Tapping the needs bars opens Life in your home city (like the web game).

@@ -790,6 +790,14 @@ function W.mba(body, ctx)
 			B.m(right, "Only a Leader can site the base.")
 		end
 		B.txt(right, "Country · " .. p.c, 13, C.ink, BOLD)
+		B.b(B.row(B.it(right)), "🗺 Pick the spot on the globe", function() -- web mbaMap pick (wave 15): server checks land, country and distance
+			pcall(function()
+				require(Shared:WaitForChild("GlobeFx")).Pick(require(Shared:WaitForChild("Config")), function(la, lo)
+					ctx.act("office", "mbase", { lat = la, lon = lo })
+				end)
+			end)
+		end, nil, not lead(s) or (s.cash or 0) < Office.MB.fee)
+		B.m(right, "Close the computer, then tap your country on the globe (Esc cancels). Or take one of the surveyed plots:")
 		local sites = Office.Sites(p.c)
 		local byCity, order = {}, {}
 		for _, x in ipairs(sites) do
@@ -1513,7 +1521,7 @@ function MXP.mil(body, ctx)
 		local U = Army.C.units[k]
 		local cell = mk("Frame", { BackgroundTransparency = 1, LayoutOrder = i }, g)
 		mk("TextLabel", { BackgroundTransparency = 1, Text = ("%s × %d"):format(U.n, u[k] or 0), TextSize = 13, Font = SANS, TextColor3 = C.ink, TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 18) }, cell)
-		mk("TextLabel", { BackgroundTransparency = 1, Text = ("str %s · %s/hr ea"):format(tostring(U.str), money(U.up)), TextSize = 10, Font = SANS, TextColor3 = C.mut, TextXAlignment = Enum.TextXAlignment.Right, Size = UDim2.new(1, 0, 0, 18) }, cell)
+		mk("TextLabel", { BackgroundTransparency = 1, Text = ("str %s · %s/hr ea"):format(tostring(U.str), money(Army.UnitUp and Army.UnitUp(s, k) or U.up)), TextSize = 10, Font = SANS, TextColor3 = C.mut, TextXAlignment = Enum.TextXAlignment.Right, Size = UDim2.new(1, 0, 0, 18) }, cell)
 		local q = rnd(mk("TextBox", { Text = "5", TextSize = 12, Font = MONO, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("1f2937"), ClearTextOnFocus = false, Position = UDim2.new(0, 0, 0, 22), Size = UDim2.new(0, 36, 0, 30) }, cell), 4)
 		local rb = rnd(mk("TextButton", { Text = "Recruit · " .. money(U.cost) .. " ea", TextSize = 12, Font = MONO, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("991b1b"), Position = UDim2.new(0, 42, 0, 22), Size = UDim2.new(1, -92, 0, 30) }, cell), 4)
 		str(rb, H("ef4444"))

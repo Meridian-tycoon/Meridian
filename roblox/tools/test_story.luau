@@ -363,6 +363,23 @@ do
 	B.StRv(s4, false, log, now + 3600 * 3)
 	check("repeat pair muted", not has(log, "snubs"))
 end
+do -- F2 needle trigger (web stNeedle): a needling donation by the feud's company fires F2 before 2 days pass
+	local now = 1e6
+	local rv = { { cities = { 8 } }, { cities = { 8, 3 } }, { cities = {} }, { cities = {} }, { cities = {} }, { cities = {} }, { cities = {} }, { cities = {} } }
+	local s = { days = 10, rivals = rv, shops = {}, wf = { tens = {}, cr = { { a = 1, b = 2, ["end"] = now + 9e5 } } }, wars = {} }
+	B.StRv(s, false, {}, now)
+	s.days = 11
+	local log = {}
+	B.StRv(s, false, log, now)
+	check("no F2 on day 1 without needle", not has(log, "money flows from the boardroom"))
+	s.story.rv.nd["1"] = 11
+	B.StRv(s, false, log, now)
+	check("needle fires F2 early", has(log, "money flows from the boardroom"))
+	s.story.rv.nd["5"] = 1
+	s.days = 30
+	B.StRv(s, false, {}, now)
+	check("old needles pruned", s.story.rv.nd["5"] == nil)
+end
 
 -- wave 12: WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, B3/B4 echoes)
 do

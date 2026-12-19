@@ -4,14 +4,14 @@
 -- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr, pl, fin = {{k, n, left, pay}}};
 -- Item-shop financing (web ISH_DOWN/ISH_INT/ISH_TERM/ISH_MAXFIN, ishBuy fin, ishFinHr, ishTick billing capped at the balance) and shop trucks
 -- in the contract fleet (web s.pl, ishTr clamped to the truck count, ishSpd) are ported; Logistics reads them through Fleet.ShopTrucks/ShopSpd.
--- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
+-- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk, nd}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
 -- Event price moves (web WEVFX prices, wevGoodF, wevFuelF, wevPropF, wevRenoF, wevStk, wevBoom/wevRnd/wevPropAt): GoodF, FuelF, PropF,
 -- RenoF, WevStk, Boom. Every factor comes from the shared week (os.time), never from a per-server roll, so all servers agree; read by
 -- Economy.CityF/BuyPrice (goods, both ways as web cityF), Fleet.FuelM, Props.Mk/RvCost and Market.WevStep.
 -- Story: every fault-line row (web FL), backer-offer echoes, Priya/Ines calls (wave 12), generals, conquest, liberation and occupation
--- lines (wave 14) are in. Not ported: the F2 needle trigger (F2 fires 2 days in).
+-- lines (wave 14) are in. F2 needle trigger (web stNeedle via WarFund.AI) wave 15.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -895,7 +895,7 @@ local function stS(s)
 	y.sk = type(y.sk) == "table" and y.sk or {}
 	local r = type(st.rv) == "table" and st.rv or {}
 	st.rv = r
-	for _, k in ipairs({ "feud", "cd", "sk" }) do
+	for _, k in ipairs({ "feud", "cd", "sk", "nd" }) do
 		r[k] = type(r[k]) == "table" and r[k] or {}
 	end
 	return st
@@ -1427,7 +1427,7 @@ function B.StRv(s, quiet, log, now)
 		local hp = feudPair(s, x)
 		local st = hp and stageOf(s, hp[1], hp[2]) or 0
 		fire(f, 1, x)
-		if day >= (f.d0 or 0) + 2 then
+		if (tonumber(r.nd[tostring(x.a)]) or -1) >= (f.d0 or 0) or day >= (f.d0 or 0) + 2 then -- web stNeedle (F2 on a needling donation)
 			fire(f, 2, x)
 		end
 		if st > math.max(f.st or 0, 0) and st >= 1 and st <= 2 then
@@ -1461,6 +1461,11 @@ function B.StRv(s, quiet, log, now)
 	for k, d in pairs(r.cd) do
 		if (tonumber(d) or 0) <= day then
 			r.cd[k] = nil
+		end
+	end
+	for k, d in pairs(r.nd) do
+		if (tonumber(d) or 0) < day - 15 then
+			r.nd[k] = nil
 		end
 	end
 end
@@ -1557,6 +1562,128 @@ function B.Tick(s, log, ctx)
 		x.le = le
 	end
 end
+-- item storage (web ishStorable, ishLoc, ishLo, ishStored, ishMove, ishLocTxt): machines can be stored in a city where you own a
+-- Trucking company (record only, no gameplay effect). S.loc[k] = {[city] = units}, S.lo[k] = send order (city ids, oldest first).
+-- web ishToPool: Roblox shop trucks always join the contract pool on purchase, so there are no idle shop trucks to move.
+function B.Storable(i)
+	return i ~= nil and i.cat == "mac"
+end
+local function hubs(s)
+	return require(Shared:WaitForChild("Logistics")).Hubs(s)
+end
+function B.IshLoc(s, k)
+	local S = B.Ish(s)
+	S.loc = type(S.loc) == "table" and S.loc or {}
+	local o, r, room = type(S.loc[k]) == "table" and S.loc[k] or {}, {}, S.own[k] or 0
+	for _, c in ipairs(hubs(s)) do
+		local n = math.min(room, math.max(0, math.floor(tonumber(o[tostring(c)]) or 0)))
+		if n > 0 then
+			r[tostring(c)], room = n, room - n
+		end
+	end
+	return r
+end
+local function ishLo(S, k)
+	S.lo = type(S.lo) == "table" and S.lo or {}
+	if type(S.lo[k]) ~= "table" then
+		S.lo[k] = {}
+	end
+	return S.lo[k]
+end
+function B.IshStored(s, k)
+	local t = 0
+	for _, n in pairs(B.IshLoc(s, k)) do
+		t += n
+	end
+	return t
+end
+function B.IshMove(s, k, from, to)
+	local i, S = B.ISHC[k], B.Ish(s)
+	if not B.Storable(i) or not S.own[k] then
+		return "Nothing to move"
+	end
+	to = tonumber(to)
+	if not (to and table.find(hubs(s), to)) then
+		return "Buy a Trucking company there first"
+	end
+	from = tonumber(from)
+	local cur = B.IshLoc(s, k)
+	if from then
+		if not cur[tostring(from)] then
+			return "Not stored there"
+		end
+		if from == to then
+			return "Already stored there"
+		end
+	elseif B.IshStored(s, k) >= S.own[k] then
+		return "All units are already stored"
+	end
+	if from then
+		cur[tostring(from)] -= 1
+		if cur[tostring(from)] <= 0 then
+			cur[tostring(from)] = nil
+		end
+	end
+	cur[tostring(to)] = (cur[tostring(to)] or 0) + 1
+	S.loc[k] = cur
+	local lo = ishLo(S, k)
+	if from then
+		for ix = #lo, 1, -1 do
+			if lo[ix] == from then
+				table.remove(lo, ix)
+				break
+			end
+		end
+	end
+	table.insert(lo, to)
+	while #lo > 200 do
+		table.remove(lo, 1)
+	end
+	return ""
+end
+-- web ishSell storage step: unstored units are sold first, then the most recently sent city (s.lo order, else the last-filled city)
+local function ishSellLoc(s, S, k, n)
+	if not (B.Storable(B.ISHC[k]) and type(S.loc) == "table" and S.loc[k]) then
+		return
+	end
+	local m = B.IshLoc(s, k)
+	if n - 1 < B.IshStored(s, k) then
+		local lo, c = ishLo(S, k), nil
+		for ix = #lo, 1, -1 do
+			if m[tostring(lo[ix])] then
+				c = tostring(lo[ix])
+				table.remove(lo, ix)
+				break
+			end
+		end
+		if not c then
+			for kk in pairs(m) do
+				c = kk
+			end
+		end
+		if c then
+			m[c] -= 1
+			if m[c] <= 0 then
+				m[c] = nil
+			end
+		end
+	end
+	S.loc[k] = n - 1 > 0 and m or nil
+	if n - 1 <= 0 and type(S.lo) == "table" then
+		S.lo[k] = nil
+	end
+end
+function B.IshLocTxt(s, k)
+	local n, p = B.Ish(s).own[k] or 0, {}
+	for c, q in pairs(B.IshLoc(s, k)) do
+		table.insert(p, ("%d in %s"):format(q, Data.Cities[tonumber(c)] and Data.Cities[tonumber(c)].name or "?"))
+	end
+	local u = n - B.IshStored(s, k)
+	if u > 0 then
+		table.insert(p, u .. " not stored")
+	end
+	return table.concat(p, ", ")
+end
 function B.Act(s, ctx, a, x, y, z)
 	local now = ctx.now
 	if a == "prya" then
@@ -1637,6 +1764,9 @@ function B.Act(s, ctx, a, x, y, z)
 			S.pl += a
 		end
 		return true, ("Bought %d × %s%s for %s"):format(q, i.n, fin and " on finance" or "", money(tot))
+	elseif a == "imove" then
+		local m = B.IshMove(s, x, y, z)
+		return m == "", m == "" and ("Moved a %s to %s"):format(string.lower(B.ISHC[x].n), Data.Cities[tonumber(z)].name) or m
 	elseif a == "isell" then
 		local i = B.ISHC[x]
 		local S = B.Ish(s)
@@ -1664,6 +1794,7 @@ function B.Act(s, ctx, a, x, y, z)
 				return false, ("Sell your %s first"):format(string.lower(j.n))
 			end
 		end
+		ishSellLoc(s, S, i.k, n)
 		local v = math.floor((S.val[i.k] or 0) / n * B.SELL)
 		S.val[i.k] = (S.val[i.k] or 0) * (n - 1) / n
 		S.own[i.k] = n - 1
@@ -1804,6 +1935,26 @@ local function shopUI(body, kit)
 				kit.pill(b, "Sell", "ghost", function()
 					kit.act("more", "baz", "isell", i.k)
 				end)
+			end
+			if n > 0 and B.Storable(i) then
+				local hs, loc = hubs(s), B.IshLoc(s, i.k)
+				local un = n - B.IshStored(s, i.k)
+				local rr = kit.row(body, nx())
+				kit.text(rr, "📦 " .. (#hs == 0 and "Buy a Trucking company to store machines" or B.IshLocTxt(s, i.k)), 12, T.muted, kit.SANS, 1)
+				local bb = kit.buttons(rr, 2)
+				for _, c in ipairs(hs) do
+					local from = nil
+					if un <= 0 then
+						for fc in pairs(loc) do
+							from = from or (tonumber(fc) ~= c and tonumber(fc) or nil)
+						end
+					end
+					if un > 0 or from then
+						kit.pill(bb, "→ " .. (Data.Cities[c] and Data.Cities[c].name or "?"), "chip", function()
+							kit.act("more", "baz", "imove", i.k, from, c)
+						end)
+					end
+				end
 			end
 		end
 	end

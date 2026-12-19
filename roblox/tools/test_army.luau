@@ -547,6 +547,19 @@ do
 	check("peace list sorted, excludes own/ctrl/occ/war", sorted and has.France and not has.Canada and not has.Mexico and not has.Chile and not has.Brazil)
 	check("old save: list works", #A.PeaceList({}) > 10)
 end
+do -- web Army app unit row: upkeep × (1 − presFx upk) as Leader, reserve rate otherwise
+	local s = leader()
+	local U = A.C.units.inf
+	check("unit upkeep, no tools", A.UnitUp(s, "inf") == U.up)
+	Mods.Pres.Fx = function(_, k)
+		return k == "upk" and 0.2 or 0
+	end
+	check("unit upkeep with presidential tools", math.abs(A.UnitUp(s, "inf") - U.up * 0.8) < 1e-9)
+	Mods.Pres.Fx = nil
+	s.pol.r = 1
+	check("reserve unit upkeep", math.abs(A.UnitUp(s, "inf") - U.up * A.C.reserveUp) < 1e-9)
+	check("unknown unit", A.UnitUp(s, "zzz") == 0)
+end
 print(("army: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_army failed")

@@ -387,6 +387,10 @@ function WF.AI(s, quiet, log)
 	if not WF.Apply(s, o, quiet, true, log) then
 		return nil
 	end
+	if fp and o.k == "e" and o.to == fp[1] and o.vs == fp[2] and type(s.story) == "table" and type(s.story.rv) == "table" then -- web stNeedle
+		s.story.rv.nd = type(s.story.rv.nd) == "table" and s.story.rv.nd or {}
+		s.story.rv.nd[tostring(i)] = s.days or 0
+	end
 	local seed = round(((req("Retail").RIVALS[i] or {}).cap or 0) * 1e9) -- web rivalSeed
 	r.nw = math.max(seed * 0.35, r.nw - amt)
 	return o

@@ -29,6 +29,16 @@ check("orbit from SATORB (o mod 3)", r.orbit == "28.5° · 110 min", r.orbit)
 check("age in game days", r.age == "2.0", r.age)
 check("health rounded", r.hp == 33)
 check("UI exists", type(M.UI) == "function")
+do -- web spDraw Player space programs
+	local L = M.PlayerProgs(1, { { u = 1, n = "Me", sa = 9 }, { u = 2, n = "Ann", sa = 2 }, { u = 3, n = "Bo", sa = 0 }, { u = 4, n = "Cy", sa = 5 }, { u = 2, n = "Ann", sa = 4 }, { n = "x", sa = 3 } })
+	check("player programs: not me, no zero, merged, sorted", #L == 2 and L[1].u == 4 and L[2].u == 2 and L[2].sa == 4)
+	local many = {}
+	for i = 1, 40 do
+		many[i] = { u = 100 + i, n = "P", sa = i }
+	end
+	check("player programs: at most 30", #M.PlayerProgs(0, many) == 30 and M.PlayerProgs(0, many)[1].sa == 40)
+	check("player programs: empty", #M.PlayerProgs(0, nil) == 0)
+end
 print(("missionctl: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")
