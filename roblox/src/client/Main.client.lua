@@ -6050,6 +6050,9 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	isDev = dev
 	roomUI.ready = true
 	updateNeeds()
+	pcall(function() -- ☠ GAME OVER card while s.dead (Shared/GameOver.lua, web showGameOver)
+		require(Shared:WaitForChild("GameOver")).Sync(s, dev)
+	end)
 	pcall(function() -- the 🏰 base pin follows s.mbase (BasePin.Sync rebuilds only when lat/lon change)
 		require(Shared:WaitForChild("BasePin")).Sync(s)
 	end)

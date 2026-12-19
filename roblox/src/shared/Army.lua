@@ -5,7 +5,7 @@
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
--- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes (so no peacetime barrage), the shared online strike feed, the ICBM fallout zone,
+-- (scyGuard), other players' batteries (adPeer), peacetime barrage (single peacetime strikes are in: web wmdPeaceOk), the shared online strike feed, the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
@@ -1011,14 +1011,32 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if WC.NUKES[x] and WC.On(s, "nuke") then
 			return false, "☢ The World Council's nuclear ban is in force this season"
 		end
+		-- web wpnFire 7664: a nuke, H-bomb or ICBM on the city you stand in (outside your bunker) needs sure (city = 1 here)
+		local Death = require(Shared:WaitForChild("Death"))
+		local bk = type(s.bunk) == "table" and s.bunk
+		if (x == "icbm" or x == "nuke" or x == "hbomb") and Death.Present(s, ci) and not (bk and bk.inb and bk.city == ci and (bk.lv or 0) > 0) and city ~= 1 then
+			return false, ("You are in %s: a %s here would kill you"):format(c.name, string.lower(W.n)), "sure"
+		end
+		-- web wmdPeaceOk 7661: a strike on a country you're not at war with (not yours, not one you control or occupy) uses a
+		-- throwaway war record (front 0, peace): damage, sanctions, approval and loyalty costs apply, no war starts
 		local w = m.wars[c.country]
+		if not w and (c.country == p.c or (p.ctrl and p.ctrl[c.country]) or (m.occ and m.occ[c.country])) then
+			return false, x == "msl" and ("You're not at war with " .. c.country) or ("You can't strike " .. c.country)
+		end
 		if not w then
-			return false, "You're not at war with " .. c.country
+			local e = A.Enemy(c.country)
+			w = { front = 0, enemyStr = e, enemyMax = e, weariness = 0, peace = true }
 		end
 		if m.wpn[x] < 1 then
 			return false, ("No %s in stock"):format(string.lower(W.n))
 		end
 		m.wpn[x] -= 1
+		if x == "msl" and w.peace then
+			sanction(m, "msl")
+			if not isDev then
+				p.appr = math.max(0, (p.appr or 50) - 2)
+			end
+		end
 		if x ~= "msl" then
 			w.wmd = true
 			if x == "nuke" or x == "hbomb" or x == "icbm" then
@@ -1054,10 +1072,19 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		wlStrike(s, x, ci)
 		local t = ("%s %s hit %s, %s: enemy −%d, front +%s%s"):format(W.i, W.n, c.name, c.country, math.floor(kl + 0.5), tostring(push), (W.appr ~= 0 and not isDev) and (", approval " .. W.appr) or "")
 		logm(m, t)
-		if w.front >= 100 then
+		-- web: a nuke, H-bomb or ICBM that takes the front to WPNCFG.nukeCap wins the war (Roblox checked 100, which a strike never reaches)
+		if not w.peace and m.wars[c.country] and (x == "nuke" or x == "hbomb" or x == "icbm") and w.front >= A.WC.nukeCap then
 			local log = {}
 			A.EndWar(s, c.country, "win", log)
-			t ..= " · " .. log[1]:gsub("^Government: ", "")
+			if log[1] then
+				t ..= " · " .. log[1]:gsub("^Government: ", "")
+			end
+		end
+		-- web bunkPlayer(k, c, p.c, 0, 1): your own strike on the city you stand in hits you too
+		local hl = {}
+		Death.Hit(s, x, ci, p.c, true, isDev, hl, nil, now)
+		if hl[1] then
+			t ..= " · " .. hl[1]:gsub("^Government: ", "")
 		end
 		return true, t
 	end

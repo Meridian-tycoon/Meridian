@@ -27,6 +27,7 @@ local fakeOs = setmetatable({
 local govs = {}
 local Mods = {
 	GameData = Data,
+	Death = { Present = function() return false end, Hit = function() return { here = 0 } end }, -- tested in test_wave5.luau
 	Intel = {
 		NLCK = { nuke = true, hbomb = true, icbm = true },
 		NlcNeed = function(s, dev)

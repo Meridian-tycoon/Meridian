@@ -432,7 +432,7 @@ function I.Tick(s, log, ctx)
 							local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
 							local inj = ok and Civil.Inj(s, "gov:" .. att)
 							local dm = I.AIM.hit * (I.CiOn(s) and I.C.ciDmg or 1) * (inj and 0.5 or 1)
-							table.insert(a.h, { city = ci, t = now, ["until"] = now + I.AIM.hitDays * DAY, dmg = dm })
+							table.insert(a.h, { city = ci, t = now, ["until"] = now + I.AIM.hitDays * DAY, dmg = dm, att = att })
 							-- web crtMsl 13664: none while you are at war with the attacker; 30k × city size × your businesses there; one per attacker a day
 							local mw = s.pol and s.pol.mil and s.pol.mil.wars
 							if ok and not (type(mw) == "table" and mw[att]) then

@@ -3,7 +3,8 @@
 -- s.deep = {lv, ut, sys = {id = 1 scouted | 2 surveyed}, pr = {{id, due}}, pc = {species}, sp = {i = {c, st, gd, calm}}, ships = {{id, k, n, loc, to, eta, tr}},
 --           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt, tech = {k = species}, rt = {"a|b" = runs}}; ship fields from, rp, rt; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
 -- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
--- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on your city costs cash, not your life.
+-- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on the city you stand in
+-- goes through Death.Hit (web bunkPlayer): cash loss and wounds, or GAME OVER for a nuke, H-bomb or ICBM.
 -- Before the bunker roll, an ICBM on the city you're in asks Travel.Evac (Air One Evacuation, web evLand in bunkPlayer): if Air One gets
 -- you out, the strike costs you nothing. The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
 -- Alien techs (web ALTK/ALTKX, alTechGive): a species gives up its tech on defeat or once Allied (tribute and gifts get you there);
@@ -429,40 +430,20 @@ function D.Tick(s, log, ctx)
 		end
 	end
 	local here = s.loc and s.loc.city
-	local function struck(k, ci, x)
+	local function struck(k, ci, x, by)
 		if x.bk then
 			return
 		end
 		x.bk = true
-		if ci ~= here or ctx.dev then
-			return
+		if ci ~= here or (type(s.trip) == "table" and s.trip.ev) then
+			return -- not in that city, or already flying out on an Air One evacuation
 		end
-		if type(s.trip) == "table" and s.trip.ev then
-			return -- already flying out on an Air One evacuation
-		end
-		local b = D.Bunk(s)
-		local kk = k == "gas" and "nuke" or k
-		local inb = b.inb and b.city == here and b.lv > 0
-		-- web bunkPlayer -> evLand: Air One Evacuation gets you out first (not when your bunker is sure to hold, web evAlert)
-		if not (inb and ((D.BUNK.surv[b.lv] or {})[kk] or 0) >= 1) then
-			local okT, Travel = pcall(function()
-				return require(Shared:WaitForChild("Travel"))
-			end)
-			if okT and type(Travel) == "table" and Travel.Evac and Travel.Evac(s, k, ci, now, log) then
-				return
-			end
-		end
-		if inb and math.random() < ((D.BUNK.surv[b.lv] or {})[kk] or 0) then
-			table.insert(log, ("🛡 Your bunker held: the strike on %s did not reach you"):format(Data.Cities[ci].name))
-			return
-		end
-		local lost = math.floor(math.max(0, s.cash) * (D.BUNK.loss[k] or 0.1))
-		s.cash -= lost
-		table.insert(log, ("💥 You were caught in the strike on %s%s: %s in cash is gone (the vault is safe)"):format(Data.Cities[ci].name, inb and " and the bunker failed" or " outside a bunker", money(lost)))
+		-- web bunkPlayer (Shared/Death.lua): Iron Dome for the dev, Air One, the bunker roll, then cash loss and wounds, or GAME OVER
+		require(Shared:WaitForChild("Death")).Hit(s, k, ci, by, false, ctx.dev, log, nil, now)
 	end
 	for _, x in ipairs(s.pol and s.pol.mil and s.pol.mil.strikes or {}) do
 		if type(x) == "table" and x.foe and (now - (x.t or now)) < DAY then
-			struck(x.k or "msl", tonumber(x.city), x)
+			struck(x.k or "msl", tonumber(x.city), x, x.from)
 		else
 			if type(x) == "table" then
 				x.bk = true
@@ -471,7 +452,7 @@ function D.Tick(s, log, ctx)
 	end
 	for _, x in ipairs(s.aim and s.aim.h or {}) do
 		if type(x) == "table" and (now - (x.t or now)) < DAY then
-			struck("msl", tonumber(x.city), x)
+			struck("msl", tonumber(x.city), x, x.att)
 		end
 	end
 	if type(s.scy) == "table" and s.scy.on and (s.scy.till or 0) <= now then

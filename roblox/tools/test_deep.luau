@@ -3,7 +3,7 @@
 -- Deep.lua reads `script.Parent` at load and the luau CLI sandboxes required modules, so its source is passed in as an argument and
 -- loaded with loadstring + setfenv into a stub environment (fake script/require, controllable os.time and math.random).
 -- Run from the repo root:
---   /tmp/dl/luau/luau roblox/tools/test_deep.luau -a "$(cat roblox/src/shared/Deep.lua)"
+--   /tmp/dl/luau/luau roblox/tools/test_deep.luau -a "$(cat roblox/src/shared/Deep.lua)" "$(cat roblox/src/shared/Death.lua)"
 local src = ...
 assert(type(src) == "string" and #src > 1000, "pass Deep.lua source as an argument (see header)")
 
@@ -54,6 +54,15 @@ local f, err = loadstring(src, "=Deep")
 assert(f, err)
 setfenv(f, env)
 local D = f()
+Stubs.Deep = D
+do -- Death.lua (web bunkPlayer) is what Deep.Tick calls for a strike on your city
+	local deathSrc = select(2, ...)
+	assert(type(deathSrc) == "string" and #deathSrc > 1000, "pass Death.lua as the 2nd argument (see header)")
+	local g, e2 = loadstring(deathSrc, "=Death")
+	assert(g, e2)
+	setfenv(g, env)
+	Stubs.Death = g()
+end
 local DAY = 3600
 
 check("tech API exists", type(D.TechGive) == "function" and type(D.RtMul) == "function" and type(D.Spd) == "function")

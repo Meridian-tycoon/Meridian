@@ -1222,6 +1222,12 @@ function G.ArsView(s, now, roc)
 	local sanc = type(m.sanc) == "table" and (tonumber(m.sanc.till) or 0) > now and m.sanc or nil
 	return { rows = rows, have = have, cnt = cnt, wars = wars, nf = nf, qlen = #wq, ld = ld, msl = math.floor(tonumber(wpn.msl) or 0), sanc = sanc }
 end
+G.ARS = { peace = "" }
+-- web wpnFire 7664: true when firing k at city i would need "sure" (you stand there, outside your bunker)
+function G.FireSure(s, k, i)
+	local bk = type(s.bunk) == "table" and s.bunk
+	return (k == "icbm" or k == "nuke" or k == "hbomb") and require(Shared:WaitForChild("Death")).Present(s, i) and not (bk and bk.inb and bk.city == i and (bk.lv or 0) > 0)
+end
 function W.ars(body, ctx)
 	local s = ctx.state
 	local now = os.time()
@@ -1240,8 +1246,31 @@ function W.ars(body, ctx)
 			ctx.act("army", "buildn", k, q == q and math.clamp(q, 1, Army.BUILDN) or 1)
 		end, "red", x.dis)
 	end
+	-- web wtPlayer / wmdPeaceOk: strike a country you're not at war with (the server checks it). Type a country name.
+	local tgt = {}
 	for _, n in ipairs(v.wars) do
-		B.txt(body, "Strike " .. n, 13, C.ink, BOLD)
+		table.insert(tgt, n)
+	end
+	if #v.have > 0 and lead(s) then
+		local it = B.it(body)
+		B.txt(it, "Strike without a war (sanctions, approval and loyalty costs apply; no war starts)", 12, C.mut)
+		local box = rnd(mk("TextBox", { Text = G.ARS.peace, PlaceholderText = "Country, e.g. Brazil", TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hd, ClearTextOnFocus = false, Size = UDim2.new(0, 220, 0, 30), LayoutOrder = nxt() }, it), 6)
+		box.FocusLost:Connect(function()
+			G.ARS.peace = box.Text
+			ctx.repaint()
+		end)
+		local want = string.lower((G.ARS.peace or ""):match("^%s*(.-)%s*$"))
+		if want ~= "" then
+			for _, c in ipairs(Data.Cities) do
+				if string.lower(c.country) == want and not table.find(tgt, c.country) then
+					table.insert(tgt, c.country)
+					break
+				end
+			end
+		end
+	end
+	for _, n in ipairs(tgt) do
+		B.txt(body, "Strike " .. n .. (table.find(v.wars, n) and "" or " (no war)"), 13, C.ink, BOLD)
 		for i, c in ipairs(Data.Cities) do
 			if c.country == n then
 				local it = B.it(body)
@@ -1249,10 +1278,18 @@ function W.ars(body, ctx)
 				local r = B.row(it)
 				for _, k in ipairs(v.have) do
 					B.b(r, ("%s %d"):format(Army.W[k].i, v.cnt[k]), function()
-						ctx.act("army", "fire", k, i)
+						-- web wpnFire sure: a nuke, H-bomb or ICBM on the city you stand in asks once more (tap again within 10 s)
+						local key = k .. ":" .. i
+						local sure = G.ARS.sure == key and os.clock() - (G.ARS.at or 0) < 10
+						G.ARS.sure, G.ARS.at = key, os.clock()
+						if not sure and G.FireSure(s, k, i) then
+							ctx.toast(("You are in %s: a %s here would kill you. Tap again to fire anyway"):format(c.name, string.lower(Army.W[k].n)))
+							return
+						end
+						ctx.act("army", "fire", k, i, sure and 1 or nil)
 					end, "red")
 				end
-				if v.msl >= 2 then
+				if table.find(v.wars, n) and v.msl >= 2 then
 					B.b(r, ("🎆 ×%d"):format(math.min(Army.BARRAGE.n, v.msl)), function()
 						ctx.act("army", "barrage", i)
 					end, "warn")
