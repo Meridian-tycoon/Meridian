@@ -5,8 +5,9 @@
 -- Record: DataStore "meridia_lock_v1", key "l<UserId>", value { j = server id, t = os.time of last write }.
 -- Every write is an UpdateAsync, so two servers can never both win the lock.
 --   Acquire(uid, cancel, loading) -> token or false. Takes the lock unless another server holds a live one (t less than TTL s ago) or this
---                 server is still closing the same player's last session (Closing .. Release: its last save lands first, so the
---                 rejoin never loads stale data); while blocked it retries every RETRY s for up to WAIT s, then returns false
+--                 server still has an older session of the same player open (not yet released: Closing .. Release, or a rejoin
+--                 whose PlayerAdded fires before the old PlayerRemoving; its last save lands first, so the rejoin never loads
+--                 stale data); while blocked it retries every RETRY s for up to WAIT s, then returns false
 --                 (Main kicks). cancel() true (player gone) stops it: false, no lock left. Each Acquire starts a new session (token);
 --                 loading = true: PlayerAdded's session, loading until Loaded.
 --   Held(uid [, tok]) true while the current session holds it (tok given: only that session); false once lost or released.
@@ -17,6 +18,8 @@
 --   Loaded(uid, tok) PlayerAdded is done loading; false = the player already left (do the exit path instead).
 --   Beat()        every BEAT s rewrites t for every held uid (a transform that cancels unless that session still holds it);
 --                 finding another server's live lock marks the uid lost and calls onLost(uid) (Main kicks the player).
+--                 A session still loading (or closing) after STUCK s is released and onLost(uid) called, so a loader or a
+--                 PlayerRemoving that errored or hangs never holds the lock forever.
 -- Fail open: no DataStore (Studio without API access) or a request that errors = the lock counts as held (warned at most every
 -- WARNGAP s), so the game
 -- keeps working exactly as before this module; a heartbeat error never marks a lock lost.
@@ -32,6 +35,7 @@ L.RETRY = 2 -- s between tries while another server holds it
 L.WAIT = 25 -- s to wait for the other server to release before giving up
 L.SKEW = 600 -- a stamp up to this far ahead of our clock is live; further ahead is junk (free)
 L.WARNGAP = 30 -- s between fail-open warnings
+L.STUCK = 120 -- s a session may stay loading (Acquire .. Loaded) or closing (Closing .. Release) before the heartbeat frees it
 
 -- server id: the JobId; in Studio (empty JobId) "studio-" plus a per-session random suffix, so two Studio sessions exclude each other
 function L.Id(job, rnd)
@@ -59,8 +63,9 @@ end
 -- o = { ds (DataStore or nil), id (server id), now (function -> s), wait (function(s)), warn (function), onLost (function(uid)) }
 function L.new(o)
 	-- sess[uid] = current session token, held[uid] = true / false (lost) / nil, want[uid] = Acquires in progress,
-	-- pending[uid] = token being closed, loading[uid] = token still in PlayerAdded, deferred[uid] = token whose Release waits for it
-	local self = { held = {}, want = {}, sess = {}, pending = {}, loading = {}, deferred = {}, failOpen = o.ds == nil, onLost = o.onLost }
+	-- pending[uid] = token being closed, loading[uid] = token still in PlayerAdded, deferred[uid] = token whose Release waits for it,
+	-- at[uid] = when the current session started loading or closing (STUCK check)
+	local self = { held = {}, want = {}, sess = {}, pending = {}, loading = {}, deferred = {}, at = {}, failOpen = o.ds == nil, onLost = o.onLost }
 	local ds, me, now, wait = o.ds, o.id, o.now, o.wait
 	local wrn, lastW, n = o.warn or function() end, -math.huge, 0
 	local function note(err)
@@ -102,13 +107,14 @@ function L.new(o)
 				return false
 			end
 			local r = "locked"
-			if not self.pending[uid] then
+			-- an older session of this uid still open on this server (closing, or its PlayerRemoving not fired yet): wait for its Release
+			if not self.pending[uid] and self.held[uid] == nil then
 				r = self.failOpen and "ok" or try(uid)
 			end
 			if r ~= "locked" then -- "ok", or "err" = fail open
 				n += 1
 				local tok = n
-				self.sess[uid], self.held[uid], self.loading[uid], self.deferred[uid] = tok, true, loading and tok or nil, nil
+				self.sess[uid], self.held[uid], self.loading[uid], self.deferred[uid], self.at[uid] = tok, true, loading and tok or nil, nil, now()
 				self.want[uid] -= 1
 				if cancel and cancel() then -- left while the request ran: give it back
 					self.Release(uid, tok, true)
@@ -128,12 +134,12 @@ function L.new(o)
 	end
 	function self.Closing(uid, tok)
 		if tok and self.sess[uid] == tok and self.held[uid] ~= nil then
-			self.pending[uid] = tok
+			self.pending[uid], self.at[uid] = tok, now()
 		end
 	end
 	function self.Loaded(uid, tok)
-		if self.deferred[uid] == tok then
-			return false
+		if self.deferred[uid] == tok or self.sess[uid] ~= tok or self.held[uid] == nil then
+			return false -- left meanwhile, or released as stuck (no lock: never play unsaved)
 		end
 		if self.loading[uid] == tok then
 			self.loading[uid] = nil
@@ -180,6 +186,19 @@ function L.new(o)
 		end
 	end
 	function self.Beat()
+		local st = {}
+		for uid, tok in pairs(self.sess) do
+			if self.held[uid] ~= nil and (self.loading[uid] == tok or self.pending[uid] == tok) and now() - (self.at[uid] or now()) >= L.STUCK then
+				table.insert(st, { uid, tok })
+			end
+		end
+		for _, e in ipairs(st) do
+			wrn("Meridia: save session stuck loading or closing for", e[1], "- releasing its lock")
+			self.Release(e[1], e[2], true)
+			if self.onLost then
+				pcall(self.onLost, e[1])
+			end
+		end
 		if self.failOpen then
 			return
 		end

@@ -109,7 +109,8 @@ do
 	check("B waited WAIT s", clock.t - t0 >= L.WAIT and clock.t - t0 <= L.WAIT + L.RETRY, clock.t - t0)
 	check("B not held", not B.Held(1))
 	check("A still owner", ds.vals["l1"].j == "A")
-	check("A reacquire ok", A.Acquire(1) ~= false and A.Held(1))
+	A.Release(1)
+	check("A reacquire after release ok", A.Acquire(1) ~= false and A.Held(1))
 	check("other uid free for B", B.Acquire(2) ~= false and B.Held(2))
 end
 
@@ -290,23 +291,52 @@ do
 	check("new session saves", save(A, saves, 1, "v3", t2) and saves[1] == "v3")
 end
 
--- ---------- B1: rejoin lands before the old PlayerRemoving starts ----------
+-- ---------- S-B: rejoin's PlayerAdded fires before the old PlayerRemoving (same server) ----------
 do
 	reset()
 	local ds = newStore()
 	local A = mk(ds, "A")
+	local saves = {}
 	local t1 = A.Acquire(1, nil, true)
 	A.Loaded(1, t1)
+	save(A, saves, 1, "v1", t1)
+	local n = 0
+	clock.hook = function()
+		n += 1
+		if n == 2 then -- the old PlayerRemoving fires 4 s into the rejoin's wait: Closing -> save -> Release
+			A.Closing(1, t1)
+			save(A, saves, 1, "v2", t1)
+			A.Release(1, t1)
+		end
+	end
 	local t0 = clock.t
 	local t2 = A.Acquire(1, nil, true)
-	check("rejoin first: acquires at once", t2 and t2 ~= t1 and clock.t == t0)
-	A.Loaded(1, t2)
-	A.Closing(1, t1) -- the old PlayerRemoving, late
+	local seen = saves[1]
+	clock.hook = nil
+	check("rejoin first: waits for the old session", t2 and t2 ~= t1 and clock.t - t0 == 2 * L.RETRY, clock.t - t0)
+	check("rejoin first: loads the old session's last save", seen == "v2", seen)
+	check("rejoin first: holds the lock", A.Held(1, t2) and not A.Held(1, t1) and ds.vals["l1"].j == "A")
+	check("rejoin first: old closing cleared", A.pending[1] == nil)
+	check("rejoin first: Loaded", A.Loaded(1, t2) == true)
 	A.Release(1, t1)
-	check("old release keeps the rejoin's lock", A.Held(1, t2) and ds.vals["l1"].j == "A" and ds.vals["l1"].t ~= nil)
-	check("old closing did not block", A.pending[1] == nil)
-	local t3 = A.Acquire(1, nil, true)
-	check("no wait for a stale closing", t3 and clock.t == t0)
+	check("rejoin first: late old release is a no-op", A.Held(1, t2) and ds.vals["l1"].j == "A")
+
+	-- no Closing / Release at all: the second Acquire gives up after WAIT s, the first session keeps its lock
+	reset()
+	local C = mk(newStore(), "C")
+	local u1 = C.Acquire(4, nil, true)
+	C.Loaded(4, u1)
+	t0 = clock.t
+	check("open old session: rejoin refused after WAIT", C.Acquire(4, nil, true) == false and clock.t - t0 >= L.WAIT and clock.t - t0 <= L.WAIT + L.RETRY, clock.t - t0)
+	check("open old session: first keeps it", C.Held(4, u1) and C.want[4] == 0)
+	C.Closing(4, u1)
+	C.Release(4, u1)
+	t0 = clock.t
+	local u2 = C.Acquire(4, nil, true)
+	check("after its release: new token at once", u2 and u2 ~= u1 and clock.t == t0)
+	-- the session's own heartbeat never blocks or loses itself
+	C.Beat()
+	check("own heartbeat keeps the session", C.Held(4, u2))
 
 	-- a closing that never releases: a rejoin waits at most WAIT s, then gives up (kick)
 	reset()
@@ -415,6 +445,62 @@ do
 	B.Acquire(2)
 	local ok = pcall(A.Beat)
 	check("onLost error does not break the heartbeat", ok and A.Held(2) == false)
+end
+
+-- ---------- S-C: a loader that errors or hangs never holds the lock forever ----------
+do
+	-- error path: PlayerAdded releases with loader = true (also when PlayerRemoving already deferred to it)
+	reset()
+	local ds = newStore()
+	local A = mk(ds, "A")
+	local t1 = A.Acquire(1, nil, true)
+	A.Release(1, t1, true) -- pcall caught a load error
+	check("load error releases", not A.Held(1, t1) and ds.vals["l1"].j == nil and A.loading[1] == nil)
+	local t2 = A.Acquire(2, nil, true)
+	A.Closing(2, t2)
+	A.Release(2, t2) -- PlayerRemoving: deferred
+	A.Release(2, t2, true) -- then the loader errors
+	check("load error after leave releases", not A.Held(2) and ds.vals["l2"].j == nil and A.pending[2] == nil)
+
+	-- a loader stuck past STUCK s: the heartbeat releases it, kicks (onLost) and keeps beating others
+	reset()
+	local ds2 = newStore()
+	local kicked = {}
+	local B = mk(ds2, "B", nil, function(uid)
+		table.insert(kicked, uid)
+	end)
+	local u1 = B.Acquire(1, nil, true) -- never reaches Loaded
+	local u2 = B.Acquire(2, nil, true)
+	B.Loaded(2, u2)
+	clock.t += L.STUCK - 1
+	B.Beat()
+	check("loader under STUCK s kept", B.Held(1, u1) and #kicked == 0 and ds2.vals["l1"].j == "B")
+	clock.t += 1
+	local w0 = #warns
+	B.Beat()
+	check("stuck loader released", not B.Held(1, u1) and ds2.vals["l1"].j == nil and B.loading[1] == nil)
+	check("stuck loader kicked and warned", #kicked == 1 and kicked[1] == 1 and #warns == w0 + 1)
+	check("loaded session untouched", B.Held(2, u2) and ds2.vals["l2"].j == "B" and ds2.vals["l2"].t == clock.t)
+	check("late Loaded of the stuck loader is false", B.Loaded(1, u1) == false)
+	B.Release(1, u1, true)
+	local t0 = clock.t
+	local u3 = B.Acquire(1, nil, true)
+	check("rejoin after a stuck loader at once", u3 and u3 ~= u1 and clock.t == t0 and B.Held(1, u3))
+	B.Beat()
+	check("no second kick", #kicked == 1)
+
+	-- a closing (PlayerRemoving) stuck past STUCK s is released too; a fail-open server also frees stuck sessions
+	B.Loaded(1, u3)
+	B.Closing(1, u3)
+	clock.t += L.STUCK
+	B.Beat()
+	check("stuck closing released", not B.Held(1, u3) and B.pending[1] == nil and ds2.vals["l1"].j == nil)
+	reset()
+	local N = mk(nil, "N")
+	local n1 = N.Acquire(7, nil, true)
+	clock.t += L.STUCK
+	N.Beat()
+	check("fail-open: stuck loader freed", N.held[7] == nil and N.Loaded(7, n1) == false)
 end
 
 -- ---------- N1: cancel predicate ----------
