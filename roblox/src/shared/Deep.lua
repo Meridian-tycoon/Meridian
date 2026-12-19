@@ -15,7 +15,7 @@
 -- Alien cargo (web shpArrive/shpTrade): a cargo ship docked at a species buys their export with your cash (+2 standing) and sells it when it docks at Sol;
 -- exotic matter (web alFuelPx/shpFuelBuy) is bought from species in packs of 10/50 and burnt before cash (Roblox keeps cash fuel as the fallback).
 -- Not ported: the 3D galaxy map and hangar,
--- the Scythe manager queue and watch list, the bunker HUD.
+-- the Scythe orbit view and player-targeted powers (spy, restock, gear and the watch list are in, wave 14), the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local GX = require(Shared:WaitForChild("WorldExtras"))
@@ -46,6 +46,49 @@ D.FUEL = 2e8 -- cash per fuel unit
 D.UNIT = 1.5e6 -- cargo value per unit at a trade
 D.NSYS = 24
 D.SCY = { cost = 50e9, days = 14, nuke = 8e9, plague = 4e9, bs = 20e9, nukeCd = 2, plagueCd = 3, reapCd = 1, sunCd = 1, shel = 2, calm = 0.5, bless = 1.25, scorch = 0.5 }
+-- web SCY.stlCost / laser / flare / drone / gear (scyRestock): bought with cash, kept on s.scy
+D.SCYG = { stl = { 5e9, 8e9, 12e9, 18e9, 25e9 }, laser = 6e9, flare = 3e9, drone = 2e9, gear = { cam = 4e9, shield = 6e9, mirror = 5e9, thr = 7e9 } }
+D.SCYGN = { stl = "Stealth level", laser = "Laser", flare = "Flare", drone = "Drone", cam = "Camera", shield = "Shield", mirror = "Mirror", thr = "Thrusters", bplague = "Plague bay", bbs = "Black sun bay" }
+-- players this server knows (web ON.players): {uid, name, nw, city, govC}; ctx.players overrides (tests)
+function D.ScyPlayers(ctx)
+	if type(ctx) == "table" and type(ctx.players) == "table" then
+		return ctx.players
+	end
+	local out = {}
+	pcall(function()
+		for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+			local st = ctx and ctx.peer and ctx.peer(p.UserId)
+			if type(st) == "table" then
+				local gc = type(st.pol) == "table" and (st.pol.r or 0) >= 4 and st.pol.c or nil
+				table.insert(out, { uid = p.UserId, name = p.Name, nw = tonumber(st.cash) or 0, city = type(st.loc) == "table" and st.loc.city or nil, govC = gc })
+			end
+		end
+	end)
+	return out
+end
+-- web scySpy(c): disaster in the city, then up to 6 players based there or governing its country
+function D.ScySpy(s, ci, players, now)
+	local c = Data.Cities[tonumber(ci) or 0]
+	if not c then
+		return nil
+	end
+	local l = {}
+	local d = GX.S(s).act[tostring(ci)]
+	if d then
+		table.insert(l, ("⚠️ %s here, %d d left"):format((GX.DZ.k[d.k] or {}).n or "Disaster", tonumber(d.left) or 0))
+	end
+	local k = 0
+	for _, x in ipairs(players or {}) do
+		if k < 6 and (x.city == c.id or tonumber(x.city) == tonumber(ci) or x.govC == c.country) then
+			k += 1
+			table.insert(l, ("%s: %s%s%s"):format(tostring(x.name or "Player"):sub(1, 30), money(tonumber(x.nw) or 0), x.govC == c.country and (" · runs " .. c.country) or "", tonumber(x.city) == tonumber(ci) and " · based here" or ""))
+		end
+	end
+	if k == 0 then
+		table.insert(l, "No players based here")
+	end
+	return { at = now, c = c.name .. ", " .. c.country, l = l }
+end
 D.BUNK = {
 	lv = { { n = "Reinforced shelter", cost = 25e6, build = 2 }, { n = "Hardened bunker", cost = 200e6, build = 6 }, { n = "Deep command bunker", cost = 900e6, build = 12 }, { n = "Doomsday vault", cost = 4e9, build = 24 } },
 	surv = { { msl = 0.6, clu = 0.5, emp = 1, nuke = 0, hbomb = 0, icbm = 0 }, { msl = 1, clu = 1, emp = 1, nuke = 0.7, hbomb = 0.5, icbm = 0 }, { msl = 1, clu = 1, emp = 1, nuke = 0.8, hbomb = 0.7, icbm = 0.9 }, { msl = 1, clu = 1, emp = 1, nuke = 1, hbomb = 1, icbm = 1 } },
@@ -818,6 +861,100 @@ scyAct = function(s, ctx, a, x, y)
 		table.remove(z.q, i)
 		return true, "⏰ Job removed"
 	end
+	-- web scyRestock / scyRestockAll: gear and stealth bought with cash (dev only, like the whole Scythe)
+	if a == "restock" then
+		local k = tostring(x)
+		local G = D.SCYG
+		local cost
+		if k == "stl" then
+			local L = tonumber(z.stl) or 0
+			if L >= 5 then
+				return false, "Stealth is at the top level"
+			end
+			cost = G.stl[L + 1]
+		elseif k == "laser" then
+			if z.laser then
+				return false, "Already fitted"
+			end
+			cost = G.laser
+		elseif k == "flare" then
+			cost = G.flare
+		elseif k == "drone" then
+			if (tonumber(z.drones) or 0) >= 4 then
+				return false, "Drone bay is full (4)"
+			end
+			cost = G.drone
+		elseif G.gear[k] then
+			if z[k] then
+				return false, "Already fitted"
+			end
+			cost = G.gear[k]
+		else
+			return false, "Unknown item"
+		end
+		if s.cash < cost then
+			return false, "Not enough cash"
+		end
+		s.cash -= cost
+		if k == "stl" then
+			z.stl = (tonumber(z.stl) or 0) + 1
+		elseif k == "flare" then
+			z.flare = (tonumber(z.flare) or 0) + 1
+		elseif k == "drone" then
+			z.drones = (tonumber(z.drones) or 0) + 1
+		else
+			z[k] = 1
+		end
+		return true, ("🛰 %s fitted for %s"):format(D.SCYGN[k], money(cost))
+	elseif a == "restockall" then
+		local need = math.max(0, 3 - (tonumber(z.flare) or 0)) * D.SCYG.flare + math.max(0, 4 - (tonumber(z.drones) or 0)) * D.SCYG.drone
+		if need <= 0 then
+			return false, "The Scythe is already fully stocked"
+		end
+		if s.cash < need then
+			return false, "Not enough cash"
+		end
+		s.cash -= need
+		z.flare, z.drones = math.max(3, tonumber(z.flare) or 0), 4
+		return true, "🛰 REAPER: Fully armed and ready."
+	elseif a == "watch" then -- web scyWatchT: toggle a player on the watch list (12 max)
+		local uid = tonumber(x)
+		if not uid then
+			return false, "Pick a player"
+		end
+		z.watch = type(z.watch) == "table" and z.watch or {}
+		for i, u in ipairs(z.watch) do
+			if u == uid then
+				table.remove(z.watch, i)
+				return true, "👁 Removed from the watch list"
+			end
+		end
+		if #z.watch >= 12 then
+			return false, "Watch list is full (12)"
+		end
+		table.insert(z.watch, uid)
+		return true, "👁 Added to the watch list"
+	elseif a == "spy" or a == "spyp" then -- web scySpy / scySpyP: a snapshot of a city (or a player's city)
+		local pl = D.ScyPlayers(ctx)
+		local ci = tonumber(x)
+		if a == "spyp" then
+			ci = nil
+			for _, p in ipairs(pl) do
+				if p.uid == tonumber(x) then
+					ci = tonumber(p.city)
+				end
+			end
+			if not ci then
+				return false, "No city known for that player"
+			end
+		end
+		local r = D.ScySpy(s, ci, pl, now)
+		if not r then
+			return false, "Pick a city"
+		end
+		z.spy = r
+		return true, "📷 Spy pass over " .. r.c
+	end
 	-- web scyInf / scyRefill: on the dev Scythe the bays refill and there are no cooldowns (Mark's request 2026-11-04)
 	z.cd, z.bs = {}, nil
 	local function note(t)
@@ -962,7 +1099,7 @@ end
 
 function D.Act(s, ctx, a, x, y)
 	local now = ctx.now
-	if a == "sbuild" or a == "sq" or a == "sqx" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" then
+	if a == "sbuild" or a == "sq" or a == "sqx" or a == "restock" or a == "restockall" or a == "watch" or a == "spy" or a == "spyp" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" then
 		return scyAct(s, ctx, a, x, y)
 	end
 	if a == "bbuy" or a == "benter" or a == "bexit" or a == "vin" or a == "vout" then
@@ -1698,6 +1835,54 @@ local function scytheUI(body, kit)
 		kit.text(rj, ("%s on %s · %s"):format(D.SCYQA[j.a] or "?", cj and cj.name or tostring(j.x), j.at > now and ("in " .. left(j.at - now)) or "waiting to be ready"), 12, T.muted, kit.MONO, 1)
 		kit.pill(kit.buttons(rj, 2), "✕", "ghost", function()
 			act("sqx", j.id)
+		end)
+	end
+	-- web scySpy / scyRestock / scyWatchT
+	n += 1
+	local rs = kit.row(body, n)
+	kit.text(rs, "📷 Spy on " .. c.name, 12, T.ink, kit.SANS, 1)
+	kit.pill(kit.buttons(rs, 2), "Spy", "chip", function()
+		act("spy", ui.city)
+	end)
+	if type(z.spy) == "table" then
+		txt(("📷 %s · %s ago"):format(tostring(z.spy.c), left(now - (tonumber(z.spy.at) or now))), T.ink, 12, kit.MONO)
+		for _, l in ipairs(type(z.spy.l) == "table" and z.spy.l or {}) do
+			txt("  " .. tostring(l))
+		end
+	end
+	kit.section(body, ("Gear · stealth L%d · flares %d · drones %d/4"):format(tonumber(z.stl) or 0, tonumber(z.flare) or 0, tonumber(z.drones) or 0), n + 1)
+	n += 1
+	n += 1
+	local rg = kit.row(body, n)
+	kit.text(rg, "Restock", 12, T.ink, kit.SANS, 1)
+	local bg = kit.buttons(rg, 2)
+	local G = D.SCYG
+	local items = { { "stl", G.stl[math.min(5, (tonumber(z.stl) or 0) + 1)] }, { "laser", G.laser }, { "flare", G.flare }, { "drone", G.drone }, { "cam", G.gear.cam }, { "shield", G.gear.shield }, { "mirror", G.gear.mirror }, { "thr", G.gear.thr } }
+	for _, it in ipairs(items) do
+		local own = (it[1] == "laser" or G.gear[it[1]]) and z[it[1]]
+		kit.pill(bg, (own and "✓ " or "") .. D.SCYGN[it[1]] .. (own and "" or " " .. kit.money(it[2])), own and "ghost" or "chip", function()
+			act("restock", it[1])
+		end)
+	end
+	kit.pill(bg, "Restock all", "solid", function()
+		act("restockall")
+	end)
+	kit.section(body, "👁 Watch list (players in this server)", n + 1)
+	n += 1
+	local wl = {}
+	for _, u in ipairs(type(z.watch) == "table" and z.watch or {}) do
+		wl[u] = true
+	end
+	for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+		n += 1
+		local rp = kit.row(body, n)
+		kit.text(rp, (wl[p.UserId] and "👁 " or "") .. p.Name, 12, T.ink, kit.SANS, 1)
+		local bp = kit.buttons(rp, 2)
+		kit.pill(bp, wl[p.UserId] and "Unwatch" or "Watch", "ghost", function()
+			act("watch", p.UserId)
+		end)
+		kit.pill(bp, "📷 Spy", "chip", function()
+			act("spyp", p.UserId)
 		end)
 	end
 	for _, l in ipairs(z.log or {}) do

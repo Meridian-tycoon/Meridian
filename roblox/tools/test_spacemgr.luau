@@ -204,6 +204,21 @@ do
 	CO.Mgr(s, clock)
 	check("Space head +5% floored at 0.95 x the Buy button", near(1e9 - s.cash, need * 1.15 * 0.95), 1e9 - s.cash)
 end
+-- wave 14: web ofSav("space", q x (full - u)): the Space head's saving goes into the Office tally
+do
+	local s = save(1e9, { colony(1, 5) })
+	s.off = { d = { space = { nm = "A B", at = clock } } }
+	CO.MgrS(s).on = 1
+	local b = CO.MgrBuyAt(s, 1, "bread", clock)
+	check("full price without the head >= price with it", b.full >= b.u and b.full > 0, b.full)
+	CO.Mgr(s, clock)
+	local sv = s.off.d.space.sv
+	check("space saving tallied", type(sv) == "table" and sv.v > 0 and near(sv.v, need * (1.1 - 1.15 * 0.95)), sv and sv.v)
+	local s2 = save(1e9, { colony(1, 5) })
+	CO.MgrS(s2).on = 1
+	CO.Mgr(s2, clock)
+	check("no head: no tally", s2.off == nil or s2.off.d == nil or s2.off.d.space == nil)
+end
 
 -- price floor: never below 0.95 x Buy button, never below the best sell price anywhere (no buy-then-resell loop)
 do

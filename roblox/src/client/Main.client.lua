@@ -1628,8 +1628,18 @@ local function depotList(parent, cityIndex)
 					pill(ur, "✓ " .. u.n, "chipOn", function() end)
 				end
 			end
+			pcall(function() -- web LCVEH: ride-on vehicles for the walk-in center
+				local vr = buttonRow(parent, 5)
+				for _, v in ipairs(LC.VEH) do
+					local own = type(L.veh) == "table" and table.find(L.veh, v.k)
+					pill(vr, own and ((L.ride == v.k and "✓ " or "") .. v.e .. " " .. v.n) or (v.e .. " " .. v.n .. " · " .. money(LC.VehCost(cityIndex, v.k))), L.ride == v.k and "chipOn" or "chip", function()
+						act("lcveh", cityIndex, own and "ride" or "buy", (own and L.ride == v.k) and "" or v.k)
+					end)
+				end
+			end)
 			local n = 5
-			for g, q in pairs(L.inv) do
+			for _, g in ipairs(LC.Order(state, cityIndex)) do
+				local q = L.inv[g]
 				n += 1
 				local rr = row(parent, n)
 				text(rr, ("%s · %s in center"):format(Data.Goods[g] and Data.Goods[g].name or g, qty(q)), 14, T.ink, BOLD, 1)
@@ -1855,6 +1865,27 @@ local function officeBox(parent, n0, here)
 		text(r2, ("Needs net worth %s · campaign %s · salary %s/hr. Approval and controlling the government raise your odds."):format(money(O.nw), money(Office.Cost(r, n)), money(O.pay * Gov.SCALE[n])), 12, T.muted, SANS, 2)
 		pill(buttonRow(r2, 3), "Campaign · " .. money(Office.Cost(r, n)), "solid", function()
 			act("office", "run", n)
+		end)
+		pcall(function() -- web elHtml campaign card in the run-for-office box: ads, rallies, debates (server prices and rolls them)
+			local rr, rn = Office.Race(state)
+			if not (rr and rn) then
+				return
+			end
+			local c, E = Office.Camp(state, false), Office.EL
+			local hereOk = Office.Here(state) == rn and not state.trip
+			local full = (c.sup or 0) >= 100
+			n0 += 1
+			local r4 = row(parent, n0)
+			text(r4, ("🗳 Campaign support %d/100 · win chance +%d%%"):format(math.floor((c.sup or 0) + 0.5), math.floor(Office.ElBonus(state, rr, rn) * 100 + 0.5)), 13, T.ink, BOLD, 1)
+			text(r4, hereOk and "Support is spent when you run the race and resets if you switch to a different race." or ("Travel to %s to campaign."):format(rn), 12, T.muted, SANS, 2)
+			local b4 = buttonRow(r4, 3)
+			local now = os.time()
+			local rw, dw = math.max(0, (c.rcd or 0) - now), math.max(0, (c.dcd or 0) - now)
+			for _, x in ipairs({ { "ad", ("Ads %s · %d/%d"):format(money(Office.ElCost("ad", c)), c.ad or 0, E.ad.max), (c.ad or 0) >= E.ad.max }, { "ra", "Rally " .. money(Office.ElCost("ra", c)) .. (rw > 0 and (" · " .. math.ceil(rw / 60) .. " min") or ""), rw > 0 }, { "db", "Debate " .. money(Office.ElCost("db", c)) .. (dw > 0 and (" · " .. math.ceil(dw / 60) .. " min") or ""), dw > 0 } }) do
+				pill(b4, x[2], (hereOk and not full and not x[3]) and "chip" or "ghost", function()
+					act("office", "camp", x[1])
+				end)
+			end
 		end)
 	end
 	if Office.Leader(state) then
@@ -3721,6 +3752,9 @@ local function renderPhone(target, appKey, plain)
 					n += 1
 					text(body, "Put a spy satellite in orbit to see payloads and outcomes.", 12, T.muted, SANS, n)
 				end
+			pcall(function() -- web spDraw tabs: Overview / Fleet orbit table / Launch log (Shared/MissionCtl.lua)
+					n = require(Shared:WaitForChild("MissionCtl")).UI(state, { body = body, n = n, text = text, row = row, section = section, buttons = buttonRow, pill = pill, act = act, money = money, T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, render = render, Data = Data })
+				end)
 			end
 			n += 1
 			section(body, "🌙 Moon colonies", n)
@@ -4141,6 +4175,46 @@ local function renderPhone(target, appKey, plain)
 						pill(br, ("🎆 Barrage %s ×%d"):format(c.name, math.min(Army.BARRAGE.n, m.wpn.msl)), "solid", function()
 							act("army", "barrage", i)
 						end)
+					end
+				end
+			end
+		end
+		if ld then -- web Army app "Strike without war" (8392): pick a country, then fire at one of its cities (server checks wmdPeaceOk)
+			local ok = Army.PeaceList(state)
+			local hv = {}
+			for _, k in ipairs(Army.WORDER) do
+				if ((m.wpn or {})[k] or 0) >= 1 then
+					table.insert(hv, k)
+				end
+			end
+			n += 1
+			section(body, "🎯 Strike without war", n)
+			Army.pk = ok[Army.pk or 0] and Army.pk or nil
+			n += 1
+			local r = row(body, n)
+			text(r, #hv == 0 and "Build a missile, gas bomb, nuke or ICBM to strike any foreign country without declaring war." or Army.pk and (ok[Army.pk] .. ": tap a weapon on a city. No war starts; sanctions, approval and loyalty costs still apply.") or "Pick a country, then tap a weapon on one of its cities. No war starts.", 12, T.muted, SANS, 1)
+			local br = buttonRow(r, 2)
+			if #hv > 0 and #ok > 0 then
+				pill(br, "◀", "ghost", function()
+					Army.pk = ((Army.pk or 1) - 2) % #ok + 1
+					render()
+				end)
+				pill(br, Army.pk and ok[Army.pk] or "Pick a country…", "chip", function()
+					Army.pk = (Army.pk or 0) % #ok + 1
+					render()
+				end)
+				for i, c in ipairs(Army.pk and Data.Cities or {}) do
+					if c.country == ok[Army.pk] then
+						for _, k in ipairs(hv) do
+							pill(br, ("%s %s (%d)"):format(Army.W[k].i, c.name, m.wpn[k]), "solid", function()
+								act("army", "fire", k, i)
+							end)
+						end
+						if (m.wpn.msl or 0) >= 2 then
+							pill(br, ("🎆 %s ×%d"):format(c.name, math.min(Army.BARRAGE.n, m.wpn.msl)), "solid", function()
+								act("army", "barrage", i)
+							end)
+						end
 					end
 				end
 			end

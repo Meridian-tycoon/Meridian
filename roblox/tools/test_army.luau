@@ -527,6 +527,26 @@ do
 	DICE = {}
 end
 
+-- wave 14: phone Army "Strike without war" picker (web wmdPeaceOk 7661, Army app 8392)
+do
+	local s = { pol = { c = "Canada", r = 3, ctrl = { Mexico = true }, mil = { wars = { Brazil = {} }, occ = { Chile = {} } } } }
+	check("peace: not own", A.PeaceOk(s, "Canada") == false)
+	check("peace: not controlled", A.PeaceOk(s, "Mexico") == false)
+	check("peace: not occupied", A.PeaceOk(s, "Chile") == false)
+	check("peace: not at war (war list)", A.PeaceOk(s, "Brazil") == false)
+	check("peace: foreign ok", A.PeaceOk(s, "France") == true)
+	check("peace: unknown country", A.PeaceOk(s, "Atlantis") == false and A.PeaceOk(s, nil) == false)
+	local l = A.PeaceList(s)
+	local sorted, has = true, {}
+	for i, n in ipairs(l) do
+		has[n] = true
+		if i > 1 and l[i - 1] > n then
+			sorted = false
+		end
+	end
+	check("peace list sorted, excludes own/ctrl/occ/war", sorted and has.France and not has.Canada and not has.Mexico and not has.Chile and not has.Brazil)
+	check("old save: list works", #A.PeaceList({}) > 10)
+end
 print(("army: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_army failed")

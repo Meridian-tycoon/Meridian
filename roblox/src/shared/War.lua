@@ -622,10 +622,16 @@ function War.WlDay(s, d, H, rnd)
 				w.bt = nil
 				w.fp = clampFp(w.fp + (sd == "a" and 6 or -6))
 				H.say(("%s %s %s"):format(w[sd], back and "recaptured" or "captured", c.name), true)
+				if H.st then -- web stBattle: a general's line (narration only)
+					H.st(w, w[sd], c, back and 2 or 1)
+				end
 			elseif bt["h" .. sd] <= 0 then
 				w.bt = nil
 				w.fp = clampFp(w.fp + (sd == "a" and -5 or 5))
 				H.say(("%s holds %s against %s"):format(w[o], c.name, w[sd]), H.rel(w))
+				if H.st then
+					H.st(w, w[o], c, 0)
+				end
 			end
 		end
 	end

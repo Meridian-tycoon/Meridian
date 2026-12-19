@@ -155,6 +155,17 @@ local nod = with(nil)
 nod.fleet = { { type = "truck", cond = 10 } }
 St.Tick(nod, {}, { now = now })
 check("no Depot head: nothing serviced", nod.fleet[1].cond == 10 and nod.cash == 1e9)
+-- wave 14: web ofSav("truck", pay - p0): the Trucking head's 8% bonus goes into the Office tally
+do
+	local t = with("truck", 1)
+	t.logi = { earned = 1000 }
+	St.Tick(t, {}, { now = now })
+	t.logi.earned = 2000
+	local c0 = t.cash
+	St.Tick(t, {}, { now = now + 5 })
+	local v = St.SavT(t, "truck", now + 5)
+	check("truck bonus paid and tallied", math.abs(t.cash - c0 - 80) < 1e-6 and math.abs(v - 80) < 1e-6, v)
+end
 -- stock tip
 local tip = St.Tip({ { s = "AAA", n = "A", px = 90, h = { 100, 100, 100, 100, 100 } }, { s = "BBB", n = "B", px = 50, h = { 100, 100, 100, 100, 100 } }, { s = "CCC", n = "C", px = 1, h = { 100 } } })
 check("stock tip: furthest below average, needs 5 prices", tip and tip.s == "BBB" and tip.off == 50, tip and tip.s)

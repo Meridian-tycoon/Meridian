@@ -1,10 +1,13 @@
 -- GlobeFx: cheap client visuals (wave 13). Lazily required from Main.client.lua's Pulse task.spawn block.
 -- Web sources: drawStorms (storm rings on the globe) + street rain, lnFly / lnFlyPub (strike flights and
 -- interceptions from the shared feed), drawWarMarks (troop marks on countries at war), the "🛡 In bunker" pill
--- (index.html ~8297). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
+-- (index.html ~8297). Wave 14: troop marches (troopFly / wlMarch), oil-rig tanker shuttles (rigShip), launch trails (spLaunch) and the
+-- landmark night look (landmark(.., night)). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
 -- Heartbeat that is disconnected by G.Stop(). Markers live under workspace.Planet, so they hide in street view.
 local G = {}
-G.CAP = { storm = 4, flight = 6, war = 12, rain = 120 }
+G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3 }
+G.MARCH = 3 -- seconds a troop march (web troopFly / wlMarch) takes
+G.TRAIL = 5 -- seconds a launch trail (web space launch animation) climbs
 G.FLY = 4 -- seconds a strike flight takes on screen
 G.LIFT = 1.2 -- arc height over the globe (studs per unit of arc)
 
@@ -85,6 +88,116 @@ function G.BunkPill(s, adOn)
 	return ("🛡 In bunker · L%d%s"):format(b.lv, adOn and " · air defense on" or "")
 end
 
+-- wave 14 -----------------------------------------------------------------------------------------------
+-- troop links (web troopFly / wlMarch callers): garrisons abroad (agSend / agHome) and your army joining a war side (warJoin, agDefend)
+function G.TroopLinks(s)
+	local out = {}
+	local p = type(s) == "table" and type(s.pol) == "table" and s.pol or {}
+	local pc = p.c
+	if type(pc) ~= "string" then
+		return out
+	end
+	local m = type(p.mil) == "table" and p.mil or {}
+	for n, v in pairs(type(m.agar) == "table" and m.agar or {}) do
+		if (tonumber(v) or 0) > 0 and type(n) == "string" then
+			out[pc .. ">" .. n] = true
+		end
+	end
+	for _, w in ipairs(type(s.wars) == "table" and s.wars or {}) do
+		local sd = type(w) == "table" and type(w.al) == "table" and w.al[pc]
+		if sd and type(w[sd]) == "string" and w.a ~= pc and w.b ~= pc then
+			out[pc .. ">" .. w[sd]] = true
+		end
+	end
+	return out
+end
+-- new links march out, dropped links march home (web agHome troopFly(n, pc))
+function G.MarchDiff(prev, now)
+	local out = {}
+	for k in pairs(now) do
+		if not prev[k] then
+			local a, b = k:match("^(.-)>(.+)$")
+			table.insert(out, { a, b })
+		end
+	end
+	for k in pairs(prev) do
+		if not now[k] then
+			local a, b = k:match("^(.-)>(.+)$")
+			table.insert(out, { b, a })
+		end
+	end
+	table.sort(out, function(x, y)
+		return x[1] .. x[2] < y[1] .. y[2]
+	end)
+	return out
+end
+-- living-war fronts (web wlDraw march arrows): the pushing side's capital toward the city being fought over
+function G.Fronts(s, cap)
+	local out = {}
+	for _, w in ipairs(type(s) == "table" and type(s.wars) == "table" and s.wars or {}) do
+		if #out >= (cap or 4) then
+			break
+		end
+		if type(w) == "table" and (tonumber(w.l) or 0) >= 3 and type(w.bt) == "table" and tonumber(w.bt.c) then
+			local sd = w.bt.s == "b" and "b" or "a"
+			if type(w[sd]) == "string" then
+				table.insert(out, { from = w[sd], c = tonumber(w.bt.c) })
+			end
+		end
+	end
+	return out
+end
+-- tankers at sea (web rigShip: out to the depot city by r.sh, back empty until t.back): {rig, to, t (0..1), back}
+function G.Tankers(s, now, memo, cap)
+	local out = {}
+	memo = memo or {}
+	for _, r in ipairs(type(s) == "table" and type(s.rigs) == "table" and s.rigs or {}) do
+		if type(r) == "table" and tonumber(r.lat) and tonumber(r.lon) then
+			for _, sh in ipairs(type(r.sh) == "table" and r.sh or {}) do
+				if type(sh) == "table" and sh.tk then
+					memo[tostring(r.id) .. "/" .. tostring(sh.tk)] = { to = sh.to, t = sh.t, arr = sh.arr }
+				end
+			end
+			for _, t in ipairs(type(r.tk) == "table" and r.tk or {}) do
+				local m = type(t) == "table" and memo[tostring(r.id) .. "/" .. tostring(t.id)]
+				local back = type(t) == "table" and tonumber(t.back) or 0
+				if m and back > now and #out < (cap or G.CAP.tanker) then
+					local t0, arr = tonumber(m.t) or now, tonumber(m.arr) or now
+					if now < arr then
+						table.insert(out, { r = r, to = m.to, k = math.clamp((now - t0) / math.max(1, arr - t0), 0, 1) })
+					else
+						table.insert(out, { r = r, to = m.to, k = 1 - math.clamp((now - arr) / math.max(1, back - arr), 0, 1), back = true })
+					end
+				end
+			end
+		end
+	end
+	return out
+end
+-- your launches since you joined (s.space.log newest first, web spLaunch draws the rocket from the spaceport)
+function G.NewLaunches(s, since, seen, cap)
+	local out = {}
+	local lg = type(s) == "table" and type(s.space) == "table" and type(s.space.log) == "table" and s.space.log or {}
+	for _, x in ipairs(lg) do
+		local id = tostring(x.t) .. "/" .. tostring(x.city)
+		if type(x) == "table" and (tonumber(x.t) or 0) > since and not seen[id] and #out < (cap or G.CAP.trail) then
+			seen[id] = true
+			table.insert(out, { city = tonumber(x.city), ok = x.ok and true or false })
+		end
+	end
+	return out
+end
+-- landmark night look (web landmark(n, x, z, night)): darker day colours, warm ring lights on the CN Tower and Space Needle decks
+G.NIGHT = { ["6e5b49"] = "4a3d30", c3c6ca = "7d8186", ["9aa0a6"] = "555a5f", eef0f2 = "8a8e92", cdb677 = "6a6350", ["9fb4c7"] = "56606b" }
+G.RING = { cn = { y = 342.6 / 555, r = 15.2 / 555, h = 3.2 / 555 }, needle = { y = 148.5 / 184, r = 21.7 / 184, h = 2 / 184 } }
+function G.IsNight(h) -- web nightNow: 19:00 to 06:00 local time
+	h = tonumber(h) or 12
+	return h >= 19 or h < 6
+end
+function G.NightHex(hex)
+	return G.NIGHT[string.lower(tostring(hex))]
+end
+
 local conn
 function G.Stop()
 	if conn then
@@ -123,6 +236,69 @@ function G.Client(ctx)
 	end
 	for i = 1, G.CAP.war do
 		wars[i] = part(Color3.fromRGB(216, 74, 74), Vector3.new(1.4, 1.4, 1.4))
+	end
+	local troops, tankers, trails = {}, {}, {}
+	for i = 1, G.CAP.troop do
+		troops[i] = part(Color3.fromRGB(74, 222, 128), Vector3.new(0.5, 0.5, 0.5))
+	end
+	for i = 1, G.CAP.tanker do
+		tankers[i] = part(Color3.fromRGB(30, 41, 59), Vector3.new(0.7, 0.35, 0.35), Enum.PartType.Block)
+		tankers[i].Material = Enum.Material.SmoothPlastic
+	end
+	for i = 1, G.CAP.trail do
+		local tr = { p = part(Color3.fromRGB(255, 255, 255), Vector3.new(0.6, 0.6, 0.6)), d = {} }
+		for j = 1, 5 do
+			tr.d[j] = part(Color3.fromRGB(255, 170, 60), Vector3.new(0.4, 0.4, 0.4))
+		end
+		trails[i] = tr
+	end
+	local marches, links, joinT, lseen, tmemo, frontT = {}, nil, os.time(), {}, {}, 0
+	local function march(a, b, n, col)
+		local fa, fb = G.CountryCity(Data, a), type(b) == "number" and Data.Cities[b] or G.CountryCity(Data, b)
+		if not (fa and fb) then
+			return
+		end
+		for k = 1, n do
+			for _, d in ipairs(troops) do
+				if d:GetAttribute("busy") ~= true then
+					d:SetAttribute("busy", true)
+					d.Color = col
+					table.insert(marches, { p = d, a = G.Unit(fa.lat, fa.lon), b = G.Unit(fb.lat, fb.lon), t0 = os.clock() + k * 0.18 })
+					break
+				end
+			end
+		end
+	end
+	local lmDone, lmKey, lmScan = setmetatable({}, { __mode = "k" }), nil, 0
+	local function lmNight(on)
+		for _, m in ipairs(workspace:GetDescendants()) do
+			if m:IsA("Model") and m.Name:sub(1, 9) == "Landmark_" and lmDone[m] ~= on then
+				lmDone[m] = on
+				local kind = m.Name:sub(10)
+				for _, q in ipairs(m:GetDescendants()) do
+					if q:IsA("BasePart") and q.Material ~= Enum.Material.Neon then
+						local day = q:GetAttribute("dayHex") or q.Color:ToHex()
+						q:SetAttribute("dayHex", day)
+						local nh = G.NightHex(day)
+						q.Color = Color3.fromHex(on and nh or day)
+					end
+				end
+				local ring = m:FindFirstChild("NightRing")
+				local R = G.RING[kind]
+				if R and on and not ring then
+					local cf, sz = m:GetBoundingBox()
+					local H = sz.Y
+					ring = Instance.new("Part")
+					ring.Name, ring.Anchored, ring.CanCollide, ring.CanQuery, ring.CanTouch, ring.CastShadow = "NightRing", true, false, false, false, false
+					ring.Shape, ring.Material, ring.Color = Enum.PartType.Cylinder, Enum.Material.Neon, Color3.fromHex("ffd98a")
+					ring.Size = Vector3.new(math.max(0.2, R.h * H), 2 * R.r * H, 2 * R.r * H)
+					ring.CFrame = CFrame.new(cf.Position.X, cf.Position.Y - H / 2 + R.y * H, cf.Position.Z) * CFrame.Angles(0, 0, math.rad(90))
+					ring.Parent = m
+				elseif ring and not on then
+					ring:Destroy()
+				end
+			end
+		end
 	end
 	-- rain: one emitter on a part above the camera, only in street view under a storm
 	local rainP = Instance.new("Part")
@@ -190,6 +366,40 @@ function G.Client(ctx)
 				f.p.Position, f.p.Transparency = C + G.Arc(f.a, f.b, t, R), 0
 			end
 		end
+		-- troop marches (web troopFly): dots along a low arc, staggered
+		for i = #marches, 1, -1 do
+			local mm = marches[i]
+			local t = (os.clock() - mm.t0) / G.MARCH
+			if low or t >= 1 then
+				mm.p.Transparency = 1
+				mm.p:SetAttribute("busy", false)
+				table.remove(marches, i)
+			elseif t >= 0 then
+				mm.p.Position, mm.p.Transparency = C + G.Arc(mm.a, mm.b, t, R) * (1 - 0.03 * math.sin(math.pi * t)), 0.1
+			end
+		end
+		-- launch trails: rocket climbing from the spaceport with a fading exhaust trail
+		for _, tr in ipairs(trails) do
+			if tr.busy then
+				local t = (os.clock() - tr.t0) / G.TRAIL
+				if low or t >= 1 then
+					tr.busy, tr.p.Transparency = false, 1
+					for _, d in ipairs(tr.d) do
+						d.Transparency = 1
+					end
+				else
+					local function at(k)
+						k = math.max(0, k)
+						return C + tr.u * (R + R * 0.35 * k * k) + tr.side * (R * 0.12 * k * k)
+					end
+					tr.p.Position, tr.p.Transparency = at(t), 0
+					tr.p.Color = (not tr.ok and t > 0.6) and Color3.fromRGB(255, 80, 40) or Color3.fromRGB(255, 255, 255)
+					for j, d in ipairs(tr.d) do
+						d.Position, d.Transparency = at(t - j * 0.05), 0.3 + j * 0.13
+					end
+				end
+			end
+		end
 		acc += dt
 		if acc < slow then
 			return
@@ -226,6 +436,59 @@ function G.Client(ctx)
 		end
 		for j = i + 1, #wars do
 			wars[j].Transparency = 1
+		end
+		-- garrisons and war alliances: a march out on a new link, home on a dropped one (first look is history)
+		local now2 = G.TroopLinks(s)
+		if links and not low then
+			for _, d in ipairs(G.MarchDiff(links, now2)) do
+				march(d[1], d[2], 5, Color3.fromRGB(74, 222, 128))
+			end
+		end
+		links = now2
+		-- living-war fronts: every 8 s a short column from the pushing side toward the battle city
+		if not low and now - frontT >= 8 then
+			frontT = now
+			for _, f in ipairs(G.Fronts(s, 3)) do
+				march(f.from, f.c, 3, Color3.fromRGB(216, 74, 74))
+			end
+		end
+		-- tanker shuttles between your oil rigs and the depot cities they ship to
+		local tk = low and {} or G.Tankers(s, now, tmemo, G.CAP.tanker)
+		for i2, p in ipairs(tankers) do
+			local x = tk[i2]
+			local tc = x and Data.Cities[tonumber(x.to) or 0]
+			if tc then
+				local a, b = G.Unit(x.r.lat, x.r.lon), G.Unit(tc.lat, tc.lon)
+				local pos = C + G.Arc(a, b, x.k, R).Unit * (R + 0.15)
+				local nxt = C + G.Arc(a, b, math.clamp(x.k + (x.back and -0.01 or 0.01), 0, 1), R).Unit * (R + 0.15)
+				p.CFrame = CFrame.lookAt(pos, pos + (nxt - pos).Unit)
+				p.Transparency = 0
+			else
+				p.Transparency = 1
+			end
+		end
+		-- launch trails for your launches since you joined
+		if not low then
+			for _, l in ipairs(G.NewLaunches(s, joinT, lseen, G.CAP.trail)) do
+				local c = Data.Cities[l.city or 0]
+				for _, tr in ipairs(trails) do
+					if c and not tr.busy then
+						local u = G.Unit(c.lat, c.lon)
+						tr.busy, tr.t0, tr.u, tr.ok = true, os.clock(), u, l.ok
+						local e = Vector3.new(0, 1, 0)
+						tr.side = (math.abs(u:Dot(e)) > 0.95 and Vector3.new(1, 0, 0) or e:Cross(u).Unit)
+						break
+					end
+				end
+			end
+		end
+		-- landmark night look in street view (web landmark night colours and deck lights)
+		local sc0 = workspace:GetAttribute("StreetCity")
+		local nOn = (sc0 ~= nil and not low and G.IsNight(tonumber(os.date("%H")))) and true or false
+		local key = tostring(sc0) .. tostring(nOn)
+		if key ~= lmKey or (nOn and now - lmScan >= 15) then -- rescan when it changes, and every 15 s at night for tiles still loading
+			lmKey, lmScan = key, now
+			pcall(lmNight, nOn)
 		end
 		-- street-view rain under a storm (Main.client sets workspace "StreetCity" in enterStreets / leaveStreets)
 		local sc = workspace:GetAttribute("StreetCity")

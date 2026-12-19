@@ -14,7 +14,7 @@
 -- one shared Moon registry for every server (CO.Reg, CO.Live). With it live, founding and assault landings wait (m.res == nil) until
 -- SpaceNet has claimed or attacked the site in one UpdateAsync and written the outcome into m.res; arrive() then follows m.res.
 -- Another player's site (CO.Held) can be assaulted only at war with its country (web intAtWar) and never a dev account's (colImm).
--- Not ported: the God's Scythe switch (dev-only web scyDev), the Office "saved" tally (ofSav).
+-- Not ported: the God's Scythe switch (dev-only web scyDev). The Office "saved" tally (ofSav space) is in (wave 14).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -766,8 +766,9 @@ function CO.MgrBuyAt(s, c, g, now)
 	for _, city in ipairs(Data.Cities) do
 		lo = math.max(lo, E.SellPrice(g, city))
 	end
+	-- full = the price without the Space head's cut (web b.full, used for ofSav("space"))
 	if ok(c) then
-		return { w = c, u = math.max(px(c, g) * (1 + fee), lo) }
+		return { w = c, u = math.max(px(c, g) * (1 + fee), lo), full = math.max(px(c, g) * (1 + CO.MGR.fee), lo) }
 	end
 	local best, bd
 	for k in pairs(type(s.wh) == "table" and s.wh or {}) do
@@ -782,7 +783,8 @@ function CO.MgrBuyAt(s, c, g, now)
 	if not best then
 		return nil
 	end
-	return { w = best, u = math.max(math.max(px(best, g), px(c, g)) * (1 + far), lo) }
+	local base = math.max(px(best, g), px(c, g))
+	return { w = best, u = math.max(base * (1 + far), lo), full = math.max(base * (1 + CO.MGR.far), lo) }
 end
 -- web colMgr: 1 sell ore stacks over sellAt to the broker (if sell), 2 stock the launch depots, 3 send crews and supply runs (max maxPerTick)
 function CO.Mgr(s, now, invOf, out)
@@ -896,6 +898,11 @@ function CO.Mgr(s, now, invOf, out)
 							s.cash -= v
 							inv[k] = (tonumber(inv[k]) or 0) + q
 							CO.MgrRep(m, "spent", v, now)
+							if (b.full or 0) > b.u then -- web ofSav("space", q x (full - u))
+								pcall(function()
+									mod("Staff").Sav(s, "space", q * (b.full - b.u), now)
+								end)
+							end
 							CO.MgrLog(m, ("Bought %d %s %s for %s"):format(q, string.lower(gname(k)), b.w == c and "in " .. Data.Cities[c].name or ("in %s (space freight to %s)"):format(Data.Cities[b.w].name, Data.Cities[c].name), money(v)), now)
 						end
 					end

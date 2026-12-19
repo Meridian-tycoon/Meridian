@@ -39,4 +39,29 @@ check("war cap", (function() local n = 0 for _ in pairs(G.WarMarks({ { a = "X", 
 check("pill off", G.BunkPill({ bunk = { lv = 2 } }) == nil and G.BunkPill({}) == nil)
 check("pill on", G.BunkPill({ bunk = { lv = 2, inb = true } }, true) == "🛡 In bunker · L2 · air defense on")
 check("Stop safe", pcall(G.Stop))
+-- wave 14: troop links / marches, fronts, tankers, launches, landmark night
+do
+	local s = { pol = { c = "X", mil = { agar = { Y = 5, Z = 0 } } }, wars = { { a = "P", b = "Q", al = { X = "b" }, l = 3, bt = { c = 2, s = "a" } } } }
+	local L = G.TroopLinks(s)
+	check("links: garrison + war side, empty garrison skipped", L["X>Y"] and L["X>Q"] and not L["X>Z"])
+	check("links: old save", next(G.TroopLinks({})) == nil)
+	local d = G.MarchDiff({ ["X>Y"] = true, ["X>W"] = true }, L)
+	check("march out on new, home on dropped", #d == 2 and d[1][1] == "W" and d[1][2] == "X" and d[2][1] == "X" and d[2][2] == "Q")
+	local f = G.Fronts(s, 3)
+	check("front from pushing side to battle city", #f == 1 and f[1].from == "P" and f[1].c == 2)
+	local memo = {}
+	local rs = { rigs = { { id = 1, lat = 0, lon = 0, tk = { { id = 1, back = 300 } }, sh = { { tk = 1, to = 2, t = 100, arr = 200 } } } } }
+	local t = G.Tankers(rs, 150, memo)
+	check("tanker half way out", #t == 1 and math.abs(t[1].k - 0.5) < 1e-9 and not t[1].back)
+	rs.rigs[1].sh = {}
+	t = G.Tankers(rs, 250, memo)
+	check("tanker coming back (memo after arrival)", #t == 1 and t[1].back and math.abs(t[1].k - 0.5) < 1e-9 and t[1].to == 2)
+	check("tanker home: none", #G.Tankers(rs, 301, memo) == 0)
+	local seen = {}
+	local ls = { space = { log = { { t = 50, city = 2, ok = true }, { t = 5, city = 1, ok = false } } } }
+	local n = G.NewLaunches(ls, 10, seen)
+	check("launch since join once", #n == 1 and n[1].city == 2 and #G.NewLaunches(ls, 10, seen) == 0)
+	check("night hours", G.IsNight(22) and G.IsNight(3) and not G.IsNight(12) and not G.IsNight(6))
+	check("night colours", G.NightHex("C3C6CA") == "7d8186" and G.NightHex("123456") == nil)
+end
 print(("%d passed, %d failed"):format(pass, fail))

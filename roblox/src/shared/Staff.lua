@@ -351,7 +351,9 @@ function S.Tick(s, log, ctx)
 	-- Trucking: 8% on top of delivered contracts
 	local le = type(s.logi) == "table" and tonumber(s.logi.earned) or 0 -- the logistics state is s.logi
 	if S.Has(s, "truck") and o.le and le > o.le then
-		s.cash += (le - o.le) * 0.08 * S.P(s, "truck")
+		local bonus = (le - o.le) * 0.08 * S.P(s, "truck")
+		s.cash += bonus
+		S.Sav(s, "truck", bonus, now) -- web ofSav("truck", pay - p0)
 	end
 	o.le = le
 	-- web fxMgr: the Depot head services every parked vehicle below 99.5% back to 100% at the normal fee, once a game day

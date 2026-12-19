@@ -276,6 +276,202 @@ local function mk(p, parent, O, SC)
 	return part
 end
 
+-- ---------- wave 14: support buildings on the free ground (web build.mbase DEC: admin, mess, yard, fuel, motor, heli, water,
+-- mast, range, extra barracks blocks by Barracks level, tents / vehicle parks), nearest the centre first on a ~20 m lot grid.
+-- Plain boxes and cylinders (the web's quonset huts, cones and parked vehicles are boxes here). obs = {x0, x1, z0, z1} rects in use.
+BV.FILLLOW = 2
+BV.FILLK = { "admin", "mess", "yard", "fuel", "motor", "heli", "water", "mast", "range" }
+function BV.FillCells(H, obs)
+	local E = H - 22
+	local stp = math.max(22, H / 4.6)
+	local nC = math.floor(2 * E / stp) + 1
+	local cells = {}
+	for a = 0, nC - 1 do
+		for b = 0, nC - 1 do
+			local x = -E + a * 2 * E / math.max(1, nC - 1)
+			local z = -E + b * 2 * E / math.max(1, nC - 1)
+			local hit = false
+			for _, o in ipairs(obs) do
+				if x > o[1] - 9.5 and x < o[2] + 9.5 and z > o[3] - 9.5 and z < o[4] + 9.5 then
+					hit = true
+					break
+				end
+			end
+			if not hit then
+				table.insert(cells, { x = x, z = z })
+			end
+		end
+	end
+	table.sort(cells, function(p, q)
+		local dp, dq = p.x * p.x + p.z * p.z, q.x * q.x + q.z * q.z
+		if dp ~= dq then
+			return dp < dq
+		end
+		return p.x < q.x or (p.x == q.x and p.z < q.z)
+	end)
+	return cells
+end
+function BV.FillWant(barLv, low)
+	local want = table.clone(BV.FILLK)
+	for _ = 1, math.min(6, math.ceil((tonumber(barLv) or 0) / 2)) do
+		table.insert(want, "bx")
+	end
+	for j = 0, (low and 2 or 8) - 1 do
+		table.insert(want, j % 2 == 1 and "tent" or "park")
+	end
+	return want
+end
+-- returns part tuples and the rects the fillers use (for the unit layout)
+function BV.Fillers(m, H, obs, low)
+	local P, R = {}, {}
+	local function bx(w, h, d, x, y, z, c, solid, kind)
+		table.insert(P, { w, h, d, x, y, z, c, solid == true, kind })
+	end
+	local function bldg(x, z, w, d, h, c, r)
+		bx(w, h, d, x, 0, z, c, true)
+		bx(w + 0.4, 0.4, d + 0.4, x, h, z, r)
+		if not low then
+			for j = 0, math.max(0, math.floor(w / 4) - 1) do
+				bx(1.4, 1.1, 0.15, x - w / 2 + (j + 0.5) * w / math.max(1, math.floor(w / 4)), 1.4, z + d / 2 + 0.05, COL.win)
+			end
+		end
+	end
+	local function flag(x, z, h)
+		bx(0.16, h, 0.16, x, 0, z, COL.fe, false, "cyl")
+		bx(2.4, 1.5, 0.05, x + 1.2, h - 1.55, z, COL.flag)
+	end
+	local olive, brick, dirt, camo, beac = COL.ol, "8c6b55", "9b8461", "56683f", "ef4444"
+	local DEC = {
+		admin = function(x, z)
+			bldg(x, z - 2, 14, 9, 7, COL.con, COL.dk)
+			bx(14, 0.22, 6, x, 0, z + 6, COL.pav)
+			flag(x + 6, z + 3, 7)
+		end,
+		mess = function(x, z)
+			bldg(x, z, 16, 10, 4.2, brick, COL.rf)
+			bx(0.8, 2.5, 0.8, x - 5, 4.2, z - 2, COL.dk, false, "cyl")
+		end,
+		yard = function(x, z)
+			bx(19, 0.22, 19, x, 0, z, dirt)
+			if not low then
+				bx(4, 2.2, 0.3, x + 6, 0.2, z - 7, "8b6a43", true)
+				bx(0.25, 4, 0.25, x + 8, 0.2, z - 2, COL.fe)
+				bx(0.25, 4, 0.25, x + 8, 0.2, z + 2, COL.fe)
+				bx(0.25, 0.25, 4, x + 8, 4.2, z, COL.fe)
+			end
+		end,
+		fuel = function(x, z)
+			bx(14, 0.22, 12, x, 0, z, COL.pav)
+			for _, q in ipairs({ { -4, -3 }, { 4, -3 }, { -4, 3 }, { 4, 3 } }) do
+				bx(0.4, 4.5, 0.4, x + q[1], 0, z + q[2], COL.fe)
+			end
+			bx(10, 0.5, 8, x, 4.5, z, "e4e4e4")
+			bx(10.1, 0.4, 8.1, x, 4.4, z, COL.rd)
+			bx(3, 2.6, 3, x, 0, z - 5, COL.con, true)
+			bx(6, 2.8, 2.8, x, 0.2, z + 5, COL.wh, true)
+		end,
+		motor = function(x, z)
+			bx(14, 4, 8, x, 0, z - 4, olive, true)
+			bx(14, 4, 8, x, 0, z + 4.5, olive, true)
+			if not low then
+				bx(4, 0.6, 2, x + 9.5, 0, z, COL.dk)
+			end
+		end,
+		heli = function(x, z)
+			bx(16, 0.24, 16, x, 0, z, COL.con)
+			bx(0.8, 0.05, 4.6, x - 1.6, 0.24, z, COL.ln)
+			bx(0.8, 0.05, 4.6, x + 1.6, 0.24, z, COL.ln)
+			bx(2.4, 0.05, 0.8, x, 0.24, z, COL.ln)
+		end,
+		water = function(x, z)
+			for _, q in ipairs({ { -2, -2 }, { 2, -2 }, { -2, 2 }, { 2, 2 } }) do
+				bx(0.35, 12, 0.35, x + q[1], 0, z + q[2], COL.fe)
+			end
+			bx(6.8, 4, 6.8, x, 12, z, COL.wh, false, "cyl")
+			bx(5, 1.6, 5, x, 16, z, COL.rf)
+			bx(0.5, 0.5, 0.5, x, 17.6, z, beac, false, "neon")
+		end,
+		mast = function(x, z)
+			bx(5, 2.6, 4, x + 4, 0, z, COL.con, true)
+			bx(0.8, 28, 0.8, x - 2, 0, z, COL.fe)
+			if not low then
+				for y = 4, 24, 8 do
+					bx(2.2 - y / 16, 0.12, 2.2 - y / 16, x - 2, y, z, COL.fe)
+				end
+			end
+			bx(0.5, 0.5, 0.5, x - 2, 28, z, beac, false, "neon")
+		end,
+		range = function(x, z)
+			bx(8, 0.22, 19, x, 0, z, dirt)
+			bx(9, 2.6, 1.6, x, 0, z - 9, "7a6a4a", true)
+			for j = 0, 3 do
+				bx(1, 1, 0.08, x - 3 + j * 2, 1.4, z - 7.5, j % 2 == 1 and COL.wh or COL.rd)
+			end
+			bx(8, 0.2, 2.6, x, 2.4, z + 8, COL.rf)
+		end,
+		bx = function(x, z)
+			bldg(x, z, 16, 7, 4.2, olive, COL.dk)
+		end,
+		park = function(x, z)
+			bx(14, 0.22, 12, x, 0, z, COL.pav)
+			bx(13, 0.12, 11, x, 3.4, z, camo)
+			for _, q in ipairs({ { -6, -5 }, { 6, -5 }, { -6, 5 }, { 6, 5 } }) do
+				bx(0.2, 3.4, 0.2, x + q[1], 0, z + q[2], COL.fe)
+			end
+			bx(4.5, 1.8, 2.2, x - 3, 0.22, z, olive, true)
+		end,
+		tent = function(x, z)
+			for _, a in ipairs({ -4, 4 }) do
+				bx(4.2, 2.6, 4.2, x + a, 0, z, camo, true)
+			end
+		end,
+	}
+	local b = type(m) == "table" and type(m.b) == "table" and m.b or {}
+	local cells = BV.FillCells(H, obs)
+	local want = BV.FillWant(type(b.bar) == "table" and b.bar.lv or 0, low)
+	-- Roblox: low graphics keeps the whole base under 400 parts, so only the first BV.FILLLOW lots are built there
+	for j = 1, math.min(#cells, #want, low and BV.FILLLOW or #want) do
+		local c = cells[j]
+		DEC[want[j]](c.x, c.z)
+		table.insert(R, { c.x - 9.5, c.x + 9.5, c.z - 9.5, c.z + 9.5 })
+	end
+	return P, R
+end
+-- waving flags and turning rotors (web dyn "flag" / "rotor"): parts per Buildings model, moved by the Heartbeat in BV.Enter
+BV.FLAGS = setmetatable({}, { __mode = "k" })
+BV.ROTORS = setmetatable({}, { __mode = "k" })
+BV.ROTORRATE = 14 -- radians per second
+function BV.IsRotor(p) -- helicopter main/tail rotor blades: a very thin, long plate (generated BaseUnits/helicopter.lua)
+	return p[2] <= 0.05 and math.max(p[1], p[3]) >= 5
+end
+function BV.WaveStep(bld, t)
+	local list = BV.FLAGS[bld]
+	if not list then
+		return 0
+	end
+	for _, f in ipairs(list) do
+		if f.p.Parent then
+			-- the cloth hangs 1.2 m out from its pole (flag(): cloth centre x + 1.2)
+			f.p.CFrame = f.pole * CFrame.Angles(0, 0.35 * math.sin(t * 2.2 + f.ph), 0) * CFrame.new(1.2 * BV.SC, 0, 0)
+		end
+	end
+	return #list
+end
+function BV.RotorStep(bld, a)
+	local list = BV.ROTORS[bld]
+	if not list then
+		return 0
+	end
+	for _, r in ipairs(list) do
+		local hub = CFrame.new(r.hub)
+		for _, part in ipairs(r.parts) do
+			if part.Parent then
+				part.CFrame = hub * CFrame.Angles(0, a, 0) * hub:Inverse() * part.CFrame
+			end
+		end
+	end
+	return #list
+end
 -- radar dish parts per Buildings model (weak keys: a destroyed model drops out); turned by the spin loop in BV.Enter
 BV.SPIN = setmetatable({}, { __mode = "k" })
 BV.SPINRATE = 0.8 -- radians per second
@@ -432,13 +628,16 @@ BV.PADH, BV.MARKH = 0.15, 0.03 -- helipad slab and H marking thickness
 -- milUnitsInto: -0.45H + i * 2.2), shoulder to shoulder.
 -- Heights: open-ground units, the helipad and its marking stand on the grass top (BV.GROUND, BV.Layout's ground slab);
 -- the jet on the runway stands on the tarmac top.
-function BV.UnitLayout(m, set, H, now, low, getModel)
+function BV.UnitLayout(m, set, H, now, low, getModel, extra)
 	local P, L, own, groups = {}, {}, {}, {}
 	if not set then
 		return P, L, own, groups
 	end
 	getModel = getModel or BV.UnitModel
 	local obs = { BV.CPRECT, { -4.5, 4.5, 18.5, H + 1 } }
+	for _, r in ipairs(extra or {}) do -- wave 14: the support buildings' lots
+		table.insert(obs, r)
+	end
 	local strip
 	for _, pd in ipairs(BM().Pads(m, H, now, low)) do
 		for i, r in ipairs(BM().Rects(pd, low)) do
@@ -602,15 +801,48 @@ function BV.Buildings(s, now)
 		table.insert(labels, { k = l[1], label = board("Timer", l, 200, 46, "f59e0b", BM().Timer(l[1], m.b[l[1]], now)) })
 	end
 	-- PR 3: the parked units and one count / strength label per group (static: the rebuild key holds the label texts)
+	-- wave 14: support buildings on the free ground (web DEC fillers), placed before the units so they avoid them
+	local Hh = BV.Half(m.sz)
+	local fobs = { BV.CPRECT, { -4.5, 4.5, 18.5, Hh + 1 } }
+	for _, pd in ipairs(BM().Pads(m, Hh, now, low)) do
+		for _, r in ipairs(BM().Rects(pd, low)) do
+			table.insert(fobs, r)
+		end
+	end
+	local FP, FR = BV.Fillers(m, Hh, fobs, low)
+	local fm = Instance.new("Model")
+	fm.Name = "Support"
+	local flags = {}
+	for i, p in ipairs(FP) do
+		local part = mk(p, fm, O, SC)
+		table.insert(P, p)
+		if not low and p[7] == COL.flag then
+			local pole = CFrame.new(O + Vector3.new((p[4] - 1.2) * SC, (p[5] + p[2] / 2) * SC, p[6] * SC))
+			table.insert(flags, { p = part, pole = pole, ph = i })
+		end
+	end
+	fm.Parent = model
+	BV.FLAGS[model] = #flags > 0 and flags or nil
 	local set = BV.UnitSet(s, BV.AtWar(s), BV.GovHome(s))
-	local UP, UL = BV.UnitLayout(m, set, BV.Half(m.sz), now, low)
+	local UP, UL, uown = BV.UnitLayout(m, set, Hh, now, low, nil, FR)
 	local texts = BV.UnitLabels(s, set)
 	local units = Instance.new("Model")
 	units.Name = "Units"
-	for _, p in ipairs(UP) do
-		mk(p, units, O, SC)
+	local rot = {}
+	for i, p in ipairs(UP) do
+		local part = mk(p, units, O, SC)
 		table.insert(P, p)
+		if not low and uown and uown[i] == "helicopter" and BV.IsRotor(p) then
+			local key = ("%.2f/%.2f"):format(p[4], p[6])
+			rot[key] = rot[key] or { hub = part.Position, parts = {} }
+			table.insert(rot[key].parts, part)
+		end
 	end
+	local rl = {}
+	for _, r in pairs(rot) do
+		table.insert(rl, r)
+	end
+	BV.ROTORS[model] = #rl > 0 and rl or nil
 	units.Parent = model
 	local nu = 0
 	for _, l in ipairs(UL) do
@@ -632,11 +864,23 @@ function BV.Build(s, now)
 	local model = Instance.new("Model")
 	model.Name = "MeridiaBase"
 	local cnt = 0
-	for _, p in ipairs(L) do
-		mk(p, model, O, SC)
+	local cflags = {}
+	for i, p in ipairs(L) do
+		local part = mk(p, model, O, SC)
 		cnt += 1
+		if not low and p[7] == COL.flag then -- gate and Command Post flags wave too
+			local pole = CFrame.new(O + Vector3.new((p[4] - 1.2) * SC, (p[5] + p[2] / 2) * SC, p[6] * SC))
+			table.insert(cflags, { p = part, pole = pole, ph = i })
+		end
 	end
 	local bld, nb, labels, BP = BV.Buildings(s, now)
+	if #cflags > 0 then
+		local fl = BV.FLAGS[bld] or {}
+		for _, f in ipairs(cflags) do
+			table.insert(fl, f)
+		end
+		BV.FLAGS[bld] = fl
+	end
 	bld.Parent = model
 	cnt += nb
 	-- "Leave the base" at the gate: the client's room handler (Interior.OnUse "exit") takes the player back
@@ -740,6 +984,8 @@ function BV.Enter(s)
 	c.hb = game:GetService("RunService").Heartbeat:Connect(function(dt)
 		if cur == c and c.bld then
 			BV.SpinStep(c.bld, math.min(dt, 0.1) * BV.SPINRATE)
+			BV.RotorStep(c.bld, math.min(dt, 0.1) * BV.ROTORRATE)
+			BV.WaveStep(c.bld, os.clock())
 		end
 	end)
 	Lighting.Ambient = Color3.fromRGB(150, 150, 150)

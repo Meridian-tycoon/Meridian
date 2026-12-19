@@ -306,6 +306,13 @@ function I.Enter(key, s)
 	if hum.WalkSpeed < 8 then
 		hum.WalkSpeed = 16
 	end
+	cur.ws = hum.WalkSpeed
+	if key == "lc" then -- web LCVEH: the vehicle you ride sets the speed in the center
+		local okR, sp = pcall(function()
+			return require(script.Parent:WaitForChild("LogiCenter")).RideSp(s, I.lcCity)
+		end)
+		hum.WalkSpeed = cur.ws * (okR and sp or 1)
+	end
 	cam.CameraType = Enum.CameraType.Custom
 	cam.CameraSubject = hum
 	controls(true)
@@ -322,6 +329,10 @@ function I.Exit()
 	local c = cur
 	cur = nil
 	local plr = Players.LocalPlayer
+	local hum0 = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+	if hum0 and c.ws then
+		hum0.WalkSpeed = c.ws
+	end
 	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
 	if hrp then
 		hrp.AssemblyLinearVelocity = Vector3.zero

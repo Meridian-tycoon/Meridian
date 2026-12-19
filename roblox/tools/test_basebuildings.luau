@@ -581,7 +581,7 @@ do
 	local P = BM.Layout(s.mbase, 125, NOW + 3725, false)
 	local nk = 0
 	for _, c in ipairs(find(workspaceStub:GetChildren()[1], "Buildings")[1]:GetChildren()) do
-		nk += c.Name == "Units" and 0 or 1 -- PR 3: the parked units sit in their own "Units" model inside Buildings
+		nk += (c.Name == "Units" or c.Name == "Support") and 0 or 1 -- PR 3: the parked units sit in their own "Units" model inside Buildings
 	end
 	check("built part count matches the finished layout", nk == #P, #P)
 	-- the server's state arrives: same sig -> nothing rebuilt; a new level -> rebuilt
@@ -909,6 +909,24 @@ for _, z in ipairs(SIZES) do
 	table.insert(tl, ("%s %d+%d / low %d+%d"):format(z, totals[z][1], totals[z][2], totals[z .. " low"][1], totals[z .. " low"][2]))
 end
 print("buildings + compound at max levels: " .. table.concat(tl, " · "))
+-- wave 14: support buildings (web DEC fillers), waving flags, helicopter rotors
+do
+	local cells = BV.FillCells(80, { { -20, 20, -20, 20 } })
+	check("fill cells skip used ground", #cells > 0 and not (math.abs(cells[1].x) < 29.5 and math.abs(cells[1].z) < 29.5))
+	local w = BV.FillWant(5, false)
+	check("fill list: 9 fixed + ceil(bar/2) barracks + 8 tents/parks", #w == 9 + 3 + 8 and w[1] == "admin" and w[10] == "bx" and w[13] == "park" and w[14] == "tent")
+	check("fill list low: 2 tents/parks", #BV.FillWant(0, true) == 11)
+	local P, R = BV.Fillers({ b = { bar = { lv = 2 } } }, 125, { BV.CPRECT }, false)
+	check("fillers built with lots", #P > 40 and #R >= 9)
+	local PL = BV.Fillers({ b = {} }, 125, { BV.CPRECT }, true)
+	check("low: fewer filler parts", #PL < #P)
+	check("rotor blade detected", BV.IsRotor({ 6.8, 0.03, 0.22 }) and not BV.IsRotor({ 2.6, 1.2, 1.7 }))
+	local s = base("Medium", { rad = { lv = 3 } })
+	BV.Enter(s)
+	local bld = find(workspaceStub:GetChildren()[1], "Buildings")[1]
+	check("flags registered to wave", BV.FLAGS[bld] ~= nil and BV.WaveStep(bld, 1) >= 4)
+	BV.Exit()
+end
 print(("test_basebuildings: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failures")
