@@ -1998,7 +1998,7 @@ local function answer(s, a, auto, dev, log)
 			local x = s.shops[i]
 			if x.city == ci and AT.Kind(x) == k then
 				-- same sale price as the Business tab's Sell button
-				s.cash += math.floor(Retail.Value(Retail.ByKey[x.k], c, x.level or 1) * (x.cm or 1) + 0.5)
+				s.cash += math.floor(Retail.Value(Retail.ByKey[x.k], c, x.level or 1, x.ls) * (x.cm or 1) + 0.5)
 				table.remove(s.shops, i)
 			end
 		end
@@ -4548,7 +4548,7 @@ function Bank.BizAssets(s)
 	local a = 0
 	local Retail = require(script.Parent:WaitForChild("Retail"))
 	for _, x in ipairs(s.shops or {}) do
-		a += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) / 0.75
+		a += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1, x.ls) / 0.75
 	end
 	for _, b in ipairs(s.biz or {}) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -15941,7 +15941,7 @@ for _, k in ipairs({ "deliv", "prod" }) do
 end
 
 -- MARKET DASHBOARD (web mkdOpen) ------------------------------------------------
-local MK = { days = 7, sort = "ch", tab = "all", own = false, find = "", q = "" } -- web MKD filters (tab, own only, search) and mkCQ
+local MK = { days = 7, sort = "name", tab = "all", own = false, find = "", q = "" } -- web MKD filters (tab, own only, search) and mkCQ
 -- a text box in the dashboard style (keeps focus across live repaints only until the next action)
 local function box(p, ph, val, cb)
 	local b = rnd(mk("TextBox", { Text = val, PlaceholderText = ph, ClearTextOnFocus = false, TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), PlaceholderColor3 = H("64748b"), BackgroundColor3 = H("0b1220"), TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = nx() }, p), 8)
@@ -16012,7 +16012,7 @@ function D.stocks(body, ctx)
 		ctx.repaint()
 	end)
 	local c = card(body, "All assets", "fee 1% per trade · tap Buy to invest")
-	pills(c, { { "ch", "Sort: change" }, { "px", "Sort: price" }, { "hold", "Sort: my holdings" } }, MK.sort, function(v)
+	pills(c, { { "name", "A–Z" }, { "ch", "Top gainers" }, { "loss", "Top losers" }, { "px", "Price" }, { "hold", "My holdings" } }, MK.sort, function(v) -- web MKD sort (name/gain/loss/price) + holdings
 		MK.sort = v
 		ctx.repaint()
 	end)
@@ -16048,6 +16048,10 @@ function D.stocks(body, ctx)
 		elseif MK.sort == "hold" then
 			local ha, hb = hold[a.s] and px[a.s] * hold[a.s].q or 0, hold[b.s] and px[b.s] * hold[b.s].q or 0
 			return ha > hb
+		elseif MK.sort == "loss" then
+			return chg[a.s] < chg[b.s]
+		elseif MK.sort == "name" then
+			return a.s < b.s
 		end
 		return chg[a.s] > chg[b.s]
 	end)
@@ -16100,6 +16104,15 @@ function D.stocks(body, ctx)
 		end, "red")
 		item(dc, "End the crash", "Prices recover", "End", function()
 			ctx.act("mktdev", "end")
+		end)
+		-- web dvmHtml: crash or boom every server's shared market (target, hold, back to normal by the end)
+		for _, pr in ipairs({ { "c", 50, "Crash all -50% (5 min)" }, { "b", 100, "Boom all +100% (5 min)" }, { "c", 95, "Crash all -95% (10 min)", 10 }, { "b", 1000, "Boom all +1000% (10 min)", 10 } }) do
+			item(dc, pr[3], "Every player sees it", "Start", function()
+				ctx.act("mktdev", "dvgo", pr[1], "*", pr[2], pr[4] or 5)
+			end, pr[1] == "c" and "red" or nil)
+		end
+		item(dc, "Stop the market event", "Prices go straight back", "Stop", function()
+			ctx.act("mktdev", "dvstop")
 		end)
 	end
 end
@@ -21721,7 +21734,7 @@ function Economy.LandRent(s)
 			end
 		end
 	end
-	return r
+	return r + require(script.Parent:WaitForChild("Retail")).RentTotal(s) -- web rentTotal: rented shops too
 end
 
 -- What the business (and its plot) is worth at cost.
@@ -25869,6 +25882,23 @@ function G.Stop()
 end
 
 -- ctx = { state = fn, Data, Config, GX (WorldExtras), Deep }
+-- web tripPos (Travel): where your trip is now, {a = from lat/lon, b = to lat/lon, u = 0..1}; nil when not travelling
+function G.TripPos(Data, s, now)
+	local t = type(s) == "table" and s.trip
+	if type(t) ~= "table" then
+		return nil
+	end
+	local fc, tc = Data.Cities[tonumber(t.from) or 0], Data.Cities[tonumber(t.to) or 0]
+	if not (fc and tc) then
+		return nil
+	end
+	local dep, arr = tonumber(t.dep) or now, tonumber(t.arr) or now
+	local u = arr > dep and math.clamp((now - dep) / (arr - dep), 0, 1) or 1
+	if t.lcl then
+		return { a = { tonumber(t.flat) or fc.lat, tonumber(t.flon) or fc.lon }, b = { tonumber(t.lat) or tc.lat, tonumber(t.lon) or tc.lon }, u = u, lcl = true }
+	end
+	return { a = { fc.lat, fc.lon }, b = { tc.lat, tc.lon }, u = u }
+end
 function G.Client(ctx)
 	G.Stop()
 	local RS = game:GetService("ReplicatedStorage")
@@ -25922,6 +25952,7 @@ function G.Client(ctx)
 		trails[i] = tr
 	end
 	-- the God's Scythe (wave 15 orbit view): a dark body with a spinning cyan ring, hidden until G.ScyAt says it is up
+	local tripM = part(Color3.fromRGB(110, 231, 200), Vector3.new(0.7, 0.7, 0.7)) -- web trip marker (tripPos), one pooled part
 	local scyM = { b = part(Color3.fromRGB(30, 41, 59), Vector3.new(0.9, 0.5, 0.5), Enum.PartType.Block), r = part(Color3.fromRGB(103, 232, 249), Vector3.new(0.08, 1.6, 1.6), Enum.PartType.Cylinder), at = nil }
 	scyM.b.Material = Enum.Material.Metal
 	-- interception rings (wave 15): pooled flat blue rings with a pooled "🛡 INTERCEPTED" label
@@ -26208,6 +26239,16 @@ function G.Client(ctx)
 					p.Transparency = 0
 				else
 					p.Transparency = 1
+				end
+			end
+			do -- your trip on the globe (web tripPos): a mint dot moving along the arc between the two cities
+				local tp = G.TripPos(Data, s, os.time())
+				if tp then
+					local a, b = G.Unit(tp.a[1], tp.a[2]), G.Unit(tp.b[1], tp.b[2])
+					tripM.Position = C + G.Arc(a, b, tp.u, R).Unit * (R + 0.5)
+					tripM.Transparency = 0
+				else
+					tripM.Transparency = 1
 				end
 			end
 			-- helicopter shuttles from each rig to its nearest habitable city (hub cached per rig for 60 s)
@@ -29166,7 +29207,35 @@ function I.Cities(s)
 end
 function I.M(o)
 	local g = (o.E72 or 0) > 0 and cl(o.E / o.E72 - 1, -0.5, 1) or 0
-	return cl(250 * (1 + 0.6 * g), 120, 400)
+	return cl(250 * (1 + 0.6 * g) * (tonumber(o.mx) or 1), 120, 400) -- web ipoM: x the sector mix
+end
+-- web ipoMx: profit-weighted sector mix of your businesses (retail 0.85, airline / airport 1.25, transport 1.1, else 1), 0.8..1.3
+I.RETAIL = { cart = true, coffeecart = true, icecream = true, taco = true, pretzel = true, noodle = true, smoothie = true, kiosk = true, shop = true, gasstation = true, rest = true }
+I.TRN = { taxico = true, busline = true, trucking = true, rail = true, port = true }
+function I.MxOf(list) -- list of { k = business key, p = profit }
+	local w, t = 0, 0
+	for _, x in ipairs(list) do
+		local p = math.max(0, tonumber(x.p) or 0)
+		if p > 0 then
+			t += p
+			w += p * (I.RETAIL[x.k] and 0.85 or (x.k == "airline" or x.k == "airport") and 1.25 or I.TRN[x.k] and 1.1 or 1)
+		end
+	end
+	return t > 0 and cl(w / t, 0.8, 1.3) or 1
+end
+function I.Mx(s)
+	if not script then
+		return 1
+	end
+	local ok, v = pcall(function()
+		local R = require(script.Parent:WaitForChild("Retail"))
+		local list = {}
+		for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+			table.insert(list, { k = x.k, p = R.Profit(x, s, 1) })
+		end
+		return I.MxOf(list)
+	end)
+	return ok and v or 1
 end
 function I.Fair(o)
 	return (o.N or 0) > 0 and math.max((o.E or 0) * I.M(o), 0.5 * (o.bk or 0)) / o.N or 0
@@ -29260,7 +29329,7 @@ end
 function I.Plan(s, ctx, N, fl)
 	local bk = math.max(0, (ctx.nw or 0) + I.Owed(s))
 	local E, E72 = I.Earn(s)
-	local o = { tk = "X", N = N, E = E, E72 = E72, bk = bk }
+	local o = { tk = "X", N = N, E = E, E72 = E72, bk = bk, mx = I.Mx(s) }
 	local fair = I.Fair(o)
 	local want = math.floor(N * fl / 100)
 	local cap = fair > 0 and math.floor(I.C.cap * bk / fair) or 0
@@ -29452,7 +29521,7 @@ local function list(s, ctx, log)
 	local net = gross - uw
 	local now = ctx.now
 	s.cash += net
-	o.st, o.E, o.E72, o.bk, o.pub = "live", m.E, m.E72, m.bk, pub
+	o.st, o.E, o.E72, o.bk, o.pub, o.mx = "live", m.E, m.E72, m.bk, pub, m.mx
 	o.sent, o.sentAt, o.at, o.ipx, o.sg, o.sq, o.raised = 1 + math.random() * 0.15, now, now, px, gross, pub, net
 	o.fees = (o.fees or 0) + uw
 	-- web exListFee: 1% of the money raised goes to the stock exchange owner, out of the underwriting fee (paid by ExStock.ListFee)
@@ -29478,6 +29547,7 @@ local function day(s, ctx, log)
 	local E, E72 = I.Earn(s)
 	o.E = math.min(E, o.E * 1.1 + 1000)
 	o.E72 = E72
+	o.mx = I.Mx(s)
 	o.bk = math.max(0, (ctx.nw or 0) + I.Owed(s))
 	if not o.pubd then -- web ipoDay: online, sentiment lives on the listing (moved by trades)
 		local sn = I.Sent(o, now)
@@ -29940,6 +30010,7 @@ function T.Clean(v, id)
 		pool = math.floor(n0(v.pool)),
 		E = n0(v.E),
 		E72 = n0(v.E72),
+		mx = finite(tonumber(v.mx)) and cl(tonumber(v.mx), 0.8, 1.3) or 1, -- web ipoSync mx (sector mix), old listings 1
 		bk = n0(v.bk),
 		ref = n0(v.ref),
 		fAt = n0(v.fAt),
@@ -30732,6 +30803,7 @@ local function newDoc(s, ctx, o, now, pool, dps, sent, rq)
 		pool = pool,
 		E = E,
 		E72 = math.floor((o.E72 or 0) + 0.5),
+		mx = math.floor(cl(tonumber(o.mx) or 1, 0.8, 1.3) * 1000 + 0.5) / 1000,
 		bk = bk,
 		ref = math.max(1e-6, math.min(I.Px(o, now), (E * 440 + bk) / o.N * 0.99)),
 		fAt = now,
@@ -30853,6 +30925,7 @@ local function founder(s, ctx, st, A, log)
 			local mx = math.min(l.E + 990 + l.E * sec / 36000 * 0.98, l.E * 1.5 + 990)
 			l.E = math.floor(math.max(0, math.min(o.E or 0, mx)) * 100 + 0.5) / 100
 			l.E72 = math.floor((o.E72 or 0) + 0.5)
+			l.mx = math.floor(cl(tonumber(o.mx) or 1, 0.8, 1.3) * 1000 + 0.5) / 1000
 			l.bk = math.floor(math.min(o.bk or 0, l.bk * 1.5 + 1e6) + 0.5)
 			l.ref = math.floor(cl(I.Px(o, now), l.ref * 0.71, l.ref * 1.29) * 1e6 + 0.5) / 1e6
 			local dv = math.min(o.dps or 0, T.DpsCap(l, now))
@@ -31023,7 +31096,7 @@ function T.Board(all, now, keep)
 		for _, e in pairs(x.h or {}) do
 			nh += (e.q or 0) > 0 and 1 or 0
 		end
-		table.insert(out, { id = id, u = x.u, tk = x.tk, name = x.name, N = x.N, pub = x.pub, pool = x.pool, E = x.E, E72 = x.E72, bk = x.bk, ref = x.ref, fAt = x.fAt, sent = x.sent, sentAt = x.sentAt, soAt = x.soAt, st = x.st, outPx = x.outPx, at = x.at, dps = x.dps, dpsAt = x.dpsAt, nh = nh, cap = T.Px(x, now) * x.N })
+		table.insert(out, { id = id, u = x.u, tk = x.tk, name = x.name, N = x.N, pub = x.pub, pool = x.pool, E = x.E, E72 = x.E72, mx = x.mx, bk = x.bk, ref = x.ref, fAt = x.fAt, sent = x.sent, sentAt = x.sentAt, soAt = x.soAt, st = x.st, outPx = x.outPx, at = x.at, dps = x.dps, dpsAt = x.dpsAt, nh = nh, cap = T.Px(x, now) * x.N })
 	end
 	table.sort(out, function(a, b)
 		return a.cap > b.cap
@@ -31040,6 +31113,52 @@ function T.Board(all, now, keep)
 	return out
 end
 
+-- web ipoMirror / IPO.hist: a per-device price history of each listing. First sight back-fills 30 game days of ipoBase x today's
+-- sentiment, then one point per mirror (the board refresh, at most every 25 s), 90 kept. H = the cache table (client only).
+T.HKEEP_PTS, T.HGAP = 90, 25
+function T.Hist(H, id, x, now)
+	local a = H[id]
+	if not a then
+		a = { t = now, p = {} }
+		local sn = I.Sent(x, now)
+		for i = 30, 1, -1 do
+			table.insert(a.p, T.Base(x, now - i * DAY) * sn)
+		end
+		table.insert(a.p, T.Px(x, now))
+		H[id] = a
+	elseif now - a.t >= T.HGAP then
+		a.t = now
+		table.insert(a.p, T.Px(x, now))
+		while #a.p > T.HKEEP_PTS do
+			table.remove(a.p, 1)
+		end
+	end
+	return a.p
+end
+-- web ipoSpark: a small line of the last n points (bars here), green when up over the window, red when down
+function T.Spark(parent, pts, n, order, h)
+	local f = Instance.new("Frame")
+	f.BackgroundTransparency, f.Size, f.LayoutOrder = 1, UDim2.new(1, 0, 0, h or 36), order or 0
+	local from = math.max(1, #pts - (n or 48) + 1)
+	local lo, hi = math.huge, -math.huge
+	for i = from, #pts do
+		lo, hi = math.min(lo, pts[i]), math.max(hi, pts[i])
+	end
+	local cnt = #pts - from + 1
+	local col = (pts[#pts] or 0) >= (pts[from] or 0) and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(220, 38, 38)
+	for i = from, #pts do
+		local k = hi > lo and (pts[i] - lo) / (hi - lo) or 0.5
+		local b = Instance.new("Frame")
+		b.BorderSizePixel, b.BackgroundColor3 = 0, col
+		b.AnchorPoint = Vector2.new(0, 1)
+		b.Position = UDim2.new((i - from) / cnt, 0, 1, 0)
+		b.Size = UDim2.new(1 / cnt, -1, 0.1 + 0.9 * k, 0)
+		b.Parent = f
+	end
+	f.Parent = parent
+	return f
+end
+local HIST = {}
 -- phone app: Player Stocks (web Stocks › Players tab + the portfolio's "Player companies" block)
 local ui = { sel = nil, tk = "" }
 local function board()
@@ -31080,6 +31199,8 @@ local function detail(body, kit, n, x, me)
 	local st, bid = T.Stat(x, now), T.Bid(x, now)
 	n += 1
 	kit.text(body, fp(p), 26, K.ink, kit.BOLD, n)
+	n += 1
+	pcall(T.Spark, body, T.Hist(HIST, x.id, x, now), 48, n, 48)
 	note(("%s · %s %s%.1f%% vs fair"):format(x.tk, x.name, pr >= 0 and "+" or "", pr * 100), pr >= 0 and K.good or K.bad)
 	local idle = now - x.fAt
 	note(T.STAT[st] .. ((st == "live" and idle > T.C.keep) and (" · founder away %dd: value decaying 2%%/day"):format(math.floor(idle / (24 * DAY))) or ""), st == "live" and K.good or K.accent)
@@ -31093,6 +31214,7 @@ local function detail(body, kit, n, x, me)
 	line("Bid / ask", fp(bid) .. " / " .. fp(T.Ask(x, now)))
 	line("Market cap", kit.money(p * x.N))
 	line("Earnings (24 h avg)", kit.money(x.E) .. "/hr")
+	line("Sector mix (price multiple)", ("×%.2f"):format(x.mx or 1))
 	line("Shares in the pool", sh(x.pool) .. " of " .. sh(x.pub))
 	if hd and (hd.dv or 0) > 0 then
 		line("Dividends received", kit.money(hd.dv), K.good)
@@ -31200,6 +31322,7 @@ local function appUI(body, kit)
 			local r = kit.row(body, n)
 			kit.text(r, ("%s%s%s · %s"):format(x.tk, x.u == me and " (you)" or "", st ~= "live" and (" · " .. st) or "", (hd and (hd.q or 0) > 0) and (kit.money(hd.q * (hd.px or 0)) .. " held") or (kit.money(p * x.N) .. " cap")), 12, K.ink, kit.SANS, 1)
 			kit.text(r, ("%s %s%.1f%%"):format(fp(p), pr >= 0 and "+" or "", pr * 100), 13, pr >= 0 and K.good or K.bad, kit.MONO, 2)
+			pcall(T.Spark, r, T.Hist(HIST, x.id, x, now), 30, 3, 20)
 			n += 1
 			kit.pill(kit.buttons(body, n), "Open " .. x.tk, "chip", function()
 				ui.sel = x.id
@@ -38516,6 +38639,23 @@ end
 -- out of the pull, so a rally isn't pulled down while it runs.
 -- hist (optional): the 60-step sparkline lists.
 Market.REV = { k0 = 0.002, kv = 0.07, sk = 1 }
+-- web mktStep war drift by sector (war = tension() / 100 of the master world): above 20% defence and energy climb (+0.002 x war a
+-- step), travel falls (-0.003 x war), everything else slips (-0.0008 x war). Market.TENS is the master's world tension (0..100) set
+-- by Shared/WWar.lua from the shared "wars" doc; nil = unknown (no drift). With the Roblox pull to p0 a lasting drift settles at
+-- about drift / k in log price instead of running away.
+Market.TENS = nil
+function Market.WarDrift(a, tens)
+	local war = (tonumber(tens) or 0) / 100
+	if war <= 0.2 then
+		return 0
+	end
+	if a.sec == "defense" or a.sec == "energy" then
+		return 0.002 * war
+	elseif a.sec == "travel" then
+		return -0.003 * war
+	end
+	return -0.0008 * war
+end
 function Market.Step(px, hist, MK)
 	local news = {}
 	local ev, rb = MK and MK.evx, MK and MK.xb2
@@ -38528,13 +38668,17 @@ function Market.Step(px, hist, MK)
 		if a.s == Market.XRPB.sym and type(rb) == "table" and not rb["end"] and type(rb.lf) == "number" and rb.lf > 0 then
 			base *= rb.lf
 		end
+		local dv = MK and MK.dv
+		if type(dv) == "table" and (dv.s == "*" or dv.s == a.s) and type(dv.lf) == "number" and dv.lf > 0 then
+			base *= dv.lf -- the dev event factor is left out of the pull, like the rally
+		end
 		local d = math.log(base / p) -- > 0 below the start price
 		local shock = 0
 		if math.random() < 0.004 then
 			shock = (math.random() < math.clamp(0.5 + d * Market.REV.sk, 0.1, 0.9) and 1 or -1) * a.vol * 4
 		end
 		local k = math.max(Market.REV.k0, Market.REV.kv * a.vol)
-		p = math.max(a.p0 * 0.05, p * math.exp(k * d + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
+		p = math.max(a.p0 * 0.05, p * math.exp(k * d + Market.WarDrift(a, Market.TENS) + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
 		px[a.s] = p
 		if hist then
 			local h = hist[a.s] or {}
@@ -38861,6 +39005,84 @@ function Market.Room(st, sym, px, isDev)
 		return a[1] < b[1]
 	end)
 	return math.max(0, r[1][1]), r[1][2]
+end
+
+-- ===== Dev market event (web dvmF / dvmStep / dvmStop / data-dev dvgo) =====
+-- v = { t0, dur (s), d (1 boom / -1 crash), z (share: crash max 0.95, boom max 100 = +10000%), s ("*" or a symbol), lf }
+Market.DVM = { zc = 0.95, zb = 100, durMin = 60, durMax = 3600 }
+function Market.DvmF(v, now)
+	if type(v) ~= "table" or not tonumber(v.t0) or not tonumber(v.dur) or v.dur <= 0 then
+		return 1
+	end
+	local t = (now - v.t0) / v.dur
+	if t <= 0 or t >= 1 then
+		return 1
+	end
+	local function ease(x)
+		return x * x * (3 - 2 * x)
+	end
+	local sh = t < 0.2 and ease(t * 5) or t < 0.55 and 1 or ease((1 - t) / 0.45)
+	return v.d > 0 and 1 + v.z * sh or 1 - v.z * sh
+end
+local function dvSyms(v)
+	local o = {}
+	for _, a in ipairs(Market.ASSETS) do
+		if v.s == "*" or v.s == a.s then
+			table.insert(o, a.s)
+		end
+	end
+	return o
+end
+-- cleaned request from the client / record: d "b"|"c" or 1|-1, z in percent, minutes; nil when invalid
+function Market.DvmReq(d, sym, zPct, mins, now)
+	d = (d == "b" or d == 1) and 1 or (d == "c" or d == -1) and -1 or nil
+	zPct, mins = tonumber(zPct), tonumber(mins)
+	if not d or not zPct or not mins or zPct ~= zPct or mins ~= mins then
+		return nil
+	end
+	local ok = sym == "*"
+	for _, a in ipairs(Market.ASSETS) do
+		ok = ok or a.s == sym
+	end
+	if not ok then
+		return nil
+	end
+	local z = math.clamp(zPct / 100, 0.01, d > 0 and Market.DVM.zb or Market.DVM.zc)
+	return { t0 = now, dur = math.clamp(math.floor(mins * 60), Market.DVM.durMin, Market.DVM.durMax), d = d, z = z, s = sym, lf = 1 }
+end
+-- web dvmStep (runner only): applies the factor change since last step; returns a news line when it ends
+function Market.DvmStep(MK, now)
+	local v = MK.dv
+	if type(v) ~= "table" then
+		return nil
+	end
+	local f = Market.DvmF(v, now)
+	for _, x in ipairs(dvSyms(v)) do
+		if MK.px[x] then
+			MK.px[x] = math.max(0.01, MK.px[x] * f / (v.lf or 1))
+		end
+	end
+	v.lf = f
+	if now - v.t0 >= v.dur then
+		MK.dv = nil
+		return "Markets: the dev market event is over, prices back to normal"
+	end
+	return nil
+end
+-- web dvmStop: undo the factor still in the price
+function Market.DvmStop(MK)
+	local v = MK.dv
+	if type(v) ~= "table" then
+		return
+	end
+	if v.lf and v.lf ~= 1 then
+		for _, x in ipairs(dvSyms(v)) do
+			if MK.px[x] then
+				MK.px[x] = math.max(0.01, MK.px[x] / v.lf)
+			end
+		end
+	end
+	MK.dv = nil
 end
 
 return Market
@@ -39900,6 +40122,46 @@ return M
       </Item>
       <Item class="ModuleScript" referent="77">
         <Properties>
+          <string name="Name">MktDev</string>
+          <string name="Source"><![CDATA[-- Dev market event (web dvmHtml / data-dev dvgo / dvstop) on the shared market. The handler (Main.server.lua mktdev) checks the
+-- dev account first; this module validates the numbers (Market.DvmReq) and hands them to the SharedMarket lease path.
+local RS = game:GetService("ReplicatedStorage")
+local Market = require(RS:WaitForChild("Shared"):WaitForChild("Market"))
+local Http = game:GetService("HttpService")
+local D = {}
+function D.Act(MKT, kind, d, sym, z, mins)
+	local sm = MKT.sm
+	if not sm then
+		return false, "Market not ready"
+	end
+	local now = os.time()
+	local q
+	if kind == "dvgo" then
+		q = Market.DvmReq(d, sym, z, mins, now)
+		if not q then
+			return false, "Pick crash or boom, a stock (or all), a size and 1-60 minutes"
+		end
+	elseif kind == "dvstop" then
+		q = { stop = true, t0 = now }
+	else
+		return false, "Unknown"
+	end
+	q.id = Http:GenerateGUID(false)
+	local ok, how = sm:DevMkt(q)
+	if not ok then
+		return false, how
+	end
+	if q.stop then
+		return true, how == "now" and "Dev market event stopped" or "Stop sent to the server that runs the market"
+	end
+	return true, ("Dev: %s %s%d%% on %s for %d min%s"):format(q.d > 0 and "boom" or "crash", q.d > 0 and "+" or "-", math.floor(q.z * 100 + 0.5), q.s == "*" and "all stocks and crypto" or q.s, q.dur // 60, how == "now" and "" or " (starts with the market server's next write)")
+end
+return D
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="78">
+        <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
 -- A module exposes: KEY, APP = {key, name, hex, emoji} (optional phone app), Act(s, ctx, a, ...), Tick(s, log, ctx) (every 5 s),
@@ -39985,7 +40247,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -39999,7 +40261,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -41110,7 +41372,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">ObUI</string>
           <string name="Source"><![CDATA[-- Client-only bank sheets (web obTabs2 "an" Analytics with obChart, and "cu" Customers with the obCust detail sheet), shown under the
@@ -41306,7 +41568,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -42176,7 +42438,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -42567,7 +42829,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -42747,7 +43009,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -43478,7 +43740,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -44406,7 +44668,7 @@ local function appUI(body, kit)
 	for _, x in ipairs(s.shops or {}) do
 		local b = Retail.ByKey[x.k]
 		if b and not x.cn then
-			local v = Retail.Value(b, Data.Cities[x.city], x.level or 1) * (x.cm or 1)
+			local v = Retail.Value(b, Data.Cities[x.city], x.level or 1, x.ls) * (x.cm or 1)
 			local fee = P.Fee(v)
 			n += 1
 			local r = kit.row(body, n)
@@ -44439,7 +44701,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -46202,7 +46464,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -46560,7 +46822,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -47007,7 +47269,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -47694,7 +47956,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">Pulse</string>
           <string name="Source"><![CDATA[-- Shared world pulse across every Roblox server (wave 7): the live strike feed and government announcements.
@@ -48028,7 +48290,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -48372,7 +48634,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">Report</string>
           <string name="Source"><![CDATA[-- Weekly empire report (web wrS, wrSeg, wrDay, wrHtml 12368-12392). Rules only; the card is the "📊 Report" tab of the Head
@@ -48635,7 +48897,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -48836,7 +49098,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -49327,9 +49589,47 @@ Retail.XFREE = 20
 function Retail.XCost(b, c, s, ci)
 	return math.floor(Retail.Cost(b, c) * (1 + math.max(0, Retail.Count(s, ci, b.key) - Retail.XFREE) * 0.03) + 0.5)
 end
--- Resale value: 75% of everything paid in.
-function Retail.Value(b, c, lv)
-	local x = Retail.Cost(b, c)
+-- web renting (index.html ~791): RENT = value / 60 per hour, FIT = 20% fit-out paid up front; transport hubs (tr) pay at most 80%
+-- of baseline Lv1 profit. x.ls marks a rented unit (web S.lease[city][k]); one lease per type per city, like the web.
+Retail.RENT, Retail.FIT = 1 / 60, 0.2
+Retail.TR = { taxico = true, busline = true, trucking = true, rail = true, port = true, airline = true, airport = true } -- web BIZ tr:1
+-- web rentBase
+function Retail.RentBase(b, c)
+	local sz = c.size or 3
+	local f = (b.key == "airport" or b.key == "airline") and (sz >= 5 and 1.25 or sz <= 2 and 0.8 or 1) or 1
+	return math.floor(b.gross * 0.85 * f * Retail.DEMAND[sz] - b.up * 1.15 * Retail.PRICE[sz] + 0.5)
+end
+-- web bizRent; potential(b,c,1) = this city's Lv1 profit (Retail.Profit of a fresh unit)
+function Retail.Rent(b, c, ci, s)
+	local r = math.floor(Retail.Cost(b, c) * Retail.RENT + 0.5)
+	if not Retail.TR[b.key] then
+		return r
+	end
+	local pot = Retail.Profit({ k = b.key, city = ci, level = 1 }, s, 1)
+	return math.max(0, math.min(r, math.floor(math.min(Retail.RentBase(b, c), pot) * 0.8 + 0.5)))
+end
+-- web rentTotal (shop half): rented units pay rent, not in an uninhabitable city
+function Retail.RentTotal(s)
+	local r = 0
+	for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+		if x.ls and b and c and not (s.unh and require(Shared:WaitForChild("Civil")).Unh(s, x.city)) then
+			r += Retail.Rent(b, c, x.city, s)
+		end
+	end
+	return r
+end
+function Retail.Leased(s, ci, k)
+	for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+		if x.ls and x.city == ci and x.k == k then
+			return x
+		end
+	end
+	return nil
+end
+-- Resale value: 75% of everything paid in (web uVal: a rented unit counts only its fit-out).
+function Retail.Value(b, c, lv, ls)
+	local x = Retail.Cost(b, c) * (ls and Retail.FIT or 1)
 	for l = 1, lv - 1 do
 		x += Retail.UpCost(b, c, l)
 	end
@@ -49413,7 +49713,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -50112,7 +50412,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="96">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -50334,7 +50634,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="97">
+      <Item class="ModuleScript" referent="98">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -50617,7 +50917,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="98">
+      <Item class="ModuleScript" referent="99">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -50732,7 +51032,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="99">
+      <Item class="ModuleScript" referent="100">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -50842,6 +51142,17 @@ function S.Clean(raw, now)
 	if fin(raw.wwx) then
 		r.wwx = raw.wwx
 	end
+	for _, k in ipairs({ "dv", "dvq" }) do -- dev market event (web m.dv) and a pending start / stop from a non-runner (dvq)
+		local v = raw[k]
+		if type(v) == "table" and fin(v.t0) and (v.stop == true or (fin(v.dur) and fin(v.z) and (v.d == 1 or v.d == -1) and type(v.s) == "string")) then
+			local q = v.stop == true and { stop = true, t0 = v.t0 } or Market.DvmReq(v.d, v.s, v.z * 100, v.dur / 60, v.t0)
+			if q then
+				q.lf = k == "dv" and fin(v.lf) and v.lf > 0 and v.lf or 1
+				q.id = type(v.id) == "string" and v.id:sub(1, 64) or nil
+				r[k] = q
+			end
+		end
+	end
 	local b = raw.xb2
 	if type(b) == "table" and fin(b.t0) and b.t0 <= now + 30 and fin(b.lf) and b.lf >= 1 and b.lf <= Market.XRPB.peak + 1 then
 		r.xb2 = { t0 = b.t0, lf = b.lf, ["end"] = b.e == true or nil }
@@ -50872,6 +51183,9 @@ function S.Pack(MK, lease, seq, now, news)
 		rec.evx = { sec = MK.evx.sec, lf = MK.evx.lf }
 	end
 	rec.wwx = tonumber(MK.wwx) -- World War crash applied (Shared/WWar.lua, Market.WwStep)
+	if type(MK.dv) == "table" then
+		rec.dv = { t0 = MK.dv.t0, dur = MK.dv.dur, d = MK.dv.d, z = MK.dv.z, s = MK.dv.s, lf = MK.dv.lf or 1 }
+	end
 	if type(MK.xb2) == "table" then
 		rec.xb2 = { t0 = MK.xb2.t0, lf = MK.xb2.lf or 1, e = MK.xb2["end"] == true }
 	end
@@ -50990,6 +51304,7 @@ function SM:adopt(rec, now, force)
 	end
 	MK.evx = rec.evx and { sec = rec.evx.sec, lf = rec.evx.lf } or nil
 	MK.wwx = rec.wwx
+	MK.dv = rec.dv and table.clone(rec.dv) or nil
 	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl"),
 	-- also when the record still holds an older, ended rally; for a minute at most, and never against a rally running there
 	local mine, rb = MK.xb2, rec.xb2
@@ -51128,6 +51443,9 @@ function SM:write(now, lease)
 			if o and o.day and MK.day and o.day > MK.day then
 				other = o
 				return nil
+			end
+			if o and o.dvq then
+				self:dvApply(o.dvq)
 			end
 			seq = (o and o.seq or self.rseq) + 1
 			return S.Pack(MK, lease, seq, now, self.news)
@@ -51272,6 +51590,10 @@ function SM:Run(now, wev)
 		news = Market.Step(MK.px, MK.hist, MK) -- MK: the pull to p0 leaves the event / rally factor out
 		Market.WevStep(MK, now, wev and wev(now)) -- web wevMk, before the RPL step like web mktStep
 		Market.WwStep(MK, Market.WW) -- web wwarStocks: the shared World War crash / armistice bounce, once each
+		local dvEnd = Market.DvmStep(MK, now) -- web dvmStep, after the rally like web mktStep
+		if dvEnd then
+			table.insert(news, dvEnd)
+		end
 		local cool = Market.RplStep(MK, now)
 		local h = MK.hist[Market.XRPB.sym]
 		if h and #h > 0 then
@@ -51289,6 +51611,40 @@ function SM:Run(now, wev)
 		table.insert(news, line)
 	end
 	return news, all or sa
+end
+
+-- the dev market event (web data-dev dvgo / dvstop). q = Market.DvmReq(...) or { stop = true }, with a unique id. Applied once per id.
+function SM:dvApply(q)
+	local MK = self.MKT
+	if type(q) ~= "table" or (q.id and q.id == self.dvDone) then
+		return false
+	end
+	self.dvDone = q.id
+	Market.DvmStop(MK)
+	if not q.stop then
+		MK.dv = { t0 = q.t0, dur = q.dur, d = q.d, z = q.z, s = q.s, lf = 1 }
+	end
+	return true
+end
+-- from the dev's server: the runner applies it now; any other server leaves it in the record for the runner's next write (dvq)
+function SM:DevMkt(q)
+	if self:Steps() then
+		return self:dvApply(q), "now"
+	end
+	if not self.ds or not self:hasBudget("UpdateAsync") then
+		return false, "The shared market can't be reached right now"
+	end
+	local ok = pcall(function()
+		self.ds:UpdateAsync(S.KEY, function(old)
+			if type(old) ~= "table" then
+				return nil
+			end
+			local rec = table.clone(old)
+			rec.dvq = q.stop and { stop = true, t0 = q.t0, id = q.id } or { t0 = q.t0, dur = q.dur, d = q.d, z = q.z, s = q.s, id = q.id }
+			return rec
+		end)
+	end)
+	return ok, ok and "queued" or "The shared market can't be reached right now"
 end
 
 -- BindToClose: the runner stores the market one last time and frees the lease so another server takes over at once. From here on
@@ -51324,7 +51680,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="100">
+      <Item class="ModuleScript" referent="101">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -51542,6 +51898,46 @@ function Sites.Install(handlers)
 		s.nextId += 1
 		return true, ("Opened %s in %s"):format(b.name, c.name)
 	end
+	-- web data-rent (index.html:1189): open the first unit of a type here on rented premises, paying the 20% fit-out now and
+	-- Retail.Rent every hour (Economy.LandRent); data-own: pay the other 80% to own the premises
+	function handlers.rentshop(player, s, key, ci)
+		ci = tonumber(ci)
+		local b, c = Retail.ByKey[key], ci and Data.Cities[ci]
+		if not (b and c) then
+			return false, "Unknown business"
+		end
+		local why = Travel.Here(s, ci) or Retail.Block(b, c, ci, s)
+		if why ~= "" then
+			return false, why
+		end
+		if Retail.Count(s, ci, key) > 0 then
+			return false, "You already run one here: buy more units instead"
+		end
+		local p = Retail.Cost(b, c) * Retail.FIT
+		if (s.cash or 0) < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		s.shops = s.shops or {}
+		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1, ls = true })
+		s.nextId += 1
+		return true, ("Renting premises for %s in %s"):format(b.name, c.name)
+	end
+	function handlers.ownshop(player, s, key, ci)
+		ci = tonumber(ci)
+		local b, c = Retail.ByKey[key], ci and Data.Cities[ci]
+		local x = b and c and Retail.Leased(s, ci, key)
+		if not x then
+			return false, "Nothing rented here"
+		end
+		local p = Retail.Cost(b, c) * (1 - Retail.FIT)
+		if (s.cash or 0) < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		x.ls = nil
+		return true, ("You now own the %s premises. No more rent."):format(string.lower(b.name))
+	end
 	-- web buyN (index.html:1275): open 5/10/15/20/25 more of a type you already own here, same price and rules as one at a time
 	function handlers.buyshopn(player, s, key, ci, n)
 		ci, n = tonumber(ci), tonumber(n)
@@ -51594,7 +51990,7 @@ function Sites.Install(handlers)
 		for i = #(s.shops or {}), 1, -1 do
 			local x = s.shops[i]
 			if x.city == ci and Retail.ByKey[x.k] then
-				v += Retail.Value(Retail.ByKey[x.k], c, x.level) * (x.cm or 1)
+				v += Retail.Value(Retail.ByKey[x.k], c, x.level, x.ls) * (x.cm or 1)
 				table.remove(s.shops, i)
 				n += 1
 			end
@@ -51632,7 +52028,7 @@ function Sites.Install(handlers)
 	function handlers.sellshop(player, s, id)
 		for i, x in ipairs(s.shops or {}) do
 			if x.id == id then
-				local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) * (x.cm or 1) + 0.5)
+				local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level, x.ls) * (x.cm or 1) + 0.5)
 				s.cash += v
 				table.remove(s.shops, i)
 				return true, ("Sold %s for $%d"):format(Retail.ByKey[x.k].name, v)
@@ -51699,7 +52095,7 @@ function Sites.Install(handlers)
 		if q - dep > 0 then
 			Retail.Order(x, q - dep, os.time(), own)
 		end
-		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. %s in %s min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), own and "Your trucks deliver" or "Carrier delivers", tostring(Retail.ORDER_S / 60 * (own and 0.5 or 1)))
+		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. %s in %s min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), own and "Your trucks deliver" or "Carrier delivers", ("%g"):format(Retail.ORDER_S / 60 * (own and 0.5 or 1)))
 	end
 	-- web data-supm: switch supplier deliveries between a hired carrier (6% fee) and your own trucking network
 	function handlers.supmode(player, s)
@@ -52048,7 +52444,7 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="101">
+      <Item class="ModuleScript" referent="102">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -52350,7 +52746,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="102">
+      <Item class="ModuleScript" referent="103">
         <Properties>
           <string name="Name">SpaceNet</string>
           <string name="Source"><![CDATA[-- Shared space world across every Roblox server (wave 10). Web systems (index.html):
@@ -53045,7 +53441,7 @@ return N
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="103">
+      <Item class="ModuleScript" referent="104">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -53704,7 +54100,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="104">
+      <Item class="ModuleScript" referent="105">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -54458,7 +54854,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="105">
+      <Item class="ModuleScript" referent="106">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -54550,15 +54946,22 @@ T.S1 = { base = 800, perKm = 8, drive = { [0] = 0, 4, 3.5, 3, 2.5, 2 }, atk = 0.
 } }
 -- Private jets and boats kept for your own use (web LUX jet/boat rows). Upkeep per game day (1 real hour).
 T.LUX = {
-	{ k = "jet", n = "Light jet", cost = 2.5e6, up = 6000, spd = 0.7 },
-	{ k = "bizjet", n = "Long-range business jet", cost = 20e6, up = 40000, spd = 0.6 },
-	{ k = "sonic", n = "Supersonic jet", cost = 90e6, up = 160000, spd = 0.4 },
-	{ k = "hsonic", n = "Supersonic flagship jet", cost = 150e9, up = 250e6, spd = 0.2 },
-	{ k = "speed", n = "Speedboat", cost = 120000, up = 250, sea = 60, max = 1500 },
-	{ k = "yacht", n = "Motor yacht", cost = 4e6, up = 9000, sea = 90 },
-	{ k = "superyacht", n = "Superyacht", cost = 30e6, up = 60000, sea = 130 },
-	{ k = "hydro", n = "Hydrofoil superyacht", cost = 65e6, up = 120000, sea = 200 },
+	{ k = "condo", g = "Homes", n = "Beach condo", cost = 250000, up = 300, gr = 3800, vac = 25 },
+	{ k = "pent", g = "Homes", n = "City penthouse", cost = 900000, up = 1200, gr = 13700, vac = 35 },
+	{ k = "mansion", g = "Homes", n = "Hillside mansion", cost = 3000000, up = 5000, gr = 40000, vac = 50 },
+	{ k = "estate", g = "Homes", n = "Private island estate", cost = 12000000, up = 20000, gr = 145000, vac = 70 },
+	{ k = "jet", g = "Planes", n = "Light jet", cost = 2.5e6, up = 6000, gr = 40000, vac = 40, spd = 0.7 },
+	{ k = "bizjet", g = "Planes", n = "Long-range business jet", cost = 20e6, up = 40000, gr = 290000, vac = 60, spd = 0.6 },
+	{ k = "sonic", g = "Planes", n = "Supersonic jet", cost = 90e6, up = 160000, gr = 1150000, vac = 80, spd = 0.4 },
+	{ k = "hsonic", g = "Planes", n = "Supersonic flagship jet", cost = 150e9, up = 250e6, gr = 1.7e9, vac = 100, spd = 0.2 },
+	{ k = "heli", g = "Planes", n = "Private helicopter", cost = 1500000, up = 3500, gr = 24000, vac = 30, heli = true },
+	{ k = "speed", g = "Boats", n = "Speedboat", cost = 120000, up = 250, gr = 1900, vac = 20, sea = 60, max = 1500 },
+	{ k = "yacht", g = "Boats", n = "Motor yacht", cost = 4e6, up = 9000, gr = 61000, vac = 55, sea = 90 },
+	{ k = "superyacht", g = "Boats", n = "Superyacht", cost = 30e6, up = 60000, gr = 420000, vac = 75, sea = 130 },
+	{ k = "hydro", g = "Boats", n = "Hydrofoil superyacht", cost = 65e6, up = 120000, gr = 830000, vac = 80, sea = 200 },
+	{ k = "cruise", g = "Ships", n = "Cruise ship", cost = 150e6, up = 400000, gr = 2300000, vac = 90 },
 }
+T.LUXVAC = 12 * 3600 -- web luxvac: 12 game days (DAYMS = 1 real hour) between vacations on one item
 T.LK = {}
 for _, x in ipairs(T.LUX) do
 	T.LK[x.k] = x
@@ -54592,6 +54995,8 @@ function T.GovSt(s)
 	s.g1 = s.g1 or { lv = 0 }
 	s.s1 = s.s1 or { lv = 0 }
 	s.luxv = s.luxv or {}
+	s.luxb = type(s.luxb) == "table" and s.luxb or {} -- chartered items (web S.lux[i].biz); s.luxv = kept for yourself
+	s.luxvac = type(s.luxvac) == "table" and s.luxvac or {}
 	return s
 end
 local function jetSpd(s)
@@ -54874,8 +55279,13 @@ function T.Tick(s, log)
 	if not t or os.time() < t.arr then
 		return
 	end
-	s.loc = { city = t.to }
 	s.trip = nil
+	if t.lcl then -- web runTrip, local ride: "Arrived at <spot>"
+		s.loc = { city = t.to, lat = tonumber(t.lat), lon = tonumber(t.lon), spot = t.lbl }
+		table.insert(log, "Arrived at " .. tostring(t.lbl))
+		return
+	end
+	s.loc = { city = t.to }
 	table.insert(log, ("%s in %s · Welcome to %s"):format(t.mode == "plane" and "Landed" or "Arrived", Data.Cities[t.to].name, Data.Cities[t.to].name))
 end
 function T.Car(s, a, k)
@@ -54909,29 +55319,8 @@ function T.GovAct(s, a, k)
 		s.cash -= c
 		return true
 	end
-	if a == "luxbuy" or a == "luxsell" then
-		local x = T.LK[k]
-		if not x then
-			return false, "Pick one"
-		end
-		local at = table.find(s.luxv, k)
-		if a == "luxsell" then
-			if not at then
-				return false, "You don't own that"
-			end
-			table.remove(s.luxv, at)
-			s.cash += x.cost * 0.8
-			return true, x.n .. " sold for " .. money(x.cost * 0.8)
-		end
-		if at then
-			return false, "You already own one"
-		end
-		local ok, e = pay(x.cost, x.n)
-		if not ok then
-			return false, e
-		end
-		table.insert(s.luxv, k)
-		return true, "The " .. string.lower(x.n) .. " is yours"
+	if a == "luxbuy" or a == "luxsell" or a == "luxmode" or a == "luxvac" then
+		return T.LuxAct(s, a, k, os.time())
 	end
 	if not T.Gov(s) then
 		return false, "Government transport is for office holders: win an office first"
@@ -55011,14 +55400,249 @@ function T.Day(s, log)
 	for _, k in ipairs(s.luxv) do
 		cost += T.LK[k] and T.LK[k].up or 0
 	end
+	cost -= T.LuxNet(s) -- web luxIncome: chartered items earn gr - up
 	s.cash -= cost
 	return cost
 end
+-- web luxIncome, charter half: what chartered items net (gr - up). Roblox pays it with the other luxury upkeep in T.Day.
+function T.LuxNet(s)
+	local v = 0
+	for _, k in ipairs(type(s.luxb) == "table" and s.luxb or {}) do
+		local x = T.LK[k]
+		if x then
+			v += x.gr - x.up
+		end
+	end
+	return v
+end
+-- web life luxbuy / luxsell / luxmode / luxvac (2071-2075)
+function T.LuxAct(s, a, k, now)
+	T.GovSt(s)
+	local x = T.LK[k]
+	if not x then
+		return false, "Pick one"
+	end
+	local pv, pb = table.find(s.luxv, k), table.find(s.luxb, k)
+	if a == "luxbuy" then
+		if pv or pb then
+			return false, "You already own one"
+		end
+		if s.cash < x.cost then
+			return false, x.n .. " costs " .. money(x.cost)
+		end
+		s.cash -= x.cost
+		table.insert(s.luxv, k)
+		return true, "Bought: " .. x.n
+	end
+	if not (pv or pb) then
+		return false, "You don't own that"
+	end
+	if a == "luxsell" then
+		if pv then
+			table.remove(s.luxv, pv)
+		else
+			table.remove(s.luxb, pb)
+		end
+		s.luxvac[k] = nil
+		s.cash += x.cost * 0.8
+		return true, ("Sold %s for %s"):format(x.n, money(x.cost * 0.8))
+	elseif a == "luxmode" then
+		if pv then
+			table.remove(s.luxv, pv)
+			table.insert(s.luxb, k)
+			return true, x.n .. " now runs as a charter business"
+		end
+		table.remove(s.luxb, pb)
+		table.insert(s.luxv, k)
+		return true, x.n .. " is kept for you"
+	elseif a == "luxvac" then
+		if pb then
+			return false, "It's chartered out: keep it for yourself first"
+		end
+		local at = tonumber(s.luxvac[k]) or 0
+		if now < at + T.LUXVAC then
+			return false, ("Next vacation in %d h"):format(math.ceil((at + T.LUXVAC - now) / 3600))
+		end
+		s.need = s.need or { h = 100, f = 100, m = 100 }
+		s.luxvac[k] = now
+		s.need.m = math.min(100, (s.need.m or 0) + x.vac)
+		s.need.f = math.min(100, (s.need.f or 0) + math.floor(x.vac / 2 + 0.5))
+		return true, ("Vacation on your %s: mood %d%%"):format(string.lower(x.n), math.floor(s.need.m + 0.5))
+	end
+	return false, "Unknown action"
+end
+-- web rideOptions (17153): rides inside the city you're in. Spots = web airportPos / stationPos (autoPos with hash01) and the centre.
+local function fnv01(str)
+	local h = 2166136261
+	for i = 1, #str do
+		h = bit32.bxor(h, string.byte(str, i))
+		h = (bit32.band(h, 0xffff) * 16777619 + (bit32.rshift(h, 16) * 16777619) % 65536 * 65536) % 4294967296
+	end
+	return (h % 100000) / 100000
+end
+T.Hash01 = fnv01
+local function autoPos(key, c, rmin, rmax)
+	local a, r = fnv01(key .. "a") * math.pi * 2, rmin + fnv01(key .. "r") * (rmax - rmin)
+	return c.lat + math.sin(a) * r / 111, c.lon + math.cos(a) * r / 111 / math.cos(math.rad(c.lat))
+end
+function T.Spots(ci)
+	local c = Data.Cities[ci]
+	local o = {}
+	if T.Airport(ci) then
+		local la, lo = autoPos("airport:" .. (ci - 1), c, 14, 24) -- web city ids are 0-based
+		table.insert(o, { id = "air", label = "Airport", lat = la, lon = lo })
+	end
+	local la, lo = autoPos("station:" .. (ci - 1), c, 0.3, 1.2)
+	table.insert(o, { id = "stn", label = "Central station", lat = la, lon = lo })
+	table.insert(o, { id = "ctr", label = "City centre", lat = c.lat, lon = c.lon })
+	return o
+end
+function T.Pos(s)
+	local ci = T.Loc(s)
+	local c = Data.Cities[ci]
+	return tonumber(s.loc.lat) or c.lat, tonumber(s.loc.lon) or c.lon
+end
+function T.Rides(s, spot)
+	local la, lo = T.Pos(s)
+	local km = math.sqrt(((spot.lat - la) * 111) ^ 2 + ((spot.lon - lo) * 111 * math.cos(math.rad(la))) ^ 2)
+	local o = {}
+	if km < 4 then
+		table.insert(o, { m = "walk", n = "Walk", price = 0, sec = km * 60 })
+	end
+	table.insert(o, { m = "cbus", n = "City bus", price = 3.25, sec = 30 + km * 15 })
+	table.insert(o, { m = "taxi", n = "Taxi", price = math.floor((4 + 1.9 * km) * 100 + 0.5) / 100, sec = 15 + km * 8 })
+	if table.find(type(s.luxv) == "table" and s.luxv or {}, "heli") then -- web luxHeli: a kept (not chartered) helicopter
+		table.insert(o, { m = "heli", n = "Your helicopter", price = math.floor((20 + km * 6) * 100 + 0.5) / 100, sec = 8 + km * 1.5 })
+	end
+	local car = s.car and T.CK[s.car.k]
+	if car then
+		table.insert(o, { m = "drive", n = "Your car", price = math.floor(km * car.fuel * 100 + 0.5) / 100, sec = 10 + km * 7 / car.f })
+	end
+	return km, o
+end
+-- web startTrip(dest, opt, local=true): owner discounts (bus line on the city bus, taxi company on taxis), cash, a local trip
+function T.Ride(s, spotId, m, jailed, now)
+	if jailed then
+		return false, "You can't travel from prison"
+	end
+	if s.trip then
+		return false, "You're already travelling"
+	end
+	local ci = T.Loc(s)
+	local spot
+	for _, x in ipairs(T.Spots(ci)) do
+		if x.id == spotId then
+			spot = x
+		end
+	end
+	if not spot then
+		return false, "Pick a place"
+	end
+	local _, o = T.Rides(s, spot)
+	local opt
+	for _, x in ipairs(o) do
+		if x.m == m then
+			opt = x
+		end
+	end
+	if not opt then
+		return false, "No such ride"
+	end
+	local f, why, price = 1, "", opt.price
+	if m == "cbus" and ownIn(s, ci, "busline") then
+		f, why = 0.5, "your bus line"
+	elseif m == "taxi" and ownIn(s, ci, "taxico") then
+		f, why = 0.5, "your taxi company"
+	end
+	if f < 1 then
+		price = math.floor(price * f * 100 + 0.5) / 100
+	end
+	if (s.cash or 0) < price then
+		return false, "You need " .. money(price) .. " for that"
+	end
+	s.cash -= price
+	if type(s.bunk) == "table" and s.bunk.inb then
+		s.bunk.inb = false
+	end
+	s.trip = { mode = m, n = opt.n, from = ci, to = ci, dep = now, arr = now + math.max(1, opt.sec), lcl = true, lbl = spot.label, lat = spot.lat, lon = spot.lon,
+		flat = (T.Pos(s)), flon = select(2, T.Pos(s)) }
+	return true, ("%s to %s%s"):format(opt.n, spot.label, f < 1 and (" · %d%% off with %s"):format(math.floor((1 - f) * 100 + 0.5), why) or "")
+end
+
 return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="106">
+      <Item class="ModuleScript" referent="107">
+        <Properties>
+          <string name="Name">TravelUI</string>
+          <string name="Source"><![CDATA[-- Travel app pieces kept out of Main.client.lua (lazily required): web rideOptions "🚗 Ride" tab and the full LUX list (luxHtml).
+local RS = game:GetService("ReplicatedStorage")
+local Travel = require(RS:WaitForChild("Shared"):WaitForChild("Travel"))
+local U = {}
+-- c = { row, text, pill, buttonRow, section, act, money, T, SANS, state }
+function U.Rides(body, n, c)
+	local s, T = c.state, c.T
+	if s.trip then
+		return n
+	end
+	local ci = Travel.Loc(table.clone(s))
+	n += 1
+	c.section(body, "🚗 Ride · getting around " .. tostring(c.city) .. (s.loc and s.loc.spot and (" · at " .. s.loc.spot) or ""), n)
+	for _, sp in ipairs(Travel.Spots(ci)) do
+		local km, o = Travel.Rides(s, sp)
+		n += 1
+		local r = c.row(body, n)
+		c.text(r, ("%s · %.1f km away"):format(sp.label, km), 13, T.ink, c.SANS, 1)
+		local br = c.buttonRow(r, 2)
+		for _, x in ipairs(o) do
+			local id, m = sp.id, x.m
+			c.pill(br, ("%s · %s · %ds"):format(x.n, x.price > 0 and c.money(x.price) or "free", math.max(1, math.floor(x.sec + 0.5))), (s.cash or 0) < x.price and "ghost" or "chip", function()
+				c.act("travel", "ride", id, m)
+			end)
+		end
+	end
+	return n
+end
+function U.Lux(body, n, c)
+	local s, T = c.state, c.T
+	local now, g0 = os.time(), nil
+	n += 1
+	c.text(body, "Keep an item for yourself to take vacations (restores mood and food), or charter it out for income. Upkeep is paid either way. Sells back for 80%.", 12, T.muted, c.SANS, n)
+	for _, x in ipairs(Travel.LUX) do
+		if x.g ~= g0 then
+			g0 = x.g
+			n += 1
+			c.text(body, "<b>" .. g0 .. "</b>", 13, T.ink, c.SANS, n)
+		end
+		n += 1
+		local rl = c.row(body, n)
+		local kept = table.find(s.luxv or {}, x.k) ~= nil
+		local biz = table.find(s.luxb or {}, x.k) ~= nil
+		local perk = x.spd and (" · flights free, " .. math.floor((1 - x.spd) * 100 + 0.5) .. "% faster") or x.sea and (" · sail " .. x.sea .. " km/min" .. (x.max and (" up to " .. x.max .. " km") or "")) or x.heli and " · fly across town" or ""
+		local k = x.k
+		if not (kept or biz) then
+			c.text(rl, ("%s · %s · upkeep %s/day · charter nets %s/day%s"):format(x.n, c.money(x.cost), c.money(x.up), c.money(x.gr - x.up), perk), 12, T.ink, c.SANS, 1)
+			c.pill(c.buttonRow(rl, 2), "Buy " .. c.money(x.cost), (s.cash or 0) < x.cost and "ghost" or "solid", function() c.act("travel", "luxbuy", k) end)
+		else
+			local cd = ((s.luxvac or {})[k] or 0) + Travel.LUXVAC - now
+			c.text(rl, biz and ("%s · Chartered · earning %s/day after upkeep"):format(x.n, c.money(x.gr - x.up))
+				or ("%s · Personal · upkeep %s/day%s%s"):format(x.n, c.money(x.up), perk, cd > 0 and (" · next vacation in " .. math.ceil(cd / 3600) .. " h") or ""), 12, T.good, c.SANS, 1)
+			local br = c.buttonRow(rl, 2)
+			if not biz then
+				c.pill(br, "Vacation", cd > 0 and "ghost" or "solid", function() c.act("travel", "luxvac", k) end)
+			end
+			c.pill(br, biz and "Keep for me" or "Run as business", "chip", function() c.act("travel", "luxmode", k) end)
+			c.pill(br, "Sell " .. c.money(x.cost * 0.8), "ghost", function() c.act("travel", "luxsell", k) end)
+		end
+	end
+	return n
+end
+return U
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="108">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -55394,7 +56018,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="107">
+      <Item class="ModuleScript" referent="109">
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
@@ -55892,8 +56516,11 @@ function WW.Install(deps)
 			end
 			if master then
 				setWW(master.wwar)
+				req("Market").TENS = req("War").Tension(master) -- web tension() of the master world: sector war drift
 			elseif docOk then
 				setWW(doc and doc.ww)
+				local okT, tv = pcall(req("War").Tension, { wars = type(doc) == "table" and type(doc.list) == "table" and doc.list or {} })
+				req("Market").TENS = okT and tv or nil
 			end -- else unknown: Market.WW stays as it was (nil before the first good read)
 			for p, s in pairs(deps.states) do
 				if deps.joinOk == nil or deps.joinOk(p) then
@@ -56038,7 +56665,7 @@ return WW
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="108">
+      <Item class="ModuleScript" referent="110">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -56756,7 +57383,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="109">
+      <Item class="ModuleScript" referent="111">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -57628,7 +58255,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="110">
+      <Item class="ModuleScript" referent="112">
         <Properties>
           <string name="Name">Weekly</string>
           <string name="Source"><![CDATA[-- Shared weekly auction house and world-event leaderboard across every Roblox server (wave 10). Web systems (index.html):
@@ -58212,7 +58839,7 @@ return W
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="111">
+      <Item class="ModuleScript" referent="113">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -58323,7 +58950,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="112">
+      <Item class="ModuleScript" referent="114">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -58428,7 +59055,7 @@ function GX.Val(s, ci)
 	for _, x in ipairs(s.shops or {}) do
 		local bz = Retail.ByKey[x.k]
 		if x.city == ci and bz then
-			v += Retail.Value(bz, c, x.level or 1) / 0.75
+			v += Retail.Value(bz, c, x.level or 1, x.ls) / 0.75
 		end
 	end
 	return v
@@ -58988,7 +59615,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="113">
+      <Item class="ModuleScript" referent="115">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -59180,11 +59807,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="114">
+  <Item class="ServerScriptService" referent="116">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="115">
+    <Item class="Script" referent="117">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -59552,7 +60179,7 @@ local function netWorth(s)
 	end
 	w += Companies.Total(s)
 	for _, x in ipairs(s.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1, x.ls) * (x.cm or 1)
 	end
 	for _, pl in ipairs(s.plots or {}) do
 		w += pl.lease and 0 or Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
@@ -59949,7 +60576,7 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
-function handlers.mktdev(player, s, kind)
+function handlers.mktdev(player, s, kind, ...)
 	if not Economy.IsDev(player) then
 		return false, "Dev only"
 	end
@@ -59963,7 +60590,7 @@ function handlers.mktdev(player, s, kind)
 		MKT.crash = nil
 		return true, "Dev: crash ended"
 	end
-	return false, "Unknown"
+	return require(Shared:WaitForChild("MktDev")).Act(MKT, kind, ...)
 end
 function handlers.sky(player, s, a, x, y)
 	return RealEstate.Act(s, a, x, y)
@@ -60018,6 +60645,9 @@ function handlers.travel(player, s, a, x, m)
 		return Travel.Go(s, tonumber(x), m, UG.Jailed(s), function(n)
 			return War.Lvl(s, n)
 		end)
+	end
+	if a == "ride" then
+		return Travel.Ride(s, x, m, UG.Jailed(s), os.time())
 	end
 	if a == "buy" or a == "sell" then
 		return Travel.Car(s, a, x)
@@ -61350,7 +61980,7 @@ do
 			end,
 			value = function(x)
 				local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
-				return (b and c) and Retail.Value(b, c, x.level or 1) * (x.cm or 1) or 0
+				return (b and c) and Retail.Value(b, c, x.level or 1, x.ls) * (x.cm or 1) or 0
 			end,
 			block = function(k, ci)
 				local b, c = Retail.ByKey[k], Data.Cities[ci]
@@ -62951,7 +63581,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="116">
+    <Item class="ModuleScript" referent="118">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -63496,15 +64126,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="117">
+  <Item class="StarterPlayer" referent="119">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="118">
+    <Item class="StarterPlayerScripts" referent="120">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="119">
+      <Item class="LocalScript" referent="121">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -63829,7 +64459,7 @@ local function netWorth()
 		w += Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
 	end
 	for _, x in ipairs(state.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1, x.ls) * (x.cm or 1)
 	end
 	for _, b in ipairs(state.biz) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -64402,9 +65032,14 @@ shopRows = function(parent, filterCity, order)
 					act("upshop", x.id)
 				end)
 			end
-			pill(br, "Sell " .. money(Retail.Value(b, c, x.level) * (x.cm or 1)), "ghost", function()
+			pill(br, "Sell " .. money(Retail.Value(b, c, x.level, x.ls) * (x.cm or 1)), "ghost", function()
 				act("sellshop", x.id)
 			end)
+			if x.ls then -- web "Rented · $/hr" tag and data-own (pay the other 80%)
+				pill(br, ("Rented · %s/hr · Own premises %s"):format(money(Retail.Rent(b, c, x.city, state)), money(Retail.Cost(b, c) * (1 - Retail.FIT))), "chip", function()
+					act("ownshop", x.k, x.city)
+				end)
+			end
 			do
 				local cs = (state.cos and state.cos.l) or {}
 				if #cs > 1 then
@@ -64433,7 +65068,8 @@ shopRows = function(parent, filterCity, order)
 				text(r, ("%s: %d %s (%.1f h left)%s"):format(S.n, math.floor(x.stock or 0), S.u, hrs, ((x.opf or 1) < 1 and " · running below full speed" or "") .. (x.ord and " · order on the way" or "")), 12, hrs < 2 and T.bad or T.muted, SANS, 7)
 				local sr = buttonRow(r, 8)
 				local q = math.ceil(rate * 12)
-				pill(sr, ("Restock 12 h %s"):format(money(q * Retail.UnitCost(x, c) * Retail.SupFee(state, x.city))), "chip", function()
+				local dq = x.k == "gasstation" and math.min(q, math.floor(((state.inv or {})[tostring(x.city)] or {}).fuel or 0)) or 0 -- server: depot fuel first, fee only on (q - depot)
+				pill(sr, ("Restock 12 h %s"):format(money((q - dq) * Retail.UnitCost(x, c) * Retail.SupFee(state, x.city))), "chip", function()
 					act("restock", x.id, 12)
 				end)
 				pill(sr, state.supMode == "own" and (Retail.OwnSup(state, x.city) and "Own trucks: free, half time" or "Own network (no trucking here: carrier +6%)") or "Hired carrier +6%", "chip", function()
@@ -64761,6 +65397,12 @@ local function shopPage(parent, ci)
 				sheetBody:SetAttribute("buyH", sheetBody.AbsoluteCanvasSize.Y)
 				act("buyshop", b.key, ci)
 			end)
+			if Retail.Count(state, ci, b.key) == 0 then -- web data-rent: 20% fit-out now + hourly rent; ⚠ when rent exceeds Lv1 profit
+				local fit, rn = Retail.Cost(b, c) * Retail.FIT, Retail.Rent(b, c, ci, state)
+				pill(buttonRow(r, 4), ("Rent · %s + %s/hr%s"):format(money(fit), money(rn), rn > est and " ⚠" or ""), state.cash >= fit and "chip" or "ghost", function()
+					act("rentshop", b.key, ci)
+				end)
+			end
 			if Retail.Count(state, ci, b.key) > 0 then -- web buyN: +5 to +25
 				local br5 = buttonRow(r, 5)
 				for _, k in ipairs({ 5, 10, 15, 20, 25 }) do
@@ -67963,7 +68605,7 @@ local function renderPhone(target, appKey, plain)
 		local here = state.loc and state.loc.city or Travel.Loc(table.clone(state))
 		local tr = state.trip
 		if tr then
-			text(body, ("✈ %s to %s · arriving in %d min"):format(tr.n, Data.Cities[tr.to].name, math.max(0, math.ceil((tr.arr - os.time()) / 60))), 15, T.ink, BOLD, 1)
+			text(body, tr.lcl and ("🚗 %s to %s · arriving in %ds"):format(tr.n, tostring(tr.lbl), math.max(0, math.ceil(tr.arr - os.time()))) or ("✈ %s to %s · arriving in %d min"):format(tr.n, Data.Cities[tr.to].name, math.max(0, math.ceil((tr.arr - os.time()) / 60))), 15, T.ink, BOLD, 1)
 		else
 			text(body, ("📍 You're in %s, %s. You must be there in person to buy or rent somewhere."):format(Data.Cities[here].name, Data.Cities[here].country), 14, T.ink, BOLD, 1)
 		end
@@ -68032,6 +68674,7 @@ local function renderPhone(target, appKey, plain)
 			filter()
 		end)
 		filter()
+		n = require(Shared:WaitForChild("TravelUI")).Rides(body, n, { row = row, text = text, pill = pill, buttonRow = buttonRow, section = section, act = act, money = money, T = T, SANS = SANS, state = state, city = Data.Cities[here].name })
 		n += 1
 		section(body, "🚗 Cars", n)
 		for _, c in ipairs(Travel.CARS) do
@@ -68085,15 +68728,8 @@ local function renderPhone(target, appKey, plain)
 			end
 		end
 		n += 1
-		section(body, "🛩 Private jets and boats", n)
-		for _, x in ipairs(Travel.LUX) do
-			n += 1
-			local rl = row(body, n)
-			local mine = table.find(gs.luxv, x.k) ~= nil
-			text(rl, ("%s · %s · %s/day%s%s"):format(x.n, money(x.cost), money(x.up), x.spd and (" · flights free, " .. math.floor((1 - x.spd) * 100) .. "% faster") or (" · sail " .. x.sea .. " km/min" .. (x.max and (" up to " .. x.max .. " km") or "")), mine and " · yours" or ""), 12, mine and T.good or T.ink, SANS, 1)
-			local k = x.k
-			pill(buttonRow(rl, 2), mine and "Sell (80%)" or "Buy", mine and "ghost" or "solid", function() act("travel", mine and "luxsell" or "luxbuy", k) end)
-		end
+		section(body, "🛩 Luxury: homes, jets, boats, cruise ship", n)
+		n = require(Shared:WaitForChild("TravelUI")).Lux(body, n, { row = row, text = text, pill = pill, buttonRow = buttonRow, section = section, act = act, money = money, T = T, SANS = SANS, state = state })
 	elseif app == "stocks" then
 		local mf = RS:FindFirstChild("Market")
 		local px = {}
@@ -68792,7 +69428,7 @@ local function bdPage(body)
 		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
 		if b and c and (BD.city == nil or x.city == BD.city) then
 			local p = HQ.ShopProfit(state, x)
-			local v = Retail.Value(b, c, x.level) * (x.cm or 1)
+			local v = Retail.Value(b, c, x.level, x.ls) * (x.cm or 1)
 			local pr = {}
 			if x.nostaff then
 				table.insert(pr, "No staff")
@@ -70884,12 +71520,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="120">
+  <Item class="Workspace" referent="122">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="121">
+    <Item class="Part" referent="123">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -70916,7 +71552,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="122">
+    <Item class="SpawnLocation" referent="124">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
