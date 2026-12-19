@@ -858,17 +858,86 @@ do
 	openCase(sa)
 	local ok, msg = AT.Force(sa, CI, {})
 	check("Force refused while a case waits", not ok and sa.ml.pr == nil and sa.ml.cs ~= nil, msg)
-	-- the record says bribed (paid from a newer save) but this save still has the case sent: settled, nothing charged
+	-- the record says bribed (charged on a newer save) but this save still has the case sent: never charged, so charged here
 	local id = sa.ml.cs.id
 	local x = store.val[KEY].cs[id]
 	x.st, x.bribe = "bribed", 1
 	local cash0 = sa.cash
 	clock += Case.GONE + 1
 	Case.Sweep(sa, ctxA(), ST)
-	check("stale save vs finished record: case settled, nothing applied", sa.ml.cs == nil and sa.ml.pr == nil and sa.cash == cash0 and #sa.ml.ob == 0)
-	force(0)
-	AT.Hour(sa, {}, false)
-	check("stale save: new antitrust rolls go on", sa.ml.cs ~= nil and sa.ml.cs.id == nil)
+	check("stale save vs finished record: charged from the record, case closed", sa.ml.cs == nil and sa.ml.pr == nil and sa.cash == cash0 - 1 and #sa.ml.ob == 0, cash0 - sa.cash)
+	check("stale save: cooldown as on the normal path", sa.ml.cd[tostring(CI)] == clock + D.cd)
+end
+
+-- ---------- 14. a stale save on a second server (no session lock) pays what the record says was paid (reviewer blocker) ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	-- deal: server A charges and writes bribed; server B loaded the save from before the charge
+	local sa = player(1e7)
+	local id, bribe = dealCase(sa, Ld)
+	local stale = copy(sa) -- B's GetAsync: the save from before A's charge
+	local cash0, lc0 = sa.cash, Ld.cash
+	Case.Sweep(sa, ctxA(), ST) -- A: charged, saved, record bribed
+	check("14: A charged and wrote bribed", sa.cash == cash0 - bribe and only() and only().st == "bribed")
+	clock += 30
+	Case.Sweep(stale, ctxA(), ST)
+	check("14: within the 2 min grace the stale save waits", stale.ml.cs ~= nil and stale.cash == cash0)
+	clock += Case.GONE
+	local lg = Case.Sweep(stale, ctxA(), ST)
+	check("14: B's stale save charged the bribe from the record", stale.cash == cash0 - bribe and stale.ml.cs == nil, cash0 - stale.cash)
+	check("14: B's charge logged", has(lg, "to make the " .. C1.name .. " case go away"))
+	check("14: B queues no second answer", #stale.ml.ob == 0)
+	Case.Sweep(Ld, ctxL(), ST)
+	check("14: Leader credited at most the charge", Ld.cash - lc0 <= cash0 - stale.cash and Ld.cash == lc0 + bribe)
+	check("14: money conserved (B's save survives, A's is overwritten)", stale.cash + Ld.cash == cash0 + lc0)
+	local c1 = stale.cash
+	Case.Sweep(stale, ctxA(), ST)
+	Case.Sweep(stale, ctxA(), ST)
+	check("14: a double sweep charges nothing more", stale.cash == c1)
+	-- the Leader's sweep ran before B's: the case is gone from the record, B's stale save then goes to the AI (web mlSweep)
+
+	-- probe paid: A opens the Leader's probe and pays; B's stale save has the case still sent
+	clock += D.cd + 10
+	sa = stale
+	openCase(sa)
+	id = sa.ml.cs.id
+	local fine = sa.ml.cs.fine
+	Case.Sweep(Ld, ctxL(), ST)
+	clock += 60
+	Case.Rule(Ld, ctxL(), ST, id, "o", {})
+	stale = copy(sa)
+	cash0, lc0 = sa.cash, Ld.cash
+	clock += 60
+	Case.Sweep(sa, ctxA(), ST) -- A: probe opened
+	AT.Act(sa, "fine", false, {})
+	Case.Sweep(sa, ctxA(), ST) -- A: paid written
+	check("14p: A paid and wrote paid", sa.cash == cash0 - fine and only() and only().st == "paid" and only().fine == fine)
+	clock += Case.GONE + 1
+	Case.Sweep(stale, ctxA(), ST)
+	check("14p: B's stale save charged the fine", stale.cash == cash0 - fine and stale.ml.cs == nil and stale.ml.pr == nil, cash0 - stale.cash)
+	Case.Sweep(Ld, ctxL(), ST)
+	check("14p: Leader credited the fine once, money conserved", Ld.cash == lc0 + fine and stale.cash + Ld.cash == cash0 + lc0)
+	local c2 = stale.cash
+	Case.Sweep(stale, ctxA(), ST)
+	check("14p: a double sweep charges nothing more", stale.cash == c2)
+	-- a dev account's stale save pays nothing
+	local sd = copy(stale)
+	clock += D.cd + 10
+	sd.ml.cs = { city = CI, n = N, fine = 1000, at = clock - Case.GONE - 1, st = "s", id = "8:8:8", by = B }
+	store.val[KEY].cs["8:8:8"] = { id = "8:8:8", u = A, by = B, c = N, st = "bribed", city = CI, fine = 1000, bribe = 400, at = clock - Case.GONE - 1, nm = "Accused" }
+	local c3 = sd.cash
+	Case.Sweep(sd, ctxA(true), ST)
+	check("14d: dev stale save pays nothing, case closed", sd.cash == c3 and sd.ml.cs == nil)
+	-- a stale bribe can't be more than 40% of the save's own fine
+	local sb = copy(stale)
+	sb.ml.cs = { city = CI, n = N, fine = 1000, at = clock - Case.GONE - 1, st = "s", id = "8:8:8", by = B }
+	store.val[KEY].cs["8:8:8"].bribe = 1500
+	store.val[KEY].cs["8:8:8"].fine = 5000
+	local c4 = sb.cash
+	Case.Sweep(sb, ctxA(), ST)
+	check("14c: stale bribe capped at 40% of the save's fine", sb.cash == c4 - 400, c4 - sb.cash)
 end
 
 print(("atcase: %d passed, %d failed"):format(pass, fail))

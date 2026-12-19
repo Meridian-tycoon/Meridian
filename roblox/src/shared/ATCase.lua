@@ -14,7 +14,9 @@
 -- and bounded, a record from a newer build is never overwritten). Reads are cached 10 s per server.
 -- Accused side (s.ml.cs / s.ml.ob, see Antitrust.lua): the state is charged first and the player's save written (ctx.save), and
 -- only then is the record marked paid / bribed, so a lost write or a crash can only lose the Leader's credit, never charge twice
--- or credit money nobody paid. Every sweep and ruling stops after each DataStore yield if the player left (ctx.alive). Leader side: s.ml.ib (open cases for the
+-- or credit money nobody paid. Every sweep and ruling stops after each DataStore yield if the player left (ctx.alive: the state is
+-- still states[p] and p is still in the game). A stale save loaded on another server (no session lock) that still has the case
+-- sent while the record says paid / bribed was never charged: its sweep charges it from the record. Leader side: s.ml.ib (open cases for the
 -- Government app card), s.ml.rl (what this Leader ruled, by case id), s.ml.cr (case ids already credited), s.ml.lc / hb (the
 -- country this save is listed as Leader of, last heartbeat). The credit is min(what the Leader ruled, what the accused paid).
 -- Store down: Antitrust.lua hands every new case to the AI government at once (AT.Live false), and a case already sent goes to
@@ -238,6 +240,15 @@ local function saved(ctx)
 	end
 	return live(ctx)
 end
+-- an answer for this case is already queued: it was charged on this save
+local function queued(m, id)
+	for _, e in ipairs(m.ob) do
+		if type(e) == "table" and e.id == id then
+			return true
+		end
+	end
+	return false
+end
 local function cityName(ci)
 	local c = req("GameData").Cities[ci]
 	return c and c.name or "a city"
@@ -329,10 +340,7 @@ function C.Sweep(s, ctx, st)
 				ch = true
 				-- the charge, the closed case and the answer to write change s together (no yield in between), so a save has all
 				-- or none of them; an answer already queued for this case means it was charged: never charge it again
-				local had = false
-				for _, e in ipairs(m.ob) do
-					had = had or (type(e) == "table" and e.id == cs.id)
-				end
+				local had = queued(m, cs.id)
 				AT.Done(s, ci)
 				if not had then
 					local v = AT.Fine(s, math.min(math.max(0, d.bribe or 0), r0(math.max(0, cs.fine) * D.bribe)), nil, true, ctx.dev, log)
@@ -343,10 +351,20 @@ function C.Sweep(s, ctx, st)
 					end
 				end
 			elseif (d.st == "paid" or d.st == "bribed") and now - cs.at > C.GONE then
-				-- a stale save (from before this case was answered) against a finished record: settled, nothing applied, so it
-				-- doesn't hold up new antitrust rolls until the record drops the case; the Leader credits it as usual
+				-- a stale save against a settled record: another server charged this case and wrote paid / bribed, then this
+				-- older save was loaded (no session lock) and will overwrite the charged one. A save that holds the charge has
+				-- m.cs == nil (the charge and Done change s together), so this save was never charged: charge it here from the
+				-- record (what the Leader is credited from), capped as on the normal path (40% of the fine / the fine, never
+				-- below 0 cash, dev pays nothing), and close the case. A second sweep finds m.cs == nil: never charged twice.
 				ch = true
-				m.cs = nil
+				local had = queued(m, cs.id)
+				AT.Done(s, ci)
+				if not had then
+					local br = d.st == "bribed"
+					local amt = br and math.min(math.max(0, d.bribe or 0), r0(math.max(0, cs.fine) * D.bribe)) or math.min(math.max(0, d.fine), math.max(0, cs.fine))
+					local v = AT.Fine(s, amt, not br and n or nil, true, ctx.dev, log)
+					note(log, (br and "You paid %s to make the %s case go away" or "Antitrust fine of %s for your dominance of %s"):format(money(v), cityName(ci)))
+				end
 			elseif d.st == "p" and now - d.at > D.wait then
 				ch = true
 				m.cs = nil
@@ -713,7 +731,7 @@ function C.Roblox(E)
 	-- saves states[p] and returns true only on a successful SetAsync)
 	local function ctx(p, s)
 		local function alive()
-			return E.st[p] == s
+			return E.st[p] == s and p.Parent ~= nil -- p.Parent: a player who left (PlayerRemoving's save still yielding) is gone
 		end
 		return { uid = p.UserId, name = p.Name, now = os.time(), clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
 			return alive() and E.sv ~= nil and E.sv(p) == true and alive() -- alive again: E.sv yields
