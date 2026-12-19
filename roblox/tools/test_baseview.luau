@@ -419,6 +419,35 @@ do
 	player.Character = character
 end
 
+-- the base disappears from the save mid-visit: BaseView.Sync leaves through the client's room handler (Interior.OnUse
+-- "exit", which also brings the HUD back), with a toast; everything is restored as Exit does
+do
+	local s = save()
+	local back = hrp.CFrame
+	local c0, d0 = created, destroyed
+	check("enter for base-gone", I.Enter("base", s) == true)
+	local used, toast
+	I.OnUse = function(a)
+		used = a
+		I.Exit()
+	end
+	BV.Toast = function(m)
+		toast = m
+	end
+	local s2 = copy(s)
+	s2.mbase = nil
+	check("base gone: Sync leaves", BV.Sync(s2) == false and not I.Active() and I.Key() == nil)
+	check("base gone: through Interior.OnUse exit", used == "exit")
+	check("base gone: toast", type(toast) == "string")
+	check("base gone: restored", hrp.CFrame == back and Lighting.ClockTime == 3 and created - c0 == destroyed - d0)
+	-- a client handler that does not close the base still ends the visit
+	I.OnUse = function() end
+	BV.Enter(s)
+	BV.Sync({ cash = 1 })
+	check("base gone: left even if OnUse kept it open", not BV.Active() and created - c0 == destroyed - d0)
+	I.OnUse, BV.Toast = nil, nil
+end
+
 -- every land size builds and cleans up fully
 for _, z in ipairs(SIZES) do
 	local s = save()

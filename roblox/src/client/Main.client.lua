@@ -5604,6 +5604,7 @@ do
 			end,
 		})
 	end
+	require(Shared:WaitForChild("BaseView")).Toast = showToast -- e.g. "Your military base is gone" while visiting it
 	Interior.OnUse = function(a, label)
 		if a == "pc" then
 			openPresPC()
@@ -5920,7 +5921,9 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	roomUI.ready = true
 	updateNeeds()
 	if Interior.Key() == "base" then -- at the base: rebuild its buildings only if levels / builds changed (BaseView.Sync)
-		require(Shared:WaitForChild("BaseView")).Sync(s)
+		pcall(function() -- an error in the base view must not stop render() below
+			require(Shared:WaitForChild("BaseView")).Sync(s)
+		end)
 	end
 	if light or UIS:GetFocusedTextBox() then
 		cashLabel.Text = money(state.cash)

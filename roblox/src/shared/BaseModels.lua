@@ -407,20 +407,28 @@ function BM.Sig(m, now, low)
 	return table.concat(t, "|")
 end
 
+BM.CLOCKMAX = 99 * 3600 -- the countdown never shows more than 99 hours (a junk or far-off finish time)
 -- "1:05:09" / "4:07" style countdown
 function BM.Clock(sec)
-	sec = math.max(0, math.floor(sec))
+	sec = tonumber(sec) or 0
+	if sec ~= sec then
+		sec = 0
+	end
+	sec = math.floor(math.clamp(sec, 0, BM.CLOCKMAX))
 	local h, mi, se = math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60
 	if h > 0 then
 		return ("%d:%02d:%02d"):format(h, mi, se)
 	end
 	return ("%d:%02d"):format(mi, se)
 end
--- the label over a building under construction
+-- the label over a building under construction (now: server time, BaseView.Now)
 function BM.Timer(k, b, now)
 	local lv, up, left = BM.Eff(b, now)
 	if not up then
 		return ("✅ %s · Lv %d"):format(BM.NAME[k] or k, lv)
+	end
+	if lv >= BM.LVMAX then -- already at the top level: no "→ Lv 11"
+		return ("🏗 %s · Lv %d\n%s left"):format(BM.NAME[k] or k, lv, BM.Clock(left))
 	end
 	return ("🏗 %s → Lv %d\n%s left"):format(BM.NAME[k] or k, lv + 1, BM.Clock(left))
 end

@@ -199,6 +199,18 @@ function BV.Spawn(sz)
 	return { 0, 0, H - 12 }, { 0, 0, 0 }
 end
 
+-- Server time for the build timers and finish checks, so the view agrees with the server's Office.BaseTick
+-- (workspace:GetServerTimeNow(), as Main.client uses for server time); os.time() if it is unavailable (tests inject a clock).
+function BV.Now()
+	local ok, t = pcall(function()
+		return workspace:GetServerTimeNow()
+	end)
+	if ok and type(t) == "number" and t == t then
+		return t
+	end
+	return os.time()
+end
+
 -- Can the player visit right now? Pure apart from BV.Busy (another Interior room open).
 BV.Busy = function()
 	local ok, I = pcall(function()
@@ -212,7 +224,7 @@ function BV.Can(s, now)
 		return false, "You have no military base yet"
 	end
 	local tr = s.trip
-	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or os.time()) then
+	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or BV.Now()) then
 		return false, "You're travelling. Visit the base once you land"
 	end
 	if BV.Busy() then
@@ -272,14 +284,14 @@ function BV.Sig(s, now)
 	if type(m) ~= "table" then
 		return ""
 	end
-	return BM().Sig(m, now or os.time(), BV.Low(s))
+	return BM().Sig(m, now or BV.Now(), BV.Low(s))
 end
 
 -- Builds the buildings into a new Model "Buildings" (not parented). Returns model, part count and the timer labels
 -- { k, label } of the builds in progress (a BillboardGui over the scaffolding, counting down from b.to; no server calls),
 -- and the part tuples (web metres, for BV.Unstick).
 function BV.Buildings(s, now)
-	now = now or os.time()
+	now = now or BV.Now()
 	local m = s.mbase
 	local low = BV.Low(s)
 	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
@@ -318,7 +330,8 @@ function BV.Buildings(s, now)
 	return model, #P + #L, labels, P
 end
 
--- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count.
+-- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count,
+-- the Buildings model and the timer labels.
 function BV.Build(s, now)
 	local m = s.mbase
 	local low = BV.Low(s)
@@ -351,20 +364,28 @@ function BV.Build(s, now)
 	pp.MaxActivationDistance = 12
 	pp.Parent = a
 	pp.Triggered:Connect(function()
-		local ok, I = pcall(function()
-			return require(script.Parent:WaitForChild("Interior"))
-		end)
-		if ok and I.OnUse then
-			I.OnUse("exit", "🚪 Leave the base")
-		else
-			BV.Exit()
-		end
+		BV.Leave()
 	end)
 	a.Parent = model
 	cnt += 1
 	local sp = BV.Spawn(m.sz)
 	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt, bld, labels
 end
+
+-- Leave through the client's room handler (Interior.OnUse "exit": Interior.Exit, the room bar hidden, the HUD back), or
+-- straight through BV.Exit if the client has not set one (or its handler left the base open).
+function BV.Leave()
+	local ok, I = pcall(function()
+		return require(script.Parent:WaitForChild("Interior"))
+	end)
+	if ok and type(I) == "table" and I.OnUse then
+		I.OnUse("exit", "🚪 Leave the base")
+	end
+	if cur then
+		BV.Exit()
+	end
+end
+BV.Toast = nil -- set by the client: function(msg) shows a short toast
 
 local function controls(on)
 	pcall(function()
@@ -395,7 +416,7 @@ function BV.Enter(s)
 	if not (hrp and hum) then
 		return false, "Your character hasn't loaded yet. Try again in a moment"
 	end
-	local now = os.time()
+	local now = BV.Now()
 	local model, spawn, _, bld, labels = BV.Build(s, now)
 	model.Parent = workspace
 	cur = {
@@ -417,7 +438,7 @@ function BV.Enter(s)
 			if cur ~= c then
 				break
 			end
-			BV.Tick(os.time())
+			pcall(BV.Tick, BV.Now()) -- an error in one tick must not kill the timer thread
 		end
 	end)
 	Lighting.Ambient = Color3.fromRGB(150, 150, 150)
@@ -546,13 +567,21 @@ local function unstick(P, sz)
 end
 
 -- New state from the server (Main.client's State handler) or the 1-second loop: rebuild only if BV.Sig changed. Only the
--- buildings are rebuilt; a different land size rebuilds the whole compound in place. After a rebuild a character caught
--- inside a new solid part is lifted out (BV.Unstick). Returns true if anything was rebuilt.
+-- buildings are rebuilt; a different land size rebuilds the whole compound in place and moves the character to the new
+-- spawn. After a rebuild a character caught inside a new solid part is lifted out (BV.Unstick). If the base is gone from
+-- the save, the visit ends (BV.Leave) with a toast. Returns true if anything was rebuilt.
 function BV.Sync(s, now)
-	if not cur or type(s) ~= "table" or type(s.mbase) ~= "table" then
+	if not cur or type(s) ~= "table" then
 		return false
 	end
-	now = now or os.time()
+	if type(s.mbase) ~= "table" then
+		BV.Leave()
+		if BV.Toast then
+			pcall(BV.Toast, "Your military base is gone, so you've left it")
+		end
+		return false
+	end
+	now = now or BV.Now()
 	cur.s = s
 	local sig = BV.Sig(s, now)
 	if sig == cur.sig then
@@ -564,6 +593,7 @@ function BV.Sync(s, now)
 		model.Parent = workspace
 		cur.model:Destroy()
 		cur.model, cur.bld, cur.labels, cur.sz = model, bld, labels, s.mbase.sz
+		toSpawn(s.mbase.sz)
 	else
 		cur.bld:Destroy()
 		local bld, _, labels, P = BV.Buildings(s, now)
@@ -579,8 +609,11 @@ function BV.Tick(now)
 	if not cur then
 		return
 	end
-	now = now or os.time()
+	now = now or BV.Now()
 	BV.Sync(cur.s, now)
+	if not cur then
+		return
+	end
 	local b = cur.s.mbase.b or {}
 	for _, l in ipairs(cur.labels) do
 		l.label.Text = BM().Timer(l.k, b[l.k], now)

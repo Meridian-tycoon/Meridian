@@ -585,7 +585,7 @@ do
 	local old = workspaceStub:GetChildren()[1]
 	check("Sync with a new land size: rebuilt", BV.Sync(s3, NOW + 3726) == true)
 	check("one compound in the workspace, old one destroyed", #workspaceStub:GetChildren() == 1 and workspaceStub:GetChildren()[1] ~= old and rawget(old, "_dead") == true)
-	check("Sync without a base does nothing", BV.Sync({}, NOW) == false)
+	check("Sync with no save does nothing", BV.Sync(nil, NOW) == false and BV.Active())
 	BV.Exit()
 	check("Exit: loop cancelled", nthreads() == 0)
 	check("Exit: everything destroyed", created - c0 == destroyed - d0, ("%d/%d"):format(created - c0, destroyed - d0))
@@ -627,7 +627,7 @@ for _, z in ipairs(SIZES) do
 	check("clean exit " .. z, created - c0 == destroyed - d0 and nthreads() == 0 and nlive() == 0)
 end
 
--- ---------- a character caught inside a building when it is rebuilt ----------
+-- ---------- review fixes: character caught in a rebuild, land size change, base gone, loop errors, clock, server time ----------
 local SCv, Ov = BV.SC, BV.O
 local function world(x, y, z) -- compound metres -> studs
 	return vec(Ov[1] + x * SCv, Ov[2] + y * SCv, Ov[3] + z * SCv)
@@ -655,12 +655,16 @@ local function padOf(m, H, now, k)
 		end
 	end
 end
-local T = NOW
+local T = NOW + 100000 -- server clock far from os.time(), so a view still on os.time() would fail these checks
+workspaceStub._p.GetServerTimeNow = function()
+	return T
+end
+check("BV.Now reads workspace:GetServerTimeNow()", BV.Now() == T)
 
 -- standing on a scaffold slab when the build finishes: lifted out of the new building
 for _, k in ipairs(BM.KEYS) do
 	if k ~= "air" then
-		T = NOW
+		T = NOW + 100000
 		local s = base("Large", { [k] = { lv = 0, to = T + 5 } })
 		BV.Enter(s)
 		local pd = padOf(s.mbase, 125, T, k)
@@ -671,7 +675,7 @@ for _, k in ipairs(BM.KEYS) do
 		local P1 = BM.Layout(s.mbase, 125, T + 5, false)
 		local caught = inSolid(P1, pos)
 		T = T + 5
-		BV.Tick(T)
+		BV.Tick(BV.Now())
 		local now = hrp.CFrame.Position
 		check("scaffold: outside every solid part after the build finishes " .. k, not inSolid(P1, now), ("%.1f %.1f %.1f"):format(now.X, now.Y, now.Z))
 		if caught then
@@ -690,7 +694,7 @@ end
 
 -- hugging a wall during an upgrade: the building grows 4 % when it finishes and the character is moved out
 do
-	T = NOW
+	T = NOW + 200000
 	local s = base("Large", { bar = { lv = 5, to = T + 5 } })
 	BV.Enter(s)
 	local P5, _, own = BM.Layout(s.mbase, 125, T, false)
@@ -705,7 +709,7 @@ do
 	local P6 = BM.Layout(s.mbase, 125, T + 5, false)
 	check("wall case is real: not inside before, inside the grown barracks", not inSolid(P5, pos) and inSolid(P6, pos))
 	T = T + 5
-	BV.Tick(T)
+	BV.Tick(BV.Now())
 	local now = hrp.CFrame.Position
 	check("wall: moved out of the grown building", now ~= pos and not inSolid(P6, now))
 	BV.Exit()
@@ -713,14 +717,14 @@ end
 
 -- not overlapping anything: a build finishing elsewhere leaves the character where it is
 do
-	T = NOW
+	T = NOW + 300000
 	local s = base("Large", { bar = { lv = 2, to = T + 5 }, lab = { lv = 0, to = T + 5 } })
 	BV.Enter(s)
 	local at = cf(world(0, 0, 40) + vec(0, GROUND - Ov[2] + 3, 0)) -- on the access road
 	hrp.CFrame = at
 	local c = created
 	T = T + 5
-	BV.Tick(T)
+	BV.Tick(BV.Now())
 	check("clear: rebuilt but not moved", created > c and hrp.CFrame == at)
 	BV.Exit()
 end
@@ -739,7 +743,122 @@ do
 	check("Unstick: no free spot within 6 lifts -> spawn", BV.Unstick(tower, world(0, 0, 0) + vec(0, 3, 0)) == "spawn")
 end
 
-check("unstick block: clean", nlive() == 0 and nthreads() == 0 and not BV.Active(), nlive())
+-- (a) a new land size rebuilds the compound and moves the character to the new spawn
+do
+	T = NOW + 400000
+	local s = base("Small", { bar = { lv = 2 } })
+	BV.Enter(s)
+	hrp.CFrame = cf(world(20, 0, 20) + vec(0, 5, 0))
+	local s2 = copy(s)
+	s2.mbase.sz = "Vast"
+	check("size change: rebuilt", BV.Sync(s2) == true)
+	local sp = BV.Spawn("Vast")
+	local want = world(sp[1], 0, sp[3]) + vec(0, 4, 0)
+	local p = hrp.CFrame.Position
+	check("size change: moved to the new spawn", p.X == want.X and p.Y == want.Y and p.Z == want.Z, ("%.1f %.1f"):format(p.X, p.Z))
+	BV.Exit()
+end
+
+-- (b) the base disappears from the save mid-visit: the visit ends like Exit, with a toast
+do
+	local s = base("Medium", { bar = { lv = 1, to = T + 99 } })
+	hrp.CFrame = cf(vec(5, 260, 5))
+	local back = hrp.CFrame
+	local c0, d0 = created, destroyed
+	local msg
+	BV.Toast = function(m)
+		msg = m
+	end
+	BV.Enter(s)
+	local s2 = copy(s)
+	s2.mbase = nil
+	check("base gone: Sync returns false", BV.Sync(s2) == false)
+	check("base gone: visit ended", not BV.Active() and nthreads() == 0)
+	check("base gone: everything destroyed", created - c0 == destroyed - d0 and #workspaceStub:GetChildren() == 0)
+	check("base gone: character back, lighting and zoom restored", hrp.CFrame == back and Lighting.ClockTime == 3 and player.CameraMaxZoomDistance == 400)
+	check("base gone: toast shown", type(msg) == "string" and #msg > 0)
+	BV.Toast = nil
+	BV.Enter(s)
+	check("base gone without a toast helper: still leaves", BV.Sync({ cash = 1 }) == false and not BV.Active())
+	check("not a table: ignored", (function()
+		BV.Enter(s)
+		local r = BV.Sync(nil) == false and BV.Active()
+		BV.Exit()
+		return r
+	end)())
+end
+
+-- (c) an error inside a tick does not kill the 1-second loop
+do
+	T = NOW + 500000
+	local s = base("Medium", { rad = { lv = 0, to = T + 3 } })
+	BV.Enter(s)
+	local th = next(threads)
+	local timer = BM.Timer
+	local calls, waits = 0, 0
+	BM.Timer = function()
+		calls += 1
+		error("boom")
+	end
+	local wait0 = Task.wait
+	Task.wait = function()
+		waits += 1
+		if waits > 3 then
+			BV.Exit()
+		end
+	end
+	local ok, err = pcall(th.fn)
+	Task.wait, BM.Timer = wait0, timer
+	check("loop survives errors in a tick", ok and calls == 3 and waits == 4, err)
+	check("loop ended with the visit", not BV.Active() and nthreads() == 0)
+end
+
+-- (d) the countdown is capped at 99 h and the top level never shows "Lv 11"
+do
+	check("clock capped at 99 h", BM.Clock(1e9) == "99:00:00" and BM.Clock(99 * 3600 + 1) == "99:00:00" and BM.Clock(math.huge) == "99:00:00")
+	check("clock junk is 0", BM.Clock(0 / 0) == "0:00" and BM.Clock(nil) == "0:00" and BM.Clock(-math.huge) == "0:00")
+	check("clock just under the cap", BM.Clock(99 * 3600 - 1) == "98:59:59")
+	local t = BM.Timer("bar", { lv = 10, to = NOW + 65 }, NOW)
+	check("max level timer has no → Lv 11", t:find("Lv 11") == nil and t:find("→") == nil and t:find("Lv 10") ~= nil and t:find("1:05 left") ~= nil, t)
+	check("below max still shows → Lv N", BM.Timer("bar", { lv = 9, to = NOW + 65 }, NOW):find("→ Lv 10") ~= nil)
+	check("far finish shows 99 h", BM.Timer("bar", { lv = 2, to = NOW + 1e9 }, NOW):find("99:00:00 left") ~= nil)
+end
+
+-- (e) timers and finish checks follow server time, through Enter and the loop
+do
+	T = NOW + 600000
+	local s = base("Medium", { sil = { lv = 0, to = T + 50 } })
+	BV.Enter(s)
+	local l = find(workspaceStub:GetChildren()[1], "TextLabel")
+	check("server clock: label from GetServerTimeNow", #l == 1 and l[1].Text:find("0:50 left") ~= nil, l[1] and l[1].Text)
+	local th = next(threads)
+	local waits = 0
+	local wait0 = Task.wait
+	Task.wait = function()
+		waits += 1
+		T += 30
+		if waits > 2 then
+			BV.Exit()
+		end
+	end
+	local seen = {}
+	local tick0 = BV.Tick
+	BV.Tick = function(now)
+		table.insert(seen, now)
+		tick0(now)
+		if BV.Active() then
+			local ls = find(workspaceStub:GetChildren()[1], "TextLabel")
+			seen[#seen] = { now, #ls, ls[1] and ls[1].Text }
+		end
+	end
+	th.fn()
+	BV.Tick, Task.wait = tick0, wait0
+	check("loop ticks with server time", type(seen[1]) == "table" and seen[1][1] == NOW + 600030 and seen[1][3]:find("0:20 left") ~= nil)
+	check("loop: build finishes on the server clock", type(seen[2]) == "table" and seen[2][1] == NOW + 600060 and seen[2][2] == 0)
+	workspaceStub._p.GetServerTimeNow = nil
+	check("BV.Now falls back to os.time()", math.abs(BV.Now() - os.time()) <= 1)
+end
+check("review block: clean", nlive() == 0 and nthreads() == 0 and not BV.Active(), nlive())
 
 local order = { "bar", "air", "sil", "rad", "pat", "dep", "lab" }
 local line = {}
