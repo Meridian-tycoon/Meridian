@@ -36552,6 +36552,7 @@ function L.Hire(s, i, from, to, g, q)
 		return false, "Not enough cash"
 	end
 	s.cash -= Q.price
+	Retail.RivalFee(s, i, Q.price) -- web hire (6483): what you pay goes to that rival's company
 	inv[g] -= q
 	if inv[g] < 1e-6 then
 		inv[g] = nil
@@ -42982,6 +42983,12 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	-- web rvSend: amt == "revive" sends a revive (rv = 1, no cash); the recipient's sweep clears their GAME OVER (Death.Revive)
 	local rv = amt == "revive"
 	local sc = type(amt) == "table" and amt.set ~= nil
+	if sc then
+		local v = tonumber(amt.set)
+		if not v or v ~= v or v < 0 or v == math.huge then
+			return false, "Enter a cash amount"
+		end
+	end
 	amt = rv and 0 or whole(sc and amt.set or amt)
 	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
@@ -48989,6 +48996,13 @@ end
 function Retail.RivalBuyout(r, i, k)
 	r.nw = math.max(Retail.RivalSeed(i) * 0.35, r.nw - k * 0.5 * Retail.Rvk(i))
 end
+-- web hire (6483) / lxExec (11708): a carrier fee paid to rival i adds fee x rvk to its net worth (cap NWCAP 1e14)
+function Retail.RivalFee(s, i, fee)
+	local r = Retail.Rivals(s)[i]
+	if r and Retail.RIVALS[i] and (tonumber(fee) or 0) > 0 then
+		r.nw = math.min(1e14, (tonumber(r.nw) or Retail.RivalSeed(i)) + fee * Retail.Rvk(i))
+	end
+end
 function Retail.RivalHour(s)
 	local log = {}
 	local owned = {}
@@ -49129,9 +49143,27 @@ function Retail.Alerts(s, now, out)
 	end
 end
 -- web supplier order: stock arrives after ORDER_MIN real minutes
-function Retail.Order(x, q, now)
+-- half: own trucks deliver in half the time (web ORDER_MIN*60000*(own?.5:1))
+function Retail.Order(x, q, now, half)
 	x.ord = type(x.ord) == "table" and x.ord or {}
-	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S })
+	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S * (half and 0.5 or 1) })
+end
+-- web supMode / supHtml: "hire" (default) = a carrier delivers stock orders for a 6% fee; "own" with your own trucking
+-- company in that city = free and half the time (no trucking there falls back to the hired carrier)
+Retail.CARRIER_FEE = 1.06
+function Retail.OwnSup(s, ci)
+	if not (s and s.supMode == "own") then
+		return false
+	end
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "trucking" and x.city == ci then
+			return true
+		end
+	end
+	return false
+end
+function Retail.SupFee(s, ci)
+	return Retail.OwnSup(s, ci) and 1 or Retail.CARRIER_FEE
 end
 -- web shopStep manager half: a city manager AND the business's auto switch; under 2 h of stock buy 6 h as a supplier order
 -- (+10% fee, Staff.Fee); gas stations take free depot fuel first and buy at the market only after MGR_WAIT empty;
@@ -51651,9 +51683,10 @@ function Sites.Install(handlers)
 			inv = (s.inv or {})[tostring(x.city)]
 			dep = math.min(q, math.floor(inv and inv.fuel or 0))
 		end
-		local cost = (q - dep) * Retail.UnitCost(x, c)
+		local own = Retail.OwnSup(s, x.city)
+		local cost = (q - dep) * Retail.UnitCost(x, c) * (own and 1 or Retail.CARRIER_FEE) -- web orderStock (own ? 1 : 1.06)
 		if s.cash < cost then
-			return false, "Not enough cash"
+			return false, ("That order costs $%d"):format(math.ceil(cost))
 		end
 		s.cash -= cost
 		if dep > 0 then
@@ -51664,9 +51697,14 @@ function Sites.Install(handlers)
 			x.stock = (x.stock or 0) + dep
 		end
 		if q - dep > 0 then
-			Retail.Order(x, q - dep, os.time())
+			Retail.Order(x, q - dep, os.time(), own)
 		end
-		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. Carrier delivers in %d min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), Retail.ORDER_S / 60)
+		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. %s in %s min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), own and "Your trucks deliver" or "Carrier delivers", tostring(Retail.ORDER_S / 60 * (own and 0.5 or 1)))
+	end
+	-- web data-supm: switch supplier deliveries between a hired carrier (6% fee) and your own trucking network
+	function handlers.supmode(player, s)
+		s.supMode = s.supMode == "own" and "hire" or "own"
+		return true, s.supMode == "own" and "Using your own logistics network" or "Using a hired carrier"
 	end
 	function handlers.autostock(player, s, id)
 		local x = shopById(s, id)
@@ -64395,8 +64433,11 @@ shopRows = function(parent, filterCity, order)
 				text(r, ("%s: %d %s (%.1f h left)%s"):format(S.n, math.floor(x.stock or 0), S.u, hrs, ((x.opf or 1) < 1 and " · running below full speed" or "") .. (x.ord and " · order on the way" or "")), 12, hrs < 2 and T.bad or T.muted, SANS, 7)
 				local sr = buttonRow(r, 8)
 				local q = math.ceil(rate * 12)
-				pill(sr, ("Restock 12 h %s"):format(money(q * Retail.UnitCost(x, c))), "chip", function()
+				pill(sr, ("Restock 12 h %s"):format(money(q * Retail.UnitCost(x, c) * Retail.SupFee(state, x.city))), "chip", function()
 					act("restock", x.id, 12)
+				end)
+				pill(sr, state.supMode == "own" and (Retail.OwnSup(state, x.city) and "Own trucks: free, half time" or "Own network (no trucking here: carrier +6%)") or "Hired carrier +6%", "chip", function()
+					act("supmode")
 				end)
 				pill(sr, x.auto and (Retail.HasMgr(state, x.city) and "Auto-restock on" or "Auto-restock on (needs a city manager)") or "Auto-restock off", x.auto and "chipOn" or "chip", function()
 					act("autostock", x.id)
