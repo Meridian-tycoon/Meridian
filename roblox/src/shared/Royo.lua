@@ -176,7 +176,7 @@ function R.Install(deps, uidOf)
 				local uid = p.UserId
 				if s and (not deps.joinOk or deps.joinOk(p)) then
 					pcall(function()
-						for k, r in pairs(type(s.royp) == "table" and s.royp or {}) do
+						for k, r in pairs(table.clone(type(s.royp) == "table" and s.royp or {})) do
 							local w = upd(function(d)
 								return R.Pub(d, k, r, uid, p.DisplayName, now)
 							end)
@@ -184,7 +184,7 @@ function R.Install(deps, uidOf)
 								s.royp[k] = nil
 							end
 						end
-						for k, q in pairs(type(s.royq) == "table" and s.royq or {}) do
+						for k, q in pairs(table.clone(type(s.royq) == "table" and s.royq or {})) do
 							-- the escrow is saved before the shared write
 							if deps.save(p, s) then
 								local w, d = upd(function(d0)

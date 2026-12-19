@@ -683,7 +683,7 @@ function M.Restock(s, ctx, st, key, n, dest)
 	if not okG then
 		return false, M.BUSY
 	end
-	if type(a) ~= "table" or a.st ~= "open" or a.uid == ctx.uid or tonumber(a.c) ~= tonumber(dest.c) or a.g ~= m[1] then
+	if type(a) ~= "table" or a.st ~= "open" or tostring(a.uid) == tostring(ctx.uid) or tonumber(a.c) ~= tonumber(dest.c) or a.g ~= m[1] then
 		return false, "That listing is gone"
 	end
 	local px = tonumber(a.px)
