@@ -37,6 +37,8 @@ local x, z = SP.XZ(c, c.lat + 0.01, c.lon + 0.01)
 local a, b = SP.LL(c, x, z)
 check("street metres round-trip to lat/lon", math.abs(a - (c.lat + 0.01)) < 1e-7 and math.abs(b - (c.lon + 0.01)) < 1e-7)
 check("north is -z, east is +x, about 1.1 km", z < 0 and x > 0 and math.abs(z) > 900 and math.abs(z) < 1600, z)
+check("address: distance and direction from the centre", SP.Addr(c, c.lat + 0.01, c.lon) == ("1.1 km N of %s centre"):format(c.name), SP.Addr(c, c.lat + 0.01, c.lon))
+check("address at the centre", SP.Addr(c, c.lat, c.lon) == c.name .. " centre")
 s.shops = {}
 SP.Tidy(s)
 check("sold shops lose their spot", next(s.spos) == nil)

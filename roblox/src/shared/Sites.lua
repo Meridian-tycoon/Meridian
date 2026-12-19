@@ -105,7 +105,8 @@ function Sites.SellGood(s, good, qty, ci, street)
 	else
 		local avg, m1, p = Sites.PxMove(s, ci, good, qty, -1)
 		p[good] = m1
-		money = Economy.SellPrice(good, c) * avg * qty * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+		money = Economy.SellPrice(good, c, s) * avg * qty * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+		require(Shared:WaitForChild("NpcMkt")).Fill(s, ci, good, qty) -- web sellGood -> mFill
 	end
 	if street then
 		money *= 0.7

@@ -972,7 +972,7 @@ function handlers.buy(player, s, good, qty, ci)
 	end
 	local Sites = require(Shared:WaitForChild("Sites"))
 	local avg, m1, px = Sites.PxMove(s, ci, good, qty, 1) -- web buyGood: depth moves the city price up
-	local cost = Economy.BuyPrice(good, ci) * avg * qty
+	local cost = Economy.BuyPrice(good, ci, s) * avg * qty
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end
@@ -3810,3 +3810,4 @@ end
 require(Shared:WaitForChild("ATCase")).Roblox({ h = handlers, st = states, log = logLine, nt = notice, push = push, js = joinSyncing, sv = save, dev = function(p)
 	return Economy.IsDev(p) and not Config.AntitrustTestNoImmunity
 end })
+require(Shared:WaitForChild("ShopPins")).Roblox(states) -- other players' shop pins (web pinsPub / obPins)

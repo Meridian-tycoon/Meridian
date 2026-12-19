@@ -56,21 +56,44 @@ function Economy.EvGoodF(good)
 	local f = Baz and Baz.GoodF and Baz.GoodF(good) or 1
 	return (type(f) == "number" and f >= 1 and f <= 1.5) and f or 1
 end
-function Economy.SellPrice(good, city)
+function Economy.SellPrice(good, city, s)
 	local g = Data.Goods[good]
 	if not g then
 		return 0
 	end
-	return g.price * Config.SellSpread * Economy.CityF(good, city)
+	return g.price * Config.SellSpread * Economy.CityF(good, city, s)
 end
 -- Web cityF0: raw goods sell for 0.75 where the city has the deposit, crops 0.85 in small cities and 1.1 in big ones,
 -- other raw 1.2; mid goods 1; finished goods 0.8 + 0.1 × city size. Times the world-event factor (web cityF = cityF0 × wevGoodF).
-function Economy.CityF(good, city)
+-- s (optional, the player's save): web pmF, player NPC-market sales set the city price (Shared/NpcMkt.lua, s.mpx)
+function Economy.CityF(good, city, s)
 	local g = Data.Goods[good]
 	if not g or g.gov then
 		return 1
 	end
-	return Economy.CityF0(good, city) * Economy.EvGoodF(good)
+	local f = Economy.CityF0(good, city) * Economy.EvGoodF(good)
+	return s and f * Economy.PmF(s, city, good, f) or f
+end
+-- web pmF(c, g, f): the last player sale price in that city over the normal price, 0.5x-2x (1 with no sale)
+local cidx
+function Economy.PmF(s, city, good, f)
+	local mp = type(s) == "table" and s.mpx
+	if type(mp) ~= "table" or not city then
+		return 1
+	end
+	if not cidx then
+		cidx = {}
+		for i, c in ipairs(Data.Cities) do
+			cidx[c] = i
+		end
+	end
+	local ci = type(city) == "number" and city or cidx[city]
+	local m = ci and mp[tostring(ci) .. ":" .. good]
+	local g = Data.Goods[good]
+	if type(m) ~= "table" or not tonumber(m.p) or not g or not (f > 0) then
+		return 1
+	end
+	return math.clamp(m.p / (g.price * f), 0.5, 2)
 end
 function Economy.CityF0(good, city)
 	local g = Data.Goods[good]
@@ -95,7 +118,7 @@ end
 
 -- web buyGood: G[g][1] x cityF(c,g) x depth avg x 1.15. city (table or index) gives the city factor, so a raw good never
 -- costs less to buy than it sells for in the same city (no buy-then-sell loop). Without a city only the event factor applies.
-function Economy.BuyPrice(good, city)
+function Economy.BuyPrice(good, city, s)
 	local g = Data.Goods[good]
 	if not g then
 		return math.huge
@@ -106,6 +129,8 @@ function Economy.BuyPrice(good, city)
 	if g.gov then
 		return g.price * Config.BuyMarkup
 	end
+	-- web cityFb: buy prices leave out the player-sale factor pmF (s is ignored), so pumping a city price with
+	-- cheap player listings can't make buying there cheaper (pmF price-pump loop)
 	return g.price * Config.BuyMarkup * (city and Economy.CityF(good, city) or Economy.EvGoodF(good))
 end
 

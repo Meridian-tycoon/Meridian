@@ -1364,7 +1364,8 @@ local function landPage(parent, ci)
 		vlist(holder, 8)
 		bizList(holder, ci)
 	end
-	pcall(function() -- web gxHtml: goods other players list in this city (Shared/PMarket.lua CityRows)
+	pcall(function() -- web marketHtml: NPC listings (Shared/NpcMkt.lua), then gxHtml: goods other players list in this city (Shared/PMarket.lua CityRows)
+		require(Shared:WaitForChild("NpcMkt")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, BOLD = BOLD, money = money, make = make }, 64, state, ci)
 		require(Shared:WaitForChild("PMarket")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, make = make }, 70, state, ci)
 	end)
 end
@@ -1690,7 +1691,7 @@ local function depotList(parent, cityIndex)
 					pill(b2, "Sell 25%", "chip", function()
 						act("lcmove", cityIndex, g, "sell", 0.25)
 					end)
-					pill(b2, "Sell all · " .. money(Economy.SellPrice(g, city) * q), "solid", function()
+					pill(b2, "Sell all · " .. money(Economy.SellPrice(g, city, state) * q), "solid", function()
 						act("lcmove", cityIndex, g, "sell", 1)
 					end)
 				else
@@ -1833,7 +1834,7 @@ local function depotList(parent, cityIndex)
 			if Data.Goods[g].gov then -- web govOK: fixed price to government buyers (size 4+, Defense contractor licence, HQ)
 				text(r, require(Shared:WaitForChild("Sites")).GovWhy(state, g, cityIndex) or ("Government buyers pay %s each · %s total"):format(money(Data.Goods[g].price), money(Data.Goods[g].price * n)), 12, T.muted, SANS, 2)
 			else -- web sellGood: × siteLaw (tariff law, war) on the sale price
-				text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city) * Gov.SiteLaw(state, city)), city.name, money(Economy.SellPrice(g, city) * Gov.SiteLaw(state, city) * n)), 12, T.muted, SANS, 2)
+				text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city, state) * Gov.SiteLaw(state, city)), city.name, money(Economy.SellPrice(g, city, state) * Gov.SiteLaw(state, city) * n)), 12, T.muted, SANS, 2)
 			end
 			local br = buttonRow(r, 3)
 			pill(br, "Sell all", "solid", function()
@@ -1855,7 +1856,7 @@ local function depotList(parent, cityIndex)
 		end)
 		for i, g in ipairs(keys) do
 			local r = row(parent, 3 + i)
-			text(r, ("%s · %s each"):format(Data.Goods[g].name, money(Economy.BuyPrice(g, cityIndex))), 14, T.ink, BOLD, 1)
+			text(r, ("%s · %s each"):format(Data.Goods[g].name, money(Economy.BuyPrice(g, cityIndex, state))), 14, T.ink, BOLD, 1)
 			local br = buttonRow(r, 2)
 			for _, n in ipairs({ 1, 10, 100 }) do
 				pill(br, "Buy " .. n, "chip", function()

@@ -91,7 +91,7 @@ end
 check("finished goods covered at several city sizes", sz[1] and sz[3] and sz[5], nil)
 
 if type(mainSrc) == "string" then
-	check("depot buy handler prices with the city", mainSrc:find("Economy.BuyPrice(good, ci) * avg * qty", 1, true) ~= nil)
+	check("depot buy handler prices with the city", mainSrc:find("Economy.BuyPrice(good, ci, s) * avg * qty", 1, true) ~= nil)
 end
 
 -- migration notice: once per city, gas wording only where a gas station has auto on
