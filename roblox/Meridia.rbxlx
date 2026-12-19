@@ -19938,6 +19938,9 @@ local function left(sec)
 	return sec >= 3600 and ("%.1f h"):format(sec / 3600) or ("%d min"):format(math.ceil(sec / 60))
 end
 local function galaxyUI(body, kit)
+	if D.gmap then
+		D.gmap(kit)
+	end
 	local s, T = kit.state, kit.T
 	local now = os.time()
 	local g = type(s.deep) == "table" and s.deep or {}
@@ -20033,6 +20036,11 @@ local function galaxyUI(body, kit)
 				end)
 			end
 			txt(("Probe %s · first probe scouts, second surveys · %d/%d probes out · 10%% are lost"):format(kit.money(D.PrbCost()), #(g.pr or {}), lv))
+			kit.pill(b, "🌌 3D galaxy map", "solid", function() -- web glxOpen (Shared/GalaxyMap.lua)
+				pcall(function()
+					require(script.Parent:WaitForChild("GalaxyMap")).Open(kit)
+				end)
+			end)
 		else
 			local cnt = 0
 			for _ in pairs(ops) do
@@ -25774,6 +25782,462 @@ return G
       </Item>
       <Item class="ModuleScript" referent="45">
         <Properties>
+          <string name="Name">GalaxyMap</string>
+          <string name="Source"><![CDATA[-- 3D galaxy map for the Command Station (web glxOpen / glxDraw / glxProj / glxPick / glxCard / glxMk / glxGate / glxShow).
+-- Client only, opened lazily from the Galaxy app. Draws the 150 systems of a galaxy (Shared/Deep.lua D.GAL, ids gi*1000+index, Sol = 0)
+-- in a ViewportFrame: star colour by class (web GLXCL), scouted systems bright with a ring (green when surveyed), unscouted dim,
+-- outposts (amber cube), alien species (purple ring), the gate system (web glxGate: farthest from the core), probes and ships in flight
+-- (lines with a marker at their progress), known routes (faint lines). Drag to rotate, wheel or +/- to zoom, tap a star for its card:
+-- the same actions as the Systems list (probe, outpost, send a docked ship), sent through the deep remote, so the server checks
+-- everything. Parts are pooled per galaxy (one set, recoloured on refresh); low graphics: no route/flight lines and no glow.
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local Shared = script.Parent
+local D = require(Shared:WaitForChild("Deep"))
+
+local M = {}
+M.CL = { O = "9bb0ff", B = "aabfff", A = "cad7ff", F = "f8f7ff", G = "fff4ea", K = "ffd2a1", M = "ffad6b" } -- web GLXCL colours
+local V = { gi = 1, yaw = 0.6, pitch = 0.55, zoom = 1, f = "all", sel = nil, gui = nil, vp = nil, pool = {}, lines = {}, conns = {} }
+
+local function low()
+	local ok, q = pcall(function()
+		return UserSettings():GetService("UserGameSettings").SavedQualityLevel.Value
+	end)
+	q = ok and tonumber(q) or 0
+	return q >= 1 and q <= 3
+end
+-- web glxGate: the system farthest from the galactic core is the gate
+local GATE = {}
+function M.Gate(gi)
+	if GATE[gi] then
+		return GATE[gi]
+	end
+	local b, bd = nil, -1
+	for _, sy in ipairs(D.GAL[gi] or {}) do
+		local d = math.sqrt(sy.x * sy.x + sy.z * sy.z)
+		if d > bd then
+			b, bd = sy.id, d
+		end
+	end
+	GATE[gi] = b
+	return b
+end
+-- every system of a galaxy, Sol included in the first (web glxGen(0).sys has "0:0")
+function M.Systems(gi)
+	local out = {}
+	if gi == 1 then
+		table.insert(out, { id = 0, gi = 1, name = "Sol", cl = "G", x = D.SOL[1], h = D.SOL[2], z = D.SOL[3], d = 0 })
+	end
+	for _, sy in ipairs(D.GAL[gi] or {}) do
+		table.insert(out, sy)
+	end
+	return out
+end
+-- web glxShow filter: all / scouted / unscouted / has species
+function M.Show(g, sy, f)
+	local st = sy.id == 0 and 2 or ((g.sys or {})[tostring(sy.id)] or 0)
+	if f == "s" then
+		return st > 0
+	elseif f == "u" then
+		return st == 0
+	elseif f == "a" then
+		return st > 0 and sy.sp ~= nil
+	end
+	return true
+end
+-- position of a system on the map (galaxy units, Y up)
+function M.Pos(id)
+	if id == 0 then
+		return Vector3.new(D.SOL[1], D.SOL[2], D.SOL[3])
+	end
+	local sy = D.BY[id]
+	return sy and Vector3.new(sy.x, sy.h, sy.z) or nil
+end
+-- flight progress 0..1 (Roblox keeps eta only: fraction from the trip time at the current distance)
+function M.Prog(s, k, from, to, eta, now)
+	local ok, _, sec = pcall(D.Trip, k, from, to, s)
+	sec = ok and tonumber(sec) or 0
+	if sec <= 0 then
+		return 1
+	end
+	return math.clamp(1 - ((eta or now) - now) / sec, 0, 1)
+end
+
+local function mk(c, props, parent)
+	local o = Instance.new(c)
+	for k, v in pairs(props) do
+		o[k] = v
+	end
+	o.Parent = parent
+	return o
+end
+local function cam()
+	local d = 260 / V.zoom
+	local cp, sp, cy, sy = math.cos(V.pitch), math.sin(V.pitch), math.cos(V.yaw), math.sin(V.yaw)
+	local eye = Vector3.new(d * cp * sy, d * sp, d * cp * cy)
+	return CFrame.lookAt(eye, Vector3.zero)
+end
+local function line(a, b, col, w, tr)
+	local p = table.remove(V.free) or mk("Part", { Anchored = true, CanCollide = false, CanTouch = false, CanQuery = false, CastShadow = false, Material = Enum.Material.Neon }, V.world)
+	local len = (b - a).Magnitude
+	p.Shape = Enum.PartType.Block
+	p.Size = Vector3.new(w, w, math.max(0.01, len))
+	p.CFrame = CFrame.lookAt((a + b) / 2, b)
+	p.Color = Color3.fromHex(col)
+	p.Transparency = tr or 0.4
+	p.Parent = V.world
+	table.insert(V.lines, p)
+	return p
+end
+
+-- redraw the galaxy: stars recoloured from the pool, flights and routes as pooled lines
+function M.Draw(kit)
+	if not (V.vp and V.vp.Parent) then
+		return
+	end
+	local s = kit.state
+	local g = type(s.deep) == "table" and s.deep or {}
+	local lo = low()
+	V.free = V.free or {}
+	for _, p in ipairs(V.lines) do
+		p.Parent = nil
+		table.insert(V.free, p)
+	end
+	V.lines = {}
+	local list = M.Systems(V.gi)
+	local gate = M.Gate(V.gi)
+	for i, sy in ipairs(list) do
+		local p = V.pool[i]
+		if not p then
+			p = mk("Part", { Shape = Enum.PartType.Ball, Anchored = true, CanCollide = false, CanTouch = false, CastShadow = false, Material = Enum.Material.Neon }, V.world)
+			p.Name = "Star"
+			V.pool[i] = p
+		end
+		local st = sy.id == 0 and 2 or ((g.sys or {})[tostring(sy.id)] or 0)
+		local on = M.Show(g, sy, V.f)
+		local r = st > 0 and 3.2 or 1.8
+		if V.sel == sy.id then
+			r += 1.6
+		end
+		p.Size = Vector3.one * r
+		p.Position = Vector3.new(sy.x, sy.h, sy.z)
+		p.Color = st > 0 and Color3.fromHex(M.CL[sy.cl] or "ffffff") or Color3.fromHex("94a3b8")
+		p.Transparency = on and (st > 0 and 0 or 0.6) or 0.93
+		p:SetAttribute("id", sy.id)
+		p.Parent = V.world
+		-- marks (web glxMk + rings): outpost amber, surveyed green / scouted cyan, species purple, gate blue, selected indigo
+		local function ring(col, rr)
+			local q = line(p.Position + Vector3.new(-rr, 0, 0), p.Position + Vector3.new(rr, 0, 0), col, 0.5, 0.1)
+			q.Size = Vector3.new(0.5, rr * 2, rr * 2)
+			q.Shape = Enum.PartType.Cylinder
+			q.Material = Enum.Material.Neon
+			q.Transparency = 0.75
+		end
+		if on then
+			if (g.op or {})[tostring(sy.id)] then
+				line(p.Position + Vector3.new(2.5, 2.5, 0), p.Position + Vector3.new(2.5, 4.5, 0), "f59e0b", 2, 0)
+			end
+			if st > 0 and sy.sp then
+				ring("a855f7", r + 1.6)
+			end
+			if sy.id == gate then
+				ring("38bdf8", r + 2.6)
+			end
+			if V.sel == sy.id then
+				ring("818cf8", r + 3.4)
+			end
+		end
+	end
+	for i = #list + 1, #V.pool do
+		V.pool[i].Parent = nil
+	end
+	if not lo then
+		local now = os.time()
+		local function inG(id)
+			return id == 0 and V.gi == 1 or (D.BY[id] and D.BY[id].gi == V.gi)
+		end
+		-- known routes (web RTS, rt key "a-b")
+		for k in pairs(type(g.rt) == "table" and g.rt or {}) do
+			local a, b = tostring(k):match("^(%d+)%D+(%d+)$")
+			a, b = tonumber(a), tonumber(b)
+			if a and b and inG(a) and inG(b) then
+				line(M.Pos(a), M.Pos(b), "334155", 0.3, 0.5)
+			end
+		end
+		-- probes in flight from Sol (Roblox keeps no probe origin)
+		for _, pr in ipairs(type(g.pr) == "table" and g.pr or {}) do
+			local b = M.Pos(tonumber(pr.id) or -1)
+			if b and inG(pr.id) and V.gi == 1 then
+				line(M.Pos(0), b, "22d3ee", 0.35, 0.5)
+			end
+		end
+		-- ships: in flight a line from -> to with the ship at its progress; docked, a small marker
+		for _, sh in ipairs(type(g.ships) == "table" and g.ships or {}) do
+			if sh.to ~= nil and sh.from ~= nil and inG(sh.to) and inG(sh.from) then
+				local a, b = M.Pos(sh.from), M.Pos(sh.to)
+				if a and b then
+					line(a, b, "4ade80", 0.35, 0.45)
+					local f = M.Prog(s, sh.k, sh.from, sh.to, sh.eta, now)
+					local q = line(a:Lerp(b, f), a:Lerp(b, f) + Vector3.new(0, 0.01, 0), "facc15", 2.4, 0)
+					q.Size = Vector3.new(2.4, 2.4, 2.4)
+				end
+			elseif sh.loc ~= nil and inG(sh.loc) then
+				local a = M.Pos(sh.loc)
+				if a then
+					line(a + Vector3.new(-3, 3, 0), a + Vector3.new(-3, 4.5, 0), "4ade80", 1.5, 0)
+				end
+			end
+		end
+	end
+	V.cam.CFrame = cam()
+end
+
+-- web glxProj + glxPick: nearest visible star within 22 px of the tap
+local function pick(px, py)
+	local sz = V.vp.AbsoluteSize
+	local cf = V.cam.CFrame
+	local tanH = math.tan(math.rad(V.cam.FieldOfView) / 2)
+	local best, bd = nil, 22
+	for _, p in ipairs(V.pool) do
+		if p.Parent and p.Transparency < 0.9 then
+			local lp = cf:PointToObjectSpace(p.Position)
+			if lp.Z < -1 then
+				local sx = sz.X / 2 + (lp.X / -lp.Z) / tanH * (sz.Y / 2)
+				local sy = sz.Y / 2 - (lp.Y / -lp.Z) / tanH * (sz.Y / 2)
+				local d = math.sqrt((sx - px) ^ 2 + (sy - py) ^ 2)
+				if d < bd then
+					best, bd = p:GetAttribute("id"), d
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- the card for the selected system (web glxCard / glxCardX), actions through the deep remote
+local function card(kit)
+	local c = V.card
+	for _, ch in ipairs(c:GetChildren()) do
+		if ch:IsA("GuiObject") then
+			ch:Destroy()
+		end
+	end
+	local id = V.sel
+	if id == nil then
+		c.Visible = false
+		return
+	end
+	c.Visible = true
+	local s, T = kit.state, kit.T
+	local g = type(s.deep) == "table" and s.deep or {}
+	local sy = id == 0 and { id = 0, name = "Sol", cl = "G", d = 0 } or D.BY[id]
+	if not sy then
+		c.Visible = false
+		return
+	end
+	local st = id == 0 and 2 or ((g.sys or {})[tostring(id)] or 0)
+	local n = 0
+	local function t(txt, col, size)
+		n += 1
+		return mk("TextLabel", { BackgroundTransparency = 1, Text = txt, RichText = true, TextWrapped = true, TextSize = size or 12, Font = size and Enum.Font.GothamBold or Enum.Font.Gotham, TextColor3 = col or Color3.fromHex("e2e8f0"), TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = n }, c)
+	end
+	local row
+	local function b(txt, col, fn)
+		if not row then
+			n += 1
+			row = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = n }, c)
+			mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Wraps = true, Padding = UDim.new(0, 6) }, row)
+		end
+		local x = mk("TextButton", { Text = txt, TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.fromHex(col), Size = UDim2.new(0, 0, 0, 28), AutomaticSize = Enum.AutomaticSize.X }, row)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, x)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, x)
+		x.Activated:Connect(fn)
+	end
+	local function act(...)
+		kit.act("more", "deep", ...)
+		task.delay(0.3, function()
+			M.Draw(kit)
+			card(kit)
+		end)
+	end
+	t((st > 0 and sy.name or "Unknown system") .. (st > 0 and "" or " (unscouted)"), Color3.new(1, 1, 1), 15)
+	t(("Class %s star · %s · %d ly from Sol"):format(sy.cl or "?", D.GLXN[V.gi] or "", sy.d or 0), T.muted)
+	if id ~= 0 then
+		local u = "<i>Unknown — scout with a probe</i>"
+		t("Species: " .. (st > 0 and (sy.sp and ("👽 " .. D.SP[sy.sp].n .. " (" .. D.SP[sy.sp].t .. ")") or "none") or u))
+		t("Resources: " .. (st >= 2 and (sy.res .. " · outpost " .. kit.money(D.OpDay(id)) .. "/day") or st == 1 and "<i>Send a second probe to survey</i>" or u))
+		if id == M.Gate(V.gi) then
+			t("🌀 Gate system of " .. (D.GLXN[V.gi] or ""), Color3.fromHex("38bdf8"))
+		end
+		local flying
+		for _, p in ipairs(g.pr or {}) do
+			if p.id == id then
+				flying = p
+			end
+		end
+		local op = (g.op or {})[tostring(id)]
+		if flying then
+			t(("🛰 Probe arrives in %.1f days"):format(math.max(0, (flying.due - os.time()) / 86400)), Color3.fromHex("a5b4fc"))
+		elseif st < 2 then
+			b(("🛰 Send probe · %s"):format(kit.money(D.PrbCost())), "4338ca", function()
+				act("probe", id)
+			end)
+		elseif not op then
+			b(("🏗 Build outpost · %s"):format(kit.money(D.OP.cost)), "b45309", function()
+				act("op", id)
+			end)
+		else
+			t("🏗 Your outpost · paid " .. kit.money(op.paid or 0), Color3.fromHex("f59e0b"))
+		end
+	end
+	-- docked ships can be sent here (web shpPick)
+	if st >= 1 then
+		for _, sh in ipairs(g.ships or {}) do
+			if sh.to == nil and sh.loc ~= id then
+				local okT, fu, sec = pcall(D.Trip, sh.k, sh.loc, id, s)
+				if okT then
+					b(("🚀 %s · fuel %s · %.1f d"):format(sh.n, kit.money(fu), (tonumber(sec) or 0) / 86400), "15803d", function()
+						act("send", sh.id, id)
+					end)
+				end
+			end
+		end
+	end
+end
+
+-- open the map (kit = the phone app kit: state, act, money, T, repaint)
+function M.Open(kit)
+	if V.gui then
+		V.gui:Destroy()
+	end
+	for _, c in ipairs(V.conns) do
+		c:Disconnect()
+	end
+	V.conns, V.pool, V.lines, V.free = {}, {}, {}, {}
+	local g = type(kit.state.deep) == "table" and kit.state.deep or {}
+	V.gi = math.clamp(V.gi, 1, math.max(1, g.gx or 1))
+	local gui = mk("ScreenGui", { Name = "MeridiaGalaxy", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 60 }, Players.LocalPlayer:WaitForChild("PlayerGui"))
+	V.gui = gui
+	local vp = mk("ViewportFrame", { BackgroundColor3 = Color3.fromHex("03040a"), Size = UDim2.fromScale(1, 1), Ambient = Color3.new(1, 1, 1), LightColor = Color3.new(1, 1, 1) }, gui)
+	V.vp = vp
+	V.world = mk("WorldModel", {}, vp)
+	V.cam = mk("Camera", { FieldOfView = 50 }, vp)
+	vp.CurrentCamera = V.cam
+	local bar = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0, 8, 0, 48), Size = UDim2.new(1, -16, 0, 30), AutomaticSize = Enum.AutomaticSize.Y }, gui)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Wraps = true, Padding = UDim.new(0, 6) }, bar)
+	local function btn(txt, fn, on)
+		local x = mk("TextButton", { Text = txt, TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.fromHex("e2e8f0"), BackgroundColor3 = Color3.fromHex(on and "312e81" or "0f172a"), Size = UDim2.new(0, 0, 0, 28), AutomaticSize = Enum.AutomaticSize.X }, bar)
+		mk("UICorner", { CornerRadius = UDim.new(0, 8) }, x)
+		mk("UIStroke", { Color = Color3.fromHex(on and "818cf8" or "334155") }, x)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, x)
+		x.Activated:Connect(fn)
+		return x
+	end
+	V.card = mk("Frame", { BackgroundColor3 = Color3.fromHex("0f172a"), BackgroundTransparency = 0.06, Position = UDim2.new(0, 8, 1, -8), AnchorPoint = Vector2.new(0, 1), Size = UDim2.new(0, 340, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Visible = false }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(0, 12) }, V.card)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10) }, V.card)
+	mk("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, V.card)
+	mk("TextLabel", { BackgroundTransparency = 1, Text = "Drag to rotate · wheel or −/+ to zoom · tap a star", TextSize = 11, Font = Enum.Font.Gotham, TextColor3 = Color3.fromHex("64748b"), AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -10, 1, -10), Size = UDim2.new(0, 300, 0, 16), TextXAlignment = Enum.TextXAlignment.Right }, gui)
+	local function bars()
+		for _, ch in ipairs(bar:GetChildren()) do
+			if ch:IsA("GuiObject") then
+				ch:Destroy()
+			end
+		end
+		btn("✕ Close", function()
+			M.Close()
+		end)
+		btn("⌖ Recenter", function()
+			V.yaw, V.pitch, V.zoom = 0.6, 0.55, 1
+			M.Draw(kit)
+		end)
+		btn("−", function()
+			V.zoom = math.max(0.4, V.zoom / 1.25)
+			M.Draw(kit)
+		end)
+		btn("+", function()
+			V.zoom = math.min(6, V.zoom * 1.25)
+			M.Draw(kit)
+		end)
+		for gi, nm in ipairs(D.GLXN) do
+			local reached = gi <= (g.gx or 1)
+			btn((reached and "" or "🔒 ") .. nm, function()
+				if not reached then
+					return
+				end
+				V.gi, V.sel = gi, nil
+				bars()
+				card(kit)
+				M.Draw(kit)
+			end, V.gi == gi)
+		end
+		for _, f in ipairs({ { "all", "All systems" }, { "s", "Scouted" }, { "u", "Unscouted" }, { "a", "Has species" } }) do
+			btn(f[2], function()
+				V.f = f[1]
+				bars()
+				M.Draw(kit)
+			end, V.f == f[1])
+		end
+	end
+	bars()
+	local drag, moved, last = false, 0, nil
+	table.insert(V.conns, vp.InputBegan:Connect(function(io)
+		if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then
+			drag, moved, last = true, 0, io.Position
+		elseif io.UserInputType == Enum.UserInputType.MouseWheel then
+			V.zoom = math.clamp(V.zoom * (io.Position.Z > 0 and 1.15 or 1 / 1.15), 0.4, 6)
+			M.Draw(kit)
+		end
+	end))
+	table.insert(V.conns, UIS.InputChanged:Connect(function(io)
+		if drag and last and (io.UserInputType == Enum.UserInputType.MouseMovement or io.UserInputType == Enum.UserInputType.Touch) then
+			local d = io.Position - last
+			last = io.Position
+			moved += math.abs(d.X) + math.abs(d.Y)
+			V.yaw -= d.X * 0.008
+			V.pitch = math.clamp(V.pitch + d.Y * 0.008, -1.5, 1.5)
+			V.cam.CFrame = cam()
+		end
+	end))
+	table.insert(V.conns, UIS.InputEnded:Connect(function(io)
+		if drag and (io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch) then
+			drag = false
+			if moved < 6 then
+				local p = io.Position - Vector3.new(vp.AbsolutePosition.X, vp.AbsolutePosition.Y, 0)
+				V.sel = pick(p.X, p.Y)
+				card(kit)
+				M.Draw(kit)
+			end
+		end
+	end))
+	M.Draw(kit)
+	card(kit)
+	-- the Galaxy app calls this on every repaint while the map is open, so the map follows the save
+	D.gmap = function(k)
+		if V.gui and type(k) == "table" and type(k.state) == "table" then
+			kit.state = k.state
+			pcall(M.Draw, kit)
+			pcall(card, kit)
+		end
+	end
+end
+function M.Close()
+	D.gmap = nil
+	for _, c in ipairs(V.conns) do
+		c:Disconnect()
+	end
+	V.conns = {}
+	if V.gui then
+		V.gui:Destroy()
+	end
+	V.gui, V.vp, V.pool, V.lines, V.free = nil, nil, {}, {}, {}
+end
+return M
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="46">
+        <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
 return {
@@ -25795,7 +26259,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="46">
+      <Item class="ModuleScript" referent="47">
         <Properties>
           <string name="Name">GameOver</string>
           <string name="Source"><![CDATA[-- Client: the GAME OVER card (web showGameOver 7722). Shown while s.dead is set; covers every screen. "Start a new game" asks
@@ -25882,7 +26346,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="47">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">GlobeFx</string>
           <string name="Source"><![CDATA[-- GlobeFx: cheap client visuals (wave 13). Lazily required from Main.client.lua's Pulse task.spawn block.
@@ -26728,7 +27192,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -27163,7 +27627,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
@@ -29188,7 +29652,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">GovMove</string>
           <string name="Source"><![CDATA[-- Government transport, live part (wave 18): the ICBM / nuke evacuation alert with a city picker (web evAlert / evAlertClose /
@@ -29774,7 +30238,7 @@ return GM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -30142,7 +30606,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -30892,7 +31356,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -32376,7 +32840,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -33398,7 +33862,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -33427,6 +33891,7 @@ local function controls(on)
 	end)
 end
 
+I.CUSTOM = {} -- key -> function(s) return model, spawn end
 I.NAMES = { hq = "Hq", pres = "Pres", lc = "Lc", bunker = "Bunker" }
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -33684,7 +34149,15 @@ function I.Enter(key, s)
 	if not (hrp and hum) then
 		return false, "Your character hasn't loaded yet. Try again in a moment"
 	end
-	local model, spawn = I.Build(key)
+	local model, spawn
+	if I.CUSTOM[key] then -- rooms drawn from the save (Shared/SmStore.lua: the walk-in supermarket)
+		model, spawn = I.CUSTOM[key](s)
+		if not model then
+			return false, "Open a supermarket here first"
+		end
+	else
+		model, spawn = I.Build(key)
+	end
 	model.Parent = workspace
 	if key == "lc" then
 		-- walking workers, forklifts and the manager (web warehouse life)
@@ -33771,11 +34244,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="56">
+      <Item class="Folder" referent="57">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="57">
+        <Item class="ModuleScript" referent="58">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -34035,7 +34508,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="58">
+        <Item class="ModuleScript" referent="59">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -34047,7 +34520,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="59">
+        <Item class="ModuleScript" referent="60">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -34403,7 +34876,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="60">
+        <Item class="ModuleScript" referent="61">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -34418,7 +34891,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="61">
+        <Item class="ModuleScript" referent="62">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -34897,7 +35370,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="62">
+        <Item class="ModuleScript" referent="63">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -34926,7 +35399,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="63">
+        <Item class="ModuleScript" referent="64">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -34956,7 +35429,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="64">
+        <Item class="ModuleScript" referent="65">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -34979,7 +35452,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="65">
+        <Item class="ModuleScript" referent="66">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -35242,7 +35715,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="66">
+        <Item class="ModuleScript" referent="67">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -35258,7 +35731,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">LcOps</string>
           <string name="Source"><![CDATA[-- Logistics center operations (web index.html 15495-15700): the activity log (lcLog), staff (LCW, lcHire/lcFire/lcPromote/lcTrain/
@@ -36274,7 +36747,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">LcRacks</string>
           <string name="Source"><![CDATA[-- Rack layout drawn from stock in the walk-in Logistics Center (web lcLayout index.html 15478 + buildRacks parts/logistics.js 407).
@@ -36554,7 +37027,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">LcUI</string>
           <string name="Source"><![CDATA[-- Client-only extra sections of the logistics center (Depot → Center tab): Activity log (web lcLog), Staff (lcHire/lcFire/
@@ -36782,7 +37255,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -36996,7 +37469,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -37632,7 +38105,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -38042,7 +38515,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -38520,7 +38993,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -40066,7 +40539,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -40591,7 +41064,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -40879,7 +41352,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -41344,7 +41817,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -41470,7 +41943,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">MissionCtl</string>
           <string name="Source"><![CDATA[-- Mission control screen (web spOpen / spDraw, index.html ~14390): Overview KPIs and the spaceport table, the Fleet orbit table
@@ -41622,7 +42095,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">MktDev</string>
           <string name="Source"><![CDATA[-- Dev market event (web dvmHtml / data-dev dvgo / dvstop) on the shared market. The handler (Main.server.lua mktdev) checks the
@@ -41662,7 +42135,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -41749,7 +42222,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -41764,7 +42237,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -42875,7 +43348,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">ObUI</string>
           <string name="Source"><![CDATA[-- Client-only bank sheets (web obTabs2 "an" Analytics with obChart, and "cu" Customers with the obCust detail sheet), shown under the
@@ -43071,7 +43544,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -43941,7 +44414,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -44332,7 +44805,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -44512,7 +44985,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -45243,7 +45716,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -46204,7 +46677,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -48055,7 +48528,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -48413,7 +48886,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -48860,7 +49333,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">PresDecor</string>
           <string name="Source"><![CDATA[-- Presidential office decor (web PRES_ITEMS kind "decor", presData items/inv, presBuy, presSpotOk, presAutoPlace, presWallSnap,
@@ -49195,7 +49668,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -49882,7 +50355,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">Pulse</string>
           <string name="Source"><![CDATA[-- Shared world pulse across every Roblox server (wave 7): the live strike feed and government announcements.
@@ -50216,7 +50689,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="96">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -50560,7 +51033,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="97">
+      <Item class="ModuleScript" referent="98">
         <Properties>
           <string name="Name">Report</string>
           <string name="Source"><![CDATA[-- Weekly empire report (web wrS, wrSeg, wrDay, wrHtml 12368-12392). Rules only; the card is the "📊 Report" tab of the Head
@@ -50823,7 +51296,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="98">
+      <Item class="ModuleScript" referent="99">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -51024,7 +51497,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="99">
+      <Item class="ModuleScript" referent="100">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -51733,7 +52206,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="100">
+      <Item class="ModuleScript" referent="101">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -52432,7 +52905,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="101">
+      <Item class="ModuleScript" referent="102">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -52654,7 +53127,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="102">
+      <Item class="ModuleScript" referent="103">
         <Properties>
           <string name="Name">Royo</string>
           <string name="Source"><![CDATA[-- Royalty offers between players (web royOfferPub / royoListen / royoOpen / royTake / royCancel, Firestore royoffer/{cityId}).
@@ -52876,7 +53349,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="103">
+      <Item class="ModuleScript" referent="104">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -53159,7 +53632,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="104">
+      <Item class="ModuleScript" referent="105">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -53274,7 +53747,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="105">
+      <Item class="ModuleScript" referent="106">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -53922,7 +54395,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="106">
+      <Item class="ModuleScript" referent="107">
         <Properties>
           <string name="Name">ShopPos</string>
           <string name="Source"><![CDATA[-- Map placement of shops (web entities / autoPos 3029 / ensurePositions 3046 / pickSpot / confirmPlace 3747, S.pos).
@@ -54172,7 +54645,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="107">
+      <Item class="ModuleScript" referent="108">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -54996,7 +55469,498 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="108">
+      <Item class="ModuleScript" referent="109">
+        <Properties>
+          <string name="Name">SmStore</string>
+          <string name="Source"><![CDATA[-- Walk-in 3D supermarket and build mode (web parts/supermarket.js: build, bmToggle, palRender, ghost, bmMove, bmClick, bmKey).
+-- Client only, required lazily from the city Business tab. The store floor comes from Shared/Supermarket.lua (SM_DIM, smFxR, smZones):
+-- walls, front windows and door, checkout lanes (one per cashier), the yellow checkout line, the back counters of bought add-ons,
+-- the office PC corner and every fixture at its saved spot with its goods. Build mode: pick a fixture, the ghost follows the mouse or tap
+-- on a 0.5 m grid (green fits, red blocked, the same smFits check the server runs), click to buy there; click a fixture to pick it up and
+-- click again to drop it; Turn and Sell (50% back) act on the picked fixture. The server prices, checks and stores everything
+-- (Supermarket.Act fxbuy / fxmove / fxsell); this module only draws and sends requests. Low graphics: no goods blocks, labels or lights.
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Shared = script.Parent
+local SM = require(Shared:WaitForChild("Supermarket"))
+local Data = require(Shared:WaitForChild("GameData"))
+
+local S = {}
+S.SC = 3.5 -- studs per metre (as the presidential office)
+local W = { ci = nil, model = nil, fx = nil, conns = {}, bm = nil, panel = nil, sig = "" }
+
+local function low()
+	local ok, q = pcall(function()
+		return UserSettings():GetService("UserGameSettings").SavedQualityLevel.Value
+	end)
+	q = ok and tonumber(q) or 0
+	return q >= 1 and q <= 3
+end
+local KC = { shelf = "e2e8f0", fridge = "bae6fd", freezer = "f8fafc", endcap = "facc15", produce = "a16207" }
+local function part(parent, size, pos, col, o)
+	local p = Instance.new("Part")
+	p.Anchored, p.CanTouch, p.CastShadow = true, false, false
+	p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	p.Material = (o and o.mat) or Enum.Material.SmoothPlastic
+	p.Color = Color3.fromHex(col)
+	p.Size = size
+	p.CFrame = pos
+	p.CanCollide = not (o and o.ghost)
+	p.CanQuery = (o and o.q) or false
+	p.Transparency = (o and o.tr) or 0
+	p.Parent = parent
+	return p
+end
+local function label(p, txt, h)
+	local bb = Instance.new("BillboardGui")
+	bb.Size, bb.StudsOffset, bb.MaxDistance, bb.AlwaysOnTop = UDim2.fromOffset(150, 34), Vector3.new(0, h, 0), 45, false
+	local t = Instance.new("TextLabel")
+	t.Size, t.BackgroundTransparency, t.Text, t.TextScaled, t.Font = UDim2.fromScale(1, 1), 1, txt, true, Enum.Font.GothamBold
+	t.TextColor3, t.TextStrokeTransparency = Color3.new(1, 1, 1), 0.3
+	t.Parent = bb
+	bb.Adornee, bb.Parent = p, p
+end
+-- world CFrame of a floor point (metres from the store centre)
+local function at(origin, x, y, z, r)
+	return CFrame.new(origin + Vector3.new(x * S.SC, y * S.SC, z * S.SC)) * CFrame.Angles(0, -(r or 0) * math.pi / 2, 0)
+end
+local function goodCol(g)
+	local h = 0
+	for i = 1, #g do
+		h = (h * 31 + g:byte(i)) % 360
+	end
+	return Color3.fromHSV(h / 360, 0.65, 0.9):ToHex()
+end
+
+-- one fixture (web drawFx, simplified): body by kind, slot goods on top, a name tag; the hit box carries the fixture id
+function S.DrawFx(parent, origin, f, lo)
+	local d = SM.FX[f.k]
+	if not d then
+		return
+	end
+	local h = f.k == "freezer" and 0.9 or f.k == "endcap" and 1.2 or f.k == "produce" and 0.85 or 1.8
+	local body = part(parent, Vector3.new(d.w * S.SC, h * S.SC, d.d * S.SC), at(origin, f.x, h / 2, f.z, f.r), KC[f.k], { q = true, tr = f.k == "fridge" and 0.15 or 0 })
+	body.Name = "Fx"
+	body:SetAttribute("fx", f.i)
+	if lo then
+		return body
+	end
+	local names = {}
+	for j, g in ipairs(f.g or {}) do
+		if g then
+			table.insert(names, Data.Goods[g] and Data.Goods[g].name or g)
+			local n = #f.g
+			local off = (j - (n + 1) / 2) * (d.d / n)
+			part(parent, Vector3.new(d.w * 0.8 * S.SC, 0.18 * S.SC, d.d / n * 0.8 * S.SC), at(origin, f.x, h + 0.09, f.z, f.r) * CFrame.new(0, 0, off * S.SC), goodCol(g), { ghost = true })
+		end
+	end
+	label(body, d.ic .. " " .. (#names > 0 and table.concat(names, " · ") or "empty"), h * S.SC / 2 + 1.4)
+	return body
+end
+
+-- the fixed room: floor, walls with a door gap, windows, checkout line and lanes, back counters, PC corner
+function S.Build(s, ci, origin)
+	local t = type(s.smkt) == "table" and s.smkt[tostring(ci)]
+	if type(t) ~= "table" then
+		return nil
+	end
+	local tier = math.clamp(math.floor(tonumber(t.tier) or 1), 1, 3)
+	local dm = SM.DIM[tier]
+	local w, d = dm[1], dm[2]
+	local hw, hd = w / 2, d / 2
+	local lo = low()
+	local m = Instance.new("Model")
+	m.Name = "MeridiaInterior_Sm"
+	part(m, Vector3.new(w * S.SC, 1, d * S.SC), CFrame.new(origin + Vector3.new(0, -0.5, 0)), "e7e5e4", { mat = Enum.Material.Marble })
+	part(m, Vector3.new((w + 30) * S.SC, 1, 12 * S.SC), CFrame.new(origin + Vector3.new(0, -0.6, (hd + 6) * S.SC)), "9ca3af", { mat = Enum.Material.Concrete })
+	local WH, WC = 3.6, "f5efe3"
+	part(m, Vector3.new(w * S.SC, WH * S.SC, 0.2 * S.SC), at(origin, 0, WH / 2, -hd), WC)
+	part(m, Vector3.new(0.2 * S.SC, WH * S.SC, d * S.SC), at(origin, -hw, WH / 2, 0), WC)
+	part(m, Vector3.new(0.2 * S.SC, WH * S.SC, d * S.SC), at(origin, hw, WH / 2, 0), WC)
+	part(m, Vector3.new(w * S.SC, 0.22 * S.SC, 0.24 * S.SC), at(origin, 0, 2.4, -hd + 0.02), "0f766e", { ghost = true })
+	local sw = (w - 3) / 2
+	for _, sd in ipairs({ -1, 1 }) do -- front: low wall + glass on both sides of a 3 m door
+		local cx = sd * (1.5 + sw / 2)
+		part(m, Vector3.new(sw * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, cx, 0.3, hd), WC)
+		part(m, Vector3.new(sw * S.SC, 2.4 * S.SC, 0.05 * S.SC), at(origin, cx, 1.8, hd), "bfdbfe", { tr = 0.6, mat = Enum.Material.Glass })
+		part(m, Vector3.new(sw * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, cx, 3.3, hd), WC)
+	end
+	part(m, Vector3.new(3 * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, 0, 3.3, hd), WC)
+	local sign = part(m, Vector3.new(6.4 * S.SC, 1.3 * S.SC, 0.12 * S.SC), at(origin, 0, 4.05, hd + 0.16), "14532d")
+	if not lo then
+		label(sign, "🛒 " .. SM.TIER[tier].n:upper(), 1)
+	end
+	-- checkout strip (web smZones front, zc = hd - 3): the yellow line and one lane per cashier, split around a 3 m walkway
+	part(m, Vector3.new((w - 0.4) * S.SC, 0.05, 0.08 * S.SC), at(origin, 0, 0.005, hd - 4.2), "fbbf24", { ghost = true })
+	local nc = math.clamp(math.floor(tonumber(t.st and t.st.cash) or 0), 0, 12)
+	local per = math.max(1, math.floor((hw - 2.3) / 1.6))
+	for i = 0, math.min(nc, per * 2) - 1 do
+		local sd = i % 2 == 1 and 1 or -1
+		local x = sd * (1.5 + 0.8 + math.floor(i / 2) * 1.6)
+		part(m, Vector3.new(0.7 * S.SC, 0.9 * S.SC, 1.7 * S.SC), at(origin, x, 0.45, hd - 3), "334155")
+		part(m, Vector3.new(0.72 * S.SC, 0.05 * S.SC, 1.72 * S.SC), at(origin, x, 0.92, hd - 3), "111827", { ghost = true })
+	end
+	-- back counters of bought add-ons and the PC corner (web smZones rectangles)
+	local Z = SM.Zones(t)
+	local cols = { "d97706", "be123c", "0369a1", "475569" }
+	for i, r in ipairs(Z.z) do
+		local cx, cz = (r[1] + r[2]) / 2, (r[3] + r[4]) / 2
+		local c = part(m, Vector3.new((r[2] - r[1]) * S.SC * 0.9, 0.95 * S.SC, (r[4] - r[3]) * S.SC * 0.6), at(origin, cx, 0.475, cz), i == #Z.z and cols[4] or cols[i] or "d97706")
+		if not lo and i == #Z.z then
+			label(c, "🖥 Office PC", 2)
+		end
+	end
+	if not lo then
+		local lt = Instance.new("PointLight")
+		lt.Range, lt.Brightness = math.max(w, d) * S.SC, 0.6
+		lt.Parent = part(m, Vector3.new(1, 1, 1), at(origin, 0, 3.4, 0), "ffffff", { ghost = true, tr = 1 })
+	end
+	W.fx = Instance.new("Folder")
+	W.fx.Name = "Fixtures"
+	W.fx.Parent = m
+	S.Fixtures(s, ci, origin)
+	return m, origin + Vector3.new(0, 0, (hd - 1) * S.SC)
+end
+
+local function sig(t)
+	local o = { tostring(t.tier), tostring(t.st and t.st.cash) }
+	for k in pairs(t.add or {}) do
+		table.insert(o, k)
+	end
+	for _, f in ipairs(t.lay or {}) do
+		table.insert(o, ("%s:%s:%s:%s:%s:%s"):format(f.i, f.k, tostring(f.x), tostring(f.z), tostring(f.r), table.concat((function()
+			local g = {}
+			for j, x in ipairs(f.g or {}) do
+				g[j] = x or "-"
+			end
+			return g
+		end)(), ",")))
+	end
+	return table.concat(o, "|")
+end
+S.Sig = sig
+-- redraw only the fixtures (cheap); the whole room when tier, cashiers or counters changed (Exit + Enter again by the caller)
+function S.Fixtures(s, ci, origin)
+	local t = type(s.smkt) == "table" and s.smkt[tostring(ci)]
+	if not (W.fx and type(t) == "table") then
+		return
+	end
+	W.fx:ClearAllChildren()
+	local lo = low()
+	for _, f in ipairs(type(t.lay) == "table" and t.lay or {}) do
+		if type(f) == "table" and tonumber(f.x) and tonumber(f.z) then
+			pcall(S.DrawFx, W.fx, origin, f, lo)
+		end
+	end
+	W.sig = sig(t)
+end
+
+-- register the builder with Shared/Interior.lua (Interior.CUSTOM.sm) for the store in city ci
+function S.Prep(Interior, ci)
+	W.ci = ci
+	Interior.CUSTOM = Interior.CUSTOM or {}
+	Interior.CUSTOM.sm = function(s)
+		local m, spawn = S.Build(s, W.ci, Interior.ORIGIN)
+		W.model = m
+		return m, spawn
+	end
+end
+
+-- build mode: what the mouse / tap points at on the floor (metres, snapped to 0.5 like web bmMove)
+local function floorAt(origin, pos)
+	local cam = workspace.CurrentCamera
+	local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+	if math.abs(ray.Direction.Y) < 1e-4 then
+		return nil
+	end
+	local k = (origin.Y - ray.Origin.Y) / ray.Direction.Y
+	if k <= 0 then
+		return nil
+	end
+	local p = ray.Origin + ray.Direction * k - origin
+	return math.floor(p.X / S.SC * 2 + 0.5) / 2, math.floor(p.Z / S.SC * 2 + 0.5) / 2
+end
+local function fxAt(pos)
+	local cam = workspace.CurrentCamera
+	local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Include
+	rp.FilterDescendantsInstances = { W.fx }
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 500, rp)
+	return hit and hit.Instance and hit.Instance:GetAttribute("fx")
+end
+
+-- ctx: gui (room overlay), state() -> s, act(a, x, y) -> ok, msg (the sm remote for this city), money(n), origin, rebuild()
+function S.Mount(ctx)
+	for _, c in ipairs(W.conns) do
+		c:Disconnect()
+	end
+	W.conns = {}
+	if W.panel then
+		W.panel:Destroy()
+	end
+	W.bm = nil
+	local model = W.model
+	if not model then
+		return
+	end
+	local ghost = part(model, Vector3.new(1, 1, 1), CFrame.new(ctx.origin), "22c55e", { ghost = true, tr = 0.55 })
+	ghost.Name = "Ghost"
+	ghost.Transparency = 1
+	local function tbl()
+		local s = ctx.state()
+		return s, type(s) == "table" and type(s.smkt) == "table" and s.smkt[tostring(W.ci)] or nil
+	end
+	local function mk(c, props, parent)
+		local o = Instance.new(c)
+		for k, v in pairs(props) do
+			o[k] = v
+		end
+		o.Parent = parent
+		return o
+	end
+	local panel = mk("Frame", { Name = "SmBuild", BackgroundColor3 = Color3.fromHex("0f172a"), BackgroundTransparency = 0.08, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -10), Size = UDim2.new(0.96, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, ctx.gui)
+	W.panel = panel
+	mk("UICorner", { CornerRadius = UDim.new(0, 12) }, panel)
+	mk("UISizeConstraint", { MaxSize = Vector2.new(760, 400) }, panel)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, panel)
+	mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, panel)
+	local paint
+	local function btn(p, txt, col, fn, n)
+		local b = mk("TextButton", { Text = txt, TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.fromHex(col), Size = UDim2.new(0, 0, 0, 28), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = n or 0 }, p)
+		mk("UICorner", { CornerRadius = UDim.new(0, 8) }, b)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9) }, b)
+		b.Activated:Connect(fn)
+		return b
+	end
+	local function lbl(txt, n, col)
+		return mk("TextLabel", { BackgroundTransparency = 1, Text = txt, TextSize = 12, TextColor3 = Color3.fromHex(col or "94a3b8"), Font = Enum.Font.Gotham, RichText = true, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = n }, panel)
+	end
+	local function redraw()
+		local s, t = tbl()
+		if t and model.Parent then
+			if sig(t) ~= W.sig then
+				S.Fixtures(s, W.ci, ctx.origin)
+			end
+		end
+	end
+	local function send(a, x, y)
+		local ok = ctx.act(a, x, y)
+		task.delay(0.25, function()
+			redraw()
+			paint()
+		end)
+		return ok
+	end
+	local function ghostAt()
+		local b = W.bm
+		local _, t = tbl()
+		if not (b and t and (b.k or b.mv)) then
+			ghost.Transparency = 1
+			return
+		end
+		local k = b.k
+		if b.mv then
+			for _, f in ipairs(t.lay or {}) do
+				if f.i == b.mv then
+					k = f.k
+				end
+			end
+		end
+		if not (k and SM.FX[k]) then
+			ghost.Transparency = 1
+			return
+		end
+		local f = { i = b.mv or -1, k = k, x = b.x, z = b.z, r = b.r }
+		b.ok = SM.Fits(t, f)
+		local x0, x1, z0, z1 = SM.FxR(f)
+		ghost.Color = Color3.fromHex(b.ok and "22c55e" or "ef4444")
+		ghost.Size = Vector3.new((x1 - x0 + 0.04) * S.SC, 2.3 * S.SC, (z1 - z0 + 0.04) * S.SC)
+		ghost.CFrame = at(ctx.origin, (x0 + x1) / 2, 1.15, (z0 + z1) / 2)
+		ghost.Transparency = 0.55
+	end
+	paint = function()
+		if not panel.Parent then
+			return
+		end
+		for _, c in ipairs(panel:GetChildren()) do
+			if c:IsA("GuiObject") then
+				c:Destroy()
+			end
+		end
+		local s, t = tbl()
+		if not t then
+			return
+		end
+		local tr = SM.TIER[t.tier] or SM.TIER[1]
+		local n = #(t.lay or {})
+		local r1 = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, panel)
+		mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Wraps = true, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, r1)
+		local b = W.bm
+		if not b then
+			btn(r1, "🔨 Build mode", "1d4ed8", function()
+				W.bm = { x = 0, z = 0, r = 0 }
+				paint()
+			end, 1)
+			lbl(("%s · %d/%d fixtures · %d slots · walk the aisles, or open build mode to place, move, turn or sell fixtures"):format(tr.n, n, tr.fx, SM.Slots(t)), 2)
+			ghostAt()
+			return
+		end
+		local full = n >= tr.fx
+		for i, k in ipairs(SM.FXK) do
+			local d = SM.FX[k]
+			local cost = SM.FxCost(W.ci, k)
+			btn(r1, ("%s %s · %s"):format(d.ic, d.n, ctx.money(cost)), b.k == k and "7c3aed" or ((full or (s.cash or 0) < cost) and "475569" or "334155"), function()
+				b.k, b.mv = (b.k ~= k) and k or nil, nil
+				paint()
+			end, i)
+		end
+		btn(r1, "↻ Turn", "334155", function()
+			if b.k or b.mv then
+				b.r = (b.r + 1) % 4
+				ghostAt()
+			elseif b.pick then
+				for _, f in ipairs(t.lay or {}) do
+					if f.i == b.pick then
+						if not send("fxmove", f.i, { f.x, f.z, f.r + 1 }) then
+							ctx.toast("No room to turn it here")
+						end
+					end
+				end
+			end
+		end, 10)
+		if b.pick or b.mv then
+			local id = b.mv or b.pick
+			local fk
+			for _, f in ipairs(t.lay or {}) do
+				if f.i == id then
+					fk = f.k
+				end
+			end
+			if fk then
+				btn(r1, ("💰 Sell · %s back"):format(ctx.money(math.floor(SM.FxCost(W.ci, fk) * SM.FX_REFUND + 0.5))), "b91c1c", function()
+					send("fxsell", id)
+					b.pick, b.mv = nil, nil
+					ghostAt()
+				end, 11)
+			end
+		end
+		btn(r1, "✓ Done", "15803d", function()
+			W.bm = nil
+			paint()
+		end, 12)
+		local hv = ""
+		if b.mv then
+			hv = "Moving: click the floor to drop it there."
+		elseif b.k then
+			hv = ("Placing %s: %s. Click the floor."):format(SM.FX[b.k].n, SM.FX[b.k].tip)
+		elseif b.pick then
+			for _, f in ipairs(t.lay or {}) do
+				if f.i == b.pick then
+					local gs = {}
+					for _, g in ipairs(f.g) do
+						table.insert(gs, g and Data.Goods[g] and Data.Goods[g].name or "empty")
+					end
+					hv = ("%s %s: %s · click it again to move it"):format(SM.FX[f.k].ic, SM.FX[f.k].n, table.concat(gs, ", "))
+				end
+			end
+		end
+		lbl(("%d/%d fixtures · %d slots%s · click the floor to place · click a fixture to pick it · Sell gives %d%% back"):format(n, tr.fx, SM.Slots(t), full and " · full: upgrade the store for more" or "", math.floor(SM.FX_REFUND * 100)), 2)
+		if hv ~= "" then
+			lbl(hv, 3, "e2e8f0")
+		end
+		ghostAt()
+	end
+	paint()
+	table.insert(W.conns, UIS.InputChanged:Connect(function(io)
+		if W.bm and io.UserInputType == Enum.UserInputType.MouseMovement then
+			local x, z = floorAt(ctx.origin, io.Position)
+			if x then
+				W.bm.x, W.bm.z = x, z
+				ghostAt()
+			end
+		end
+	end))
+	table.insert(W.conns, UIS.InputBegan:Connect(function(io, gp)
+		local b = W.bm
+		if gp or not b then
+			return
+		end
+		if io.UserInputType ~= Enum.UserInputType.MouseButton1 and io.UserInputType ~= Enum.UserInputType.Touch then
+			if io.KeyCode == Enum.KeyCode.R and (b.k or b.mv) then
+				b.r = (b.r + 1) % 4
+				ghostAt()
+			end
+			return
+		end
+		local x, z = floorAt(ctx.origin, io.Position)
+		if not x then
+			return
+		end
+		b.x, b.z = x, z
+		if b.k then
+			send("fxbuy", b.k, { x, z, b.r })
+		elseif b.mv then
+			if send("fxmove", b.mv, { x, z, b.r }) then
+				b.mv = nil
+			end
+		else
+			local id = fxAt(io.Position)
+			local _, t = tbl()
+			if id and b.pick == id and t then
+				for _, f in ipairs(t.lay or {}) do
+					if f.i == id then
+						b.mv, b.r = id, f.r or 0
+					end
+				end
+			else
+				b.pick = id
+			end
+		end
+		ghostAt()
+		paint()
+	end))
+	-- keep the store in step with the save (web sigOf poll every 2 s); a new tier / cashiers / counter rebuilds the room
+	local acc = 0
+	local roomSig = (function()
+		local _, t = tbl()
+		return t and (tostring(t.tier) .. tostring(t.st and t.st.cash) .. tostring(t.add and t.add.bakery) .. tostring(t.add and t.add.deli) .. tostring(t.add and t.add.freezer)) or ""
+	end)()
+	table.insert(W.conns, RunService.Heartbeat:Connect(function(dt)
+		acc += dt
+		if acc < 1 then
+			return
+		end
+		acc = 0
+		if not model.Parent then
+			for _, c in ipairs(W.conns) do
+				c:Disconnect()
+			end
+			W.conns = {}
+			if panel.Parent then
+				panel:Destroy()
+			end
+			W.bm, W.model = nil, nil
+			return
+		end
+		local _, t = tbl()
+		if not t then
+			return
+		end
+		local rs = tostring(t.tier) .. tostring(t.st and t.st.cash) .. tostring(t.add and t.add.bakery) .. tostring(t.add and t.add.deli) .. tostring(t.add and t.add.freezer)
+		if rs ~= roomSig and ctx.rebuild then
+			roomSig = rs
+			pcall(ctx.rebuild)
+			return
+		end
+		pcall(redraw)
+	end))
+end
+return S
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="110">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -55298,7 +56262,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="109">
+      <Item class="ModuleScript" referent="111">
         <Properties>
           <string name="Name">SpaceNet</string>
           <string name="Source"><![CDATA[-- Shared space world across every Roblox server (wave 10). Web systems (index.html):
@@ -55993,7 +56957,7 @@ return N
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="110">
+      <Item class="ModuleScript" referent="112">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -56652,7 +57616,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="111">
+      <Item class="ModuleScript" referent="113">
         <Properties>
           <string name="Name">StockTabs</string>
           <string name="Source"><![CDATA[-- Stocks phone app tab layout (web mktApp 6742: the ph-seg row 📈 Stocks / 🪙 Crypto / ⏳ Futures / 👥 Players / 🚀 My IPO /
@@ -56717,16 +57681,18 @@ return ST
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="112">
+      <Item class="ModuleScript" referent="114">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
 -- smParts, smMult, smWage, smHour, smFill).
 -- s.smkt[ci] = {tier, mk, ls (goods on sale, = goods on fixtures), sh (shelf stock), st (staff counts), sl (staff skill levels 1-5), lay (fixtures
 -- {i, k, g = goods per slot, pd = cash paid}), fid, add, ab (auto-buy), loy, mem, sb, pu, pcd, rv, war, wcd, rep}.
--- Runs once per game day (one real hour). Fixtures are a list on Roblox (no 3D floor plan, so no placement, moving or "near the entrance +6%").
+-- Runs once per game day (one real hour). Fixtures stand on the store floor (web SM_DIM / smFxR / smZones / smFits / smSpot: x, z in metres
+-- from the store centre, r = quarter turns); the walk-in store and build mode are drawn by Shared/SmStore.lua (client).
 -- Old saves and new stores get their goods on free fixtures (cold goods in fridges/freezers, web smAutoLay). Selling a fixture refunds 50% of
--- what was paid for it (web SM_FX_REFUND); free starter fixtures refund nothing (Roblox only, so a store can't turn them into cash).
+-- its price in this city (web smFxSell: round(smFxCost x SM_FX_REFUND), starter fixtures included, as on the web); a fixture a new counter
+-- covers moves, or is refunded in full when no spot is left (web smFixLay). Old Roblox fixtures without a floor spot get one once.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Economy = require(Shared:WaitForChild("Economy"))
@@ -56749,16 +57715,17 @@ SM.RIV = { "FreshCo", "ValuMart", "Greenbasket", "MegaSave", "Daily Harvest", "P
 SM.PROMO_FEE, SM.SB_FEE, SM.LOY_FEE, SM.CT_FEE, SM.CAP0 = 3000, 25000, 180, 0.05, 100000
 -- store fixtures (web SM_FX): sl = goods slots, cold = what it keeps cold (f fridge, z freezer)
 SM.FX = {
-	shelf = { n = "Standard shelf", ic = "🗄", sl = 2, cost = 4000, tip = "2 goods, one per side" },
-	fridge = { n = "Fridge", ic = "🥛", sl = 2, cost = 12000, cold = "f", tip = "2 goods; dairy needs one" },
-	freezer = { n = "Freezer chest", ic = "🧊", sl = 2, cost = 9000, cold = "z", tip = "2 goods; meat and burgers need one" },
-	endcap = { n = "End-cap display", ic = "⭐", sl = 1, cost = 3000, tip = "1 good, +15% sales for it" },
-	produce = { n = "Produce stand", ic = "🍎", sl = 2, cost = 5000, tip = "2 goods; fruit, veg and bread +10%" },
+	shelf = { n = "Standard shelf", ic = "🗄", w = 0.9, d = 3, sl = 2, cost = 4000, tip = "2 goods, one per side" },
+	fridge = { n = "Fridge", ic = "🥛", w = 0.9, d = 2.4, sl = 2, cost = 12000, cold = "f", tip = "2 goods; dairy needs one" },
+	freezer = { n = "Freezer chest", ic = "🧊", w = 1.1, d = 2, sl = 2, cost = 9000, cold = "z", tip = "2 goods; meat and burgers need one" },
+	endcap = { n = "End-cap display", ic = "⭐", w = 0.9, d = 1, sl = 1, cost = 3000, tip = "1 good, +15% sales for it" },
+	produce = { n = "Produce stand", ic = "🍎", w = 1.6, d = 1.6, sl = 2, cost = 5000, tip = "2 goods; fruit, veg and bread +10%" },
 }
 SM.FXK = { "shelf", "fridge", "freezer", "endcap", "produce" }
 SM.COLD = { milk = "f", cheese = "f", butter = "f", yoghurt = "f", burgers = "z", beef = "z", pork = "z", chicken = "z" }
 SM.PROD = { fruit = true, veg = true, bread = true }
 SM.FX_REFUND = 0.5
+SM.DIM = { { 14, 12 }, { 20, 16 }, { 28, 22 } } -- web SM_DIM: floor width x depth (m) per tier
 SM.SLMAX = 5
 -- web smSL: a job's skill level 1-5
 function SM.SL(t, k)
@@ -56889,6 +57856,8 @@ function SM.S(s, ci)
 		end
 		f.g = g
 		f.pd = math.max(0, tonumber(f.pd) or 0)
+		f.r = math.floor(SM.Num(f.r) or 0) % 4
+		f.x, f.z = SM.Num(f.x), SM.Num(f.z) -- nil = an old Roblox fixture with no floor spot yet (placed below)
 		f.i = tonumber(f.i) -- a string id from a corrupted save no longer throws on the compare
 		if not (f.i and f.i >= 1) then
 			f.i = mx
@@ -56896,8 +57865,86 @@ function SM.S(s, ci)
 		mx = math.max(mx, f.i + 1)
 	end
 	t.fid = mx
+	-- old Roblox fixtures (a list without floor spots): place each once, like web smFixLay (moved, or refunded in full and dropped)
+	for _, f in ipairs(table.clone(t.lay)) do
+		if f.x == nil or f.z == nil then
+			SM.FixOne(s, ci, t, f)
+		end
+	end
 	SM.Sync(t)
 	return t
+end
+-- a finite number (NaN, inf and non-numbers refused) within ±50 m
+function SM.Num(v)
+	v = tonumber(v)
+	if v == nil or v ~= v or v == math.huge or v == -math.huge or math.abs(v) > 50 then
+		return nil
+	end
+	return v
+end
+-- web smFxR: the fixture's floor rectangle (odd quarter turns swap width and depth)
+function SM.FxR(f)
+	local d = SM.FX[f.k]
+	local o = (f.r or 0) % 2 == 1
+	local hx, hz = (o and d.d or d.w) / 2, (o and d.w or d.d) / 2
+	return f.x - hx, f.x + hx, f.z - hz, f.z + hz
+end
+-- web smZones: floor fixtures may not use (back counters of bought add-ons, office PC corner); front = start of the checkout strip
+function SM.Zones(t)
+	local dm = SM.DIM[t.tier] or SM.DIM[1]
+	local hw, hd = dm[1] / 2, dm[2] / 2
+	local z, bx = {}, { -hw / 2, 0, hw / 2 }
+	for i, k in ipairs({ "bakery", "deli", "freezer" }) do
+		if t.add and t.add[k] then
+			table.insert(z, { bx[i] - 1.9, bx[i] + 1.9, -hd, -hd + 1.9 })
+		end
+	end
+	table.insert(z, { hw - 2.3, hw, -hd, -hd + 3.4 })
+	return { hw = hw, hd = hd, z = z, front = hd - 4.2 }
+end
+-- web smFits: inside the walls, out of the zones, clear of other fixtures by gap
+function SM.Fits(t, f, gap)
+	if f.x == nil or f.z == nil then
+		return false
+	end
+	local x0, x1, z0, z1 = SM.FxR(f)
+	local Z, g = SM.Zones(t), gap or 0
+	if x0 < -Z.hw + 0.25 or x1 > Z.hw - 0.25 or z0 < -Z.hd + 0.25 or z1 > Z.front then
+		return false
+	end
+	for _, o in ipairs(Z.z) do
+		if x0 < o[2] and x1 > o[1] and z0 < o[4] and z1 > o[3] then
+			return false
+		end
+	end
+	for _, o in ipairs(t.lay) do
+		if o ~= f and o.i ~= f.i and o.x ~= nil and o.z ~= nil and SM.FX[o.k] then
+			local a0, a1, b0, b1 = SM.FxR(o)
+			if x0 < a1 + g and x1 > a0 - g and z0 < b1 + g and z1 > b0 - g then
+				return false
+			end
+		end
+	end
+	return true
+end
+-- web smSpot: first free spot scanning x then z in 0.5 m steps (leaves f at the spot on success)
+function SM.Spot(t, f, gap)
+	local Z = SM.Zones(t)
+	local ox, oz = f.x, f.z
+	local i = 0
+	while -Z.hw + 0.5 + 0.5 * i < Z.hw do
+		local j = 0
+		while -Z.hd + 0.5 + 0.5 * j < Z.front do
+			f.x, f.z = -Z.hw + 0.5 + 0.5 * i, -Z.hd + 0.5 + 0.5 * j
+			if SM.Fits(t, f, gap) then
+				return true
+			end
+			j += 1
+		end
+		i += 1
+	end
+	f.x, f.z = ox, oz
+	return false
 end
 -- web smSyncLs: goods on sale = goods on any fixture
 function SM.Sync(t)
@@ -56957,15 +58004,35 @@ function SM.AutoLay(s, ci, t)
 			if #t.lay >= cap then
 				break
 			end
-			local f = { i = t.fid, k = k, g = {}, pd = 0 }
+			local f = { i = t.fid, k = k, g = {}, pd = 0, x = 0, z = 0, r = 0 }
 			for j = 1, sl do
 				f.g[j] = gs[i + j - 1] or false
 			end
 			t.fid += 1
-			table.insert(t.lay, f)
+			if SM.Spot(t, f, 1.2) or SM.Spot(t, f, 0) then
+				table.insert(t.lay, f)
+			end
 		end
 	end
 	drop(s, ci, t, old)
+end
+-- web smFixLay (one fixture): move it to a free spot, or refund it in full (smFxCost) and send its goods back to the depot
+function SM.FixOne(s, ci, t, f)
+	if SM.Fits(t, f) or SM.Spot(t, f, 0.6) or SM.Spot(t, f, 0) then
+		return true
+	end
+	local i = table.find(t.lay, f)
+	if i then
+		table.remove(t.lay, i)
+		s.cash = (s.cash or 0) + SM.FxCost(ci, f.k)
+		drop(s, ci, t, f.g)
+	end
+	return false
+end
+function SM.FixLay(s, ci, t)
+	for _, f in ipairs(table.clone(t.lay)) do
+		SM.FixOne(s, ci, t, f)
+	end
 end
 function SM.FxCost(ci, k)
 	return math.floor(SM.FX[k].cost * P(ci) + 0.5)
@@ -56987,9 +58054,11 @@ function SM.Free(t, g)
 	end
 	return best, bi
 end
--- web smGF: how well a good's best placement sells: end-cap +15%, produce stand +10% (fruit, veg, bread), cold goods outside the right fridge/freezer 60%
+-- web smGF: how well a good's best placement sells: end-cap +15%, produce stand +10% (fruit, veg, bread), near the entrance +6%,
+-- cold goods outside the right fridge/freezer 60%
 function SM.GF(t, g)
 	local b = 0
+	local front = (SM.DIM[t.tier] or SM.DIM[1])[2] / 2 - 4.2
 	for _, f in ipairs(t.lay) do
 		if table.find(f.g, g) then
 			local d, cd = SM.FX[f.k], SM.COLD[g]
@@ -56999,6 +58068,9 @@ function SM.GF(t, g)
 			end
 			if f.k == "produce" and SM.PROD[g] then
 				m *= 1.1
+			end
+			if (f.z or -99) > front - 4 then
+				m *= 1.06
 			end
 			if cd and d.cold ~= cd then
 				m *= 0.6
@@ -57342,6 +58414,7 @@ function SM.Act(s, ci, a, x, y)
 				end
 				s.cash -= cost
 				t.add[x] = true
+				SM.FixLay(s, ci, t) -- web smAct add -> smFixLay
 				return true, ad.n .. " opened"
 			end
 		end
@@ -57387,7 +58460,7 @@ function SM.Act(s, ci, a, x, y)
 		s.cash -= fee
 		t.sl[x] = l + 1
 		return true, ("%s trained to level %d for %s. Pay now %s/day each."):format(({ cash = "Cashiers", stock = "Stockers", sec = "Security guards", mgr = "Store manager" })[x], l + 1, money(fee), money(SM.Pay(t, x, p)))
-	elseif a == "fxbuy" then -- web smFxAdd (no floor position on Roblox)
+	elseif a == "fxbuy" then -- web smFxAdd(c, k, x, z, r): y = {x, z, r} (build mode) or nil (first free spot, the list UI)
 		local d = type(x) == "string" and SM.FX[x]
 		if not d then
 			return false, "Unknown fixture"
@@ -57396,24 +58469,52 @@ function SM.Act(s, ci, a, x, y)
 		if #t.lay >= tr.fx then
 			return false, ("A %s holds at most %d fixtures. Upgrade the store for more floor space."):format(tr.n, tr.fx)
 		end
+		local f = { i = t.fid, k = x, g = {}, x = 0, z = 0, r = 0 }
+		for j = 1, d.sl do
+			f.g[j] = false
+		end
+		if y ~= nil then
+			if type(y) ~= "table" then
+				return false, "That spot is blocked"
+			end
+			f.x, f.z, f.r = SM.Num(y[1]), SM.Num(y[2]), math.floor(SM.Num(y[3]) or 0) % 4
+			if not SM.Fits(t, f) then
+				return false, "That spot is blocked"
+			end
+		elseif not (SM.Spot(t, f, 0.6) or SM.Spot(t, f, 0)) then
+			return false, "No free floor space. Sell or move a fixture first"
+		end
 		local v = SM.FxCost(ci, x)
 		if s.cash < v then
 			return false, "Not enough cash"
 		end
 		s.cash -= v
-		local f = { i = t.fid, k = x, g = {}, pd = v }
-		for j = 1, d.sl do
-			f.g[j] = false
-		end
+		f.pd = v
 		t.fid += 1
 		table.insert(t.lay, f)
 		return true, ("%s bought for %s"):format(d.n, money(v))
-	elseif a == "fxsell" then -- web smFxSell: 50% back of what was paid
+	elseif a == "fxmove" then -- web smFxMove(c, i, x, z, r): y = {x, z, r}
+		local id = tonumber(x)
+		for _, f in ipairs(t.lay) do
+			if f.i == id then
+				if type(y) ~= "table" then
+					return false, "That spot is blocked"
+				end
+				local n = { i = f.i, k = f.k, x = SM.Num(y[1]), z = SM.Num(y[2]), r = math.floor(SM.Num(y[3]) or 0) % 4 }
+				if not SM.Fits(t, n) then
+					return false, "That spot is blocked"
+				end
+				f.x, f.z, f.r = n.x, n.z, n.r
+				return true, ""
+			end
+		end
+		return false, "Gone"
+	elseif a == "fxsell" then -- web smFxSell: round(smFxCost x SM_FX_REFUND) back, goods to the depot
 		local id = tonumber(x)
 		for i, f in ipairs(t.lay) do
 			if f.i == id then
 				table.remove(t.lay, i)
-				local v = math.floor(f.pd * SM.FX_REFUND + 0.5)
+				local v = math.floor(SM.FxCost(ci, f.k) * SM.FX_REFUND + 0.5)
 				s.cash += v
 				local n = drop(s, ci, t, f.g)
 				return true, ("Sold the %s for %s.%s"):format(string.lower(SM.FX[f.k].n), money(v), n > 0 and (" %d units went back to your depot."):format(math.floor(n + 0.5)) or "")
@@ -57471,7 +58572,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="113">
+      <Item class="ModuleScript" referent="115">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -58317,7 +59418,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="114">
+      <Item class="ModuleScript" referent="116">
         <Properties>
           <string name="Name">TravelUI</string>
           <string name="Source"><![CDATA[-- Travel app pieces kept out of Main.client.lua (lazily required): web rideOptions "🚗 Ride" tab and the full LUX list (luxHtml).
@@ -58386,7 +59487,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="115">
+      <Item class="ModuleScript" referent="117">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -58762,7 +59863,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="116">
+      <Item class="ModuleScript" referent="118">
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
@@ -59409,7 +60510,7 @@ return WW
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="117">
+      <Item class="ModuleScript" referent="119">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -60127,7 +61228,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="118">
+      <Item class="ModuleScript" referent="120">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -61001,7 +62102,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="119">
+      <Item class="ModuleScript" referent="121">
         <Properties>
           <string name="Name">Weekly</string>
           <string name="Source"><![CDATA[-- Shared weekly auction house and world-event leaderboard across every Roblox server (wave 10). Web systems (index.html):
@@ -61585,7 +62686,7 @@ return W
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="120">
+      <Item class="ModuleScript" referent="122">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -61696,7 +62797,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="121">
+      <Item class="ModuleScript" referent="123">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -62361,7 +63462,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="122">
+      <Item class="ModuleScript" referent="124">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -62553,11 +63654,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="123">
+  <Item class="ServerScriptService" referent="125">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="124">
+    <Item class="Script" referent="126">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -66376,7 +67477,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="125">
+    <Item class="ModuleScript" referent="127">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -66921,15 +68022,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="126">
+  <Item class="StarterPlayer" referent="128">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="127">
+    <Item class="StarterPlayerScripts" referent="129">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="128">
+      <Item class="LocalScript" referent="130">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -67379,6 +68480,10 @@ local function enterRoom(key, title)
 				local p = hrp and hrp.Position - Interior.ORIGIN or Vector3.zero
 				return p.X / 3.5, p.Z / 3.5
 			end })
+		end)
+	elseif key == "sm" then -- walk-in supermarket + build mode (Shared/SmStore.lua, web parts/supermarket.js)
+		pcall(function()
+			require(Shared:WaitForChild("SmStore")).Mount({ gui = roomUI.gui, origin = Interior.ORIGIN, state = function() return state end, money = money, toast = showToast, act = function(a, x, y) return act("sm", Interior.smCity, a, x, y) end, rebuild = function() enterRoom("sm", title) end })
 		end)
 	end
 end
@@ -68070,6 +69175,11 @@ local function shopPage(parent, ci)
 		for _, ad in ipairs(SM.tab == "up" and SM.ADD or {}) do
 			pill(r4, t.add[ad.k] and ("✓ " .. ad.n) or (ad.n .. " · " .. money(ad.cost * Economy.PRICE[c.size or 3])), t.add[ad.k] and "chipOn" or "chip", sm("add", ad.k))
 		end
+		pill(buttonRow(parent, 150), "🚶 Walk into the store · 🔨 build mode", "solid", function()
+			Interior.smCity = ci
+			require(Shared:WaitForChild("SmStore")).Prep(Interior, ci)
+			enterRoom("sm", "🛒 " .. tr.n .. " · " .. c.name)
+		end)
 		if SM.tab == "sh" then
 		-- fixtures (web SM_FX), as a list: buy, sell (50% of what you paid back), tap a good on a fixture to take it off
 		text(parent, ("Fixtures (%d/%d). Cold goods sell at 60%% outside a fridge or freezer; an end-cap gives +15%%, a produce stand +10%% to fruit, veg and bread:"):format(#(t.lay or {}), tr.fx), 12, T.muted, SANS, 156)
@@ -68083,7 +69193,7 @@ local function shopPage(parent, ci)
 			for j, g in ipairs(f.g) do
 				pill(rr, g and (Data.Goods[g].name .. ((SM.COLD[g] and SM.FX[f.k].cold ~= SM.COLD[g]) and (" ⚠ needs " .. (SM.COLD[g] == "f" and "fridge" or "freezer")) or "") .. " ✕") or "empty", g and "chipOn" or "ghost", g and sm("slot", f.i, j) or nil)
 			end
-			pill(rr, ("Sell · %s"):format(money(math.floor((f.pd or 0) * SM.FX_REFUND + 0.5))), "ghost", sm("fxsell", f.i))
+			pill(rr, ("Sell · %s"):format(money(math.floor(SM.FxCost(ci, f.k) * SM.FX_REFUND + 0.5))), "ghost", sm("fxsell", f.i))
 		end
 		text(parent, "Goods (tap to put on the best free fixture slot or take off sale; ⟳ = auto-buy at market +5% when the depot runs out):", 12, T.muted, SANS, 168)
 		local r5 = buttonRow(parent, 169)
@@ -74194,12 +75304,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="129">
+  <Item class="Workspace" referent="131">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="130">
+    <Item class="Part" referent="132">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -74226,7 +75336,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="131">
+    <Item class="SpawnLocation" referent="133">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
