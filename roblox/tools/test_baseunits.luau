@@ -393,6 +393,23 @@ local function hit(a, b)
 	return a[1] < b[2] - 1e-6 and b[1] < a[2] - 1e-6 and a[3] < b[4] - 1e-6 and b[3] < a[4] - 1e-6
 end
 local CP = { -15.5, 15.5, -8, 18.5 }
+-- the world-space bottom of a unit part as BaseView's mk builds it: the size box turned by CFrame.Angles(rx, ry, rz)
+-- (Roblox: Rx * Ry * Rz) about its centre. Every rotated unit part is a plain box or an "xcyl" (the box encloses it).
+local function bottom(p)
+	if not p[10] then
+		return p[5]
+	end
+	local a, b, c = p[10][1], p[10][2], p[10][3]
+	-- row y of Rx(a) * Ry(b) * Rz(c)
+	local ry = {
+		math.sin(a) * math.sin(b) * math.cos(c) + math.cos(a) * math.sin(c),
+		-math.sin(a) * math.sin(b) * math.sin(c) + math.cos(a) * math.cos(c),
+		-math.sin(a) * math.cos(b),
+	}
+	local ext = math.abs(ry[1]) * p[1] / 2 + math.abs(ry[2]) * p[2] / 2 + math.abs(ry[3]) * p[3] / 2
+	return p[5] + p[2] / 2 - ext
+end
+local FLOAT = 0.05 -- a unit may hover at most this much above what it stands on
 local MAXU = { inf = 240, arm = 12, air = 5 }
 local function layoutOK(tag, b, sz, low, units)
 	local H = BV.Half(sz)
@@ -464,6 +481,63 @@ local function layoutOK(tag, b, sz, low, units)
 	check(tag .. " clear of the buildings", bad.building == nil, bad.building)
 	check(tag .. " groups don't overlap", bad.each == nil, bad.each)
 	check(tag .. " parts inside their group", bad.part == nil, bad.part)
+	-- heights: what each group stands on (grass top; the helipad / marking for the helicopter; the runway tarmac for a
+	-- jet parked on the strip), no part below it, and the lowest part on it (nothing sunk, nothing floating)
+	local G0 = BV.GROUND
+	local strip
+	for _, pd in ipairs(BM.Pads(s.mbase, H, NOW, low)) do
+		if pd.k == "air" and pd.lv > 0 then
+			strip = pd
+		end
+	end
+	local support = { inf = G0, arm = G0, jet = G0, heli = G0 }
+	local jg = got.jet
+	if jg and strip and math.abs((jg[4] + jg[5]) / 2 - strip.z) < 1e-6 then
+		support.jet = 0.25 * strip.s -- BaseModels B.air: the 0.25 m runway slab on y 0, scaled with the level
+	end
+	local low0, heliParts = {}, {}
+	for i, p in ipairs(P) do
+		local k = own[i]
+		local y0 = bottom(p)
+		if k == "heli" and p[1] == BV.HELIPAD and p[3] == BV.HELIPAD then
+			heliParts.pad = p
+		elseif k == "heli" and p[7] == "e5e7eb" and p[2] == BV.MARKH then
+			heliParts.mark = heliParts.mark or {}
+			table.insert(heliParts.mark, p)
+		else
+			if k == "heli" then
+				low0.heli = math.min(low0.heli or math.huge, y0)
+			else
+				low0[k] = math.min(low0[k] or math.huge, y0)
+			end
+			if y0 < support[k] - 1e-6 then
+				bad.sunk = ("%s %.3f < %.3f"):format(k, y0, support[k])
+			end
+		end
+	end
+	if got.heli then
+		local pad, marks = heliParts.pad, heliParts.mark or {}
+		local padTop = pad and pad[5] + pad[2]
+		local okPad = pad ~= nil and math.abs(pad[5] - G0) < 1e-6 and #marks == 3
+		local markTop = -math.huge
+		for _, q in ipairs(marks) do
+			okPad = okPad and math.abs(q[5] - padTop) < 1e-6 and q[5] > G0
+			markTop = math.max(markTop, q[5] + q[2])
+		end
+		check(tag .. " helipad on the grass, H marking on the pad", okPad)
+		-- the helicopter stands on the marking (its skids / wheels are no lower than its top)
+		if low0.heli and low0.heli < markTop - 1e-6 then
+			bad.sunk = ("heli %.3f < marking top %.3f"):format(low0.heli, markTop)
+		end
+		support.heli = markTop
+	end
+	for k, y in pairs(low0) do
+		if y > support[k] + FLOAT then
+			bad.float = ("%s %.3f > %.3f"):format(k, y, support[k])
+		end
+	end
+	check(tag .. " no unit part below what it stands on", bad.sunk == nil, bad.sunk)
+	check(tag .. " no unit floats above what it stands on", bad.float == nil, bad.float)
 	return P, L, own, groups
 end
 for _, z in ipairs(SIZES) do
@@ -496,6 +570,57 @@ for _, z in ipairs(SIZES) do
 		layoutOK(("%s subset %d"):format(z, mask), b, z, false)
 	end
 	check("127 building subsets clean at " .. z, fail == nbad)
+end
+-- BV.GROUND is the top of BV.Layout's ground slab (the first part), at every size and trim
+for _, z in ipairs(SIZES) do
+	for _, low in ipairs({ false, true }) do
+		local gp = BV.Layout(z, low)[1]
+		check("ground top " .. z .. (low and " low" or ""), math.abs(gp[5] + gp[2] - BV.GROUND) < 1e-9 and gp[8] == true and gp[1] >= 2 * BV.Half(z), gp[5] + gp[2])
+	end
+end
+check("ground top is 0.2 m", math.abs(BV.GROUND - 0.2) < 1e-9)
+-- the helipad at 0.2, the H marking at 0.35, the helicopter at 0.38 (Small, open ground)
+do
+	local s = base("Small", {}, { inf = 0, arm = 0, air = 3 })
+	local P, L, own = BV.UnitLayout(s.mbase, BV.UnitSet(s, false, true), 70, NOW, false)
+	local pad, marks, hb, jhb = nil, 0, nil, nil
+	for i, p in ipairs(P) do
+		if own[i] == "heli" and p[1] == BV.HELIPAD then
+			pad = p
+		elseif own[i] == "heli" and p[2] == BV.MARKH and p[7] == "e5e7eb" then
+			marks += (math.abs(p[5] - 0.35) < 1e-9 and 1 or 0)
+		elseif own[i] == "heli" and p[9] == "wall" then
+			hb = p
+		elseif own[i] == "jet" and p[9] == "wall" then
+			jhb = p
+		end
+	end
+	check("helipad bottom 0.2, top 0.35 (above the grass)", pad and math.abs(pad[5] - 0.2) < 1e-9 and math.abs(pad[5] + pad[2] - 0.35) < 1e-9)
+	check("H marking 0.35-0.38, above the grass and the pad", marks == 3)
+	local H = require("../src/shared/BaseUnits/helicopter")
+	local hw
+	for _, p in ipairs(H.parts) do
+		if p[9] == "wall" then
+			hw = p
+		end
+	end
+	check("helicopter model raised by 0.38", hb and hw and math.abs(hb[5] - hw[5] - 0.38) < 1e-9)
+	local J = require("../src/shared/BaseUnits/jet")
+	local jw
+	for _, p in ipairs(J.parts) do
+		if p[9] == "wall" then
+			jw = p
+		end
+	end
+	check("jet off the runway on the grass (no airfield): raised by 0.2", jhb and jw and math.abs(jhb[5] - jw[5] - 0.2) < 1e-9)
+	local air
+	for _, l in ipairs(L) do
+		if l[1] == "air" then
+			air = l
+		end
+	end
+	local jx = J.box[5]
+	check("air label above the jet on the grass", air and math.abs(air[3] - (0.2 + jx + 2.5)) < 1e-9)
 end
 -- the jet parks on the runway when the airfield stands, on open ground otherwise
 do

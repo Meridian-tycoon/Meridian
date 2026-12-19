@@ -404,11 +404,15 @@ local function findSpot(r, px, pz, B, obs, mg)
 end
 BV.CPRECT = { -15.5, 15.5, -8, 18.5 } -- Command Post, parade ground, flags and sandbags (BV.Layout)
 BV.HELIPAD = 11 -- metres square
+BV.GROUND = 0.2 -- top of the compound's grass (BV.Layout: bx(2G, 1, 2G, 0, -0.8, 0)): units on open ground stand here
+BV.PADH, BV.MARKH = 0.15, 0.03 -- helipad slab and H marking thickness
 -- Pure: the unit parts in compound metres (BV.Layout tuples), the label anchors { k, x, y, z }, the owner of every part
 -- ("inf", "arm", "jet", "heli") and the group rects { k, x0, x1, z0, z1 }. Spots: the web's (infantry -0.45H, armour 0,
 -- helicopter 0.3H, all at z -0.5H; jet 0.3H, -0.7H), moved to the nearest free ground inside the ring road, clear of the
 -- buildings (BaseModels pads), the Command Post block, the access road and each other. The jet parks on the airfield's
 -- runway when the airfield stands (left end of the strip). Units face +X like the web models; squads stand side by side.
+-- Heights: open-ground units, the helipad and its marking stand on the grass top (BV.GROUND, BV.Layout's ground slab);
+-- the jet on the runway stands on the tarmac top.
 function BV.UnitLayout(m, set, H, now, low, getModel)
 	local P, L, own, groups = {}, {}, {}, {}
 	if not set then
@@ -441,7 +445,7 @@ function BV.UnitLayout(m, set, H, now, low, getModel)
 	if set.jet then
 		local J = getModel("jet")
 		local r = { J.box[1], J.box[2], J.box[3], J.box[4] }
-		local x, z, y = nil, nil, 0
+		local x, z, y = nil, nil, BV.GROUND
 		if strip then
 			local pd = strip.pd
 			local tx, tz = pd.x - 22 * pd.s, pd.z
@@ -474,16 +478,18 @@ function BV.UnitLayout(m, set, H, now, low, getModel)
 		local x, z = findSpot(r, 0.3 * H, -0.5 * H, B, obs, 1.5)
 		if x then
 			local px = x + cx
-			table.insert(P, { BV.HELIPAD, 0.15, BV.HELIPAD, px, 0, z, "7d8086", false })
+			local g0 = BV.GROUND
+			local mk0, top = g0 + BV.PADH, g0 + BV.PADH + BV.MARKH -- 0.35 marking, 0.38 helicopter
+			table.insert(P, { BV.HELIPAD, BV.PADH, BV.HELIPAD, px, g0, z, "7d8086", false })
 			own[#P] = "heli"
 			for _, q in ipairs({ { 0.6, 4, -1.4 }, { 0.6, 4, 1.4 }, { 2.2, 0.6, 0 } }) do -- a plain white H marking
-				table.insert(P, { q[1], 0.03, q[2], px + q[3], 0.15, z, "e5e7eb", false })
+				table.insert(P, { q[1], BV.MARKH, q[2], px + q[3], mk0, z, "e5e7eb", false })
 				own[#P] = "heli"
 			end
-			put("heli", Hm, x, 0.18, z)
+			put("heli", Hm, x, top, z)
 			place("heli", r, x, z)
 			if not set.jet then
-				table.insert(L, { "air", x, Hm.box[5] + 2.5, z })
+				table.insert(L, { "air", x, top + Hm.box[5] + 2.5, z })
 			end
 		end
 	end
@@ -496,10 +502,10 @@ function BV.UnitLayout(m, set, H, now, low, getModel)
 			local x, z = findSpot(r, g[5] * H, -0.5 * H, B, obs, 1.5)
 			if x then
 				for i = 0, n - 1 do
-					put(g[1], M, x, 0, z + i * g[4])
+					put(g[1], M, x, BV.GROUND, z + i * g[4])
 				end
 				place(g[1], r, x, z)
-				table.insert(L, { g[1], x + (M.box[1] + M.box[2]) / 2, M.box[5] + 2.5, z + (r[3] + r[4]) / 2 })
+				table.insert(L, { g[1], x + (M.box[1] + M.box[2]) / 2, BV.GROUND + M.box[5] + 2.5, z + (r[3] + r[4]) / 2 })
 			end
 		end
 	end
