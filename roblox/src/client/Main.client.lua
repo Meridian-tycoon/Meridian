@@ -1133,7 +1133,7 @@ local function shopPage(parent, ci)
 				local r = row(parent, n)
 				local why = RE.Why(state, pj)
 				if pj.done then
-					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Rent(pj, state))), 14, T.own, BOLD, 1)
+					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state))), 14, T.own, BOLD, 1)
 				else
 					local st = RE.Stages(pj)[pj.s]
 					local extra = ""
@@ -2558,6 +2558,9 @@ local function lifePage(parent, ci)
 		local r = row(parent, 201)
 		text(r, ("%s · %s"):format(j.name, jc.name), 14, T.ink, BOLD, 1)
 		text(r, ("Earning %s/hr"):format(money(Life.Wage(j, jc) * Life.WageMult(s))), 12, T.good, SANS, 2)
+		if Life.AwayLine(s) then
+			text(parent, Life.AwayLine(s), 13, T.bad or T.muted, SANS, 201)
+		end
 		pill(buttonRow(r, 3), "Quit", "chip", function()
 			act("quit")
 		end)

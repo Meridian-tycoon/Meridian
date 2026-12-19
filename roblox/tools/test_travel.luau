@@ -367,6 +367,28 @@ if type(lifeSrc) == "string" then
 	check("no loc yet: the home city counts", Life.AtWork(s))
 	s.jail = { ["until"] = clock + 10 }
 	check("no wage in prison", not Life.AtWork(s))
+	-- log off mid-trip (review wave 1): the trip lands at arr, wages paid for every simulated hour after it, none before
+	s.jail = nil
+	s.loc = { city = CHI }
+	s.trip = { from = CHI, to = NY, dep = clock - 60, arr = clock + 3 * 3600 }
+	local paid = 0
+	for h = 0, 9 do
+		if Life.Income(s, clock + h * 3600) > 0 then
+			paid += 1
+		end
+	end
+	check("offline: wages from the trip's arrival on", paid == 7, paid)
+	check("still unpaid while the trip is really in progress", not Life.AtWork(s) and Life.Income(s) == 0)
+	check("away line names the trip", (Life.AwayLine(s) or ""):find("travelling to") ~= nil, Life.AwayLine(s))
+	s.trip.arr = clock - 1
+	check("arrived trip not ticked yet counts as landed", Life.AtWork(s) and Life.AwayLine(s) == nil)
+	s.trip = nil
+	check("away line: in another city", (Life.AwayLine(s) or ""):find("you're in .+, your job is in") ~= nil, Life.AwayLine(s))
+	s.loc.city = NY
+	check("no away line at work", Life.AwayLine(s) == nil)
+	s.jail = { ["until"] = clock - 10 }
+	check("jail served: at work", Life.AtWork(s))
+	check("jail at simulated time", not Life.AtWork(s, clock - 20))
 end
 
 print(("travel: %d passed, %d failed"):format(pass, fail))

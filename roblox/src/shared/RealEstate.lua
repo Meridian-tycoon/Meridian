@@ -93,11 +93,14 @@ function RE.Rent(pj, s)
 	end
 	return T.rent * P(c) * RE.DEMAND[c.size or 3] * RE.U.r ^ math.min(RE.U.max, pj.u or 0) * RE.OCC * m
 end
+-- web skyRent (2326): the rent one building pays you per hour, rent law included (what RE.Income adds up and the UI shows)
+function RE.Paid(pj, s)
+	return RE.Rent(pj, s) * require(Shared:WaitForChild("Gov")).RentLaw(s, city(pj))
+end
 function RE.Income(s)
 	local t = 0
-	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, pj in ipairs((s.sky or {}).l or {}) do
-		t += RE.Rent(pj, s) * Gov.RentLaw(s, city(pj))
+		t += RE.Paid(pj, s)
 	end
 	return t
 end

@@ -227,7 +227,7 @@ function UG.Act(s, a, x, isDev)
 			J.bail = math.floor(J.bail * 0.5 + 0.5)
 			return true, "Your lawyer got the sentence cut"
 		end
-		return false, "Appeal denied"
+		return true, "Appeal denied: the sentence stands (the lawyer is paid)"
 	end
 	if UG.Jailed(s) and not isDev then
 		return false, "Not from prison"
@@ -254,7 +254,7 @@ function UG.Act(s, a, x, isDev)
 			local got, h = UG.Arrest(s, j.reason, j.sev, c, nil, isDev)
 			if got then
 				u.rep = math.max(0, u.rep - 3)
-				return false, ("Arrested for %s: %d h in prison (bail %s)"):format(j.reason, math.floor(h + 0.5), money(s.jail.bail))
+				return false, ("Arrested for %s: %d h in prison (bail %s)"):format(j.reason, math.floor(h + 0.5), money((UG.Fees(s))))
 			end
 			return false, "It went wrong. You got away, barely."
 		end

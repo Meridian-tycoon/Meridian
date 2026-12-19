@@ -1737,6 +1737,13 @@ task.spawn(function()
 			do
 				local tl = {}
 				Travel.Tick(s, tl)
+				local aw = Life.AwayLine(s)
+				if aw and s.job and not s.awayN and not s.trip then
+					s.awayN = true
+					table.insert(tl, aw)
+				elseif not aw then
+					s.awayN = nil
+				end
 				for _, line in ipairs(tl) do
 					logLine(s, line)
 					notice(player, line)
@@ -2335,8 +2342,9 @@ Players.PlayerAdded:Connect(function(player)
 				end
 				local before = copy(s)
 				local okR, r = pcall(O.Run, s, d, {
-					inc = function(x)
-						return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
+					t0 = now - math.min(d, O.CAP),
+					inc = function(x, t)
+						return Life.Income(x, t) - Economy.LandRent(x) + RealEstate.Income(x)
 					end,
 					shops = function(x, h)
 						Retail.Step(x, h)

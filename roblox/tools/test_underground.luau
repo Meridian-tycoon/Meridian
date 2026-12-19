@@ -152,7 +152,7 @@ do
 	local b = jailed()
 	DICE.q = { 0.6 }
 	ok, msg = UG.Act(b, "lawyer")
-	check("appeal denied still pays and uses the try", ok == false and msg == "Appeal denied" and b.jail.lawyer == 1 and b.jail.bail == 10000 and b.cash == 1e6 - 4000, msg)
+	check("appeal denied still pays and uses the try", ok == true and msg:find("^Appeal denied") ~= nil and b.jail.lawyer == 1 and b.jail.bail == 10000 and b.cash == 1e6 - 4000, msg)
 	local p = jailed({ cash = 100 })
 	check("lawyer needs the cash", UG.Act(p, "lawyer") == false and p.jail.lawyer == 0)
 end
