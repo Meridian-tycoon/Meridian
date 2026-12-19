@@ -2818,6 +2818,8 @@ end
 do
 	local PM = More.mods.pmkt
 	local PX = { ok = false, qAt = {}, dirty = {}, at = {} }
+	local FO = require(Shared:WaitForChild("FuelOrd")) -- fuel: web Fill/Decline order flow
+	local FST = FO.Roblox()
 	pcall(function()
 		PX.map = game:GetService("MemoryStoreService"):GetSortedMap("meridia_pmkt_v1")
 	end)
@@ -3013,6 +3015,11 @@ do
 		}
 	end
 	local function refresh(kind)
+		if kind == "fu" then
+			local ok, l = FST.list()
+			PX.fu = ok and FO.Board(l, os.time()) or PX.fu
+			return RS:SetAttribute(PM.Attr(kind), HttpService:JSONEncode(PX.fu or {}))
+		end
 		local cfg = PM.KB[kind]
 		local lots = PM.Board(function(after)
 			return pcall(function()
@@ -3094,6 +3101,15 @@ do
 		elseif a == "lfu" then
 			kind = "fu"
 			ok, msg = PM.List(s, ctx, PX.st, "fu", x, y)
+		elseif FO.ACTS[a] then
+			kind = "fu"
+			ok, msg = FO.Act(s, ctx, FST, function(u)
+				for _, r in ipairs(PX.fu or {}) do
+					if r.uid == u then
+						return r
+					end
+				end
+			end, a, x, y, z)
 		elseif a == "buy" then
 			ok, msg = PM.Buy(s, ctx, PX.st, x, y, z)
 		elseif a == "cancel" then
@@ -3163,6 +3179,10 @@ do
 						end
 						if not store then
 							return
+						end
+						local okF, lf = pcall(FO.Sweep, s, PX.ctx(player, s), FST)
+						if okF then
+							report(player, s, lf)
 						end
 						local okS, log = pcall(PM.Sweep, s, PX.ctx(player, s), PX.st, { queue = q })
 						if okS then

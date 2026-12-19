@@ -2,6 +2,7 @@
 -- and the DataStore payout inboxes. Run from the repo root:
 --   /tmp/dl/luau/luau roblox/tools/test_pmarket.luau
 local M = require("../src/shared/PMarket")
+M.FUOLD = true -- the old escrow fuel lots (replaced by Shared/FuelOrd.lua; migration tested in test_fuelord.luau)
 
 local pass, fail = 0, 0
 local function check(name, cond, extra)

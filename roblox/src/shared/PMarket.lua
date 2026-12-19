@@ -69,6 +69,8 @@ M.PAGES = 5 -- key-range pages of 100 read per goods board refresh, so closed lo
 M.TMAX = 9999999999 -- lot keys start with TMAX - listing time (10 digits): key order = newest first
 M.SYNC = "The player market is syncing your save, try again in a few seconds"
 M.KINDS = { gd = true, ore = true, fu = true }
+M.FUOLD = false -- escrow fuel lots replaced by the web order flow (Shared/FuelOrd.lua, Mark 2026-12-19); tests turn it on
+M.FUMSG = "Fuel is now sold by orders: place an order and the seller fills or declines it"
 M.FEES = { gd = M.FEE, ore = 0.05, fu = 0 } -- web FEE, COLCFG.ox.fee; the web fuel market takes no fee (foFill pays q*px)
 M.CAP = { gd = M.MAXOPEN, ore = 10, fu = 1 } -- lots per seller and kind: Roblox only / COLCFG.ox.lots / one fuelsell doc per seller
 M.OX = { lo = 0.5, hi = 2, qMax = 100000 } -- web COLCFG.ox: price band around the government price, units per lot
@@ -312,6 +314,9 @@ function M.List(s, ctx, st, kind, x, y, z, w)
 	end
 	if ctx.syncing then
 		return false, M.SYNC
+	end
+	if kind == "fu" and not M.FUOLD then
+		return false, M.FUMSG
 	end
 	if kind == "ore" then
 		return M._listOre(s, ctx, st, x, y, z, w)
@@ -577,8 +582,8 @@ end
 -- goods with (gd), or the depot city that receives ore or fuel
 function M.Buy(s, ctx, st, key, q, vid)
 	local kind = M.Kind(key)
-	if not (kind and M.KINDS[kind]) then
-		return false, "That listing is gone"
+	if not (kind and M.KINDS[kind]) or (kind == "fu" and not M.FUOLD) then
+		return false, kind == "fu" and M.FUMSG or "That listing is gone"
 	end
 	if ctx.syncing then
 		return false, M.SYNC
@@ -1132,6 +1137,19 @@ function M._sweep(s, ctx, st, A, log, opts)
 	end
 	if next(A.esc) or (opts and opts.queue) then
 		M._drain(s, ctx, st, A, log)
+	end
+	-- migration to the fuel order flow: every old escrow fuel lot is cancelled once (e.x guards the hand-back); unsold fuel goes
+	-- back to the rigs, sales already made are paid as usual, and the closed lot is collected below like any cancel
+	if not M.FUOLD then
+		for _, key in ipairs(M._keys(A.esc)) do
+			local e = A.esc[key]
+			if type(e) == "table" and e.k == "fu" and not e.x then
+				local okC, msg = M._cancel(s, ctx, st, key)
+				if okC then
+					table.insert(log, "Fuel market now uses orders: your fuel listing was closed (" .. tostring(msg) .. ")")
+				end
+			end
+		end
 	end
 	-- my lots, at most READMAX per sweep in turn; sale ids still recorded on my lots must stay in A.done
 	local live, keys = {}, M._keys(A.esc)
@@ -1732,6 +1750,9 @@ local function goodsTab(body, kit, n, s, me, D, F, E)
 	listUI(body, kit, n, s, D, E)
 end
 local function toTab(body, kit, n, s, me, D, kind)
+	if kind == "fu" then
+		return require(script.Parent:WaitForChild("FuelOrd")).UI(body, kit, n, s, me, D, box, depots, board("fu"))
+	end
 	local T = kit.T
 	local why
 	if kind == "ore" then
@@ -1802,7 +1823,7 @@ M._mineUI, M._lotRowTo = mineUI, lotRowTo -- for the stub tests (a fake kit)
 local TABS = { gd = "🛒 Goods", fu = "🛢 Fuel", ore = "🪐 Ore" }
 local INTRO = {
 	gd = "Buy what other players list. Goods go to your warehouse in that city: one of your free vehicles drives there to fetch them. Sellers are paid minus the 2% market fee.",
-	fu = "Rig owners sell refined fuel to each other. You pay up front and the fuel lands in the depot you pick; the seller is paid in full (no fee).",
+	fu = "Rig owners sell refined fuel to each other. Order from a seller and pay up front; the seller fills (the fuel lands in your depot) or declines (refunded). At most 5 open orders.",
 	ore = "Trade Moon and Mars ore with other players. Ore is bought into one of your depots at once; sellers are paid minus the 5% fee.",
 }
 local function appUI(body, kit)
