@@ -3,9 +3,14 @@
 -- Share in a city = business types you own there / types open to you there (computed live, never saved).
 -- >= D.lead: Market Leader, +3% profit there. >= D.probe: each real hour a chance (stricter parties sooner) of an
 -- antitrust case. Every antitrust-style fine (probes, courts, lobbying scandals) goes through AT.Fine.
--- s.ml = {cd = {[cityIndex string] = os.time until cleared}, pr = {city, n, fine, at, src} or nil}.
--- Not ported: the player-Leader case card (web Firestore atc/{country} docs) and cartel turf / price-fixing fines
--- (no cartel on Roblox), so every case is decided by the AI government, or the courts if you lead that country.
+-- s.ml = {cd = {[cityIndex string] = os.time until cleared}, pr = {city, n, fine, at, src, cid?} or nil,
+--   cs = {city, n, fine, at, st = "q" (to send) | "s" (sent), id?, by?, name?} or nil (a case waiting on another player who
+--   leads that country), ob = {{id, n, st, v, t}} (answers still to write to that case), plus the Leader-side fields of
+--   Shared/ATCase.lua (ib, rl, cr, lc, hb)}.
+-- The player-Leader case card (web mlLeader / mlOpen's atc/{country} doc, mlSweep, mlRule, mlLeadSweep, mlPhone) is in
+-- Shared/ATCase.lua (one DataStore record per country, meridia_atc_v1). AT.Live (set by ATCase) says whether it is reachable;
+-- when it isn't, every case is decided by the AI government at once, as the web does with no player Leader.
+-- Not ported: cartel turf / price-fixing fines (no cartel on Roblox).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Gov = require(Shared:WaitForChild("Gov"))
@@ -14,6 +19,9 @@ local AT = {}
 AT.D = Data.Antitrust -- exported from the web MLD table (times in seconds)
 AT.FINE_MIN = 5000 -- mlFine floor
 local money = Gov.Money
+function AT.Fin(x)
+	return type(x) == "number" and x == x and x > -math.huge and x < math.huge
+end
 
 function AT.Dur(sec)
 	local m = math.max(0, math.floor(sec / 60 + 0.5))
@@ -28,6 +36,14 @@ function AT.S(s)
 	end
 	if m.pr and not (type(m.pr) == "table" and Data.Cities[tonumber(m.pr.city) or 0]) then
 		m.pr = nil
+	end
+	-- web mlS drops a case for an unknown city; a bad fine or time drops it too (NaN-safe)
+	local cs = m.cs
+	if cs and not (type(cs) == "table" and Data.Cities[tonumber(cs.city) or 0] and Gov.SCALE[cs.n] and AT.Fin(cs.fine) and AT.Fin(cs.at)) then
+		m.cs = nil
+	end
+	if type(m.ob) ~= "table" then
+		m.ob = {}
 	end
 	return m
 end
@@ -200,15 +216,20 @@ end
 local function note(log, t)
 	table.insert(log, "Antitrust: " .. t)
 end
+-- web mlDone: cooldown, and both the probe and the Leader case are closed
 local function done(s, ci)
 	local m = AT.S(s)
 	m.cd[tostring(ci)] = os.time() + AT.D.cd
 	m.pr = nil
+	m.cs = nil
 end
-local function probe(s, ci, fine, src, log)
+AT.Done = done
+-- web mlProbe (cid: the Leader case this probe came from, so the answer is written back to it)
+local function probe(s, ci, fine, src, log, cid)
 	local m = AT.S(s)
 	local c = Data.Cities[ci]
-	m.pr = { city = ci, n = c.country, fine = fine, at = os.time(), src = string.sub(tostring(src or ""), 1, 40) }
+	m.cs = nil
+	m.pr = { city = ci, n = c.country, fine = fine, at = os.time(), src = string.sub(tostring(src or ""), 1, 40), cid = cid }
 	note(log, ("%s opened an antitrust probe into you in %s. Answer it on the city's Business tab within 24 h"):format(m.pr.src, c.name))
 end
 -- AI government rule (web mlAi): stricter parties open a probe more often; a puppet government rarely does
@@ -227,6 +248,7 @@ local function ai(s, ci, fine, log, src)
 		note(log, ("%s waved through your dominance of %s"):format(src, c.name))
 	end
 end
+AT.Probe, AT.Ai = probe, ai
 -- you lead this country: the courts decide (web mlCourt)
 local function court(s, ci, fine, log, dev)
 	local c = Data.Cities[ci]
@@ -250,6 +272,12 @@ local function open(s, ci, log, dev)
 	end
 	if s.pol and s.pol.c == c.country and require(Shared:WaitForChild("Office")).Leader(s) then
 		court(s, ci, fine, log, dev)
+		return
+	end
+	-- web mlOpen: a case for the player who leads that country (Shared/ATCase.lua sends it, or hands it to the AI if there is no
+	-- such Leader). The shared record can't be reached: the AI government decides now.
+	if AT.Live and AT.Live() then
+		AT.S(s).cs = { city = ci, n = c.country, fine = fine, at = os.time(), st = "q" }
 		return
 	end
 	ai(s, ci, fine, log)
@@ -309,6 +337,16 @@ function AT.Weakest(s, ci)
 	return k, nm[k] or (b and string.lower(b.name)) or k, cnt[k]
 end
 
+-- web mlAct's atc update: a probe opened by a player Leader is marked paid (with what was actually paid) so the Leader's
+-- treasury gets it; Shared/ATCase.lua writes it to the case (m.ob, at most 5 kept)
+function AT.Owe(m, p, n, paid)
+	if type(p.cid) == "string" and n then
+		table.insert(m.ob, { id = p.cid, n = n, st = "paid", v = paid, t = os.time() })
+		while #m.ob > 5 do
+			table.remove(m.ob, 1)
+		end
+	end
+end
 -- the owner answers an open probe: "sell" | "fine" | "lobby" (web mlAct). Returns ok, message.
 local function answer(s, a, auto, dev, log)
 	local m = AT.S(s)
@@ -319,10 +357,11 @@ local function answer(s, a, auto, dev, log)
 	local ci = tonumber(p.city)
 	local c, n = Data.Cities[ci], AT.Country(p)
 	local Retail = require(Shared:WaitForChild("Retail"))
-	local msg
+	local msg, paid = nil, 0
 	if a == "sell" then
 		local k, label = AT.Weakest(s, ci)
 		if not k or dev then
+			AT.Owe(m, p, n, 0) -- web leaves the Leader's doc at "o" here; Roblox clears it (nothing paid)
 			done(s, ci)
 			msg = "Probe closed"
 			note(log, msg)
@@ -351,6 +390,7 @@ local function answer(s, a, auto, dev, log)
 		s.lobbied = (s.lobbied or 0) + 1
 		if not dev and math.random() < AT.LobbyScan(s, n) then
 			local v = AT.Fine(s, cost * 2 + p.fine, n, true, dev, log)
+			paid = v
 			g.appr = math.max(5, g.appr - 6)
 			table.insert(log, ("Politics: lobbying scandal in %s: fined %s"):format(n, money(v)))
 			msg = ("Lobbying the probe backfired: fined %s"):format(money(v))
@@ -361,6 +401,7 @@ local function answer(s, a, auto, dev, log)
 			note(log, msg)
 		else
 			local v = AT.Fine(s, p.fine, n, true, dev, log)
+			paid = v
 			msg = ("Lobbying failed: antitrust fine of %s for %s"):format(money(v), c.name)
 			note(log, msg)
 		end
@@ -369,11 +410,14 @@ local function answer(s, a, auto, dev, log)
 			return false, "Need " .. money(p.fine) .. " to pay the fine"
 		end
 		local v = AT.Fine(s, p.fine, n, auto, dev, log)
+		paid = v
 		msg = ("%santitrust fine of %s for your dominance of %s"):format(auto and "No answer in 24 h: " or "", money(v), c.name)
 		note(log, msg)
 	else
 		return false, "Unknown action"
 	end
+	-- web mlAct: a probe opened by a player Leader is marked paid (with what was paid) so their treasury gets it
+	AT.Owe(m, p, n, paid)
 	done(s, ci)
 	return true, msg
 end
@@ -390,7 +434,14 @@ function AT.Hour(s, log, dev)
 	if m.pr and now - (tonumber(m.pr.at) or 0) > AT.D.wait then
 		answer(s, "fine", true, dev, log)
 	end
-	if m.pr then
+	-- web mlHour: a case that can't be followed through the shared record (store down) goes to the AI an hour after the 24 h.
+	-- With the store up the case sweep handles it (a Leader's ruling still counts when you come back later, like the web).
+	local cs = m.cs
+	if cs and now - cs.at > AT.D.wait + 3600 and not (AT.Live and AT.Live()) then
+		m.cs = nil
+		ai(s, tonumber(cs.city), cs.fine, log)
+	end
+	if m.pr or m.cs then
 		return
 	end
 	local seen = {}

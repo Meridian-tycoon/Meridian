@@ -1,0 +1,646 @@
+-- Stub tests for Shared/ATCase.lua (player-Leader antitrust case card: one DataStore record per country, meridia_atc_v1) with the
+-- real Shared/Antitrust.lua and Gov.lua. Same loader as test_antitrust.luau (sources passed as arguments, fake script / require /
+-- os.time / math.random). The DataStore is a stub with GetAsync / UpdateAsync semantics (JSON-like copies, a nil transform result
+-- cancels, an outage flag errors, a budget flag skips). Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_atcase.luau -a "$(cat roblox/src/shared/Antitrust.lua)" "$(cat roblox/src/shared/Gov.lua)" "$(cat roblox/src/shared/ATCase.lua)"
+local atSrc, govSrc, acSrc = ...
+assert(type(atSrc) == "string" and #atSrc > 1000 and type(govSrc) == "string" and #govSrc > 1000 and type(acSrc) == "string" and #acSrc > 1000, "pass Antitrust.lua, Gov.lua and ATCase.lua sources as arguments (see header)")
+
+local Data = require("../src/shared/GameData")
+
+local pass, fail = 0, 0
+local function check(name, cond, extra)
+	if cond then
+		pass += 1
+	else
+		fail += 1
+		print("FAIL " .. name .. (extra ~= nil and (" :: " .. tostring(extra)) or ""))
+	end
+end
+
+-- ---------- controllable clock and dice ----------
+local clock = 1.8e9
+local R = { q = {}, seed = 12345 }
+local function lcg()
+	R.seed = (R.seed * 1103515245 + 12345) % 2147483648
+	return R.seed / 2147483648
+end
+local function force(...)
+	R.q = { ... }
+end
+local fakeMath = setmetatable({
+	random = function(a, b)
+		local v = #R.q > 0 and table.remove(R.q, 1) or lcg()
+		if a == nil then
+			return v
+		end
+		if b == nil then
+			a, b = 1, a
+		end
+		return a + math.floor(v * (b - a + 1))
+	end,
+}, { __index = math })
+local fakeOs = setmetatable({
+	time = function(t)
+		return t and os.time(t) or clock
+	end,
+}, { __index = os })
+
+-- ---------- stub modules ----------
+local Biz = {}
+for _, b in ipairs(Data.Biz) do
+	Biz[b.key] = b
+end
+local flags = { law = false, leader = false }
+local arrests = {}
+local Stubs = {
+	GameData = Data,
+	Staff = {
+		Has = function(_, k)
+			return k == "law" and flags.law
+		end,
+		P = function()
+			return 1
+		end,
+	},
+	HQ = {
+		Has = function()
+			return false
+		end,
+		ShopProfit = function(_, x)
+			return x.p or 100
+		end,
+	},
+	Retail = {
+		ByKey = Biz,
+		Value = function(b, _, lv)
+			return b.cost * (lv or 1)
+		end,
+	},
+	Office = {
+		P = function(s)
+			s.polp = s.polp or { appr = 50 }
+			return s.polp
+		end,
+		Leader = function()
+			return flags.leader
+		end,
+	},
+	Underground = {
+		Arrest = function(s, why, sev, c, sure)
+			table.insert(arrests, { why = why, sev = sev, city = c and c.name, sure = sure })
+		end,
+	},
+}
+local Shared = {
+	WaitForChild = function(_, n)
+		return n
+	end,
+}
+local env = setmetatable({ script = { Parent = Shared }, math = fakeMath, os = fakeOs }, { __index = getfenv(1) })
+env.require = function(n)
+	local m = Stubs[n]
+	assert(m ~= nil, "unstubbed module " .. tostring(n))
+	return m
+end
+local function load(src, name)
+	local f, err = loadstring(src, "=" .. name)
+	assert(f, err)
+	setfenv(f, env)
+	return f()
+end
+Stubs.Gov = load(govSrc, "Gov")
+local Gov = Stubs.Gov
+Stubs.Antitrust = load(atSrc, "Antitrust")
+local AT = Stubs.Antitrust
+local D = AT.D
+local Case = load(acSrc, "ATCase")
+Stubs.ATCase = Case
+
+-- ---------- stub DataStore (many keys) ----------
+local function copy(v)
+	if type(v) ~= "table" then
+		return v
+	end
+	local t = {}
+	for k, x in pairs(v) do
+		t[k] = copy(x)
+	end
+	return t
+end
+local store = { val = {}, fail = false, nobudget = false, gets = 0, sets = 0 }
+local ST = {
+	get = function(k)
+		if store.nobudget then
+			return nil
+		end
+		if store.fail then
+			return false, "stub outage"
+		end
+		store.gets += 1
+		return true, copy(store.val[k])
+	end,
+	upd = function(k, fn)
+		if store.nobudget then
+			return nil
+		end
+		if store.fail then
+			return false
+		end
+		local new = fn(copy(store.val[k]))
+		if new ~= nil then
+			store.val[k] = copy(new)
+			store.sets += 1
+		end
+		return true
+	end,
+}
+local live = true
+AT.Live = function()
+	return live
+end
+
+local CI = 1
+local C1 = Data.Cities[CI]
+local N = C1.country
+local KEY = Case.Key(N)
+local A, B, X = 101, 202, 303 -- accused, Leader, another player
+local function player(cash, party)
+	local s = { cash = cash, shops = {}, nextId = 1 }
+	for _, b in ipairs(Data.Biz) do
+		if not b.co then
+			table.insert(s.shops, { id = s.nextId, k = b.key, city = CI, level = 1, p = 100 })
+			s.nextId += 1
+		end
+	end
+	local g = Gov.G(s, N)
+	g.party = party or "lab"
+	g.favor = 0
+	return s
+end
+local function leader(cash)
+	return { cash = cash or 1e6, shops = {}, pol = { r = 3, c = N, appr = 50 } }
+end
+local function has(log, pat)
+	for _, l in ipairs(log) do
+		if string.find(l, pat, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+local function ctxA(dev)
+	return { uid = A, name = "Accused", now = clock, dev = dev or false }
+end
+local function ctxL(uid, lead, nm)
+	return { uid = uid or B, name = nm or "Bob", now = clock, dev = false, lead = lead == nil and N or lead or nil }
+end
+local function cases()
+	local r = store.val[KEY]
+	local n, list = 0, {}
+	for id, x in pairs(r and r.cs or {}) do
+		n += 1
+		list[id] = x
+	end
+	return n, list
+end
+local function only()
+	local _, l = cases()
+	local _, x = next(l)
+	return x
+end
+-- open a case for s through AT.Hour (odds roll forced), then send it with one sweep
+local function openCase(s, log)
+	log = log or {}
+	force(0)
+	AT.Hour(s, log, false)
+	local l2 = Case.Sweep(s, ctxA(), ST)
+	for _, l in ipairs(l2) do
+		table.insert(log, l)
+	end
+	return log
+end
+local function fresh()
+	store.val = {}
+	store.fail, store.nobudget = false, false
+	live = true
+	clock += 10 * 86400
+end
+
+-- ---------- 1. no Leader listed: the AI decides ----------
+do
+	fresh()
+	local s = player(1e7)
+	force(0)
+	AT.Hour(s, {}, false)
+	check("live store: case queued, not decided", s.ml.cs and s.ml.cs.st == "q" and s.ml.pr == nil)
+	local fine = s.ml.cs and s.ml.cs.fine
+	check("queued fine = 24 h of income", fine == AT.FineFor(s, CI) and fine > 0, fine)
+	check("Hour opens nothing new while a case waits", (function()
+		local cs = s.ml.cs
+		force(0)
+		AT.Hour(s, {}, false)
+		return s.ml.cs == cs
+	end)())
+	force(0) -- AI open roll
+	local log = Case.Sweep(s, ctxA(), ST)
+	check("no Leader: AI opened a probe", s.ml.pr ~= nil and s.ml.cs == nil, log[1])
+	check("no Leader: no case written", cases() == 0)
+	check("no Leader: probe has no case id", s.ml.pr and s.ml.pr.cid == nil)
+end
+
+-- ---------- 2. Leader listed, case open, duplicate send ----------
+local s, L
+do
+	fresh()
+	L = leader()
+	local ll = Case.Sweep(L, ctxL(), ST)
+	local r = store.val[KEY]
+	check("Leader heartbeat listed", r and r.ld[1] and r.ld[1].u == B and r.ld[1].nm == "Bob")
+	check("Leader save remembers its listing", L.ml.lc == N and L.ml.hb == clock)
+	check("no cases yet: empty card", L.ml.ib and #L.ml.ib == 0 and #ll == 0)
+	s = player(1e7)
+	local log = openCase(s)
+	local x = only()
+	check("case written", cases() == 1 and x ~= nil)
+	if x then
+		check("case fields", x.u == A and x.by == B and x.st == "p" and x.c == N and x.city == CI and x.share == 100 and x.nm == "Accused" and x.at == clock, x.st)
+		check("case id idempotent form", x.id == Case.Id(A, CI, clock), x.id)
+		check("case fine = queued fine", x.fine == s.ml.cs.fine)
+	end
+	check("accused: case sent", s.ml.cs and s.ml.cs.st == "s" and s.ml.cs.by == B and s.ml.cs.name == "Bob")
+	check("sent log (web text)", has(log, ("Antitrust case over %s sent to Bob of %s"):format(C1.name, N)), log[#log])
+	-- the write's answer was lost: the case is sent again with the same id
+	s.ml.cs.st = "q"
+	local sets = store.sets
+	Case.Sweep(s, ctxA(), ST)
+	check("duplicate send: still one case", cases() == 1)
+	check("duplicate send: no new write", store.sets == sets)
+	check("duplicate send: case marked sent again", s.ml.cs.st == "s" and s.ml.cs.by == B)
+	-- the Leader sees it on the card
+	local l2 = Case.Sweep(L, ctxL(), ST)
+	check("Leader card lists the case", L.ml.ib and #L.ml.ib == 1 and L.ml.ib[1].id == x.id and L.ml.ib[1].fine == x.fine)
+	check("Leader told once", has(l2, "Antitrust case: Accused dominates " .. C1.name .. ". Decide in the Government app"))
+	check("Leader not told twice", #Case.Sweep(L, ctxL(), ST) == 0)
+	-- the accused's sweep while waiting changes nothing
+	local cs = s.ml.cs
+	Case.Sweep(s, ctxA(), ST)
+	check("waiting: case unchanged", s.ml.cs == cs and s.ml.pr == nil)
+end
+
+-- ---------- 3. rulings: only the Leader it was sent to ----------
+do
+	local id = s.ml.cs.id
+	local function rule(sv, c, i, v)
+		return Case.Rule(sv, c, ST, i, v, {})
+	end
+	local Xs = leader()
+	local ok, msg = rule(Xs, ctxL(X, N, "Xavier"), id, "w")
+	check("another Leader of the same country refused", not ok and msg == "No such case for you", msg)
+	ok, msg = rule(Xs, ctxL(X, false), id, "w")
+	check("a non-Leader refused", not ok and string.find(msg, "Only the Leader", 1, true) ~= nil, msg)
+	ok = rule(s, { uid = A, name = "Accused", now = clock, lead = N }, id, "w")
+	check("the accused can't rule on their own case", not ok)
+	ok, msg = rule(L, ctxL(B, "France"), id, "w")
+	check("Leader of another country refused", not ok)
+	for _, bad in ipairs({ { id, 0 / 0 }, { id, "x" }, { id, nil }, { 5, "w" }, { string.rep("1", 65), "w" }, { 0 / 0, "o" } }) do
+		ok = rule(L, ctxL(), bad[1], bad[2])
+		check("bad ruling args refused " .. tostring(bad[1]):sub(1, 10) .. "/" .. tostring(bad[2]), not ok)
+	end
+	check("case still waiting after refusals", only().st == "p")
+	store.fail = true
+	ok, msg = rule(L, ctxL(), id, "o")
+	check("store down: ruling refused, nothing applied", not ok and only().st == "p" and (L.ml.rl == nil or L.ml.rl[id] == nil), msg)
+	store.fail = false
+	ok, msg = rule(L, ctxL(), id, "o")
+	check("Leader opens a probe", ok and msg == "Ruling recorded", msg)
+	check("record st o + byName", only().st == "o" and only().byName == "Bob")
+	check("Leader remembers the ruling", L.ml.rl[id] and L.ml.rl[id].fine == only().fine)
+	check("card no longer lists it", #L.ml.ib == 0)
+	ok, msg = rule(L, ctxL(), id, "w")
+	check("second ruling refused", not ok and msg == "This case is no longer open", msg)
+	-- the accused's server picks it up
+	local log = Case.Sweep(s, ctxA(), ST)
+	check("accused: probe opened by the Leader", s.ml.pr and s.ml.cs == nil and s.ml.pr.cid == id, log[1])
+	check("probe source names the Leader", s.ml.pr and s.ml.pr.src == ("Bob (Leader of %s)"):format(N), s.ml.pr and s.ml.pr.src)
+	-- the accused pays the fine: the case is marked paid, the Leader's treasury gets it once
+	local fine = s.ml.pr.fine
+	local cash0 = s.cash
+	local okA = AT.Act(s, "fine", false, {})
+	check("fine paid", okA and s.cash == cash0 - fine)
+	check("answer queued for the record", #s.ml.ob == 1 and s.ml.ob[1].st == "paid" and s.ml.ob[1].v == fine)
+	store.fail = true
+	Case.Sweep(s, ctxA(), ST)
+	check("store down: answer kept for later", #s.ml.ob == 1 and only().st == "o")
+	store.fail = false
+	Case.Sweep(s, ctxA(), ST)
+	check("answer written: st paid, fine = paid", only().st == "paid" and only().fine == fine and #s.ml.ob == 0)
+	check("accused charged once", s.cash == cash0 - fine)
+	local lc0 = L.cash
+	local l3 = Case.Sweep(L, ctxL(), ST)
+	check("Leader credited the fine", L.cash == lc0 + fine, L.cash - lc0)
+	check("credit log", has(l3, "paid into the " .. N .. " treasury"))
+	check("settled case dropped", cases() == 0)
+	-- a stale record copy still showing paid can't credit twice
+	store.val[KEY].cs[id] = { id = id, u = A, by = B, c = N, st = "paid", city = CI, fine = fine, at = clock, nm = "Accused" }
+	Case.Sweep(L, ctxL(), ST)
+	check("idempotent credit (m.cr / m.rl)", L.cash == lc0 + fine)
+	check("leftover dropped", cases() == 0)
+end
+
+-- ---------- 4. wave through ----------
+do
+	clock += D.cd + 10
+	local log = openCase(s)
+	local id = s.ml.cs and s.ml.cs.id
+	check("second case sent after the cooldown", id and only() and only().st == "p", log[1])
+	local appr = L.pol.appr
+	local lg = {}
+	local ok = Case.Rule(L, ctxL(), ST, id, "w", lg)
+	check("wave: Leader approval −6", ok and L.pol.appr == appr - D.wave, L.pol.appr)
+	check("wave: news line", has(lg, "waves through Accused's grip on " .. C1.name .. ". Approval −6"))
+	local cash0 = s.cash
+	local l2 = Case.Sweep(s, ctxA(), ST)
+	check("wave: accused cleared with cooldown", s.ml.cs == nil and s.ml.pr == nil and s.ml.cd[tostring(CI)] == clock + D.cd)
+	check("wave: log", has(l2, "Bob waved through your dominance of " .. C1.name))
+	check("wave: nothing paid", s.cash == cash0)
+	check("wave: case dropped by the accused", cases() == 0)
+end
+
+-- ---------- 5. deal (bribe), no scandal, then with a scandal ----------
+do
+	clock += D.cd + 10
+	openCase(s)
+	local id = s.ml.cs.id
+	local fine = s.ml.cs.fine
+	local bribe = math.floor(fine * D.bribe + 0.5)
+	local lc0 = L.cash
+	force(0.99) -- no scandal
+	local lg = {}
+	local ok = Case.Rule(L, ctxL(), ST, id, "d", lg)
+	check("deal recorded", ok and only().st == "d" and only().bribe == bribe, only().bribe)
+	check("deal: no scandal, log", L.cash == lc0 and has(lg, "You took a deal from Accused"))
+	local cash0 = s.cash
+	local l2 = Case.Sweep(s, ctxA(), ST)
+	check("deal: accused paid 40% of the fine", s.cash == cash0 - bribe, cash0 - s.cash)
+	check("deal: log", has(l2, "to make the " .. C1.name .. " case go away"))
+	check("deal: case closed + cooldown", s.ml.cs == nil and s.ml.cd[tostring(CI)] == clock + D.cd)
+	check("deal: record bribed", only().st == "bribed" and only().bribe == bribe)
+	Case.Sweep(s, ctxA(), ST)
+	check("deal: no second charge", s.cash == cash0 - bribe)
+	Case.Sweep(L, ctxL(), ST)
+	check("deal: Leader pocketed the bribe", L.cash == lc0 + bribe)
+	check("deal: case gone", cases() == 0)
+
+	-- scandal on the Leader's side; the accused has no cash: pays 0, Leader gets 0
+	clock += D.cd + 10
+	openCase(s)
+	id = s.ml.cs.id
+	fine = s.ml.cs.fine
+	bribe = math.floor(fine * D.bribe + 0.5)
+	local appr = L.pol.appr
+	lc0 = L.cash
+	local narr = #arrests
+	force(0) -- scandal
+	lg = {}
+	ok = Case.Rule(L, ctxL(), ST, id, "d", lg)
+	check("scandal: Leader fined 2x the bribe (cash may go below 0)", ok and L.cash == lc0 - 2 * bribe, lc0 - L.cash)
+	check("scandal: approval −6 + arrest", L.pol.appr == appr - 6 and #arrests == narr + 1)
+	check("scandal: log", has(lg, "Bribery scandal: the deal with Accused leaked"))
+	s.cash = 0
+	Case.Sweep(s, ctxA(), ST)
+	check("broke accused pays 0 (auto, never below 0)", s.cash == 0)
+	local lc1 = L.cash
+	Case.Sweep(L, ctxL(), ST)
+	check("Leader credited min(ruled, paid) = 0", L.cash == lc1)
+	s.cash = 1e7
+end
+
+-- ---------- 6. timeout: no ruling in 24 h ----------
+do
+	clock += D.cd + 10
+	openCase(s)
+	local id = s.ml.cs.id
+	clock += D.wait - 5
+	Case.Sweep(s, ctxA(), ST)
+	check("before 24 h: still waiting", s.ml.cs and s.ml.cs.st == "s")
+	clock += 10
+	local ok, msg = Case.Rule(L, ctxL(), ST, id, "o", {})
+	check("Leader can't rule after 24 h", not ok and msg == "This case is no longer open", msg)
+	Case.Sweep(L, ctxL(), ST)
+	check("expired case left the card", #L.ml.ib == 0)
+	force(0) -- AI opens a probe
+	local log = Case.Sweep(s, ctxA(), ST)
+	check("timeout: AI decided", s.ml.cs == nil and s.ml.pr ~= nil and s.ml.pr.cid == nil)
+	check("timeout: web source text", s.ml.pr and s.ml.pr.src == string.sub(("No ruling from the Leader in 24 h: the %s government"):format(N), 1, 40), s.ml.pr and s.ml.pr.src)
+	check("timeout: case dropped", cases() == 0, log[1])
+	AT.Act(s, "fine", false, {})
+	check("AI probe answer queues nothing for the record", #s.ml.ob == 0)
+end
+
+-- ---------- 6b. accused away for two days: the Leader's ruling still applies when they come back ----------
+do
+	clock += D.cd + 10
+	openCase(s)
+	local id = s.ml.cs.id
+	Case.Rule(L, ctxL(), ST, id, "o", {})
+	clock += 2 * D.wait
+	AT.Hour(s, {}, false)
+	check("late return: the hour doesn't override the ruling", s.ml.cs ~= nil and s.ml.pr == nil)
+	Case.Sweep(s, ctxA(), ST)
+	check("late return: Leader's probe opened, fresh 24 h", s.ml.pr and s.ml.pr.cid == id and s.ml.pr.at == clock)
+	AT.Act(s, "sell", false, {})
+	Case.Sweep(s, ctxA(), ST)
+	check("sold instead: case marked paid 0", only() and only().st == "paid" and only().fine == 0)
+	local lc = L.cash
+	Case.Sweep(L, ctxL(), ST)
+	check("Leader credited 0 for a sale", L.cash == lc and cases() == 0)
+	s = player(1e7)
+end
+
+-- ---------- 7. store failures fall back to the AI / court ----------
+do
+	clock += D.cd + 10
+	live = false
+	force(0, 0)
+	AT.Hour(s, {}, false)
+	check("store unreachable: AI decides at once", s.ml.cs == nil and s.ml.pr ~= nil)
+	AT.Act(s, "fine", false, {})
+	live = true
+	clock += D.cd + 10
+	force(0)
+	AT.Hour(s, {}, false)
+	store.fail = true
+	force(0)
+	Case.Sweep(s, ctxA(), ST)
+	check("send fails: AI decides (web set() failure)", s.ml.cs == nil and s.ml.pr ~= nil)
+	store.fail = false
+	AT.Act(s, "fine", false, {})
+	clock += D.cd + 10
+	force(0)
+	AT.Hour(s, {}, false)
+	store.nobudget = true
+	Case.Sweep(s, ctxA(), ST)
+	check("no request budget: case stays queued", s.ml.cs and s.ml.cs.st == "q")
+	store.nobudget = false
+	Case.Sweep(s, ctxA(), ST)
+	check("then sent", s.ml.cs and s.ml.cs.st == "s")
+	-- a sent case whose record can't be read: the hourly fallback an hour after the 24 h (web mlHour)
+	store.fail = true
+	clock += D.wait + 60
+	Case.Sweep(s, ctxA(), ST)
+	check("store down: nothing decided at 24 h", s.ml.cs ~= nil)
+	AT.Hour(s, {}, false)
+	check("not yet at 24 h + 1 min", s.ml.cs ~= nil)
+	clock += 3600
+	force(0)
+	AT.Hour(s, {}, false)
+	check("store still live: the sweep decides, not the hour fallback", s.ml.cs ~= nil)
+	live = false
+	force(0)
+	AT.Hour(s, {}, false)
+	check("store down: AI decides after 25 h", s.ml.cs == nil and s.ml.pr ~= nil)
+	live = true
+	store.fail = false
+	AT.Act(s, "fine", false, {})
+	-- sent case missing from the record: AI after 2 min (web mlSweep)
+	clock += D.cd + 10
+	openCase(s)
+	store.val[KEY].cs = {}
+	clock += 60
+	Case.Sweep(s, ctxA(), ST)
+	check("missing case: wait 2 min", s.ml.cs ~= nil)
+	clock += 61
+	force(0)
+	Case.Sweep(s, ctxA(), ST)
+	check("missing case: AI after 2 min", s.ml.cs == nil and s.ml.pr ~= nil)
+	AT.Act(s, "fine", false, {})
+	-- the accused leads the country: the courts, never a case
+	flags.leader = true
+	s.pol = { r = 3, c = N, appr = 50 }
+	clock += D.cd + 10
+	force(0, 0)
+	AT.Hour(s, {}, false)
+	check("Leader-is-leader: the courts, no case", s.ml.cs == nil and cases() == 0)
+	flags.leader = false
+	s.pol = nil
+	s.ml.pr = nil
+	-- dev account: no case, no fine
+	clock += D.cd + 10
+	local sd = player(1e7)
+	force(0)
+	AT.Hour(sd, {}, true)
+	check("dev: no case at all", sd.ml.cs == nil and sd.ml.pr == nil and sd.ml.cd[tostring(CI)] ~= nil)
+end
+
+-- ---------- 8. bad records ignored, sizes bounded ----------
+do
+	local now = clock
+	check("Clean: not a table", Case.Clean("x", now, N, D) == nil)
+	check("Clean: old version ignored", Case.Clean({ v = 0, cs = {} }, now, N, D) == nil)
+	check("Clean: newer build flagged", Case.Clean({ v = 2 }, now, N, D).future == true)
+	local good = { id = "1:1:" .. now, u = 1, by = 2, c = N, st = "p", city = 1, fine = 1000, at = now, nm = "A" }
+	local function with(k, v)
+		local t = table.clone(good)
+		t[k] = v
+		return t
+	end
+	local bads = {
+		with("fine", 0 / 0), with("fine", math.huge), with("fine", -1), with("fine", D.fineCap + 1), with("at", 0 / 0),
+		with("at", now + 3600), with("at", now - Case.KEEP - 1), with("u", 1.5), with("u", 2), with("by", "2"), with("st", "zz"),
+		with("c", "Narnia"), with("city", 0), with("bribe", 0 / 0), with("bribe", -5), with("id", "other"), "junk",
+	}
+	for i, b in ipairs(bads) do
+		local r = Case.Clean({ v = 1, cs = { [good.id] = b } }, now, N, D)
+		check("bad case dropped #" .. i, r and next(r.cs) == nil)
+	end
+	local r = Case.Clean({ v = 1, cs = { [good.id] = with("share", 0 / 0) } }, now, N, D)
+	check("NaN share cleaned to 0", r.cs[good.id] and r.cs[good.id].share == 0)
+	r = Case.Clean({ v = 1, cs = { [good.id] = with("bribe", 1e9) } }, now, N, D)
+	check("bribe capped at 40% of the fine", r.cs[good.id].bribe == 400)
+	r = Case.Clean({ v = 1, cs = { [good.id] = with("nm", string.rep("n", 99)) } }, now, N, D)
+	check("name cut to 20", #r.cs[good.id].nm == 20)
+	local big = { v = 1, cs = {}, ld = {} }
+	for i = 1, 200 do
+		local id = ("%d:1:%d"):format(1000 + i, now - i)
+		big.cs[id] = { id = id, u = 1000 + i, by = 2, c = N, st = "p", city = 1, fine = 10, at = now - i, nm = "x" }
+		table.insert(big.ld, { u = 5000 + i, nm = "L", t = now - i })
+	end
+	table.insert(big.ld, { u = 0 / 0, t = now })
+	table.insert(big.ld, { u = 9, t = now - Case.SEEN - 1 })
+	r = Case.Clean(big, now, N, D)
+	local n = 0
+	for _ in pairs(r.cs) do
+		n += 1
+	end
+	check("cases bounded to CMAX", n == Case.CMAX, n)
+	check("newest cases kept", r.cs[("%d:1:%d"):format(1001, now - 1)] ~= nil)
+	check("leaders bounded to LMAX", #r.ld <= Case.LMAX, #r.ld)
+	-- a full record: the new case goes to the AI, nothing written
+	fresh()
+	Case.Sweep(L, ctxL(), ST)
+	local full = copy(store.val[KEY])
+	for i = 1, Case.CMAX do
+		local id = ("%d:1:%d"):format(7000 + i, clock - i)
+		full.cs[id] = { id = id, u = 7000 + i, by = B, c = N, st = "p", city = 1, fine = 10, at = clock - i, nm = "x" }
+	end
+	store.val[KEY] = full
+	local s2 = player(1e7)
+	force(0)
+	AT.Hour(s2, {}, false)
+	force(0)
+	Case.Sweep(s2, ctxA(), ST)
+	check("full record: AI decides", s2.ml.cs == nil and s2.ml.pr ~= nil)
+	check("full record: not written", cases() == Case.CMAX)
+	-- a record from a newer build is never overwritten; the case goes to the AI
+	store.val[KEY] = { v = 2, keep = true }
+	local s3 = player(1e7)
+	force(0)
+	AT.Hour(s3, {}, false)
+	force(0)
+	Case.Sweep(s3, ctxA(), ST)
+	check("newer record: AI decides, record untouched", s3.ml.cs == nil and s3.ml.pr ~= nil and store.val[KEY].keep == true)
+	-- junk record (bad types everywhere) is read as empty: no Leader, AI
+	store.val[KEY] = { v = 1, cs = "x", ld = { { u = "B", t = "now" } } }
+	local s4 = player(1e7)
+	force(0)
+	AT.Hour(s4, {}, false)
+	force(0)
+	Case.Sweep(s4, ctxA(), ST)
+	check("junk record: no Leader, AI decides", s4.ml.cs == nil and s4.ml.pr ~= nil)
+	-- a bad save field is dropped on load (NaN fine)
+	local s5 = player(1e7)
+	s5.ml = { cd = {}, cs = { city = CI, n = N, fine = 0 / 0, at = clock, st = "q" }, ob = "x" }
+	AT.S(s5)
+	check("NaN case in the save dropped", s5.ml.cs == nil and type(s5.ml.ob) == "table")
+	-- bad answer entries are dropped, never written
+	fresh()
+	local s6 = player(1e7)
+	AT.S(s6).ob = { { id = 5, n = N, st = "paid", v = 0 / 0, t = clock }, { id = "1:1:1", n = N, st = "bribed", v = math.huge, t = clock } }
+	local sets0 = store.sets
+	Case.Sweep(s6, ctxA(), ST)
+	check("bad answers dropped", #s6.ml.ob == 0 and store.sets == sets0, #s6.ml.ob .. " " .. store.sets)
+end
+
+-- ---------- 9. Leader listing follows the office; same-UserId never picked ----------
+do
+	fresh()
+	local L2 = leader()
+	Case.Sweep(L2, ctxL(), ST)
+	check("listed", #store.val[KEY].ld == 1)
+	clock += 30
+	Case.Sweep(L2, ctxL(), ST)
+	check("heartbeat not rewritten within BEAT", store.val[KEY].ld[1].t == clock - 30)
+	local rec = Case.Clean(store.val[KEY], clock, N, D)
+	check("Pick skips myself", Case.Pick(rec, B, clock) == nil and Case.Pick(rec, A, clock).u == B)
+	check("Pick skips a Leader unseen for 3 days", Case.Pick(rec, A, clock + Case.SEEN + 31) == nil)
+	L2.pol.r = 1
+	Case.Sweep(L2, ctxL(B, false), ST)
+	check("lost office: delisted, card cleared", #store.val[KEY].ld == 0 and L2.ml.lc == nil and L2.ml.ib == nil)
+	check("Needs: nothing left to sweep", not Case.Needs(L2, nil))
+end
+
+print(("atcase: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then
+	error("atcase tests failed")
+end
