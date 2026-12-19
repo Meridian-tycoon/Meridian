@@ -28,6 +28,17 @@ local Mods = {
 			return 1
 		end,
 	},
+	-- Civil.Unh: s.unhT[ci] marks a stub uninhabitable city; Travel.Loc: s.loc.city
+	Civil = {
+		Unh = function(s, ci)
+			return (s and s.unhT and s.unhT[ci]) == true
+		end,
+	},
+	Travel = {
+		Loc = function(s)
+			return s.loc and s.loc.city or 1
+		end,
+	},
 }
 local Shared = {
 	WaitForChild = function(_, n)
@@ -118,6 +129,59 @@ end
 
 -- old saves with no nlc field and no state at all keep working
 check("nil state: no gate", E.NlcWhy(um, nil, false) == nil)
+
+-- land and zoning (web runIndustry / crewF / supCost / siteCapLeft / siteEst, wave 2)
+do
+	check("4 equipment levels", E.SITE_MAXLV == 4)
+	local op = E.OpByKey.wheat
+	local function cost(lv)
+		return E.UpgradeCost({ op = "wheat", city = 1, size = "s", level = lv })
+	end
+	check("supCost 30% off the 3->4 step", cost(3) == math.floor(op.cost * 2 * 0.6 * 3 * 0.7 + 0.5), cost(3))
+	check("no discount on 2->3", cost(2) == math.floor(op.cost * 2 * 0.6 * 2 + 0.5), cost(2))
+	-- crewF: paused 0; no crew 40% only while present in the city and not travelling
+	check("crewF paused", E.CrewF({ paused = true, city = 3 }, {}) == 0)
+	check("crewF no crew, present", E.CrewF({ nocrew = true, city = 3 }, { loc = { city = 3 } }) == 0.4)
+	check("crewF no crew, away", E.CrewF({ nocrew = true, city = 3 }, { loc = { city = 4 }, home = { city = 3 } }) == 0)
+	check("crewF no crew, on a trip", E.CrewF({ nocrew = true, city = 3 }, { loc = { city = 3 }, trip = {} }) == 0)
+	-- paused: nothing used or made, upkeep still due, why "Paused"
+	local b = { op = "mill", city = 3, size = "s", level = 1, paused = true }
+	local st = { wheat = 100 }
+	local made, up = E.RunDay(b, st, 1, nil, { loc = { city = 3 } })
+	check("paused uses nothing", st.wheat == 100 and next(made) == nil, st.wheat)
+	check("paused why + upkeep", b.why == "Paused" and up > 0, b.why)
+	-- uninhabitable: stops, no upkeep, estimate 0
+	local u = { op = "mill", city = 3, size = "s", level = 1 }
+	local us = { unhT = { [3] = true } }
+	local m2, up2 = E.RunDay(u, { wheat = 100 }, 1, nil, us)
+	check("uninhabitable stops, no upkeep", next(m2) == nil and up2 == 0 and u.why == "Uninhabitable", up2)
+	check("uninhabitable estimate 0", E.Profit(u, us) == 0)
+	-- factory power: 2 per worked ha-hour for +25%; power plants and labs don't
+	local f1 = { op = "mill", city = 3, size = "s", level = 1, reg = true }
+	local sa, sb = { wheat = 1e6 }, { wheat = 1e6, power = 1e6 }
+	E.RunDay(f1, sa, 1, nil, {})
+	local f2 = { op = "mill", city = 3, size = "s", level = 1, reg = true }
+	E.RunDay(f2, sb, 1, nil, {})
+	check("factory power +25%", math.abs(sb.flour / sa.flour - 1.25) < 1e-6 and f2.pw == true, sb.flour / sa.flour)
+	check("factory burns power", sb.power < 1e6)
+	local pp = { op = "powerplant", city = 3, size = "s", level = 1 }
+	local ps = { coal = 1e6, power = 100 }
+	E.RunDay(pp, ps, 1, nil, {})
+	check("power plant burns no power", pp.pw == nil)
+	-- NLC-stopped site: no positive estimate
+	check("nlc estimate <= 0", E.Profit({ op = "uramine", city = ci, size = "s", level = 1 }, {}) <= 0)
+	-- per-city caps by kind, dev exempt
+	local cap = { biz = {} }
+	for i = 1, 300 do
+		table.insert(cap.biz, { op = "wheat", city = 5, size = "s" })
+	end
+	check("farm cap 300 hit", E.SiteCapWhy(cap, 5, E.OpByKey.corn) ~= nil)
+	check("other city free", E.SiteCapWhy(cap, 6, E.OpByKey.corn) == nil)
+	check("factory cap separate", E.SiteCapWhy(cap, 5, E.OpByKey.mill) == nil)
+	cap.devp = true
+	check("dev exempt", E.SiteCapWhy(cap, 5, E.OpByKey.corn) == nil)
+	check("oil wells their own kind", E.SITECAP.oil == 300 and E.SITECAP.Factory == 700)
+end
 
 print(("nlc: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then

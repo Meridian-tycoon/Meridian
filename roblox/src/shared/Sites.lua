@@ -15,6 +15,49 @@ local function More()
 	return require(Shared:WaitForChild("More"))
 end
 
+-- web govOK + action sell: government goods (armored vehicles, engines, satellites, moon goods) sell at their fixed price to
+-- government buyers in size 4+ cities, with the Defense contractor licence (govlic) and an HQ there. Launches never sell (noSell).
+function Sites.GovWhy(s, good, ci)
+	local g, c = Data.Goods[good], Data.Cities[ci]
+	if not (g and g.gov and c) then
+		return nil
+	end
+	if good == "launches" then
+		return "Orbital launches can't be sold. Launch them from the Space app"
+	end
+	if not Research.Has(s, "govlic") then
+		return "Research the Defense contractor licence to sell this"
+	end
+	if (c.size or 3) < 4 then
+		return "Government buyers are only in cities of size 4+"
+	end
+	if not require(Shared:WaitForChild("HQ")).Has(s, c) then
+		return "Government contracts need a registered company: open an HQ here"
+	end
+	return nil
+end
+-- web sellGood: sells qty from the city depot; the tariff/war siteLaw applies to the sale price (not to site output)
+function Sites.SellGood(s, good, qty, ci)
+	local g = Data.Goods[good]
+	if not g or (g.gov and Sites.GovWhy(s, good, ci)) then
+		return 0
+	end
+	local inv = Fleet.Inv(s, ci)
+	qty = math.min(qty, inv[good] or 0)
+	if qty <= 0 then
+		return 0
+	end
+	local c = Data.Cities[ci]
+	local money = g.gov and g.price * qty or Economy.SellPrice(good, c) * qty * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+	inv[good] -= qty
+	if inv[good] < 1e-6 then
+		inv[good] = nil
+	end
+	s.cash += money
+	More().mods.baz.Sale(s, good, money)
+	return money
+end
+
 function Sites.Install(handlers)
 	-- Retail (buy, upgrade, sell shops; like data-buy / data-up / data-sell on the web Business tab).
 	function handlers.buyshop(player, s, key, ci)
@@ -33,7 +76,7 @@ function Sites.Install(handlers)
 		if why ~= "" then
 			return false, why
 		end
-		local p = Retail.Cost(b, c)
+		local p = Retail.XCost(b, c, s, ci) -- web xuCost: +3% per unit past the 20th of a type in a city
 		if s.cash < p then
 			return false, "Not enough cash"
 		end
@@ -41,6 +84,68 @@ function Sites.Install(handlers)
 		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
 		s.nextId += 1
 		return true, ("Opened %s in %s"):format(b.name, c.name)
+	end
+	-- web buyN (index.html:1275): open 5/10/15/20/25 more of a type you already own here, same price and rules as one at a time
+	function handlers.buyshopn(player, s, key, ci, n)
+		ci, n = tonumber(ci), tonumber(n)
+		local b, c = Retail.ByKey[key], ci and Data.Cities[ci]
+		if not (b and c and n and n >= 1) then
+			return false, "Unknown business"
+		end
+		if Retail.Count(s, ci, key) < 1 then
+			return false, "Open the first one yourself"
+		end
+		n = math.min(25, math.floor(n))
+		local d, t = 0, 0
+		while d < n do
+			local p = Retail.XCost(b, c, s, ci)
+			if s.cash < p then
+				break
+			end
+			local why = Retail.Block(b, c, ci, s)
+			if why ~= "" then
+				if d == 0 then
+					return false, why
+				end
+				break
+			end
+			s.cash -= p
+			t += p
+			table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
+			s.nextId += 1
+			d += 1
+		end
+		if d == 0 then
+			return false, "Not enough cash"
+		end
+		return true, ("Opened %d × %s in %s for $%d"):format(d, b.name, c.name, t)
+	end
+	-- web sellAll (index.html:1305): every business in the city for its resale value, plus half the city manager's cost
+	function handlers.sellcity(player, s, ci)
+		ci = tonumber(ci)
+		local c = ci and Data.Cities[ci]
+		if not c then
+			return false, "Unknown city"
+		end
+		local v, n = 0, 0
+		for i = #(s.shops or {}), 1, -1 do
+			local x = s.shops[i]
+			if x.city == ci and Retail.ByKey[x.k] then
+				v += Retail.Value(Retail.ByKey[x.k], c, x.level) * (x.cm or 1)
+				table.remove(s.shops, i)
+				n += 1
+			end
+		end
+		if s.mgr and s.mgr[tostring(ci)] then
+			v += Retail.MgrCost(c, require(Shared:WaitForChild("HQ")).Perk(s, c)) * 0.5
+			s.mgr[tostring(ci)] = nil
+		end
+		if n == 0 then
+			return false, "You own no businesses here"
+		end
+		v = math.floor(v + 0.5)
+		s.cash += v
+		return true, ("Sold %s for $%d"):format(c.name, v)
 	end
 	function handlers.upshop(player, s, id)
 		for _, x in ipairs(s.shops or {}) do
@@ -148,10 +253,7 @@ function Sites.Install(handlers)
 				return false, why
 			end
 		end
-		s.plots = s.plots or {}
-		if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
-			return false, "You own the maximum number of sites"
-		end
+		s.plots = s.plots or {} -- web: land itself has no cap; built sites are capped per city (Economy.SiteCapWhy)
 		table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size, lease = true })
 		Fleet.EnsureWh(s, cityIndex)
 		s.nextId += 1
@@ -206,10 +308,7 @@ function Sites.Install(handlers)
 		if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
 			return false, "Unknown plot"
 		end
-		s.plots = s.plots or {}
-		if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
-			return false, "You own the maximum number of sites"
-		end
+		s.plots = s.plots or {} -- web: land itself has no cap; built sites are capped per city (Economy.SiteCapWhy)
 		local p = Economy.PlotPrice(c, zone, size)
 		if s.cash < p then
 			return false, "Not enough cash"
@@ -237,6 +336,12 @@ function Sites.Install(handlers)
 				if op.tech and not Research.Has(s, op.tech) then
 					local t = Research.ByKey[op.tech]
 					return false, "Needs research: " .. (t and t.name or op.tech)
+				end
+				do -- web siteCapLeft: per-city caps by kind (dev exempt)
+					local why = Economy.SiteCapWhy(s, pl.city, op)
+					if why then
+						return false, why
+					end
 				end
 				if pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit) then
 					return false, "No " .. op.deposit .. " deposit here"
@@ -277,6 +382,9 @@ function Sites.Install(handlers)
 				if (b.level or 1) >= (b.size and Economy.SITE_MAXLV or 10) then
 					return false, "Already max level"
 				end
+				if b.size and not b.reg then -- web action slv
+					return false, "Register this land at your HQ to upgrade it"
+				end
 				local cost = Economy.UpgradeCost(b)
 				if s.cash < cost then
 					return false, "Not enough cash"
@@ -292,6 +400,16 @@ function Sites.Install(handlers)
 	function handlers.demolish(player, s, id)
 		for i, b in ipairs(s.biz) do
 			if b.id == id then
+				local op = Economy.OpByKey[b.op]
+				if b.size and op then
+					-- web clear: 30% of the operation's build cost back; the land stays as an empty plot (sold separately for 75%)
+					local refund = math.floor(op.cost * Economy.Ha(b) * 0.3 + 0.5)
+					s.cash += refund
+					table.remove(s.biz, i)
+					s.plots = s.plots or {}
+					table.insert(s.plots, { id = b.id, city = b.city, zone = b.zone or Economy.ZoneOf(op) or "farm", size = b.size, reg = b.reg, lease = b.lease })
+					return true, "Demolished · 30% refunded ($" .. refund .. ")"
+				end
 				local refund = math.floor(Economy.Value(b) * 0.3)
 				s.cash += refund
 				table.remove(s.biz, i)
@@ -299,6 +417,16 @@ function Sites.Install(handlers)
 			end
 		end
 		return false, "Business not found"
+	end
+	-- web Pause / Resume (s.paused, crewF 0): a paused site makes nothing and still pays its upkeep
+	function handlers.sitepause(player, s, id)
+		for _, b in ipairs(s.biz) do
+			if b.id == tonumber(id) and b.size then
+				b.paused = not b.paused or nil
+				return true, b.paused and "Paused" or "Resumed"
+			end
+		end
+		return false, "Site not found"
 	end
 
 	function handlers.lcbuy(player, s, ci)

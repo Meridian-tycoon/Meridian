@@ -111,7 +111,35 @@ Economy.ZONE = {
 	ind = { n = "Industrial lot", cats = { Factory = true }, pm = 2.2, d = "Zoned for mills, plants and factories." },
 }
 Economy.ZONES = { "farm", "mine", "ind" }
-Economy.SITE_MAXLV = 3
+Economy.SITE_MAXLV = 4 -- web EQ: 4 equipment levels (the slv button shows while slv < 4)
+-- web CITYCAP (index.html:639): built sites per player per city by kind (oil wells their own kind); the dev account is exempt (capDev)
+Economy.SITECAP = { Mine = 300, Ranch = 300, Farm = 300, oil = 300, Factory = 700 }
+Economy.CAPN = { Mine = "mines", Ranch = "ranches", Farm = "farms", oil = "oil wells", Factory = "factories" }
+local function capK(op)
+	return op.key == "oilwell" and "oil" or op.cat
+end
+-- web siteCapLeft / siteCapMsg: nil when another op of this kind may be built in city ci, else the reason
+function Economy.SiteCapWhy(s, ci, op)
+	local k = capK(op)
+	if s.devp or not Economy.SITECAP[k] then
+		return nil
+	end
+	local n = 0
+	for _, b in ipairs(s.biz or {}) do
+		local o = b.size and b.city == ci and Economy.OpByKey[b.op]
+		if o and capK(o) == k then
+			n += 1
+		end
+	end
+	if n >= Economy.SITECAP[k] then
+		return ("Max %d %s per city in %s"):format(Economy.SITECAP[k], Economy.CAPN[k], Data.Cities[ci].name)
+	end
+	return nil
+end
+-- web unhOn: a site in an uninhabitable city stops, earns nothing and pays no upkeep (runIndustry, siteEst, indUpkeep)
+function Economy.Unh(s, ci)
+	return s ~= nil and require(Shared:WaitForChild("Civil")).Unh(s, ci)
+end
 function Economy.HaPrice(c)
 	local p = Economy.PRICE[c.size or 3]
 	return math.floor(900 * p * p + 0.5)
@@ -148,12 +176,16 @@ function Economy.UpMul(b)
 	end
 	return lv
 end
--- Crews: a site with no crew works at 40% only while you live in its city, and pays 20% upkeep (crewF).
+-- Crews (web crewF, index.html:3999): a paused site makes nothing; a site with no crew works at 40% only while you are in its
+-- city (present: S.loc, not on a trip) and pays 20% upkeep.
 function Economy.CrewF(b, s)
+	if b.paused then
+		return 0
+	end
 	if not b.nocrew then
 		return 1
 	end
-	return (s and s.home and s.home.city == b.city) and 0.4 or 0
+	return (s and not s.trip and require(Shared:WaitForChild("Travel")).Loc(s) == b.city) and 0.4 or 0
 end
 -- Output factor from crews and industry events (drought, strike...).
 function Economy.SiteMult(b, s)
@@ -214,9 +246,19 @@ function Economy.RunDay(biz, stock, mult, room, s, dev)
 	local level = biz.level or 1
 	local f0 = Config.DaySeconds / 3600
 	local upkeep = Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1) * f0 * (s and require(Shared:WaitForChild("Council")).Up(s, biz.op) or 1)
+	-- web runIndustry / indUpkeep: uninhabitable city -> k = 0, why "Uninhabitable", no upkeep
+	if Economy.Unh(s, biz.city) then
+		biz.why = "Uninhabitable"
+		return {}, 0
+	end
 	-- web runIndustry: no licence -> k = 0, why "Needs a nuclear licence"; nothing used or made, upkeep still due
 	if Economy.NlcWhy(op, s, dev) then
 		biz.why = Economy.NLC_WHY
+		return {}, upkeep
+	end
+	-- web runIndustry: crewF 0 (paused, or no crew while you're away) -> k = 0: nothing used or made, upkeep still due
+	if s and Economy.CrewF(biz, s) == 0 then
+		biz.why = biz.paused and "Paused" or "No crew"
 		return {}, upkeep
 	end
 	biz.why = nil
@@ -235,6 +277,17 @@ function Economy.RunDay(biz, stock, mult, room, s, dev)
 	end
 	local made = {}
 	local rate = Economy.OutputRate(op, city) * share * Economy.OutMul(biz) * (mult or 1) * f
+	-- web runIndustry: a factory (not a power plant or lab) burns 2 power per worked ha-hour from the depot for +25% output
+	if op.cat == "Factory" and not op.outputs.power and not ((op.rp or 0) > 0) then
+		local need = 2 * Economy.OutMul(biz) * f * share * Economy.CrewF(biz, s or {})
+		if need > 0 and (stock.power or 0) >= need then
+			stock.power -= need
+			rate *= 1.25
+			biz.pw = true
+		else
+			biz.pw = nil
+		end
+	end
 	-- fertilizer in the depot: crop farms +20%, using 0.5 per hectare (web, Mark 2026-11-15)
 	if op.cat == "Farm" then
 		local need = 0.5 * Economy.EffHa(biz) * f
@@ -272,6 +325,13 @@ function Economy.Profit(b, s)
 	if not (op and c) then
 		return 0
 	end
+	if Economy.Unh(s, b.city) then
+		return 0 -- web siteEst: 0 in an uninhabitable city
+	end
+	local up = Economy.Upkeep(op, c) * Economy.UpMul(b) * (b.nocrew and 0.2 or 1) * (s and require(Shared:WaitForChild("Council")).Up(s, b.op) or 1)
+	if s and (Economy.NlcWhy(op, s) or b.paused) then
+		return -up -- stopped (no licence / paused): only the upkeep, no positive estimate
+	end
 	local lv = b.level or 1
 	local m = 1
 	if s then
@@ -291,9 +351,9 @@ function Economy.UpgradeCost(biz)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
 	if biz.size then
-		-- supCost: build × ha × 0.6 × level, 30% off the last step
+		-- supCost: build × ha × 0.6 × level, 30% off the last step (3 -> 4)
 		local lv = biz.level or 1
-		return math.floor(op.cost * Economy.Ha(biz) * 0.6 * lv * (lv == 2 and 0.7 or 1) + 0.5)
+		return math.floor(op.cost * Economy.Ha(biz) * 0.6 * lv * (lv == 3 and 0.7 or 1) + 0.5)
 	end
 	return math.floor(Economy.BuildCost(op, city) * 0.6 * (biz.level or 1))
 end

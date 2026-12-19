@@ -393,22 +393,7 @@ local function notice(player, text)
 end
 
 local function sellGood(s, good, qty, ci)
-	if Data.Goods[good] and Data.Goods[good].gov then
-		return 0 -- government-only goods (orbital launches) can't be sold on any market
-	end
-	local inv = Fleet.Inv(s, ci)
-	qty = math.min(qty, inv[good] or 0)
-	if qty <= 0 then
-		return 0
-	end
-	local money = Economy.SellPrice(good, Data.Cities[ci]) * qty
-	inv[good] -= qty
-	if inv[good] < 1e-6 then
-		inv[good] = nil
-	end
-	s.cash += money
-	More.mods.baz.Sale(s, good, money)
-	return money
+	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci)
 end
 
 -- Actions from the phone UI ----------------------------------------------------
@@ -758,7 +743,7 @@ function handlers.sell(player, s, good, qty, ci)
 	end
 	local money = sellGood(s, good, qty, ci)
 	if money <= 0 then
-		return false, "Nothing to sell"
+		return false, require(Shared:WaitForChild("Sites")).GovWhy(s, good, ci) or "Nothing to sell"
 	end
 	return true, ("Sold for $%d"):format(money)
 end
@@ -960,6 +945,12 @@ function handlers.buy(player, s, good, qty, ci)
 	end
 	if g.gov then
 		return false, "Only governments buy orbital launches"
+	end
+	if good == "uranium" then -- web action buy: market uranium needs the nuclear licence (nlcNeed)
+		local why = require(Shared:WaitForChild("Intel")).NlcNeed(s, Economy.IsDev(player))
+		if why then
+			return false, why
+		end
 	end
 	local cost = Economy.BuyPrice(good) * qty
 	if s.cash < cost then
@@ -2303,9 +2294,9 @@ task.spawn(function()
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s, Economy.IsDev(player))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s, Economy.IsDev(player))
 				up *= (opd and Research.Up(s, opd) or 1) * More.mods.baz.UpMult(s)
-				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
+				upkeep += up -- web indUpkeep: no wage law or staff bonus on sites; siteLaw is on the sale price (Sites.SellGood)
 			end
 			-- auto-sell is per city depot and needs an HQ in that country; 3% handling cut (web S.auto)
 			for ci, gs in pairs(s.auto or {}) do

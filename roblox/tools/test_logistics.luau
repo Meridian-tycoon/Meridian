@@ -3,8 +3,11 @@
 -- The modules read `script.Parent` at load and the luau CLI sandboxes required modules, so their sources are passed in as arguments
 -- and loaded with loadstring + setfenv into a stub environment.
 -- Run from the repo root:
---   /tmp/dl/luau/luau roblox/tools/test_logistics.luau -a "$(cat roblox/src/shared/Logistics.lua)" "$(cat roblox/src/shared/LogiCenter.lua)" "$(cat roblox/src/server/Main.server.lua roblox/src/shared/Sites.lua)"
-local logiSrc, lcSrc, serverSrc = ...
+--   /tmp/dl/luau/luau roblox/tools/test_logistics.luau -a "$(cat roblox/src/shared/Logistics.lua)" "$(cat roblox/src/shared/LogiCenter.lua)" "$(cat roblox/src/server/Main.server.lua)" "$(cat roblox/src/shared/Sites.lua)"
+local logiSrc, lcSrc, serverSrc, sitesSrc = ...
+if type(serverSrc) == "string" and type(sitesSrc) == "string" then
+	serverSrc = serverSrc .. "\n" .. sitesSrc -- the logistics-center handlers live in Shared/Sites.lua
+end
 assert(type(logiSrc) == "string" and #logiSrc > 1000 and type(lcSrc) == "string" and #lcSrc > 500, "pass Logistics.lua and LogiCenter.lua sources (see header)")
 
 local Data = require("../src/shared/GameData")

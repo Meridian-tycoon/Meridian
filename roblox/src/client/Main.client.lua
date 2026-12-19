@@ -822,12 +822,20 @@ local function bizList(parent, filterCity)
 					act("upgrade", b.id)
 				end)
 			end
-			pill(br, "Sell", "ghost", function()
+			pill(br, b.size and "Demolish (30% back)" or "Sell", "ghost", function()
 				act("demolish", b.id)
 			end)
 			pill(br, b.nocrew and "Hire crew" or "Let crew go", b.nocrew and "solid" or "chip", function()
 				act("crew", b.id)
 			end)
+			if b.size then -- web Pause / Resume
+				pill(br, b.paused and "Resume" or "Pause", "chip", function()
+					act("sitepause", b.id)
+				end)
+			end
+			if b.why then -- web s.why: why a site is stopped (uninhabitable, no licence, paused, no crew)
+				text(r, "Stopped: " .. b.why, 12, T.bad, BOLD, 6)
+			end
 			local ie = (state.iev or {})[tostring(b.city)]
 			if ie and World.IEV[ie.t] and World.IEV[ie.t].cats[op.cat] then
 				text(r, ("%s here: output ×%s for %d more h"):format(World.IEV[ie.t].n, tostring(World.IEV[ie.t].m), ie.d), 12, World.IEV[ie.t].m >= 1 and T.good or T.bad, BOLD, 5)
@@ -1179,12 +1187,24 @@ local function shopPage(parent, ci)
 	end
 	if nShops > 0 then
 		section(parent, "Open another", 200)
+		do -- web sellAll: sell every business here (+50% of the manager's cost); tap twice to confirm
+			local armed = sheetBody:GetAttribute("sellArm") == ci
+			pill(buttonRow(parent, 200), armed and "Tap again to confirm sale" or ("Sell everything in " .. c.name), "ghost", function()
+				if armed then
+					sheetBody:SetAttribute("sellArm", nil)
+					act("sellcity", ci)
+				else
+					sheetBody:SetAttribute("sellArm", ci)
+					render()
+				end
+			end)
+		end
 	else
 		section(parent, "Open a business in " .. c.name, 200)
 	end
 	for i, b in ipairs(Data.Biz) do
 		local why = Retail.Block(b, c, ci, state)
-		local p = Retail.Cost(b, c)
+		local p = Retail.XCost(b, c, state, ci)
 		local est = Retail.Profit({ k = b.key, city = ci, level = 1 }, state, HQ.Mult(state, ci))
 		local r = row(parent, 200 + i)
 		text(r, b.name, 15, why ~= "" and T.muted or T.ink, BOLD, 1)
@@ -1197,6 +1217,14 @@ local function shopPage(parent, ci)
 				sheetBody:SetAttribute("buyH", sheetBody.AbsoluteCanvasSize.Y)
 				act("buyshop", b.key, ci)
 			end)
+			if Retail.Count(state, ci, b.key) > 0 then -- web buyN: +5 to +25
+				local br5 = buttonRow(r, 5)
+				for _, k in ipairs({ 5, 10, 15, 20, 25 }) do
+					pill(br5, "+" .. k, "chip", function()
+						act("buyshopn", b.key, ci, k)
+					end)
+				end
+			end
 		end
 	end
 end
