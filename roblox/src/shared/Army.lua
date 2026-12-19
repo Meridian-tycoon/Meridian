@@ -318,6 +318,11 @@ function A.Upkeep(s)
 	end
 	return lead(s) and v * (1 - pfx(s, "upk")) * (1 - 0.02 * blv(s, "bar")) or v * A.C.reserveUp -- web milUpkeep 7482
 end
+-- web Army app unit row (7565): one unit's upkeep an hour, × (1 − presFx upk) as Leader, × reserveUp otherwise
+function A.UnitUp(s, k)
+	local U = A.C.units[k]
+	return U and U.up * (lead(s) and (1 - pfx(s, "upk")) or A.C.reserveUp) or 0
+end
 function A.OccIncome(s)
 	local m = s.pol and s.pol.mil
 	if not m or not m.occ then

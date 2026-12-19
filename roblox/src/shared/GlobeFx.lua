@@ -2,10 +2,12 @@
 -- Web sources: drawStorms (storm rings on the globe) + street rain, lnFly / lnFlyPub (strike flights and
 -- interceptions from the shared feed), drawWarMarks (troop marks on countries at war), the "🛡 In bunker" pill
 -- (index.html ~8297). Wave 14: troop marches (troopFly / wlMarch), oil-rig tanker shuttles (rigShip), launch trails (spLaunch) and the
--- landmark night look (landmark(.., night)). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
+-- landmark night look (landmark(.., night)). Wave 15: strike scorch marks and ICBM fallout zones (G.Scorches). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
 -- Heartbeat that is disconnected by G.Stop(). Markers live under workspace.Planet, so they hide in street view.
 local G = {}
-G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3 }
+G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8 }
+-- wave 15: strike scorch radius (web WPNCFG r, px at zoom 1) and its size on the globe (degrees per px, approximate)
+G.SCR = { r = { msl = 6, clu = 14, gas = 12, nuke = 22, hbomb = 30, emp = 40, icbm = 34 }, deg = 0.12 }
 G.MARCH = 3 -- seconds a troop march (web troopFly / wlMarch) takes
 G.TRAIL = 5 -- seconds a launch trail (web space launch animation) climbs
 G.FLY = 4 -- seconds a strike flight takes on screen
@@ -199,6 +201,29 @@ function G.NightHex(hex)
 end
 
 local conn, sfeedConn
+-- wave 15: lingering strike scorches (web drawStrikes: dark core, fading over the strike's days) and ICBM fallout zones (web unhOn:
+-- "UNINHABITABLE" under the ICBM scorch; here every s.unh city still under fallout). {ci, deg, fade (0..1), unh}
+function G.Scorches(s, now, cap)
+	local out, seen = {}, {}
+	cap = cap or G.CAP.scorch
+	local m = type(s) == "table" and type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	for _, x in ipairs(m and type(m.strikes) == "table" and m.strikes or {}) do
+		local ci, t, till = type(x) == "table" and tonumber(x.city), type(x) == "table" and tonumber(x.t), type(x) == "table" and tonumber(x.till)
+		local r = type(x) == "table" and G.SCR.r[x.k]
+		if ci and t and till and r and now < till and till > t and #out < cap then
+			local key = tostring(ci)
+			local unh = x.k == "icbm" and type(s.unh) == "table" and (tonumber(s.unh[key]) or 0) > now or nil
+			table.insert(out, { ci = ci, deg = r * G.SCR.deg, fade = math.clamp((till - now) / (till - t), 0, 1), unh = unh })
+			seen[key] = true
+		end
+	end
+	for key, u in pairs(type(s) == "table" and type(s.unh) == "table" and s.unh or {}) do
+		if not seen[key] and (tonumber(u) or 0) > now and tonumber(key) and #out < cap then
+			table.insert(out, { ci = tonumber(key), deg = G.SCR.r.icbm * G.SCR.deg, fade = 1, unh = true })
+		end
+	end
+	return out
+end
 function G.Stop()
 	if conn then
 		conn:Disconnect()
@@ -241,7 +266,11 @@ function G.Client(ctx)
 	for i = 1, G.CAP.war do
 		wars[i] = part(Color3.fromRGB(216, 74, 74), Vector3.new(1.4, 1.4, 1.4))
 	end
-	local troops, tankers, trails = {}, {}, {}
+	local troops, tankers, trails, scorch = {}, {}, {}, {}
+	for i = 1, G.CAP.scorch do
+		scorch[i] = part(Color3.fromRGB(40, 16, 8), Vector3.new(0.1, 1, 1), Enum.PartType.Cylinder)
+		scorch[i].Material = Enum.Material.SmoothPlastic
+	end
 	for i = 1, G.CAP.troop do
 		troops[i] = part(Color3.fromRGB(74, 222, 128), Vector3.new(0.5, 0.5, 0.5))
 	end
@@ -439,6 +468,22 @@ function G.Client(ctx)
 					p.Size = Vector3.new(0.2, d, d)
 					p.CFrame = CFrame.lookAt(C + u * (R + 0.3), C + u * (R + 2)) * CFrame.Angles(0, math.rad(90), 0) * CFrame.Angles(now % 360 * x.spin, 0, 0)
 					p.Transparency = 0.7
+				else
+					p.Transparency = 1
+				end
+			end
+			-- strike scorches and ICBM fallout zones (wave 15): dark discs fading over the strike's days, a yellow-green zone under fallout
+			local sc = low and {} or G.Scorches(s, now, G.CAP.scorch)
+			for i, p in ipairs(scorch) do
+				local x = sc[i]
+				local c = x and Data.Cities[x.ci]
+				if c then
+					local u = G.Unit(c.lat, c.lon)
+					local d = x.deg / 57.3 * R * 2
+					p.Size = Vector3.new(0.1, d, d)
+					p.CFrame = CFrame.lookAt(C + u * (R + 0.12), C + u * (R + 2)) * CFrame.Angles(0, math.rad(90), 0)
+					p.Color = x.unh and Color3.fromRGB(163, 190, 40) or Color3.fromRGB(40, 16, 8)
+					p.Transparency = x.unh and 0.45 or (0.75 - 0.5 * x.fade)
 				else
 					p.Transparency = 1
 				end

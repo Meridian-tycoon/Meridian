@@ -64,4 +64,15 @@ do
 	check("night hours", G.IsNight(22) and G.IsNight(3) and not G.IsNight(12) and not G.IsNight(6))
 	check("night colours", G.NightHex("C3C6CA") == "7d8186" and G.NightHex("123456") == nil)
 end
+do -- wave 15: strike scorches (web drawStrikes) and ICBM fallout zones
+	local now = 1000
+	local s = { pol = { mil = { strikes = { { city = 3, k = "msl", t = 900, till = 1100 }, { city = 4, k = "icbm", t = 990, till = 1990 }, { city = 5, k = "msl", t = 1, till = 999 }, { city = 6, k = "zap", t = 1, till = 2000 } } } }, unh = { ["4"] = 5000, ["9"] = 5000, ["10"] = 10 } }
+	local sc = G.Scorches(s, now)
+	check("scorch count (live, known weapons, fallout cities)", #sc == 3, #sc)
+	check("scorch fade and size", sc[1].ci == 3 and math.abs(sc[1].fade - 0.5) < 1e-9 and math.abs(sc[1].deg - 6 * G.SCR.deg) < 1e-9 and not sc[1].unh)
+	check("ICBM strike under fallout", sc[2].ci == 4 and sc[2].unh == true)
+	check("fallout-only city", sc[3].ci == 9 and sc[3].unh == true and sc[3].fade == 1)
+	check("scorch cap", #G.Scorches(s, now, 1) == 1)
+	check("no save", #G.Scorches(nil, now) == 0)
+end
 print(("%d passed, %d failed"):format(pass, fail))

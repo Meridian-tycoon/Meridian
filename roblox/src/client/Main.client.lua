@@ -4116,7 +4116,7 @@ local function renderPhone(target, appKey, plain)
 			local U = Army.C.units[k]
 			n += 1
 			local r = row(body, n)
-			text(r, ("%s × %d · str %s · %s/hr each"):format(U.n, u[k] or 0, tostring(U.str), money(U.up)), 13, T.ink, SANS, 1)
+			text(r, ("%s × %d · str %s · %s/hr each"):format(U.n, u[k] or 0, tostring(U.str), money(Army.UnitUp and Army.UnitUp(state, k) or U.up)), 13, T.ink, SANS, 1)
 			local br = buttonRow(r, 2)
 			for _, q in ipairs({ 5, 50 }) do
 				pill(br, ("Recruit %d · %s"):format(q, money(U.cost * q)), "solid", function()
