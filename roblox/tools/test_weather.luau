@@ -58,7 +58,20 @@ local World = load(worldSrc, "World")
 
 check("GX.Storms exists", type(GX.Storms) == "function" and type(GX.StormAt) == "function" and type(GX.StormsOfWeek) == "function")
 if type(GX.Rng) ~= "function" or type(GX.StormsOfWeek) ~= "function" then
-	print(("weather: %d passed, %d failed"):format(pass, fail))
+	-- wave 5: wxNews (3838): one line per storm, once
+do
+	local x = GX.StormsOfWeek(2900)[1]
+	local now = x.start + 60
+	local s, log = {}, {}
+	GX.WxNews(s, log, now)
+	local n = #log
+	check("wxNews: a line for the new storm", n >= 1 and log[1]:find("^Storm system forming") ~= nil and log[1]:find(("· %dh"):format(math.floor((x["end"] - now) / 3600 + 0.5)), 1, true) ~= nil, log[1])
+	GX.WxNews(s, log, now + 30)
+	check("wxNews: not repeated", #log == n)
+	GX.WxNews(s, log, now + 30 * 86400)
+	check("wxNews: old ids dropped", s.wxs[x.id] == nil)
+end
+print(("weather: %d passed, %d failed"):format(pass, fail))
 	error("tests failed")
 end
 
@@ -176,6 +189,19 @@ do
 	end
 end
 
+-- wave 5: wxNews (3838): one line per storm, once
+do
+	local x = GX.StormsOfWeek(2900)[1]
+	local now = x.start + 60
+	local s, log = {}, {}
+	GX.WxNews(s, log, now)
+	local n = #log
+	check("wxNews: a line for the new storm", n >= 1 and log[1]:find("^Storm system forming") ~= nil and log[1]:find(("· %dh"):format(math.floor((x["end"] - now) / 3600 + 0.5)), 1, true) ~= nil, log[1])
+	GX.WxNews(s, log, now + 30)
+	check("wxNews: not repeated", #log == n)
+	GX.WxNews(s, log, now + 30 * 86400)
+	check("wxNews: old ids dropped", s.wxs[x.id] == nil)
+end
 print(("weather: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

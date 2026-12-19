@@ -1805,7 +1805,7 @@ return AT
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
--- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes (so no peacetime barrage), the shared online strike feed, the ICBM fallout zone,
+-- (scyGuard), other players' batteries (adPeer), peacetime barrage (single peacetime strikes are in: web wmdPeaceOk), the shared online strike feed, the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
@@ -1946,12 +1946,20 @@ local function blv(s, k)
 	return (type(v) == "number" and v == v) and math.clamp(math.floor(v), 0, 10) or 0
 end
 A.BLv = blv
+-- web presFx(kind): presidential office tool bonuses (Pres.Fx), 0 unless Leader
+local function pfx(s, k)
+	local ok, v = pcall(function()
+		return require(Shared:WaitForChild("Pres")).Fx(s, k)
+	end)
+	return ok and tonumber(v) or 0
+end
+A.Pfx = pfx
 function A.AnnexCost(s, n)
 	local k = 0
 	for _ in pairs(A.M(s) and s.pol.ctrl) do
 		k += 1
 	end
-	return math.floor(A.C.annexCost * A.Scale(n) * (1 + A.C.annexStep * k) + 0.5)
+	return math.floor(A.C.annexCost * A.Scale(n) * (1 + A.C.annexStep * k) * (1 - pfx(s, "cost")) + 0.5) -- web annexCost 7210
 end
 -- web agTot: infantry stationed with allies
 function A.AgTot(s)
@@ -2058,7 +2066,7 @@ function A.Upkeep(s)
 	for k, U in pairs(A.C.units) do
 		v += (m.units[k] or 0) * U.up
 	end
-	return lead(s) and v * (1 - 0.02 * blv(s, "bar")) or v * A.C.reserveUp
+	return lead(s) and v * (1 - pfx(s, "upk")) * (1 - 0.02 * blv(s, "bar")) or v * A.C.reserveUp -- web milUpkeep 7482
 end
 function A.OccIncome(s)
 	local m = s.pol and s.pol.mil
@@ -2483,11 +2491,147 @@ function A.Hour(s, log)
 		end
 	end
 end
+-- Military Intelligence missions (web MISCFG 8769, misSt, misTargets, misCost, misOdds, misRun 8770-8778). Needs the "milint" tool from the
+-- presidential office shop (Pres.TOOLS). Targets: countries you are at war with, and the enemy of a side you fight for in a living war.
+-- Success: recon +3 front, sabotage −12% of enemy max strength, airstrike +7 front (own wars); in joined wars sabotage/airstrike cut the
+-- enemy's GDP 3%/5%. Failure: 2% of your troops and 1 approval. m.mis = {cd = {k = t}, log, ok, n}. Cooldowns are real minutes (web).
+A.MIS = {
+	t = {
+		recon = { n = "Recon flight", i = "🛰️", cost = 0.25, base = 0.9, cd = 3, d = "Map enemy positions" },
+		sab = { n = "Sabotage", i = "💣", cost = 0.6, base = 0.65, cd = 6, d = "Hit supply depots" },
+		air = { n = "Precision airstrike", i = "✈️", cost = 1, base = 0.55, cd = 10, d = "Strike front-line targets" },
+	},
+	order = { "recon", "sab", "air" },
+	k = 150000, loss = 0.02, appr = 1, keep = 12,
+}
+function A.MisOn(s)
+	return type(s.poff) == "table" and type(s.poff.tools) == "table" and s.poff.tools.milint == 1
+end
+function A.MisSt(s)
+	local m = A.M(s)
+	local x = type(m.mis) == "table" and m.mis or {}
+	m.mis = x
+	x.cd = type(x.cd) == "table" and x.cd or {}
+	x.log = type(x.log) == "table" and x.log or {}
+	x.ok, x.n = tonumber(x.ok) or 0, tonumber(x.n) or 0
+	return x
+end
+function A.MisTargets(s)
+	local m, p = A.M(s)
+	local out = {}
+	for n, w in pairs(m.wars) do
+		table.insert(out, { n = n, own = true, w = w })
+	end
+	table.sort(out, function(a, b)
+		return a.n < b.n
+	end)
+	local pc = p and (p.r or -1) >= 0 and p.c
+	if pc then
+		for _, w in ipairs(type(s.wars) == "table" and s.wars or {}) do
+			local sd = type(w) == "table" and type(w.al) == "table" and w.al[pc]
+			if sd then
+				local en = sd == "a" and w.b or w.a
+				local dup = false
+				for _, o in ipairs(out) do
+					dup = dup or o.n == en
+				end
+				if en and not dup then
+					table.insert(out, { n = en, own = false, w = w, fr = w[sd] })
+				end
+			end
+		end
+	end
+	return out
+end
+function A.MisCost(k, n)
+	return math.floor(A.MIS.k * A.MIS.t[k].cost * math.max(1, A.Scale(n)) + 0.5)
+end
+function A.MisOdds(s, k, n)
+	local r = A.Str(s, A.Terrain(n)) / math.max(1, A.Enemy(n))
+	local net = 0
+	pcall(function()
+		net = require(Shared:WaitForChild("Intel")).Net(s, n)
+	end)
+	return math.max(0.1, math.min(0.95, A.MIS.t[k].base * (0.6 + 0.4 * math.min(2, r)) + 0.02 * net))
+end
+function A.MisRun(s, k, n, rnd)
+	rnd = rnd or math.random
+	local T, x, now = A.MIS.t[k], A.MisSt(s), os.time()
+	local tg
+	for _, o in ipairs(A.MisTargets(s)) do
+		if o.n == n then
+			tg = o
+		end
+	end
+	if not T or not tg then
+		return false, "No target"
+	end
+	if not A.MisOn(s) then
+		return false, "Buy Military Intelligence first"
+	end
+	if not lead(s) then
+		return false, "Only a Leader can order missions"
+	end
+	if A.Str(s) <= 0 then
+		return false, "Raise an army first"
+	end
+	if (x.cd[k] or 0) > now then
+		return false, ("%s ready in %d min"):format(T.n, math.ceil((x.cd[k] - now) / 60))
+	end
+	local c = A.MisCost(k, n)
+	if s.cash < c then
+		return false, "Need " .. money(c)
+	end
+	s.cash -= c
+	x.cd[k] = now + T.cd * 60
+	x.n += 1
+	local ok = rnd() < A.MisOdds(s, k, n)
+	local res
+	if ok then
+		x.ok += 1
+		if tg.own then
+			local w = tg.w
+			if k == "recon" then
+				w.front = math.min(99, w.front + 3)
+				res = "enemy positions mapped, front +3"
+			elseif k == "sab" then
+				local v = math.floor(w.enemyMax * 0.12 + 0.5)
+				w.enemyStr = math.max(0, w.enemyStr - v)
+				res = ("depots destroyed, enemy strength −%d"):format(v)
+			else
+				w.front = math.min(99, w.front + 7)
+				res = "targets hit, front +7"
+			end
+		elseif k == "recon" then
+			res = "intel shared with " .. tostring(tg.fr)
+		else
+			local f = k == "sab" and 0.03 or 0.05
+			local d = require(Shared:WaitForChild("Diplomacy")).S(s)
+			if d.gdp and d.gdp[n] then
+				d.gdp[n] *= 1 - f
+			end
+			res = ("%s's war economy −%d%%"):format(n, math.floor(f * 100 + 0.5))
+		end
+	else
+		kill(s, A.M(s), A.MIS.loss)
+		s.pol.appr = math.max(0, (s.pol.appr or 50) - A.MIS.appr)
+		res = ("mission failed: troops lost, approval −%d"):format(A.MIS.appr)
+	end
+	table.insert(x.log, 1, { t = now, k = k, n = n, ok = ok and 1 or 0, c = c, res = res })
+	while #x.log > A.MIS.keep do
+		table.remove(x.log)
+	end
+	logm(A.M(s), ("%s on %s: %s"):format(T.n, n, res))
+	return true, (ok and "✅ " or "❌ ") .. ("%s on %s: %s"):format(T.n, n, res)
+end
 function A.Act(s, a, x, y, city, hasRocketry, isDev)
 	local m, p = A.M(s)
 	local C = A.C
 	local now = os.time()
 	local ld = lead(s)
+	if a == "mis" then
+		return A.MisRun(s, x, y)
+	end
 	if a == "rec" or a == "dis" then
 		local U = C.units[x]
 		if not U then
@@ -2509,7 +2653,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if not atHome(s, city) then
 			return false, ("Recruit from %s or a country you own"):format(p.c or "your country")
 		end
-		local c = math.floor(U.cost * q + 0.5)
+		local c = math.floor(U.cost * q * (1 - pfx(s, "cost")) + 0.5) -- web milBatchCost: −presFx cost
 		if s.cash < c then
 			return false, ("%d %s cost %s"):format(q, U.n, money(c))
 		end
@@ -2542,7 +2686,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			return false, "Mobilisation costs " .. money(c)
 		end
 		s.cash -= c
-		m.cd = isDev and 0 or now + C.warCd * H
+		m.cd = isDev and 0 or now + C.warCd * H * (1 - pfx(s, "cd"))
 		p.appr = math.max(0, (p.appr or 50) + C.warAppr)
 		local e = A.Enemy(n)
 		m.wars[n] = { since = now, front = C.frontStart, enemyStr = e, enemyMax = e, terrain = A.Terrain(n), weariness = 0, battles = {}, pcd = 0 }
@@ -2556,7 +2700,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if now < w.pcd then
 			return false, ("They won't talk yet: %d min"):format(math.ceil((w.pcd - now) / 60))
 		end
-		w.pcd = now + C.peaceCd * H
+		w.pcd = now + C.peaceCd * H * (1 - pfx(s, "cd"))
 		local ch = A.PEACE.lo + math.random() * (A.PEACE.hi - A.PEACE.lo)
 		if math.random() < ch then
 			local log = {}
@@ -2811,14 +2955,32 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if WC.NUKES[x] and WC.On(s, "nuke") then
 			return false, "☢ The World Council's nuclear ban is in force this season"
 		end
+		-- web wpnFire 7664: a nuke, H-bomb or ICBM on the city you stand in (outside your bunker) needs sure (city = 1 here)
+		local Death = require(Shared:WaitForChild("Death"))
+		local bk = type(s.bunk) == "table" and s.bunk
+		if (x == "icbm" or x == "nuke" or x == "hbomb") and Death.Present(s, ci) and not (bk and bk.inb and bk.city == ci and (bk.lv or 0) > 0) and city ~= 1 then
+			return false, ("You are in %s: a %s here would kill you"):format(c.name, string.lower(W.n)), "sure"
+		end
+		-- web wmdPeaceOk 7661: a strike on a country you're not at war with (not yours, not one you control or occupy) uses a
+		-- throwaway war record (front 0, peace): damage, sanctions, approval and loyalty costs apply, no war starts
 		local w = m.wars[c.country]
+		if not w and (c.country == p.c or (p.ctrl and p.ctrl[c.country]) or (m.occ and m.occ[c.country])) then
+			return false, x == "msl" and ("You're not at war with " .. c.country) or ("You can't strike " .. c.country)
+		end
 		if not w then
-			return false, "You're not at war with " .. c.country
+			local e = A.Enemy(c.country)
+			w = { front = 0, enemyStr = e, enemyMax = e, weariness = 0, peace = true }
 		end
 		if m.wpn[x] < 1 then
 			return false, ("No %s in stock"):format(string.lower(W.n))
 		end
 		m.wpn[x] -= 1
+		if x == "msl" and w.peace then
+			sanction(m, "msl")
+			if not isDev then
+				p.appr = math.max(0, (p.appr or 50) - 2)
+			end
+		end
 		if x ~= "msl" then
 			w.wmd = true
 			if x == "nuke" or x == "hbomb" or x == "icbm" then
@@ -2854,10 +3016,19 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		wlStrike(s, x, ci)
 		local t = ("%s %s hit %s, %s: enemy −%d, front +%s%s"):format(W.i, W.n, c.name, c.country, math.floor(kl + 0.5), tostring(push), (W.appr ~= 0 and not isDev) and (", approval " .. W.appr) or "")
 		logm(m, t)
-		if w.front >= 100 then
+		-- web: a nuke, H-bomb or ICBM that takes the front to WPNCFG.nukeCap wins the war (Roblox checked 100, which a strike never reaches)
+		if not w.peace and m.wars[c.country] and (x == "nuke" or x == "hbomb" or x == "icbm") and w.front >= A.WC.nukeCap then
 			local log = {}
 			A.EndWar(s, c.country, "win", log)
-			t ..= " · " .. log[1]:gsub("^Government: ", "")
+			if log[1] then
+				t ..= " · " .. log[1]:gsub("^Government: ", "")
+			end
+		end
+		-- web bunkPlayer(k, c, p.c, 0, 1): your own strike on the city you stand in hits you too
+		local hl = {}
+		Death.Hit(s, x, ci, p.c, true, isDev, hl, nil, now)
+		if hl[1] then
+			t ..= " · " .. hl[1]:gsub("^Government: ", "")
 		end
 		return true, t
 	end
@@ -6617,6 +6788,7 @@ local function news(s, log, t, from)
 	end
 	table.insert(log, from and ("📨 " .. from .. ": " .. t) or ("📰 " .. t))
 end
+B.StNews = news -- other modules' story/news lines (Civil court news)
 local function tens(s)
 	return type(s.wf) == "table" and type(s.wf.tens) == "table" and s.wf.tens or {}
 end
@@ -8110,7 +8282,8 @@ return CityWorld
 --   No money moves through it: a write is queued by the server from its own state (own ICBM, own won/cancelled/finished job), never
 --   from a client value; reads are checked (known city, finite times within the fallout/rebuild window) before they touch a save.
 -- Not ported: royalty offers between players (royoffer), court claims from the online player freight board (crtFrMiss, crtFrLost:
--- Roblox has no player freight board), the news feed lines (stNews) and the cancelled trip into a city that a shared ICBM hits.
+-- Roblox has no player freight board), the offline verdict summary (crtOffNote) and the cancelled trip into a city that a shared ICBM hits.
+-- Court news (web stNews in crtFile/crtVerdict) goes to the story journal through Bazaar.StNews.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local C = { KEY = "civil" }
@@ -8121,7 +8294,7 @@ C.POP = {
 }
 C.CAUSE = { "Natural / old age", "Sickness", "Accidents", "War" }
 C.WPN = { msl = { 0.05, 0.01, 1 }, clu = { 0.8, 0.03, 0.4 }, gas = { 2, 0.02, 0.3 }, nuke = { 50, 0.45, 1 }, hbomb = { 200, 0.5, 1 }, emp = { 0, 0, 0 }, icbm = { 500, 0.6, 1 } } -- area km2, mortality, structures wrecked
-C.DEATH = { mult = { msl = 1.5, gas = 2, nuke = 6, icbm = 12 }, cap = { msl = 0.02, gas = 0.1, nuke = 0.6, icbm = 0.9 } }
+C.DEATH = { mult = { msl = 1.5, gas = 2, nuke = 6, icbm = 12 }, cap = { msl = 0.02, gas = 0.1, nuke = 0.6, icbm = 0.9 }, wound = { msl = 3, gas = 4, nuke = 2, icbm = 1.5 } }
 C.DMG = { core = { 10, 25, 60, 120, 250 }, k = 1.5, rep = { 7, 113 }, out = 0.9, dead = 0.9, ownHit = 0.5 }
 C.UNH_DAYS = 180
 C.UNHB = { min = 800e9, perBn = 10e9 }
@@ -8407,7 +8580,11 @@ local function strike(s, x, now, log, dev)
 	local dead = popKill(s, c.country, 4, math.min(pop * (C.DEATH.cap[k] or 1), pop * dmgHit(k, c) * C.WPN[k][2] * (C.DEATH.mult[k] or 1) * (0.8 + math.random() * 0.4)), now, true)
 	wdLog(s, { k = k, city = ci, c = c.country, n = dead }, now)
 	if dead > 0 then
-		table.insert(log, ("☠ Strike on %s, %s: %s killed"):format(c.name, c.country, fmtPop(dead)))
+		-- web deathPop card: Killed / Wounded (DEATHCFG.wound) / Death rate, as one log line
+		local inj = math.floor(dead * (C.DEATH.wound[k] or 2) + 0.5)
+		local r = dead / math.max(1, pop)
+		local rate = r < 1e-4 and "<0.01" or (r < 0.01 and ("%.2f"):format(r * 100) or ("%.1f"):format(r * 100))
+		table.insert(log, ("☠ Strike on %s, %s: %s killed · %s wounded · death rate %s%%"):format(c.name, c.country, fmtPop(dead), fmtPop(inj), rate))
 	end
 	-- an enemy strike on a city where you run businesses gives grounds to sue that government
 	if x.foe and x.from then
@@ -8654,6 +8831,19 @@ local function money(v)
 	end
 	return ("$%d"):format(math.floor(a + 0.5))
 end
+-- web crtBy / crtMe: who you are in court
+function C.CrtBy(s, c)
+	if c.court == "int" then
+		return (s.pol and s.pol.c) or "your government"
+	end
+	return string.sub(tostring(s.name or "Meridian Holdings"), 1, 24)
+end
+-- web stNews: a journal line in the story app (Bazaar.StNews); the court's own log line is written separately
+function C.News(s, t)
+	pcall(function()
+		require(Shared:WaitForChild("Bazaar")).StNews(s, {}, t)
+	end)
+end
 local function verdict(s, c, log, now)
 	local x, K = C.Court(s), C.CRT
 	local win = math.random() < C.Odds(c)
@@ -8695,6 +8885,17 @@ local function verdict(s, c, log, now)
 	end
 	s.cash += cash
 	crtEnd(s, c, win and "won" or "lost", cash - c.spent, txt, log)
+	-- web crtVerdict stNews lines (journal)
+	local cn = c.court == "int" and "International Court" or "National Court"
+	local by = C.CrtBy(s, c)
+	local t
+	if not c.def then
+		t = win and ("%s fines %s %s%s, ruling for %s"):format(cn, c.n, money(math.floor(c.amt * (c.rem == "inj" and K.injCut or 1) + 0.5)), c.rem == "inj" and " and grants an injunction" or "", by)
+			or ("%s throws out the case against %s brought by %s"):format(cn, c.n, by)
+	else
+		t = win and ("%s dismisses %s's case against %s"):format(cn, c.n, by) or ("%s orders %s to pay %s %s"):format(cn, by, c.n, money(c.amt))
+	end
+	C.News(s, "⚖️ " .. t)
 end
 function C.Inj(s, key)
 	local j = s.court and s.court.inj
@@ -9057,6 +9258,7 @@ function C.Act(s, ctx, a, x, y, z)
 		table.remove(K.claims, at)
 		local c = { id = cl.id, k = cl.k, who = cl.who, n = cl.n, amt = cl.amt, ev = C.Ev(s, cl), txt = cl.txt, t = now, at = now + C.CRT.hear[court] * DAY, lw = tier, def = false, fee = fee, spent = cost, so = 0, court = court, rem = z == "inj" and "inj" or "dmg" }
 		table.insert(K.cases, 1, c)
+		C.News(s, ("⚖️ %s sues %s at the %s: %s"):format(C.CrtBy(s, c), c.n, court == "int" and "International Court" or "National Court", c.txt)) -- web crtFile stNews
 		return true, ("Case filed against %s: %d%% to win"):format(c.n, math.floor(C.Odds(c) * 100 + 0.5))
 	elseif a == "lawyer" then
 		local c = caseById(C.Court(s), x)
@@ -11997,22 +12199,238 @@ return D
       </Item>
       <Item class="ModuleScript" referent="27">
         <Properties>
+          <string name="Name">Death</string>
+          <string name="Source"><![CDATA[-- Death / GAME OVER and the dev Revive (web BUNKCFG.fatal/cashLoss 7764, bunkPlayer 7791, S.dead, showGameOver 7722,
+-- startNewGame 1133, rvHtml/rvSend/rvTick 6224-6235, devAct "dome" 6267).
+-- A nuke, hydrogen bomb or ICBM that lands on the city you are standing in (s.loc, not on a trip) kills you unless your bunker
+-- survives it: s.dead = {city, name, country, by, t, k, foe}. While dead, every server tick, the offline catch-up and every action
+-- except "death" stop (web: accrue/every(1000) return on S.dead and the GAME OVER card covers the screen). Nothing is erased:
+-- the save stays as it was until the player presses "Start a new game" (D.NewGame, only while dead) or the developer revives them
+-- (D.Revive: dead cleared, hunger at least 50, empire untouched, cash lost in the strike not refunded).
+-- Revive reaches another player through the Send Money inbox (Online.lua O.Grant with rv = 1), like the dev cash grant; a dead
+-- developer can revive themself from the GAME OVER card (Roblox addition: web needs a second device).
+-- Missiles, cluster, gas and EMP never kill: unprotected you lose BUNKCFG.cashLoss of your cash and hunger drops to 10.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local D = {}
+D.FATAL = { msl = false, clu = false, gas = false, emp = false, nuke = true, hbomb = true, icbm = true } -- web BUNKCFG.fatal
+-- kept by Start a new game: money already in flight between players and shared-world ownership the other servers still know about
+D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf" }
+-- actions allowed while dead
+D.ALLOW = { death = true }
+
+local function money(v)
+	local a = math.abs(v)
+	for _, u in ipairs({ { 1e15, "Q" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+		if a >= u[1] then
+			return ("$%.2f%s"):format(a / u[1], u[2])
+		end
+	end
+	return ("$%d"):format(math.floor(a))
+end
+local function wpn(k)
+	local ok, A = pcall(function()
+		return require(Shared:WaitForChild("Army"))
+	end)
+	local W = ok and type(A) == "table" and A.W
+	return W and (W[k] or W.msl) or { n = "Strike", i = "💥" }
+end
+local function say(s, log, t)
+	table.insert(log, "Government: " .. t)
+end
+
+function D.Dead(s)
+	return type(s) == "table" and type(s.dead) == "table"
+end
+-- Action.OnServerInvoke: is this action allowed while dead?
+function D.Allow(kind)
+	return D.ALLOW[kind] == true
+end
+-- web present(c): standing in city ci, not on a trip
+function D.Present(s, ci)
+	return s.trip == nil and s.loc ~= nil and s.loc.city == ci
+end
+
+-- web bunkPlayer(k, c, by, quiet, mine): apply a landed strike k on city ci to the player. by = the government that fired;
+-- mine = your own strike; dev = server-verified developer. rnd for tests. Returns {here, inside, surv, alive, dome, evac, dead}.
+function D.Hit(s, k, ci, by, mine, dev, log, rnd, now)
+	rnd = rnd or math.random
+	now = now or os.time()
+	local c = Data.Cities[ci]
+	if not c then
+		return { here = 0 }
+	end
+	local W = wpn(k)
+	if not D.Present(s, ci) then
+		return { here = 0 }
+	end
+	-- web: Iron Dome shields the developer from strikes they didn't order while it is on (S.dome !== 0); the web checks this
+	-- before present(c) but only toasts, so the line is logged only when you are in the city
+	if not mine and (dev or s.devp == true) and s.dome ~= 0 then
+		say(s, log, ("🛡 Iron Dome shielded you from the %s on %s"):format(string.lower(W.n), c.name))
+		return { here = 0, dome = 1 }
+	end
+	local Deep = require(Shared:WaitForChild("Deep"))
+	local b = Deep.Bunk(s)
+	local kk = k == "gas" and "nuke" or k
+	local inside = b.inb == true and b.city == ci and b.lv > 0
+	local surv = inside and ((Deep.BUNK.surv[b.lv] or {})[kk] or 0) or 0
+	-- web evLand: Air One Evacuation first (Roblox keeps evAlert: not when the bunker is sure to hold)
+	if surv < 1 then
+		local okT, Travel = pcall(function()
+			return require(Shared:WaitForChild("Travel"))
+		end)
+		if okT and type(Travel) == "table" and Travel.Evac and Travel.Evac(s, k, ci, now, log) then
+			return { here = 0, evac = 1 }
+		end
+	end
+	local r = { here = 1, inside = inside and 1 or 0, surv = surv, alive = rnd() < surv and 1 or 0 }
+	if r.alive == 1 then
+		say(s, log, ("🛡 You survived the %s in your bunker in %s: your cash is safe"):format(string.lower(W.n), c.name))
+		return r
+	end
+	local lost = surv > 0 and 0 or math.floor(math.max(0, s.cash or 0) * (Deep.BUNK.loss[k] or 0))
+	s.cash = (s.cash or 0) - lost
+	if D.FATAL[k] then
+		s.dead = { city = ci, name = c.name, country = c.country, by = tostring(by or ""), t = now, k = k, foe = not mine }
+		say(s, log, ("☠ GAME OVER: the %s on %s killed you"):format(string.lower(W.n), c.name))
+		r.dead = 1
+		return r
+	end
+	s.need = type(s.need) == "table" and s.need or { h = 100, f = 100, m = 100 }
+	s.need.h = math.min(s.need.h or 100, 10)
+	say(
+		s,
+		log,
+		("%s You were badly wounded by the %s in %s%s%s"):format(
+			W.i,
+			string.lower(W.n),
+			c.name,
+			inside and " (your bunker didn't hold)" or "",
+			lost > 0 and (": lost %s in the chaos"):format(money(lost)) or ""
+		)
+	)
+	return r
+end
+
+-- web showGameOver text
+function D.Text(s)
+	local d = s.dead
+	if type(d) ~= "table" then
+		return nil
+	end
+	local W = wpn(d.k or "icbm")
+	local wn = W.n
+	local an = wn:match("^[AEIOU]") and "An" or "A"
+	local p = s.pol
+	local you = d.by ~= "" and p and d.by == p.c and not d.foe
+	local t
+	if you then
+		t = ("%s %s launched on your orders hit %s, %s, while you were standing in it."):format(an, wn, d.name, d.country)
+	elseif d.by ~= "" then
+		t = ("%s struck back with %s %s that hit %s, %s, while you were standing in it."):format(d.by, string.lower(an), wn, d.name, d.country)
+	else
+		t = ("%s %s hit %s, %s, while you were standing in it."):format(an, wn, d.name, d.country)
+	end
+	return t .. (d.k == "nuke" and " You didn't make it." or " Nobody survived.")
+end
+
+-- web rvTick: the developer brought you back. Returns true if you were dead.
+function D.Revive(s, log)
+	if not D.Dead(s) then
+		return false
+	end
+	local c = tostring(s.dead.name or "the city")
+	s.dead = nil
+	s.need = type(s.need) == "table" and s.need or { h = 100, f = 100, m = 100 }
+	s.need.h = math.max(s.need.h or 0, 50)
+	table.insert(log, "❤ The developer brought you back to life after the strike on " .. c)
+	return true
+end
+
+-- web startNewGame: only while dead. fresh = a new save table (Main newState()). Wipes s in place, keeping D.KEEP.
+function D.NewGame(s, fresh, now)
+	if not D.Dead(s) then
+		return false, "You are alive: nothing to restart"
+	end
+	local keep = {}
+	for _, k in ipairs(D.KEEP) do
+		keep[k] = s[k]
+	end
+	for k in pairs(s) do
+		s[k] = nil
+	end
+	for k, v in pairs(fresh) do
+		s[k] = v
+	end
+	for k, v in pairs(keep) do
+		s[k] = v
+	end
+	s.offT = now or os.time()
+	s.log = { "A new game begins" }
+	return true, "A new game begins. Good luck!"
+end
+
+-- Server: handlers.death(player, s, a, x). deps = {newState, save, isDev(player)}
+function D.Install(handlers, deps)
+	function handlers.death(player, s, a, x)
+		local dev = deps.isDev(player)
+		if a == "new" then
+			if x ~= "RESTART" then
+				return false, "Confirm first"
+			end
+			local ok, msg = D.NewGame(s, deps.newState(), os.time())
+			if ok then
+				task.spawn(deps.save, player)
+			end
+			return ok, msg
+		elseif a == "revive" then
+			-- the developer reviving themself from the GAME OVER card
+			if not dev then
+				return false, "Developer only"
+			end
+			local log = {}
+			if not D.Revive(s, log) then
+				return false, "You are alive"
+			end
+			s.log = s.log or {}
+			table.insert(s.log, 1, log[1])
+			task.spawn(deps.save, player)
+			return true, "❤ You've been revived. Welcome back!"
+		elseif a == "dome" then
+			-- web devAct "dome": Iron Dome on/off (dev only)
+			if not dev then
+				return false, "Developer only"
+			end
+			s.dome = s.dome ~= 0 and 0 or 1
+			return true, s.dome == 1 and "🛡 Iron Dome on" or "Iron Dome off"
+		end
+		return false, "Unknown action"
+	end
+end
+return D
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="28">
+        <Properties>
           <string name="Name">Deep</string>
           <string name="Source"><![CDATA[-- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
 -- God's Scythe (web SCY, developer satellite) and the personal bunker with its vault (web BUNKCFG, VAULT_CAP).
 -- s.deep = {lv, ut, sys = {id = 1 scouted | 2 surveyed}, pr = {{id, due}}, pc = {species}, sp = {i = {c, st, gd, calm}}, ships = {{id, k, n, loc, to, eta, tr}},
 --           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt, tech = {k = species}, rt = {"a|b" = runs}}; ship fields from, rp, rt; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
 -- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
--- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on your city costs cash, not your life.
+-- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on the city you stand in
+-- goes through Death.Hit (web bunkPlayer): cash loss and wounds, or GAME OVER for a nuke, H-bomb or ICBM.
 -- Before the bunker roll, an ICBM on the city you're in asks Travel.Evac (Air One Evacuation, web evLand in bunkPlayer): if Air One gets
 -- you out, the strike costs you nothing. The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
 -- Alien techs (web ALTK/ALTKX, alTechGive): a species gives up its tech on defeat or once Allied (tribute and gifts get you there);
 -- jump drives/warp drives speed ships up, fuel synthesis/matter forge cut fuel, shields/deflectors cut raid chance and raid losses.
--- Known routes (web RTS/rtMul): every completed jump on a route cuts its risk 10% (to 40% of base, counted up to 99 runs). Roblox has no
--- jump fail/drift/loss rolls, so the cut applies to the raid roll on arrival. Repeat runs (web shpRepT/shpRep): a cargo ship with repeat on
+-- Known routes (web RTS/rtMul): every completed jump on a route cuts its jump risk 10% (to 40% of base, counted up to 99 runs); jump
+-- fail/drift/loss rolls (web SHPCFG, shpRisk, shpTick) happen when a ship first reaches its target (D.Risk). Repeat runs (web shpRepT/shpRep): a cargo ship with repeat on
 -- sells at its trade target and flies Sol <-> target by itself, paying fuel each leg, until something stops it.
 -- Not ported: the 3D galaxy map and hangar, cargo bought from species and sold on Earth (trade is one sale at the species), alien fuel markets,
--- jump fail/drift/loss rolls, the Scythe manager queue and watch list, the bunker HUD.
+-- the Scythe manager queue and watch list, the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local GX = require(Shared:WaitForChild("WorldExtras"))
@@ -12021,7 +12439,9 @@ local DAY = 3600
 local HR = DAY / 24
 D.ICS = { lvMax = 10, full = 6.75e12, ore = 30000, upk = 2e9, upMul = 0.5, oreUp = 10000, needB = 10, away = 7 }
 D.GLXN = { "Milky Way", "Andromeda Reach", "Cygnus Veil", "Hydra Wheel" }
-D.GXT = { { cv = 1 }, { cv = 1.5, lv = 6, t = "gatedrive" }, { cv = 2, lv = 8, t = "deepgate" }, { cv = 3, lv = 10, t = "fargate" } }
+D.GXT = { { cv = 1, rk = 1 }, { cv = 1.5, rk = 1.25, lv = 6, t = "gatedrive" }, { cv = 2, rk = 1.5, lv = 8, t = "deepgate" }, { cv = 3, rk = 2, lv = 10, t = "fargate" } }
+-- web SHPCFG jump rolls (fail/drift/loss on arrival, rep = repair cost share of the ship price)
+D.JUMP = { fail = 0.06, drift = 0.08, loss = 0.01, rep = 0.02 }
 D.GATE = { fu = 100, days = 4 }
 D.PRB = { mul = 0.06, hMin = 2, hMax = 30, dMax = 200, loss = 0.1 }
 D.AL = { n = 10, giftMul = 2, greet = 15, gift = 30, force = -25, dGift = 5, dMul = 0.5 }
@@ -12266,6 +12686,13 @@ end
 function D.RtMul(s, a, b)
 	return math.max(D.RT.min, 1 - D.RT.cut * D.RtN(s, a, b))
 end
+-- web shpRisk(s, from): surveyed systems halve the risk, far galaxies raise it (GXT.rk), known routes cut it (rtMul)
+function D.Risk(s, to, from)
+	local g = D.S(s)
+	local lv = to == 0 and 2 or (tonumber(g.sys[tostring(to)]) or tonumber(g.sys[to]) or 0)
+	local k = (lv >= 2 and 0.5 or 1) * D.GXT[gxOf(to)].rk * D.RtMul(s, from, to)
+	return { fail = D.JUMP.fail * k, drift = D.JUMP.drift * k, loss = D.JUMP.loss * k }
+end
 function D.RtAdd(s, a, b)
 	if type(a) ~= "number" or type(b) ~= "number" or a == b then
 		return
@@ -12429,40 +12856,20 @@ function D.Tick(s, log, ctx)
 		end
 	end
 	local here = s.loc and s.loc.city
-	local function struck(k, ci, x)
+	local function struck(k, ci, x, by)
 		if x.bk then
 			return
 		end
 		x.bk = true
-		if ci ~= here or ctx.dev then
-			return
+		if ci ~= here or (type(s.trip) == "table" and s.trip.ev) then
+			return -- not in that city, or already flying out on an Air One evacuation
 		end
-		if type(s.trip) == "table" and s.trip.ev then
-			return -- already flying out on an Air One evacuation
-		end
-		local b = D.Bunk(s)
-		local kk = k == "gas" and "nuke" or k
-		local inb = b.inb and b.city == here and b.lv > 0
-		-- web bunkPlayer -> evLand: Air One Evacuation gets you out first (not when your bunker is sure to hold, web evAlert)
-		if not (inb and ((D.BUNK.surv[b.lv] or {})[kk] or 0) >= 1) then
-			local okT, Travel = pcall(function()
-				return require(Shared:WaitForChild("Travel"))
-			end)
-			if okT and type(Travel) == "table" and Travel.Evac and Travel.Evac(s, k, ci, now, log) then
-				return
-			end
-		end
-		if inb and math.random() < ((D.BUNK.surv[b.lv] or {})[kk] or 0) then
-			table.insert(log, ("🛡 Your bunker held: the strike on %s did not reach you"):format(Data.Cities[ci].name))
-			return
-		end
-		local lost = math.floor(math.max(0, s.cash) * (D.BUNK.loss[k] or 0.1))
-		s.cash -= lost
-		table.insert(log, ("💥 You were caught in the strike on %s%s: %s in cash is gone (the vault is safe)"):format(Data.Cities[ci].name, inb and " and the bunker failed" or " outside a bunker", money(lost)))
+		-- web bunkPlayer (Shared/Death.lua): Iron Dome for the dev, Air One, the bunker roll, then cash loss and wounds, or GAME OVER
+		require(Shared:WaitForChild("Death")).Hit(s, k, ci, by, false, ctx.dev, log, nil, now)
 	end
 	for _, x in ipairs(s.pol and s.pol.mil and s.pol.mil.strikes or {}) do
 		if type(x) == "table" and x.foe and (now - (x.t or now)) < DAY then
-			struck(x.k or "msl", tonumber(x.city), x)
+			struck(x.k or "msl", tonumber(x.city), x, x.from)
 		else
 			if type(x) == "table" then
 				x.bk = true
@@ -12471,7 +12878,7 @@ function D.Tick(s, log, ctx)
 	end
 	for _, x in ipairs(s.aim and s.aim.h or {}) do
 		if type(x) == "table" and (now - (x.t or now)) < DAY then
-			struck("msl", tonumber(x.city), x)
+			struck("msl", tonumber(x.city), x, x.att)
 		end
 	end
 	if type(s.scy) == "table" and s.scy.on and (s.scy.till or 0) <= now then
@@ -12524,14 +12931,41 @@ function D.Tick(s, log, ctx)
 	-- ships
 	for i = #g.ships, 1, -1 do
 		local sh = g.ships[i]
-		if sh.to and now >= (sh.eta or 0) then
+		local jumped = false
+		if sh.to and now >= (sh.eta or 0) and not sh.r then
+			-- web shpTick: the first time a ship reaches its jump point it rolls loss (never for the dev), drive failure (1-3 days late,
+			-- repairs 2% of the ship price, paid from cash as far as it goes) or drift (0.5-2 days late). Roblox rolls the raid on the
+			-- final arrival (web rolls it first, at the same moment).
+			sh.r = true
+			local R, u = D.Risk(s, sh.to, sh.from), math.random()
+			local nm = D.SysName(sh.to)
+			if u < R.loss and not ctx.dev then
+				table.remove(g.ships, i)
+				table.insert(log, ("☠ %s was lost on the jump to %s"):format(sh.n, nm))
+				jumped = true
+			elseif u < R.loss + R.fail then
+				local dl = 1 + math.random() * 2
+				local c = math.min(math.floor(D.SHP[sh.k].c * D.JUMP.rep + 0.5), math.max(0, math.floor(s.cash)))
+				s.cash -= c
+				sh.eta = (sh.eta or now) + dl * DAY
+				table.insert(log, ("🛠 %s: drive failure near %s, %.1f days late, repairs %s"):format(sh.n, nm, dl, money(c)))
+				jumped = true
+			elseif u < R.loss + R.fail + R.drift then
+				local dl = 0.5 + math.random() * 1.5
+				sh.eta = (sh.eta or now) + dl * DAY
+				table.insert(log, ("🧭 %s drifted off course, %.1f days late to %s"):format(sh.n, dl, nm))
+				jumped = true
+			end
+		end
+		if not jumped and sh.to and now >= (sh.eta or 0) then
+			sh.r = nil
 			local arr, from = sh.eta or now, sh.from
 			sh.loc, sh.to, sh.eta, sh.tr, sh.from = sh.to, nil, nil, nil, nil
 			local gi = gxOf(sh.loc)
 			local foe = sh.loc ~= 0 and hostile(s, gi, now)
 			-- raid chance: shields (alShd) and known routes (rtMul) cut it; losses are cut by shields too
 			local lost = false
-			if foe and sh.k ~= "w" and math.random() < (hasWar(s) and D.ALW.esc or D.ALW.raid) * D.Shd(s) * D.RtMul(s, from, sh.loc) then
+			if foe and sh.k ~= "w" and math.random() < (hasWar(s) and D.ALW.esc or D.ALW.raid) * D.Shd(s) then
 				if math.random() < D.ALW.rl * D.Shd(s) then
 					table.remove(g.ships, i)
 					lost = true
@@ -13479,7 +13913,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -14022,9 +14456,15 @@ function D.Day(s, log)
 			warn("wl", e)
 		end
 	end
+	-- web dipDay -> wmdDay: AI governments using WMD on each other
+	local okW, eW = pcall(D.WmdDay, s, log)
+	if not okW then
+		warn("wmd", eW)
+	end
 	-- AI peace deals
 	for _, w in ipairs(ws) do
-		if w.l >= 3 and w.a ~= me and w.b ~= me and math.random() <= D.PEACE.ai then
+		-- web peaceAiDay: no AI peace in an invasion, or for a war where either side is ruled by a conqueror (d.ruler)
+		if w.l >= 3 and not w.inv and w.a ~= me and w.b ~= me and not (d.ruler or {})[w.a] and not (d.ruler or {})[w.b] and math.random() <= D.PEACE.ai then
 			local by = math.random() < 0.5 and w.a or w.b
 			local to = by == w.a and w.b or w.a
 			local ch = D.PEACE.lo + math.random() * (D.PEACE.hi - D.PEACE.lo)
@@ -14053,6 +14493,146 @@ function D.Day(s, log)
 end
 -- web dipMult (4851, DIPCFG.occMult): businesses in a country ruled by an AI conqueror earn 8% less until it is liberated
 D.OCC = 0.92
+-- AI governments using WMD on each other (web WMDCFG 4667, wmdMult 4669, wmdSide 4670, wmdStrike 4671, wmdDay 4680). Runs once per
+-- game day from D.Day. s.wmd = {t = {days}, h = {country = {k, d, u, e, c, by}}}; per war es (days at war), wc, wn, pin (os.time, like
+-- the war-funding pin). The hit country's businesses earn ×0.6 (gas) / ×0.35 (nuke), recovering linearly over eff days (D.WmdMult in War.Mult).
+-- Roblox: no globe marker, banner or strike-feed post.
+D.WMD = { nuke = { USA = true, China = true, UK = true, France = true, India = true }, minDays = 12, ramp = 30, gasP = 0.012, nukeP = 0.008, nukeDays = 30, wcd = 15, gcd = 4, capN = 2, capDays = 30,
+	mult = { gas = 0.6, nuke = 0.35 }, eff = { gas = 10, nuke = 20 }, pin = 6, ceaseP = 0.15, apprHit = 15, apprAtt = 8, react = 2, maxWars = 11 }
+function D.WmdMult(s, c)
+	local W = type(s.wmd) == "table" and type(s.wmd.h) == "table" and s.wmd.h
+	local h = W and c and W[c.country]
+	local day = type(s.dip) == "table" and s.dip.day or 0
+	if type(h) ~= "table" or not ((h.u or 0) > day) then
+		return 1
+	end
+	local f = math.clamp((h.u - day) / math.max(1, h.e or 1), 0, 1)
+	return 1 - (1 - (D.WMD.mult[h.k] or 1)) * f
+end
+local function wmdSide(s, w)
+	local me, p = pc(s), s.pol or {}
+	local m = p.mil or {}
+	local function own(c)
+		return c and (c == me or c == p.c or (p.ctrl and p.ctrl[c]) or (m.occ and m.occ[c]) or (m.wars and m.wars[c]))
+	end
+	return not own(w.a) and not own(w.b)
+end
+function D.WmdStrike(s, w, att, def, k, log)
+	local C, d = D.WMD, D.S(s)
+	local W = s.wmd
+	local cs = {}
+	for i, c in ipairs(Data.Cities) do
+		if c.country == def then
+			table.insert(cs, i)
+		end
+	end
+	table.sort(cs, function(x, y)
+		return (Data.Cities[x].size or 0) > (Data.Cities[y].size or 0)
+	end)
+	local n3 = math.min(3, #cs)
+	local ci = n3 > 0 and cs[math.random(n3)] or nil
+	local ct = ci and Data.Cities[ci]
+	table.insert(W.t, d.day)
+	W.h[def] = { k = k, d = d.day, u = d.day + C.eff[k], e = C.eff[k], c = ci or -1, by = att }
+	pcall(function()
+		require(Shared:WaitForChild("Army")).Wmd(att) -- web xrpBoomGo
+	end)
+	w.wc = d.day + C.wcd
+	w.wn = (w.wn or 0) + 1
+	w.l = 4
+	w.pin = os.time() + C.pin * 3600 -- one game day = one real hour
+	gov(s, def).appr = math.max(5, gov(s, def).appr - C.apprHit)
+	gov(s, att).appr = math.max(5, gov(s, att).appr - C.apprAtt)
+	local where = ct and (" (" .. ct.name .. ")") or ""
+	say(s, k == "nuke" and ("%s launches a nuclear strike on %s%s!"):format(att, def, where) or ("%s uses chemical weapons against %s%s!"):format(att, def, where), log, true)
+	local pool, me = {}, pc(s)
+	for _, x in ipairs(COUNTRIES) do
+		if x ~= att and x ~= def and x ~= me and not (d.ruler or {})[x] and not warOf(s, x, att) then
+			table.insert(pool, x)
+		end
+	end
+	local n = 0
+	while #pool > 0 and n < C.react and #s.wars < C.maxWars do
+		local x = table.remove(pool, math.random(#pool))
+		s.wid = (s.wid or 0) + 1
+		table.insert(s.wars, { id = s.wid, a = x, b = att, l = 2, att = x })
+		n += 1
+	end
+	if n > 0 then
+		say(s, ("%d countr%s impose sanctions on %s"):format(n, n == 1 and "y" or "ies", att), log, false)
+	end
+end
+function D.WmdDay(s, log)
+	local C, d = D.WMD, D.S(s)
+	local ws = s.wars or {}
+	local W = s.wmd
+	if type(W) == "table" then
+		W.t = type(W.t) == "table" and W.t or {}
+		W.h = type(W.h) == "table" and W.h or {}
+		local keep = {}
+		for _, x in ipairs(W.t) do
+			if d.day - x < C.capDays then
+				table.insert(keep, x)
+			end
+		end
+		W.t = keep
+		for n, h in pairs(W.h) do
+			if not ((tonumber(h.u) or 0) > d.day - 30) then
+				W.h[n] = nil
+			end
+		end
+	end
+	local now = os.time()
+	for _, w in ipairs(ws) do
+		if (w.l or 0) < 4 then
+			w.es = nil
+			if w.wn then
+				w.pin = nil -- web: a WMD pin ends when the war drops below war (war-funding pins carry no wn and are kept)
+			end
+		else
+			w.es = math.min(9999, (w.es or 0) + 1)
+			if w.wn and (w.pin or 0) > 0 and w.pin <= now then
+				w.pin = nil
+				if w.wn >= 2 or math.random() < C.ceaseP then
+					w.l, w.es = 2, 0
+					say(s, ("%s and %s agree to a ceasefire after the horror of the strike"):format(w.a, w.b), log, false)
+				end
+			end
+		end
+	end
+	if type(W) == "table" and (#W.t >= C.capN or (#W.t > 0 and d.day - W.t[#W.t] < C.gcd)) then
+		return
+	end
+	local best
+	for _, x in ipairs(ws) do
+		if (x.l or 0) >= 4 and not x.inv and wmdSide(s, x) and not (d.ruler or {})[x.a] and not (d.ruler or {})[x.b] and (x.es or 0) >= C.minDays and d.day >= (x.wc or 0) and not ((x.pin or 0) > now) then
+			if not best or x.es > best.es then
+				best = x
+			end
+		end
+	end
+	if not best then
+		return
+	end
+	local w = best
+	local pa, pb = D.Power(s, w.a), D.Power(s, w.b)
+	local strong = pa >= pb and w.a or w.b
+	local weak = strong == w.a and w.b or w.a
+	local ratio = math.max(pa, pb) / math.max(1, math.min(pa, pb))
+	local f = (1 + math.min(2, (w.es - C.minDays) / C.ramp)) * math.min(1.5, 0.7 + 0.3 * ratio)
+	local att, def, half = strong, weak, 1
+	if not C.nuke[strong] and C.nuke[weak] and w.wn then
+		att, def, half = weak, strong, 0.5
+	end
+	local useNuke = C.nuke[att] and ((w.wn or 0) > 0 or w.es >= C.nukeDays)
+	local p = (useNuke and C.nukeP or C.gasP) * f * half
+	if not (math.random() < p) then
+		return
+	end
+	s.wmd = type(s.wmd) == "table" and s.wmd or { t = {}, h = {} }
+	s.wmd.t, s.wmd.h = s.wmd.t or {}, s.wmd.h or {}
+	D.WmdStrike(s, w, att, def, useNuke and "nuke" or "gas", log)
+end
 function D.OccMult(s, c)
 	local r = c and type(s.dip) == "table" and s.dip.ruler
 	return (r and r[c.country]) and D.OCC or 1
@@ -14160,7 +14740,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -14537,7 +15117,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">ExDash</string>
           <string name="Source"><![CDATA[-- Stock exchange dashboard data (web parts/exchange.js exDraw, exIndex / exIndexOpen, exAct, exAiVol, exGross, exIncome, exCap,
@@ -15024,7 +15604,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">ExStock</string>
           <string name="Source"><![CDATA[-- Exchange stock: players trading shares through the stock exchange owner's stock (web index.html "Exchange stock" 6867-6968:
@@ -16658,7 +17238,7 @@ return E
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -16876,7 +17456,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -16923,7 +17503,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
@@ -17675,7 +18255,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="35">
+      <Item class="ModuleScript" referent="36">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -17990,7 +18570,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="36">
+      <Item class="ModuleScript" referent="37">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -18036,7 +18616,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="37">
+      <Item class="ModuleScript" referent="38">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -18059,7 +18639,89 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="38">
+      <Item class="ModuleScript" referent="39">
+        <Properties>
+          <string name="Name">GameOver</string>
+          <string name="Source"><![CDATA[-- Client: the GAME OVER card (web showGameOver 7722). Shown while s.dead is set; covers every screen. "Start a new game" asks
+-- once more, then sends death/new (the server only wipes while dead, Shared/Death.lua). The developer also gets "Revive myself".
+-- GameOver.Sync(s, dev) is called from Main.client's State handler.
+local Shared = script.Parent
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local G = { gui = nil, sure = false }
+
+local function mk(cls, props, parent)
+	local o = Instance.new(cls)
+	for k, v in pairs(props) do
+		o[k] = v
+	end
+	o.Parent = parent
+	return o
+end
+local function round(o, r)
+	mk("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+	return o
+end
+
+function G.Sync(s, dev)
+	local dead = type(s) == "table" and type(s.dead) == "table"
+	if not dead then
+		if G.gui then
+			G.gui:Destroy()
+			G.gui, G.sure = nil, false
+		end
+		return
+	end
+	if G.gui then
+		return
+	end
+	local text = require(Shared:WaitForChild("Death")).Text(s) or ""
+	local pg = Players.LocalPlayer:WaitForChild("PlayerGui")
+	local gui = mk("ScreenGui", { Name = "GameOver", DisplayOrder = 1000, IgnoreGuiInset = true, ResetOnSpawn = false }, pg)
+	G.gui = gui
+	local back = mk("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.fromRGB(10, 0, 0), BackgroundTransparency = 0.08, Size = UDim2.fromScale(1, 1) }, gui)
+	local card = round(mk("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0, 360, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Color3.fromHex("0f172a") }, back), 14)
+	mk("UIStroke", { Color = Color3.fromHex("f43f5e"), Thickness = 2 }, card)
+	mk("UIPadding", { PaddingTop = UDim.new(0, 20), PaddingBottom = UDim.new(0, 20), PaddingLeft = UDim.new(0, 20), PaddingRight = UDim.new(0, 20) }, card)
+	mk("UIListLayout", { Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder }, card)
+	local n = 0
+	local function label(t, size, col, font)
+		n += 1
+		return mk("TextLabel", { Text = t, TextSize = size, TextColor3 = col, Font = font or Enum.Font.Gotham, TextWrapped = true, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = n }, card)
+	end
+	local function button(t, col, fn)
+		n += 1
+		local b = round(mk("TextButton", { Text = t, TextSize = 15, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = col, Size = UDim2.new(1, 0, 0, 38), LayoutOrder = n }, card), 8)
+		b.MouseButton1Click:Connect(function()
+			fn(b)
+		end)
+		return b
+	end
+	label("☠", 44, Color3.new(1, 1, 1))
+	label("GAME OVER", 22, Color3.fromHex("f43f5e"), Enum.Font.GothamBold)
+	label(text, 14, Color3.fromHex("e6ebf5"))
+	label("Your empire dies with you. Starting again erases this game and begins a fresh one. Your Roblox account stays.", 12, Color3.fromHex("9aa8bd"))
+	local action = RS:WaitForChild("Remotes"):WaitForChild("Action")
+	button("Start a new game", Color3.fromHex("1d4ed8"), function(b)
+		if not G.sure then
+			G.sure = true
+			b.Text = "Tap again: erase this game and start over"
+			b.BackgroundColor3 = Color3.fromHex("b91c1c")
+			return
+		end
+		action:InvokeServer("death", "new", "RESTART")
+	end)
+	if dev then
+		button("❤ Revive myself (dev)", Color3.fromHex("15803d"), function()
+			action:InvokeServer("death", "revive")
+		end)
+	end
+end
+return G
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="40">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -18479,7 +19141,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="39">
+      <Item class="ModuleScript" referent="41">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
@@ -18893,7 +19555,7 @@ function W.poll(body, ctx)
 	B.txt(it, "A national ad campaign lifts approval.", 12, C.mut)
 	local cost = 0
 	if (p.r or -1) >= 1 and p.c then
-		local _, c2 = Office.PRq(p)
+		local _, c2 = Office.PRq(p, s)
 		cost = c2
 	end
 	B.b(it, "Run ads" .. (cost > 0 and (" " .. money(cost)) or ""), function()
@@ -19596,6 +20258,14 @@ function W.ad(body, ctx)
 			B.m(body, ("📡 Base radar L%d: incoming strikes are spotted %ds earlier"):format(rl, 3 * rl))
 		end
 	end
+	if ctx.isDev then -- web devAct "dome": Iron Dome on/off (dev only; Shared/Death.lua handlers.death "dome")
+		local di = B.it(body)
+		B.head(di, "🛡 Iron Dome", s.dome ~= 0 and "ON" or "OFF", s.dome ~= 0 and C.good or C.mut)
+		B.m(di, "Dev only. While on, every missile and WMD aimed at a city of the country you govern is stopped, and strikes you didn't order can't hurt you.")
+		B.b(B.row(di), s.dome ~= 0 and "Turn Iron Dome off" or "Turn Iron Dome on", function()
+			ctx.act("death", "dome")
+		end)
+	end
 	local it = B.it(body)
 	B.head(it, "🚀 Interceptor charges", v.adc .. "/" .. AD.chg.max, v.adc > 0 and C.ink or C.redl)
 	B.m(it, "Every intercept attempt uses one charge. With 0 charges your batteries can't fire.")
@@ -19706,6 +20376,12 @@ function G.ArsView(s, now, roc)
 	local sanc = type(m.sanc) == "table" and (tonumber(m.sanc.till) or 0) > now and m.sanc or nil
 	return { rows = rows, have = have, cnt = cnt, wars = wars, nf = nf, qlen = #wq, ld = ld, msl = math.floor(tonumber(wpn.msl) or 0), sanc = sanc }
 end
+G.ARS = { peace = "" }
+-- web wpnFire 7664: true when firing k at city i would need "sure" (you stand there, outside your bunker)
+function G.FireSure(s, k, i)
+	local bk = type(s.bunk) == "table" and s.bunk
+	return (k == "icbm" or k == "nuke" or k == "hbomb") and require(Shared:WaitForChild("Death")).Present(s, i) and not (bk and bk.inb and bk.city == i and (bk.lv or 0) > 0)
+end
 function W.ars(body, ctx)
 	local s = ctx.state
 	local now = os.time()
@@ -19724,8 +20400,31 @@ function W.ars(body, ctx)
 			ctx.act("army", "buildn", k, q == q and math.clamp(q, 1, Army.BUILDN) or 1)
 		end, "red", x.dis)
 	end
+	-- web wtPlayer / wmdPeaceOk: strike a country you're not at war with (the server checks it). Type a country name.
+	local tgt = {}
 	for _, n in ipairs(v.wars) do
-		B.txt(body, "Strike " .. n, 13, C.ink, BOLD)
+		table.insert(tgt, n)
+	end
+	if #v.have > 0 and lead(s) then
+		local it = B.it(body)
+		B.txt(it, "Strike without a war (sanctions, approval and loyalty costs apply; no war starts)", 12, C.mut)
+		local box = rnd(mk("TextBox", { Text = G.ARS.peace, PlaceholderText = "Country, e.g. Brazil", TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hd, ClearTextOnFocus = false, Size = UDim2.new(0, 220, 0, 30), LayoutOrder = nxt() }, it), 6)
+		box.FocusLost:Connect(function()
+			G.ARS.peace = box.Text
+			ctx.repaint()
+		end)
+		local want = string.lower((G.ARS.peace or ""):match("^%s*(.-)%s*$"))
+		if want ~= "" then
+			for _, c in ipairs(Data.Cities) do
+				if string.lower(c.country) == want and not table.find(tgt, c.country) then
+					table.insert(tgt, c.country)
+					break
+				end
+			end
+		end
+	end
+	for _, n in ipairs(tgt) do
+		B.txt(body, "Strike " .. n .. (table.find(v.wars, n) and "" or " (no war)"), 13, C.ink, BOLD)
 		for i, c in ipairs(Data.Cities) do
 			if c.country == n then
 				local it = B.it(body)
@@ -19733,10 +20432,18 @@ function W.ars(body, ctx)
 				local r = B.row(it)
 				for _, k in ipairs(v.have) do
 					B.b(r, ("%s %d"):format(Army.W[k].i, v.cnt[k]), function()
-						ctx.act("army", "fire", k, i)
+						-- web wpnFire sure: a nuke, H-bomb or ICBM on the city you stand in asks once more (tap again within 10 s)
+						local key = k .. ":" .. i
+						local sure = G.ARS.sure == key and os.clock() - (G.ARS.at or 0) < 10
+						G.ARS.sure, G.ARS.at = key, os.clock()
+						if not sure and G.FireSure(s, k, i) then
+							ctx.toast(("You are in %s: a %s here would kill you. Tap again to fire anyway"):format(c.name, string.lower(Army.W[k].n)))
+							return
+						end
+						ctx.act("army", "fire", k, i, sure and 1 or nil)
 					end, "red")
 				end
-				if v.msl >= 2 then
+				if table.find(v.wars, n) and v.msl >= 2 then
 					B.b(r, ("🎆 ×%d"):format(math.min(Army.BARRAGE.n, v.msl)), function()
 						ctx.act("army", "barrage", i)
 					end, "warn")
@@ -19751,8 +20458,8 @@ function W.ars(body, ctx)
 end
 
 -- Military Command dashboard (web MX window: header, page tabs, banner card, page body) ------------------
-G.MX = { pol = 1, mil = 1, int = 1, cab = 1, wcl = 1, wf = 1 }
-G.MXPAGES = { { "pol", "🗳 Politics" }, { "int", "🕵️ Intelligence" }, { "mil", "🪖 Military" }, { "cab", "🏛 Cabinet" }, { "wf", "🕶 Anonymous War Funding" }, { "wcl", "🌍 World council" } }
+G.MX = { pol = 1, war = 1, mil = 1, int = 1, off = 1, cab = 1, wcl = 1, wf = 1 }
+G.MXPAGES = { { "pol", "🗳 Politics" }, { "war", "🎯 Missions" }, { "int", "🕵️ Intelligence" }, { "mil", "🪖 Military" }, { "off", "🏛 Office" }, { "wf", "🕶 Anonymous War Funding" }, { "cab", "🏛 Cabinet" }, { "wcl", "🌍 World council" } }
 G.BANNER = {
 	pol = { "🗳 Politics", "Offices, influence and countries you own" },
 	mil = { "🪖 Military", "Same controls as the Government app" },
@@ -19760,6 +20467,8 @@ G.BANNER = {
 	cab = { "🏛 Cabinet", "Your government, live" },
 	wcl = { "🌍 World council", "Global rules, one season per week" },
 	wf = { "Anonymous War Funding 🕶", "Donors stay hidden" },
+	war = { "🎯 Missions", "Military Intelligence war room" },
+	off = { "🏛 Presidential office", "Government tools shop" },
 }
 for k in pairs(G.MX) do
 	G.SIZE[k] = Vector2.new(1100, 780)
@@ -19844,7 +20553,7 @@ function MXP.pol(body, ctx)
 	local O = Office.O[p.r]
 	B.txt(c, O.n, 18, C.ink, BOLD)
 	B.m(c, p.c)
-	local gb, cost = Office.PRq(p)
+	local gb, cost = Office.PRq(p, s)
 	grid2(c, { { "Approval", math.floor((p.appr or 0) + 0.5) .. "%", (p.appr or 0) >= 50 and C.good or C.redl }, { "Salary", money(Office.Pay(s)) .. "/hr" }, { "Removed below", Office.C.apprOut .. "%" } })
 	buy(c, ("PR campaign · %s (+%d%%)"):format(money(cost), gb), function()
 		ctx.act("office", "pr")
@@ -19953,6 +20662,57 @@ function MXP.int(body, _ctx)
 	ic.Font = SANS
 	mk("TextLabel", { BackgroundTransparency = 1, Text = "Intelligence Agency locked", TextSize = 17, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), Position = UDim2.new(0, 0, 0, 52), Size = UDim2.new(1, 0, 0, 22) }, f)
 	mk("TextLabel", { BackgroundTransparency = 1, Text = "Spies, satellites, cyber operations, false flags and back-channel diplomacy are coming to Roblox in a later update.", TextWrapped = true, TextSize = 12, Font = SANS, TextColor3 = C.mut, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 78), Size = UDim2.new(0, 420, 0, 36) }, f)
+end
+-- web misApp / MX "war" page: Missions (Army.MisRun), unlocked by the Military Intelligence tool
+function MXP.war(body, ctx)
+	local s = ctx.state
+	local c = card(body, "🎯 Military dashboard")
+	if not Army.MisOn(s) then
+		B.m(c, ("Locked. Buy Military Intelligence (%s) in the 🏛 Office page to open the war room: recon flights, sabotage and airstrikes against your enemies."):format(money(Pres.TOOLS.milint.price)))
+		return
+	end
+	local x, tg = Army.MisSt(s), Army.MisTargets(s)
+	B.m(c, ("%s · %d missions, %d successful"):format(#tg > 0 and (#tg .. " target" .. (#tg > 1 and "s" or "") .. " in range") or "No active war: declare one or send troops to a war first", x.n, x.ok))
+	local now = os.time()
+	for _, o in ipairs(tg) do
+		local it = B.it(body)
+		B.head(it, o.n .. (o.own and "" or (" (fighting for " .. tostring(o.fr) .. ")")))
+		local rw = B.row(it)
+		for _, k in ipairs(Army.MIS.order) do
+			local T = Army.MIS.t[k]
+			local cd = (x.cd[k] or 0) - now
+			B.b(rw, ("%s %s · %s · %d%%%s"):format(T.i, T.n, money(Army.MisCost(k, o.n)), math.floor(Army.MisOdds(s, k, o.n) * 100 + 0.5), cd > 0 and (" · " .. dur(cd)) or ""), function()
+				ctx.act("army", "mis", k, o.n)
+			end, k == "air" and "red" or nil, cd > 0)
+		end
+	end
+	if #x.log > 0 then
+		local lc = card(body, "Mission log")
+		for _, e in ipairs(x.log) do
+			B.m(lc, ("%s %s on %s: %s"):format(e.ok == 1 and "✅" or "❌", Army.MIS.t[e.k] and Army.MIS.t[e.k].n or e.k, e.n, e.res))
+		end
+	end
+end
+-- web presShopHtml (tools): the presidential office shop. Decor for the 3D office is not on Roblox yet.
+function MXP.off(body, ctx)
+	local s = ctx.state
+	local c = card(body, "Government tools")
+	B.m(c, "Tool bonuses apply only while you are Leader. Cash " .. money(s.cash or 0))
+	for _, k in ipairs(Pres.FXORDER) do
+		local F, v = Pres.FX[k], Pres.Fx(s, k)
+		B.m(c, ("%s: %s (max %d%%)"):format(F.n, v > 0 and (F.sg .. math.floor(v * 100 + 0.5) .. "%") or "0%", math.floor(F.cap * 100 + 0.5)))
+	end
+	for _, k in ipairs(Pres.TORDER) do
+		local it, own = Pres.TOOLS[k], Pres.Owns(s, k)
+		local b = B.it(body)
+		B.head(b, it.i .. " " .. it.n, own and "Owned" or money(it.price), own and C.good or C.ink)
+		B.m(b, Pres.FxText(it) .. ". " .. it.d)
+		if not own then
+			B.b(B.row(b), "Buy · " .. money(it.price), function()
+				ctx.act("pres", "tool", k)
+			end, nil, (s.cash or 0) < it.price or not lead(s))
+		end
+	end
 end
 function MXP.cab(body, ctx)
 	local s = ctx.state
@@ -20300,7 +21060,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="40">
+      <Item class="ModuleScript" referent="42">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -20668,7 +21428,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="41">
+      <Item class="ModuleScript" referent="43">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -21389,7 +22149,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="42">
+      <Item class="ModuleScript" referent="44">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -22812,7 +23572,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="43">
+      <Item class="ModuleScript" referent="45">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -23249,13 +24009,19 @@ function I.Tick(s, log, ctx)
 							local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
 							local inj = ok and Civil.Inj(s, "gov:" .. att)
 							local dm = I.AIM.hit * (I.CiOn(s) and I.C.ciDmg or 1) * (inj and 0.5 or 1)
-							table.insert(a.h, { city = ci, t = now, ["until"] = now + I.AIM.hitDays * DAY, dmg = dm })
+							table.insert(a.h, { city = ci, t = now, ["until"] = now + I.AIM.hitDays * DAY, dmg = dm, att = att })
 							-- web crtMsl 13664: none while you are at war with the attacker; 30k × city size × your businesses there; one per attacker a day
 							local mw = s.pol and s.pol.mil and s.pol.mil.wars
 							if ok and not (type(mw) == "table" and mw[att]) then
 								Civil.Claim(s, { k = "msl", who = "gov", n = att, amt = 30000 * math.max(1, Data.Cities[ci].size or 1) * math.max(1, mine), ev = 0.6, txt = ("%s's missile hit your businesses in %s"):format(att, Data.Cities[ci].name), key = "ms" .. att .. math.floor(now / 3600) })
 							end
 							table.insert(log, ("🚀 %s's missile hit %s: your businesses there lose %d%% demand for a day"):format(att, Data.Cities[ci].name, math.floor(dm * 100 + 0.5)))
+						end
+						if ci and not by then
+							-- web aimLand -> dmgStrike -> wlStrike: a landed missile thins the troops of the struck country in a living war
+							pcall(function()
+								require(Shared:WaitForChild("War")).WlStrike(s, "msl", ci)
+							end)
 						end
 					end
 				end
@@ -23626,7 +24392,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="44">
+      <Item class="ModuleScript" referent="46">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -23968,11 +24734,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="45">
+      <Item class="Folder" referent="47">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="46">
+        <Item class="ModuleScript" referent="48">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -24232,7 +24998,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="47">
+        <Item class="ModuleScript" referent="49">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -24244,7 +25010,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="48">
+        <Item class="ModuleScript" referent="50">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -24600,7 +25366,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="49">
+        <Item class="ModuleScript" referent="51">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -24615,7 +25381,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="50">
+        <Item class="ModuleScript" referent="52">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -25094,7 +25860,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="51">
+        <Item class="ModuleScript" referent="53">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -25123,7 +25889,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="52">
+        <Item class="ModuleScript" referent="54">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -25153,7 +25919,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="53">
+        <Item class="ModuleScript" referent="55">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -25176,7 +25942,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="54">
+        <Item class="ModuleScript" referent="56">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -25439,7 +26205,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="55">
+        <Item class="ModuleScript" referent="57">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -25455,7 +26221,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -25558,7 +26324,9 @@ function Life.UniCity(c)
 end
 -- Why a course can't be bought here (nil = can buy).
 function Life.EduBlock(e, s, c)
-	if Life.HasEdu(s, e.key) then
+	if s.jail and (tonumber(s.jail["until"]) or 0) > os.time() then
+		return "Not from prison" -- web enroll 2065
+	elseif Life.HasEdu(s, e.key) then
 		return "Already earned"
 	elseif e.req ~= "" and not Life.HasEdu(s, e.req) then
 		return "Needs " .. Life.EduByKey[e.req].name .. "."
@@ -25667,7 +26435,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -26303,7 +27071,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -26603,7 +27371,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -27019,7 +27787,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -28565,7 +29333,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -28959,7 +29727,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -29246,7 +30014,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -29640,7 +30408,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -29766,14 +30534,14 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
 -- A module exposes: KEY, APP = {key, name, hex, emoji} (optional phone app), Act(s, ctx, a, ...), Tick(s, log, ctx) (every 5 s),
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
-local M = { mods = {}, list = {} }
+local M = { mods = {}, list = {}, wxAt = setmetatable({}, { __mode = "k" }) }
 M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
@@ -29790,6 +30558,11 @@ function M.Act(s, ctx, key, a, ...)
 	return m.Act(s, ctx, a, ...)
 end
 function M.Tick(s, log, ctx)
+	-- web wxNews every 30 s (WorldExtras.WxNews)
+	if (ctx.now or 0) - (M.wxAt[s] or 0) >= 30 then
+		M.wxAt[s] = ctx.now
+		pcall(require(Shared:WaitForChild("WorldExtras")).WxNews, s, log, ctx.now)
+	end
 	for _, m in ipairs(M.list) do
 		if m.Tick then
 			m.Tick(s, log, ctx)
@@ -29848,7 +30621,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -29862,7 +30635,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -30966,7 +31739,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -30987,7 +31760,7 @@ Off.O = {
 	{ n = "Minister", nw = 15e6, cost = 250e3, win = 0.45, pay = 1200 },
 	{ n = "👑 Leader", nw = 75e6, cost = 1.5e6, win = 0.35, pay = 6000 },
 }
-Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3 }
+Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3, loyDrift = -0.4, loyLowAppr = -1.5, loyLose = 12 }
 -- web ELCFG.land / landWin (7186): 80+ campaign support is a landslide
 Off.LAND, Off.LANDWIN = 80, 0.85
 local function jailed(s)
@@ -31167,9 +31940,21 @@ function Off.Pay(s)
 	end
 	return Off.O[p.r].pay * G().SCALE[p.c]
 end
-function Off.PRq(p)
+-- web polPRq: gain ×(1 + presFx pr) and cost ×(1 − presFx cost) with presidential office tools (pass s)
+local function fx(s, k)
+	if not s then
+		return 0
+	end
+	local ok, v = pcall(function()
+		return require(Shared:WaitForChild("Pres")).Fx(s, k)
+	end)
+	return ok and tonumber(v) or 0
+end
+Off.Fx = fx
+function Off.PRq(p, s)
 	local gb = math.max(0, math.min(Off.C.prGain, 95 - p.appr))
-	return gb, math.floor(Off.Cost(p.r, p.c) * Off.C.prCost * gb / Off.C.prGain + 0.5)
+	local g = math.max(0, math.min(95 - p.appr, gb * (1 + fx(s, "pr"))))
+	return g, math.floor(Off.Cost(p.r, p.c) * Off.C.prCost * gb / Off.C.prGain * (1 - fx(s, "cost")) + 0.5)
 end
 -- web polFall (also on the fall of your country, Diplomacy.Fall / web dipFall); a fallen Leader's controlled countries drop to loyalty 40.
 -- Returns true when the office was lost (never for the dev account, web polImmune).
@@ -31200,12 +31985,24 @@ end
 function Off.Hour(s, log)
 	local p = s.pol
 	Off.BaseTick(s, log) -- web mbaTick runs every tick: a build finishes even out of office
+	-- web polHour 7418: controlled countries lose loyalty every hour (faster out of office or under 35% approval) and may break away
+	if p and type(p.ctrl) == "table" then
+		for n, c in pairs(p.ctrl) do
+			if type(c) == "table" and tonumber(c.loy) then
+				c.loy = math.clamp(c.loy + Off.C.loyDrift * (1 - fx(s, "loy")) + ((not Off.Leader(s) or (p.appr or 0) < 35) and Off.C.loyLowAppr or 0), 0, 100)
+				if c.loy < Off.C.loyLose and math.random() < 0.25 then
+					p.ctrl[n] = nil
+					table.insert(log, ("Politics: %s broke away from your influence"):format(n))
+				end
+			end
+		end
+	end
 	if not p or p.r < 1 then
 		return
 	end
 	s.cash += Off.Pay(s)
-	-- web polHour 7414: apprJail −3 an hour in prison
-	p.appr = math.clamp(p.appr + Off.C.apprDrift + (math.random() - 0.5) * Off.C.apprNoise + (jailed(s) and Off.C.apprJail or 0), 0, 95)
+	-- web polHour 7414: apprJail −3 an hour in prison; approval decay ×(1 − presFx drift)
+	p.appr = math.clamp(p.appr + Off.C.apprDrift * (1 - fx(s, "drift")) + (math.random() - 0.5) * Off.C.apprNoise + (jailed(s) and Off.C.apprJail or 0), 0, 95)
 	if s.devp then -- dev account: always 100% approval (web dev immunity)
 		p.appr = 100
 		G().G(s, p.c).appr = 100
@@ -31452,7 +32249,7 @@ function Off.Act(s, a, x, nw, isDev)
 		if p.appr >= 95 then
 			return false, "Approval is already maxed"
 		end
-		local g, c = Off.PRq(p)
+		local g, c = Off.PRq(p, s)
 		if s.cash < c then
 			return false, "PR campaign costs " .. money(c)
 		end
@@ -31480,7 +32277,7 @@ function Off.Act(s, a, x, nw, isDev)
 			return false, "Already " .. Gov.LAWS.tax.v[t + 1]
 		end
 		g.laws.tax, p.tax = t, t
-		p.taxCd = isDev and 0 or now + Off.C.taxCd
+		p.taxCd = isDev and 0 or now + Off.C.taxCd * (1 - fx(s, "cd"))
 		p.appr = math.clamp(p.appr + Off.C.taxAppr[t], 0, 95)
 		return true, ("%s corporate tax set to %s"):format(p.c, Gov.LAWS.tax.v[t + 1])
 	elseif a == "mbase" then
@@ -31549,7 +32346,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -31940,7 +32737,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -32104,7 +32901,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -32334,14 +33131,18 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 		return false, "Developer only"
 	end
 	to = tonumber(to)
-	amt = whole(amt)
+	-- web rvSend: amt == "revive" sends a revive (rv = 1, no cash); the recipient's sweep clears their GAME OVER (Death.Revive)
+	local rv = amt == "revive"
+	amt = rv and 0 or whole(amt)
 	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
 	end
 	if to == ctx.uid then
 		return false, "That is you"
 	end
-	if not finite(amt) or amt < O.MIN then
+	if rv then
+		-- skip the cash checks
+	elseif not finite(amt) or amt < O.MIN then
 		return false, "Type an amount, e.g. 1000000"
 	end
 	if amt > O.DEVCAP then
@@ -32356,7 +33157,7 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	return guarded(O.busy, ctx.uid, function()
 		toName = string.sub(tostring(toName or "Player"), 1, 20)
 		local id = ctx.id()
-		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1 }
+		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1, rv = rv and 1 or nil }
 		local n = cleanNote(note)
 		if n ~= "" then
 			e.n = n
@@ -32375,12 +33176,12 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 			r = "err"
 		end
 		-- dev-side history row (g = grant: nothing was taken from the dev); q = still on its way, fail = not sent
-		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = e.n, g = 1 }
+		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = rv and "☠→❤ revive" or e.n, g = 1 }
 		hist(s, ent)
 		if r == "ok" then
 			s.xfo[id] = nil
 			ctx.save()
-			return true, ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
+			return true, rv and ("☠→❤ %s will be revived next time their game is open"):format(toName) or ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
 		elseif r == "full" then
 			s.xfo[id] = nil
 			ent.fail = true
@@ -32499,6 +33300,13 @@ function O._sweep(s, ctx, st, log)
 				and not (f and ctx.devUid(f))
 			then
 				continue -- kept for later: not paid, not claimed, not tombstoned
+			end
+			if not s.xfd[e.id] and e.rv and tonumber(e.to) == ctx.uid and f and ctx.devUid(f) then
+				-- web rvTick: a developer's revive clears GAME OVER (nothing happens if you're alive); never pays cash
+				require(script.Parent:WaitForChild("Death")).Revive(s, log)
+				s.xfd[e.id] = ctx.now
+			elseif not s.xfd[e.id] and e.rv and pend then
+				continue -- the dev UserIds are still being looked up: keep it for a later sweep
 			end
 			if not s.xfd[e.id] then
 				-- same check as xfClaim: addressed to me, $1 up to the sender's cap (NaN and ±inf are never paid)
@@ -32749,6 +33557,13 @@ local function sendUI(body, kit)
 				end
 				kit.repaint()
 			end)
+			-- web rvHtml "☠ Revive": brings back a player killed by a nuke, H-bomb or ICBM next time their game is open
+			kit.pill(sb, "☠ Dev: revive", "chip", function()
+				if kit.act("xfer", "revive", ui.to) then
+					ui.to, ui.tn = nil, nil
+				end
+				kit.repaint()
+			end)
 		end
 		kit.pill(sb, "Cancel", "ghost", function()
 			ui.to, ui.tn = nil, nil
@@ -32787,7 +33602,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -33748,7 +34563,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -35492,7 +36307,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -35850,7 +36665,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -35913,6 +36728,95 @@ function Pres.S(s)
 	x.ah = type(x.ah) == "table" and x.ah or {}
 	x.fort, x.ci, x.invT, x.invCd = x.fort or 0, x.ci or 0, x.invT or 0, x.invCd or 0
 	return x
+end
+-- Presidential office shop: government tools (web PRES_FX 9802, PRES_ITEMS tools 9812, presFx 9889, presBuy 10404). s.poff = {tools = {k = 1}}.
+-- Bought once by a Leader; the bonuses count only while you are Leader and are capped per kind. "intel" is the Intelligence Agency
+-- (the same $25M purchase as Intel.lua "Found the agency": buying either marks both); "milint" unlocks the Missions page.
+-- Not ported: decor items placed in the 3D office (wave 7: needs the room placement UI).
+Pres.FX = {
+	cd = { sg = "-", n = "government cooldowns", cap = 0.12 },
+	cost = { sg = "-", n = "government action costs", cap = 0.10 },
+	pr = { sg = "+", n = "approval from PR campaigns", cap = 0.12 },
+	drift = { sg = "-", n = "approval decay", cap = 0.15 },
+	loy = { sg = "-", n = "loyalty decay in controlled countries", cap = 0.12 },
+	upk = { sg = "-", n = "army upkeep", cap = 0.10 },
+}
+Pres.FXORDER = { "cd", "cost", "pr", "drift", "loy", "upk" }
+Pres.TOOLS = {
+	briefing = { n = "Daily briefing binder", i = "📋", price = 2.4e6, fx = { cd = 0.04 }, d = "Staff pre-brief every decision." },
+	hotline = { n = "Red hotline phone", i = "☎️", price = 3.9e6, fx = { cd = 0.06 }, d = "Skip the switchboard on every call." },
+	ledger = { n = "Treasury ledger", i = "📒", price = 4.5e6, fx = { cost = 0.05 }, d = "Tighter books on every government bill." },
+	budgetseal = { n = "Budget committee seal", i = "🖋️", price = 2.8e6, fx = { cost = 0.03 }, d = "Stamp out the padding." },
+	pollster = { n = "Polling tablet", i = "📈", price = 3.6e6, fx = { pr = 0.07 }, d = "Aim PR where voters listen." },
+	prompter = { n = "Teleprompter", i = "🎙️", price = 2.2e6, fx = { pr = 0.05 }, d = "Every speech lands." },
+	approvalwall = { n = "Approval wall display", i = "📊", price = 6.5e6, fx = { drift = 0.10 }, d = "Catch slumps early." },
+	giftcase = { n = "Diplomatic gift cabinet", i = "🎁", price = 3.2e6, fx = { loy = 0.08 }, d = "Allies stay friendly longer." },
+	quarter = { n = "Quartermaster's ledger", i = "🗂️", price = 4.2e6, fx = { upk = 0.06 }, d = "Cut waste in the barracks." },
+	logmap = { n = "Logistics map table", i = "🗺️", price = 3e6, fx = { upk = 0.04 }, d = "Fewer idle convoys." },
+	milint = { n = "Military Intelligence", i = "🛰️", price = 8.5e6, fx = {}, unlock = "Unlocks the Missions page in the Military dashboard", d = "Satellite feeds, field agents and a war room." },
+	intel = { n = "Intelligence Agency", i = "🕵️", price = 25e6, fx = {}, unlock = "Unlocks the Intelligence page (spies, satellites, cyber ops, false flags) in the Military dashboard", d = "HUMINT, SIGINT, IMINT, OSINT, cyber and covert action against any country." },
+}
+Pres.TORDER = { "briefing", "hotline", "ledger", "budgetseal", "pollster", "prompter", "approvalwall", "giftcase", "quarter", "logmap", "milint", "intel" }
+function Pres.Tools(s)
+	s.poff = type(s.poff) == "table" and s.poff or {}
+	s.poff.tools = type(s.poff.tools) == "table" and s.poff.tools or {}
+	if type(s.intel) == "table" and s.intel.on then
+		s.poff.tools.intel = 1 -- founded from the Intel screen before the shop existed
+	end
+	return s.poff.tools
+end
+function Pres.Owns(s, k)
+	return type(s.poff) == "table" and type(s.poff.tools) == "table" and s.poff.tools[k] == 1 or (k == "intel" and type(s.intel) == "table" and s.intel.on == true)
+end
+-- web presFx(kind): the sum of owned tools' bonuses of that kind, capped; 0 unless you are Leader
+function Pres.Fx(s, kind)
+	local F = Pres.FX[kind]
+	if not F or type(s.poff) ~= "table" or type(s.poff.tools) ~= "table" or not Off().Leader(s) then
+		return 0
+	end
+	local v = 0
+	for k, on in pairs(s.poff.tools) do
+		local it = Pres.TOOLS[k]
+		if on == 1 and it and it.fx[kind] then
+			v += it.fx[kind]
+		end
+	end
+	return math.min(F.cap, v)
+end
+function Pres.FxText(it)
+	if it.unlock then
+		return it.unlock
+	end
+	local o = {}
+	for _, k in ipairs(Pres.FXORDER) do
+		if it.fx[k] then
+			table.insert(o, ("%s%d%% %s"):format(Pres.FX[k].sg, math.floor(it.fx[k] * 100 + 0.5), Pres.FX[k].n))
+		end
+	end
+	return table.concat(o, ", ")
+end
+-- web presBuy (tools)
+function Pres.Buy(s, k)
+	local it = Pres.TOOLS[k]
+	if not it then
+		return false, "Unknown item"
+	end
+	if not Off().Leader(s) then
+		return false, "Only a Leader can shop for the office"
+	end
+	if Pres.Owns(s, k) then
+		return false, "You already own that"
+	end
+	if s.cash < it.price then
+		return false, ("Need %s for that"):format(money(it.price))
+	end
+	s.cash -= it.price
+	Pres.Tools(s)[k] = 1
+	if k == "intel" then
+		s.intel = type(s.intel) == "table" and s.intel or {}
+		s.intel.on = true
+	end
+	return true, ("%s installed: %s"):format(it.n, Pres.FxText(it))
 end
 function Pres.EoOn(s, k)
 	return (Pres.S(s).eo[k] or 0) > os.time()
@@ -36065,6 +36969,9 @@ function Pres.Act(s, a, k, v, isDev)
 	if a == "ad" then
 		return Off().Act(s, "pr", nil, 0, isDev)
 	end
+	if a == "tool" then
+		return Pres.Buy(s, k)
+	end
 	if a == "rally" then
 		-- web dipRally: any office holder of the invaded country
 		return Dip().Rally(s)
@@ -36205,7 +37112,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -36892,7 +37799,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -37236,7 +38143,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -37437,7 +38344,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -37985,7 +38892,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -38661,7 +39568,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -38883,7 +39790,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -39166,7 +40073,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -39281,7 +40188,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -39867,7 +40774,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -40549,7 +41456,7 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -40851,7 +41758,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -41475,7 +42382,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -42207,7 +43114,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -42767,7 +43674,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -42865,9 +43772,19 @@ function UG.Arrest(s, reason, sev, c, pre, dev)
 	s.trip = nil
 	s.rec = s.rec or {}
 	table.insert(s.rec, { t = os.time(), what = reason })
+	-- web logCrime ("Justice:" log lines) 6183-6184
+	s.log = type(s.log) == "table" and s.log or {}
+	local function crime(m)
+		table.insert(s.log, 1, "Justice: " .. m)
+		while #s.log > 3 do
+			table.remove(s.log)
+		end
+	end
 	if s.job and h > 24 then
 		s.job = nil
+		crime("You lost your job while in prison")
 	end
+	crime(("Arrested in %s for %s. Sentence: %d h"):format(c.name, reason, math.floor(h + 0.5)))
 	return true, h
 end
 -- one 5-second step: heat cools, turf pays and draws rival attacks
@@ -43108,7 +44025,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -43173,6 +44090,7 @@ function War.Lvl(s, n)
 end
 function War.Mult(s, c)
 	return War.MULT[War.Lvl(s, c.country)] * require(Shared:WaitForChild("Army")).CityMult(s, c) * require(Shared:WaitForChild("Diplomacy")).EmbMult(s, c) * require(Shared:WaitForChild("Diplomacy")).OccMult(s, c)
+		* require(Shared:WaitForChild("Diplomacy")).WmdMult(s, c) -- web lawMult × wmdMult (AI WMD slump)
 end
 function War.Site(s, c)
 	return War.SITE[War.Lvl(s, c.country)]
@@ -43809,7 +44727,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -44636,7 +45554,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -44747,7 +45665,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -45056,6 +45974,29 @@ function GX.StormAt(c, now)
 		end
 	end
 	return nil
+end
+-- web wxNews (3838, every 30 s): one log line per storm when it starts blowing, naming the biggest city within rad + 3 degrees.
+-- s.wxs = {storm id = end time}: web keeps the seen ids per device (localStorage); Roblox per save, dropped once the storm is over.
+function GX.WxNews(s, log, now)
+	s.wxs = type(s.wxs) == "table" and s.wxs or {}
+	for id, e in pairs(s.wxs) do
+		if (tonumber(e) or 0) < now - 86400 then
+			s.wxs[id] = nil
+		end
+	end
+	for _, x in ipairs(GX.Storms(now)) do
+		if not s.wxs[x.id] then
+			s.wxs[x.id] = x["end"]
+			local lon, lat = GX.StormCenter(x, now)
+			local near
+			for _, c in ipairs(Data.Cities) do
+				if GX.GeoDeg(lon, lat, c.lon, c.lat) < x.rad + 3 and (not near or (c.size or 0) > (near.size or 0)) then
+					near = c
+				end
+			end
+			table.insert(log, ("Storm system forming%s · %dh"):format(near and (" near " .. near.name) or " over open ocean", math.floor((x["end"] - now) / 3600 + 0.5)))
+		end
+	end
 end
 -- web stormMult: a city under a storm earns x0.85
 function GX.StormMult(ci, now)
@@ -45389,7 +46330,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -45581,11 +46522,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="96">
+  <Item class="ServerScriptService" referent="98">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="97">
+    <Item class="Script" referent="99">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -46024,6 +46965,7 @@ function handlers.build(player, s, opKey, cityIndex)
 end
 
 require(Shared:WaitForChild("Sites")).Install(handlers) -- shop, land and logistics-center handlers (Shared/Sites.lua)
+require(Shared:WaitForChild("Death")).Install(handlers, { newState = newState, save = save, isDev = function(p) return Economy.IsDev(p) end })
 -- sound settings: m = sound effects off, mu = music off
 function handlers.snd(player, s, k)
 	if k ~= "m" and k ~= "mu" then
@@ -46716,6 +47658,9 @@ function handlers.apply(player, s, jobKey, cityIndex)
 	if not (j and c) then
 		return false, "Unknown job"
 	end
+	if s.jail and (tonumber(s.jail["until"]) or 0) > os.time() then
+		return false, "Not from prison" -- web apply 2063
+	end
 	if not (s.home and s.home.city == cityIndex) then
 		return false, "Live here to apply"
 	end
@@ -46907,6 +47852,9 @@ task.spawn(function()
 		local hours = (now - last) / 3600
 		last = now
 		for player, s in pairs(states) do
+			if type(s.dead) == "table" then
+				continue -- GAME OVER: the game stands still (web every(1000) returns on S.dead)
+			end
 			local changed = false
 			if s.air and #(s.air.pl or {}) > 0 and Airline.Tick(s, Economy.IsDev(player)) ~= 0 then
 				changed = true
@@ -47447,6 +48395,9 @@ Action.OnServerInvoke = function(player, kind, ...)
 	if not (s and h) then
 		return false, "Not ready"
 	end
+	if type(s.dead) == "table" and not require(Shared:WaitForChild("Death")).Allow(kind) then
+		return false, "☠ GAME OVER" -- web: the GAME OVER card covers every screen (Shared/Death.lua)
+	end
 	-- NaN and infinite numbers survive Remote transport and slip past `<` checks (NaN < 1 is false): refuse them for every action
 	local function bad(v, d)
 		if type(v) == "number" then
@@ -47533,7 +48484,7 @@ Players.PlayerAdded:Connect(function(player)
 			if okL then
 				d, capped = O.Span(s, now, prev)
 			end
-			if d > 0 then
+			if d > 0 and type(s.dead) ~= "table" then -- web accrue returns 0 while dead
 				-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
 				local function copy(v)
 					if type(v) ~= "table" then
@@ -47892,6 +48843,9 @@ task.spawn(function()
 		workspace:SetAttribute("DayStart", workspace:GetServerTimeNow())
 		sinceSave += 1
 		for player, s in pairs(states) do
+			if type(s.dead) == "table" then
+				continue -- GAME OVER
+			end
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
@@ -48974,8 +49928,8 @@ end)
 
 -- Dev grant cash (web gcSend / gcTick): Shared/Online.lua O.Grant writes an entry marked g = 1 into the recipient's Send Money inbox
 -- (same DataStore and key, idempotent id); only a server-verified dev (Economy.IsDev) sends one; the recipient's server pays it on its
--- normal sweep, capped at Online.DEVCAP. An undelivered grant stays in s.xfo and the 60 s flush retries it. Revive is not ported
--- (Roblox has no GAME OVER state).
+-- normal sweep, capped at Online.DEVCAP. An undelivered grant stays in s.xfo and the 60 s flush retries it. Revive (a == "revive") is the same
+-- inbox entry with rv = 1 and no cash: the recipient's sweep clears GAME OVER (Shared/Death.lua D.Revive).
 do
 	local GO = require(Shared:WaitForChild("Online"))
 	local gds
@@ -48998,7 +49952,7 @@ do
 	}
 	local xfer = handlers.xfer
 	function handlers.xfer(player, s, a, x, y, z)
-		if a ~= "grant" then
+		if a ~= "grant" and a ~= "revive" then
 			return xfer(player, s, a, x, y, z)
 		end
 		if not Economy.IsDev(player) then
@@ -49066,7 +50020,7 @@ do
 				return okS
 			end,
 		}
-		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, y, type(z) == "string" and z or "")
+		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, a == "revive" and "revive" or y, type(z) == "string" and z or "")
 		if ok and r == "ok" then
 			-- a recipient in this server is swept at once; other servers sweep on this ping (every 60 s anyway)
 			local rp = Players:GetPlayerByUserId(to)
@@ -49319,7 +50273,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="98">
+    <Item class="ModuleScript" referent="100">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -49864,15 +50818,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="99">
+  <Item class="StarterPlayer" referent="101">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="100">
+    <Item class="StarterPlayerScripts" referent="102">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="101">
+      <Item class="LocalScript" referent="103">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -51681,7 +52635,7 @@ local function officeBox(parent, n0, here)
 		text(rw, ("%s of %s"):format(Office.O[p.r].n, p.c), 15, T.ink, BOLD, 1)
 		text(rw, ("Approval %d%% · salary %s/hr · removed below %d%%"):format(math.floor(p.appr + 0.5), money(Office.Pay(state)), Office.C.apprOut), 12, T.muted, SANS, 2)
 		local br = buttonRow(rw, 3)
-		local g, c = Office.PRq(p)
+		local g, c = Office.PRq(p, state)
 		if g > 0 then
 			pill(br, ("PR campaign · %s (+%d%%)"):format(money(c), math.floor(g + 0.5)), "solid", function()
 				act("office", "pr")
@@ -55207,6 +56161,7 @@ PC.govWin = function(g, a, sy)
 		state = state,
 		act = act,
 		toast = showToast,
+		isDev = isDev,
 		repaint = function()
 			PC.paint()
 		end,
@@ -55927,6 +56882,9 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	isDev = dev
 	roomUI.ready = true
 	updateNeeds()
+	pcall(function() -- ☠ GAME OVER card while s.dead (Shared/GameOver.lua, web showGameOver)
+		require(Shared:WaitForChild("GameOver")).Sync(s, dev)
+	end)
 	pcall(function() -- the 🏰 base pin follows s.mbase (BasePin.Sync rebuilds only when lat/lon change)
 		require(Shared:WaitForChild("BasePin")).Sync(s)
 	end)
@@ -57123,12 +58081,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="102">
+  <Item class="Workspace" referent="104">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="103">
+    <Item class="Part" referent="105">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -57155,7 +58113,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="104">
+    <Item class="SpawnLocation" referent="106">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

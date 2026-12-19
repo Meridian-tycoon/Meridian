@@ -433,6 +433,7 @@ function handlers.build(player, s, opKey, cityIndex)
 end
 
 require(Shared:WaitForChild("Sites")).Install(handlers) -- shop, land and logistics-center handlers (Shared/Sites.lua)
+require(Shared:WaitForChild("Death")).Install(handlers, { newState = newState, save = save, isDev = function(p) return Economy.IsDev(p) end })
 -- sound settings: m = sound effects off, mu = music off
 function handlers.snd(player, s, k)
 	if k ~= "m" and k ~= "mu" then
@@ -1125,6 +1126,9 @@ function handlers.apply(player, s, jobKey, cityIndex)
 	if not (j and c) then
 		return false, "Unknown job"
 	end
+	if s.jail and (tonumber(s.jail["until"]) or 0) > os.time() then
+		return false, "Not from prison" -- web apply 2063
+	end
 	if not (s.home and s.home.city == cityIndex) then
 		return false, "Live here to apply"
 	end
@@ -1316,6 +1320,9 @@ task.spawn(function()
 		local hours = (now - last) / 3600
 		last = now
 		for player, s in pairs(states) do
+			if type(s.dead) == "table" then
+				continue -- GAME OVER: the game stands still (web every(1000) returns on S.dead)
+			end
 			local changed = false
 			if s.air and #(s.air.pl or {}) > 0 and Airline.Tick(s, Economy.IsDev(player)) ~= 0 then
 				changed = true
@@ -1856,6 +1863,9 @@ Action.OnServerInvoke = function(player, kind, ...)
 	if not (s and h) then
 		return false, "Not ready"
 	end
+	if type(s.dead) == "table" and not require(Shared:WaitForChild("Death")).Allow(kind) then
+		return false, "☠ GAME OVER" -- web: the GAME OVER card covers every screen (Shared/Death.lua)
+	end
 	-- NaN and infinite numbers survive Remote transport and slip past `<` checks (NaN < 1 is false): refuse them for every action
 	local function bad(v, d)
 		if type(v) == "number" then
@@ -1942,7 +1952,7 @@ Players.PlayerAdded:Connect(function(player)
 			if okL then
 				d, capped = O.Span(s, now, prev)
 			end
-			if d > 0 then
+			if d > 0 and type(s.dead) ~= "table" then -- web accrue returns 0 while dead
 				-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
 				local function copy(v)
 					if type(v) ~= "table" then
@@ -2301,6 +2311,9 @@ task.spawn(function()
 		workspace:SetAttribute("DayStart", workspace:GetServerTimeNow())
 		sinceSave += 1
 		for player, s in pairs(states) do
+			if type(s.dead) == "table" then
+				continue -- GAME OVER
+			end
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
@@ -3383,8 +3396,8 @@ end)
 
 -- Dev grant cash (web gcSend / gcTick): Shared/Online.lua O.Grant writes an entry marked g = 1 into the recipient's Send Money inbox
 -- (same DataStore and key, idempotent id); only a server-verified dev (Economy.IsDev) sends one; the recipient's server pays it on its
--- normal sweep, capped at Online.DEVCAP. An undelivered grant stays in s.xfo and the 60 s flush retries it. Revive is not ported
--- (Roblox has no GAME OVER state).
+-- normal sweep, capped at Online.DEVCAP. An undelivered grant stays in s.xfo and the 60 s flush retries it. Revive (a == "revive") is the same
+-- inbox entry with rv = 1 and no cash: the recipient's sweep clears GAME OVER (Shared/Death.lua D.Revive).
 do
 	local GO = require(Shared:WaitForChild("Online"))
 	local gds
@@ -3407,7 +3420,7 @@ do
 	}
 	local xfer = handlers.xfer
 	function handlers.xfer(player, s, a, x, y, z)
-		if a ~= "grant" then
+		if a ~= "grant" and a ~= "revive" then
 			return xfer(player, s, a, x, y, z)
 		end
 		if not Economy.IsDev(player) then
@@ -3475,7 +3488,7 @@ do
 				return okS
 			end,
 		}
-		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, y, type(z) == "string" and z or "")
+		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, a == "revive" and "revive" or y, type(z) == "string" and z or "")
 		if ok and r == "ok" then
 			-- a recipient in this server is swept at once; other servers sweep on this ping (every 60 s anyway)
 			local rp = Players:GetPlayerByUserId(to)

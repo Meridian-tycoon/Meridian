@@ -1804,7 +1804,7 @@ local function officeBox(parent, n0, here)
 		text(rw, ("%s of %s"):format(Office.O[p.r].n, p.c), 15, T.ink, BOLD, 1)
 		text(rw, ("Approval %d%% · salary %s/hr · removed below %d%%"):format(math.floor(p.appr + 0.5), money(Office.Pay(state)), Office.C.apprOut), 12, T.muted, SANS, 2)
 		local br = buttonRow(rw, 3)
-		local g, c = Office.PRq(p)
+		local g, c = Office.PRq(p, state)
 		if g > 0 then
 			pill(br, ("PR campaign · %s (+%d%%)"):format(money(c), math.floor(g + 0.5)), "solid", function()
 				act("office", "pr")
@@ -5330,6 +5330,7 @@ PC.govWin = function(g, a, sy)
 		state = state,
 		act = act,
 		toast = showToast,
+		isDev = isDev,
 		repaint = function()
 			PC.paint()
 		end,
@@ -6050,6 +6051,9 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	isDev = dev
 	roomUI.ready = true
 	updateNeeds()
+	pcall(function() -- ☠ GAME OVER card while s.dead (Shared/GameOver.lua, web showGameOver)
+		require(Shared:WaitForChild("GameOver")).Sync(s, dev)
+	end)
 	pcall(function() -- the 🏰 base pin follows s.mbase (BasePin.Sync rebuilds only when lat/lon change)
 		require(Shared:WaitForChild("BasePin")).Sync(s)
 	end)

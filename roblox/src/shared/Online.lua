@@ -225,14 +225,18 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 		return false, "Developer only"
 	end
 	to = tonumber(to)
-	amt = whole(amt)
+	-- web rvSend: amt == "revive" sends a revive (rv = 1, no cash); the recipient's sweep clears their GAME OVER (Death.Revive)
+	local rv = amt == "revive"
+	amt = rv and 0 or whole(amt)
 	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
 	end
 	if to == ctx.uid then
 		return false, "That is you"
 	end
-	if not finite(amt) or amt < O.MIN then
+	if rv then
+		-- skip the cash checks
+	elseif not finite(amt) or amt < O.MIN then
 		return false, "Type an amount, e.g. 1000000"
 	end
 	if amt > O.DEVCAP then
@@ -247,7 +251,7 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	return guarded(O.busy, ctx.uid, function()
 		toName = string.sub(tostring(toName or "Player"), 1, 20)
 		local id = ctx.id()
-		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1 }
+		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1, rv = rv and 1 or nil }
 		local n = cleanNote(note)
 		if n ~= "" then
 			e.n = n
@@ -266,12 +270,12 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 			r = "err"
 		end
 		-- dev-side history row (g = grant: nothing was taken from the dev); q = still on its way, fail = not sent
-		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = e.n, g = 1 }
+		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = rv and "☠→❤ revive" or e.n, g = 1 }
 		hist(s, ent)
 		if r == "ok" then
 			s.xfo[id] = nil
 			ctx.save()
-			return true, ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
+			return true, rv and ("☠→❤ %s will be revived next time their game is open"):format(toName) or ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
 		elseif r == "full" then
 			s.xfo[id] = nil
 			ent.fail = true
@@ -390,6 +394,13 @@ function O._sweep(s, ctx, st, log)
 				and not (f and ctx.devUid(f))
 			then
 				continue -- kept for later: not paid, not claimed, not tombstoned
+			end
+			if not s.xfd[e.id] and e.rv and tonumber(e.to) == ctx.uid and f and ctx.devUid(f) then
+				-- web rvTick: a developer's revive clears GAME OVER (nothing happens if you're alive); never pays cash
+				require(script.Parent:WaitForChild("Death")).Revive(s, log)
+				s.xfd[e.id] = ctx.now
+			elseif not s.xfd[e.id] and e.rv and pend then
+				continue -- the dev UserIds are still being looked up: keep it for a later sweep
 			end
 			if not s.xfd[e.id] then
 				-- same check as xfClaim: addressed to me, $1 up to the sender's cap (NaN and ±inf are never paid)
@@ -637,6 +648,13 @@ local function sendUI(body, kit)
 				local amt = math.floor(tonumber((ui.amt:gsub("[,%s%$]", ""))) or 0)
 				if kit.act("xfer", "grant", ui.to, amt, ui.note) then
 					ui.to, ui.tn, ui.amt, ui.note = nil, nil, "", ""
+				end
+				kit.repaint()
+			end)
+			-- web rvHtml "☠ Revive": brings back a player killed by a nuke, H-bomb or ICBM next time their game is open
+			kit.pill(sb, "☠ Dev: revive", "chip", function()
+				if kit.act("xfer", "revive", ui.to) then
+					ui.to, ui.tn = nil, nil
 				end
 				kit.repaint()
 			end)

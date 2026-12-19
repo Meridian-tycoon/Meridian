@@ -3,16 +3,17 @@
 -- s.deep = {lv, ut, sys = {id = 1 scouted | 2 surveyed}, pr = {{id, due}}, pc = {species}, sp = {i = {c, st, gd, calm}}, ships = {{id, k, n, loc, to, eta, tr}},
 --           op = {id = {at, t, paid}}, gx, gate = {to, eta}, sid, dt, tech = {k = species}, rt = {"a|b" = runs}}; ship fields from, rp, rt; s.scy = {on, till, cd, shel, calm, fx, bs, log}; s.bunk = {lv, city, inb, vault, nx, bt}.
 -- Roblox: the galaxy is a list (24 systems per galaxy, not a 150-star map); ship fuel is paid in cash at launch; a raid or battle is one roll.
--- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on your city costs cash, not your life.
+-- The Scythe hits enemy armies and calls disasters from this screen (no orbit view, no player targets). A strike on the city you stand in
+-- goes through Death.Hit (web bunkPlayer): cash loss and wounds, or GAME OVER for a nuke, H-bomb or ICBM.
 -- Before the bunker roll, an ICBM on the city you're in asks Travel.Evac (Air One Evacuation, web evLand in bunkPlayer): if Air One gets
 -- you out, the strike costs you nothing. The bunker's air defence (Level 2+) shoots at missiles on your cities through Army.Intercept, before they land.
 -- Alien techs (web ALTK/ALTKX, alTechGive): a species gives up its tech on defeat or once Allied (tribute and gifts get you there);
 -- jump drives/warp drives speed ships up, fuel synthesis/matter forge cut fuel, shields/deflectors cut raid chance and raid losses.
--- Known routes (web RTS/rtMul): every completed jump on a route cuts its risk 10% (to 40% of base, counted up to 99 runs). Roblox has no
--- jump fail/drift/loss rolls, so the cut applies to the raid roll on arrival. Repeat runs (web shpRepT/shpRep): a cargo ship with repeat on
+-- Known routes (web RTS/rtMul): every completed jump on a route cuts its jump risk 10% (to 40% of base, counted up to 99 runs); jump
+-- fail/drift/loss rolls (web SHPCFG, shpRisk, shpTick) happen when a ship first reaches its target (D.Risk). Repeat runs (web shpRepT/shpRep): a cargo ship with repeat on
 -- sells at its trade target and flies Sol <-> target by itself, paying fuel each leg, until something stops it.
 -- Not ported: the 3D galaxy map and hangar, cargo bought from species and sold on Earth (trade is one sale at the species), alien fuel markets,
--- jump fail/drift/loss rolls, the Scythe manager queue and watch list, the bunker HUD.
+-- the Scythe manager queue and watch list, the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local GX = require(Shared:WaitForChild("WorldExtras"))
@@ -21,7 +22,9 @@ local DAY = 3600
 local HR = DAY / 24
 D.ICS = { lvMax = 10, full = 6.75e12, ore = 30000, upk = 2e9, upMul = 0.5, oreUp = 10000, needB = 10, away = 7 }
 D.GLXN = { "Milky Way", "Andromeda Reach", "Cygnus Veil", "Hydra Wheel" }
-D.GXT = { { cv = 1 }, { cv = 1.5, lv = 6, t = "gatedrive" }, { cv = 2, lv = 8, t = "deepgate" }, { cv = 3, lv = 10, t = "fargate" } }
+D.GXT = { { cv = 1, rk = 1 }, { cv = 1.5, rk = 1.25, lv = 6, t = "gatedrive" }, { cv = 2, rk = 1.5, lv = 8, t = "deepgate" }, { cv = 3, rk = 2, lv = 10, t = "fargate" } }
+-- web SHPCFG jump rolls (fail/drift/loss on arrival, rep = repair cost share of the ship price)
+D.JUMP = { fail = 0.06, drift = 0.08, loss = 0.01, rep = 0.02 }
 D.GATE = { fu = 100, days = 4 }
 D.PRB = { mul = 0.06, hMin = 2, hMax = 30, dMax = 200, loss = 0.1 }
 D.AL = { n = 10, giftMul = 2, greet = 15, gift = 30, force = -25, dGift = 5, dMul = 0.5 }
@@ -266,6 +269,13 @@ end
 function D.RtMul(s, a, b)
 	return math.max(D.RT.min, 1 - D.RT.cut * D.RtN(s, a, b))
 end
+-- web shpRisk(s, from): surveyed systems halve the risk, far galaxies raise it (GXT.rk), known routes cut it (rtMul)
+function D.Risk(s, to, from)
+	local g = D.S(s)
+	local lv = to == 0 and 2 or (tonumber(g.sys[tostring(to)]) or tonumber(g.sys[to]) or 0)
+	local k = (lv >= 2 and 0.5 or 1) * D.GXT[gxOf(to)].rk * D.RtMul(s, from, to)
+	return { fail = D.JUMP.fail * k, drift = D.JUMP.drift * k, loss = D.JUMP.loss * k }
+end
 function D.RtAdd(s, a, b)
 	if type(a) ~= "number" or type(b) ~= "number" or a == b then
 		return
@@ -429,40 +439,20 @@ function D.Tick(s, log, ctx)
 		end
 	end
 	local here = s.loc and s.loc.city
-	local function struck(k, ci, x)
+	local function struck(k, ci, x, by)
 		if x.bk then
 			return
 		end
 		x.bk = true
-		if ci ~= here or ctx.dev then
-			return
+		if ci ~= here or (type(s.trip) == "table" and s.trip.ev) then
+			return -- not in that city, or already flying out on an Air One evacuation
 		end
-		if type(s.trip) == "table" and s.trip.ev then
-			return -- already flying out on an Air One evacuation
-		end
-		local b = D.Bunk(s)
-		local kk = k == "gas" and "nuke" or k
-		local inb = b.inb and b.city == here and b.lv > 0
-		-- web bunkPlayer -> evLand: Air One Evacuation gets you out first (not when your bunker is sure to hold, web evAlert)
-		if not (inb and ((D.BUNK.surv[b.lv] or {})[kk] or 0) >= 1) then
-			local okT, Travel = pcall(function()
-				return require(Shared:WaitForChild("Travel"))
-			end)
-			if okT and type(Travel) == "table" and Travel.Evac and Travel.Evac(s, k, ci, now, log) then
-				return
-			end
-		end
-		if inb and math.random() < ((D.BUNK.surv[b.lv] or {})[kk] or 0) then
-			table.insert(log, ("🛡 Your bunker held: the strike on %s did not reach you"):format(Data.Cities[ci].name))
-			return
-		end
-		local lost = math.floor(math.max(0, s.cash) * (D.BUNK.loss[k] or 0.1))
-		s.cash -= lost
-		table.insert(log, ("💥 You were caught in the strike on %s%s: %s in cash is gone (the vault is safe)"):format(Data.Cities[ci].name, inb and " and the bunker failed" or " outside a bunker", money(lost)))
+		-- web bunkPlayer (Shared/Death.lua): Iron Dome for the dev, Air One, the bunker roll, then cash loss and wounds, or GAME OVER
+		require(Shared:WaitForChild("Death")).Hit(s, k, ci, by, false, ctx.dev, log, nil, now)
 	end
 	for _, x in ipairs(s.pol and s.pol.mil and s.pol.mil.strikes or {}) do
 		if type(x) == "table" and x.foe and (now - (x.t or now)) < DAY then
-			struck(x.k or "msl", tonumber(x.city), x)
+			struck(x.k or "msl", tonumber(x.city), x, x.from)
 		else
 			if type(x) == "table" then
 				x.bk = true
@@ -471,7 +461,7 @@ function D.Tick(s, log, ctx)
 	end
 	for _, x in ipairs(s.aim and s.aim.h or {}) do
 		if type(x) == "table" and (now - (x.t or now)) < DAY then
-			struck("msl", tonumber(x.city), x)
+			struck("msl", tonumber(x.city), x, x.att)
 		end
 	end
 	if type(s.scy) == "table" and s.scy.on and (s.scy.till or 0) <= now then
@@ -524,14 +514,41 @@ function D.Tick(s, log, ctx)
 	-- ships
 	for i = #g.ships, 1, -1 do
 		local sh = g.ships[i]
-		if sh.to and now >= (sh.eta or 0) then
+		local jumped = false
+		if sh.to and now >= (sh.eta or 0) and not sh.r then
+			-- web shpTick: the first time a ship reaches its jump point it rolls loss (never for the dev), drive failure (1-3 days late,
+			-- repairs 2% of the ship price, paid from cash as far as it goes) or drift (0.5-2 days late). Roblox rolls the raid on the
+			-- final arrival (web rolls it first, at the same moment).
+			sh.r = true
+			local R, u = D.Risk(s, sh.to, sh.from), math.random()
+			local nm = D.SysName(sh.to)
+			if u < R.loss and not ctx.dev then
+				table.remove(g.ships, i)
+				table.insert(log, ("☠ %s was lost on the jump to %s"):format(sh.n, nm))
+				jumped = true
+			elseif u < R.loss + R.fail then
+				local dl = 1 + math.random() * 2
+				local c = math.min(math.floor(D.SHP[sh.k].c * D.JUMP.rep + 0.5), math.max(0, math.floor(s.cash)))
+				s.cash -= c
+				sh.eta = (sh.eta or now) + dl * DAY
+				table.insert(log, ("🛠 %s: drive failure near %s, %.1f days late, repairs %s"):format(sh.n, nm, dl, money(c)))
+				jumped = true
+			elseif u < R.loss + R.fail + R.drift then
+				local dl = 0.5 + math.random() * 1.5
+				sh.eta = (sh.eta or now) + dl * DAY
+				table.insert(log, ("🧭 %s drifted off course, %.1f days late to %s"):format(sh.n, dl, nm))
+				jumped = true
+			end
+		end
+		if not jumped and sh.to and now >= (sh.eta or 0) then
+			sh.r = nil
 			local arr, from = sh.eta or now, sh.from
 			sh.loc, sh.to, sh.eta, sh.tr, sh.from = sh.to, nil, nil, nil, nil
 			local gi = gxOf(sh.loc)
 			local foe = sh.loc ~= 0 and hostile(s, gi, now)
 			-- raid chance: shields (alShd) and known routes (rtMul) cut it; losses are cut by shields too
 			local lost = false
-			if foe and sh.k ~= "w" and math.random() < (hasWar(s) and D.ALW.esc or D.ALW.raid) * D.Shd(s) * D.RtMul(s, from, sh.loc) then
+			if foe and sh.k ~= "w" and math.random() < (hasWar(s) and D.ALW.esc or D.ALW.raid) * D.Shd(s) then
 				if math.random() < D.ALW.rl * D.Shd(s) then
 					table.remove(g.ships, i)
 					lost = true

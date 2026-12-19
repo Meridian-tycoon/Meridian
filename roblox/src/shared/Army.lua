@@ -5,7 +5,7 @@
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
--- (scyGuard), other players' batteries (adPeer), peacetime WMD strikes (so no peacetime barrage), the shared online strike feed, the ICBM fallout zone,
+-- (scyGuard), other players' batteries (adPeer), peacetime barrage (single peacetime strikes are in: web wmdPeaceOk), the shared online strike feed, the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
@@ -146,12 +146,20 @@ local function blv(s, k)
 	return (type(v) == "number" and v == v) and math.clamp(math.floor(v), 0, 10) or 0
 end
 A.BLv = blv
+-- web presFx(kind): presidential office tool bonuses (Pres.Fx), 0 unless Leader
+local function pfx(s, k)
+	local ok, v = pcall(function()
+		return require(Shared:WaitForChild("Pres")).Fx(s, k)
+	end)
+	return ok and tonumber(v) or 0
+end
+A.Pfx = pfx
 function A.AnnexCost(s, n)
 	local k = 0
 	for _ in pairs(A.M(s) and s.pol.ctrl) do
 		k += 1
 	end
-	return math.floor(A.C.annexCost * A.Scale(n) * (1 + A.C.annexStep * k) + 0.5)
+	return math.floor(A.C.annexCost * A.Scale(n) * (1 + A.C.annexStep * k) * (1 - pfx(s, "cost")) + 0.5) -- web annexCost 7210
 end
 -- web agTot: infantry stationed with allies
 function A.AgTot(s)
@@ -258,7 +266,7 @@ function A.Upkeep(s)
 	for k, U in pairs(A.C.units) do
 		v += (m.units[k] or 0) * U.up
 	end
-	return lead(s) and v * (1 - 0.02 * blv(s, "bar")) or v * A.C.reserveUp
+	return lead(s) and v * (1 - pfx(s, "upk")) * (1 - 0.02 * blv(s, "bar")) or v * A.C.reserveUp -- web milUpkeep 7482
 end
 function A.OccIncome(s)
 	local m = s.pol and s.pol.mil
@@ -683,11 +691,147 @@ function A.Hour(s, log)
 		end
 	end
 end
+-- Military Intelligence missions (web MISCFG 8769, misSt, misTargets, misCost, misOdds, misRun 8770-8778). Needs the "milint" tool from the
+-- presidential office shop (Pres.TOOLS). Targets: countries you are at war with, and the enemy of a side you fight for in a living war.
+-- Success: recon +3 front, sabotage −12% of enemy max strength, airstrike +7 front (own wars); in joined wars sabotage/airstrike cut the
+-- enemy's GDP 3%/5%. Failure: 2% of your troops and 1 approval. m.mis = {cd = {k = t}, log, ok, n}. Cooldowns are real minutes (web).
+A.MIS = {
+	t = {
+		recon = { n = "Recon flight", i = "🛰️", cost = 0.25, base = 0.9, cd = 3, d = "Map enemy positions" },
+		sab = { n = "Sabotage", i = "💣", cost = 0.6, base = 0.65, cd = 6, d = "Hit supply depots" },
+		air = { n = "Precision airstrike", i = "✈️", cost = 1, base = 0.55, cd = 10, d = "Strike front-line targets" },
+	},
+	order = { "recon", "sab", "air" },
+	k = 150000, loss = 0.02, appr = 1, keep = 12,
+}
+function A.MisOn(s)
+	return type(s.poff) == "table" and type(s.poff.tools) == "table" and s.poff.tools.milint == 1
+end
+function A.MisSt(s)
+	local m = A.M(s)
+	local x = type(m.mis) == "table" and m.mis or {}
+	m.mis = x
+	x.cd = type(x.cd) == "table" and x.cd or {}
+	x.log = type(x.log) == "table" and x.log or {}
+	x.ok, x.n = tonumber(x.ok) or 0, tonumber(x.n) or 0
+	return x
+end
+function A.MisTargets(s)
+	local m, p = A.M(s)
+	local out = {}
+	for n, w in pairs(m.wars) do
+		table.insert(out, { n = n, own = true, w = w })
+	end
+	table.sort(out, function(a, b)
+		return a.n < b.n
+	end)
+	local pc = p and (p.r or -1) >= 0 and p.c
+	if pc then
+		for _, w in ipairs(type(s.wars) == "table" and s.wars or {}) do
+			local sd = type(w) == "table" and type(w.al) == "table" and w.al[pc]
+			if sd then
+				local en = sd == "a" and w.b or w.a
+				local dup = false
+				for _, o in ipairs(out) do
+					dup = dup or o.n == en
+				end
+				if en and not dup then
+					table.insert(out, { n = en, own = false, w = w, fr = w[sd] })
+				end
+			end
+		end
+	end
+	return out
+end
+function A.MisCost(k, n)
+	return math.floor(A.MIS.k * A.MIS.t[k].cost * math.max(1, A.Scale(n)) + 0.5)
+end
+function A.MisOdds(s, k, n)
+	local r = A.Str(s, A.Terrain(n)) / math.max(1, A.Enemy(n))
+	local net = 0
+	pcall(function()
+		net = require(Shared:WaitForChild("Intel")).Net(s, n)
+	end)
+	return math.max(0.1, math.min(0.95, A.MIS.t[k].base * (0.6 + 0.4 * math.min(2, r)) + 0.02 * net))
+end
+function A.MisRun(s, k, n, rnd)
+	rnd = rnd or math.random
+	local T, x, now = A.MIS.t[k], A.MisSt(s), os.time()
+	local tg
+	for _, o in ipairs(A.MisTargets(s)) do
+		if o.n == n then
+			tg = o
+		end
+	end
+	if not T or not tg then
+		return false, "No target"
+	end
+	if not A.MisOn(s) then
+		return false, "Buy Military Intelligence first"
+	end
+	if not lead(s) then
+		return false, "Only a Leader can order missions"
+	end
+	if A.Str(s) <= 0 then
+		return false, "Raise an army first"
+	end
+	if (x.cd[k] or 0) > now then
+		return false, ("%s ready in %d min"):format(T.n, math.ceil((x.cd[k] - now) / 60))
+	end
+	local c = A.MisCost(k, n)
+	if s.cash < c then
+		return false, "Need " .. money(c)
+	end
+	s.cash -= c
+	x.cd[k] = now + T.cd * 60
+	x.n += 1
+	local ok = rnd() < A.MisOdds(s, k, n)
+	local res
+	if ok then
+		x.ok += 1
+		if tg.own then
+			local w = tg.w
+			if k == "recon" then
+				w.front = math.min(99, w.front + 3)
+				res = "enemy positions mapped, front +3"
+			elseif k == "sab" then
+				local v = math.floor(w.enemyMax * 0.12 + 0.5)
+				w.enemyStr = math.max(0, w.enemyStr - v)
+				res = ("depots destroyed, enemy strength −%d"):format(v)
+			else
+				w.front = math.min(99, w.front + 7)
+				res = "targets hit, front +7"
+			end
+		elseif k == "recon" then
+			res = "intel shared with " .. tostring(tg.fr)
+		else
+			local f = k == "sab" and 0.03 or 0.05
+			local d = require(Shared:WaitForChild("Diplomacy")).S(s)
+			if d.gdp and d.gdp[n] then
+				d.gdp[n] *= 1 - f
+			end
+			res = ("%s's war economy −%d%%"):format(n, math.floor(f * 100 + 0.5))
+		end
+	else
+		kill(s, A.M(s), A.MIS.loss)
+		s.pol.appr = math.max(0, (s.pol.appr or 50) - A.MIS.appr)
+		res = ("mission failed: troops lost, approval −%d"):format(A.MIS.appr)
+	end
+	table.insert(x.log, 1, { t = now, k = k, n = n, ok = ok and 1 or 0, c = c, res = res })
+	while #x.log > A.MIS.keep do
+		table.remove(x.log)
+	end
+	logm(A.M(s), ("%s on %s: %s"):format(T.n, n, res))
+	return true, (ok and "✅ " or "❌ ") .. ("%s on %s: %s"):format(T.n, n, res)
+end
 function A.Act(s, a, x, y, city, hasRocketry, isDev)
 	local m, p = A.M(s)
 	local C = A.C
 	local now = os.time()
 	local ld = lead(s)
+	if a == "mis" then
+		return A.MisRun(s, x, y)
+	end
 	if a == "rec" or a == "dis" then
 		local U = C.units[x]
 		if not U then
@@ -709,7 +853,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if not atHome(s, city) then
 			return false, ("Recruit from %s or a country you own"):format(p.c or "your country")
 		end
-		local c = math.floor(U.cost * q + 0.5)
+		local c = math.floor(U.cost * q * (1 - pfx(s, "cost")) + 0.5) -- web milBatchCost: −presFx cost
 		if s.cash < c then
 			return false, ("%d %s cost %s"):format(q, U.n, money(c))
 		end
@@ -742,7 +886,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			return false, "Mobilisation costs " .. money(c)
 		end
 		s.cash -= c
-		m.cd = isDev and 0 or now + C.warCd * H
+		m.cd = isDev and 0 or now + C.warCd * H * (1 - pfx(s, "cd"))
 		p.appr = math.max(0, (p.appr or 50) + C.warAppr)
 		local e = A.Enemy(n)
 		m.wars[n] = { since = now, front = C.frontStart, enemyStr = e, enemyMax = e, terrain = A.Terrain(n), weariness = 0, battles = {}, pcd = 0 }
@@ -756,7 +900,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if now < w.pcd then
 			return false, ("They won't talk yet: %d min"):format(math.ceil((w.pcd - now) / 60))
 		end
-		w.pcd = now + C.peaceCd * H
+		w.pcd = now + C.peaceCd * H * (1 - pfx(s, "cd"))
 		local ch = A.PEACE.lo + math.random() * (A.PEACE.hi - A.PEACE.lo)
 		if math.random() < ch then
 			local log = {}
@@ -1011,14 +1155,32 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if WC.NUKES[x] and WC.On(s, "nuke") then
 			return false, "☢ The World Council's nuclear ban is in force this season"
 		end
+		-- web wpnFire 7664: a nuke, H-bomb or ICBM on the city you stand in (outside your bunker) needs sure (city = 1 here)
+		local Death = require(Shared:WaitForChild("Death"))
+		local bk = type(s.bunk) == "table" and s.bunk
+		if (x == "icbm" or x == "nuke" or x == "hbomb") and Death.Present(s, ci) and not (bk and bk.inb and bk.city == ci and (bk.lv or 0) > 0) and city ~= 1 then
+			return false, ("You are in %s: a %s here would kill you"):format(c.name, string.lower(W.n)), "sure"
+		end
+		-- web wmdPeaceOk 7661: a strike on a country you're not at war with (not yours, not one you control or occupy) uses a
+		-- throwaway war record (front 0, peace): damage, sanctions, approval and loyalty costs apply, no war starts
 		local w = m.wars[c.country]
+		if not w and (c.country == p.c or (p.ctrl and p.ctrl[c.country]) or (m.occ and m.occ[c.country])) then
+			return false, x == "msl" and ("You're not at war with " .. c.country) or ("You can't strike " .. c.country)
+		end
 		if not w then
-			return false, "You're not at war with " .. c.country
+			local e = A.Enemy(c.country)
+			w = { front = 0, enemyStr = e, enemyMax = e, weariness = 0, peace = true }
 		end
 		if m.wpn[x] < 1 then
 			return false, ("No %s in stock"):format(string.lower(W.n))
 		end
 		m.wpn[x] -= 1
+		if x == "msl" and w.peace then
+			sanction(m, "msl")
+			if not isDev then
+				p.appr = math.max(0, (p.appr or 50) - 2)
+			end
+		end
 		if x ~= "msl" then
 			w.wmd = true
 			if x == "nuke" or x == "hbomb" or x == "icbm" then
@@ -1054,10 +1216,19 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		wlStrike(s, x, ci)
 		local t = ("%s %s hit %s, %s: enemy −%d, front +%s%s"):format(W.i, W.n, c.name, c.country, math.floor(kl + 0.5), tostring(push), (W.appr ~= 0 and not isDev) and (", approval " .. W.appr) or "")
 		logm(m, t)
-		if w.front >= 100 then
+		-- web: a nuke, H-bomb or ICBM that takes the front to WPNCFG.nukeCap wins the war (Roblox checked 100, which a strike never reaches)
+		if not w.peace and m.wars[c.country] and (x == "nuke" or x == "hbomb" or x == "icbm") and w.front >= A.WC.nukeCap then
 			local log = {}
 			A.EndWar(s, c.country, "win", log)
-			t ..= " · " .. log[1]:gsub("^Government: ", "")
+			if log[1] then
+				t ..= " · " .. log[1]:gsub("^Government: ", "")
+			end
+		end
+		-- web bunkPlayer(k, c, p.c, 0, 1): your own strike on the city you stand in hits you too
+		local hl = {}
+		Death.Hit(s, x, ci, p.c, true, isDev, hl, nil, now)
+		if hl[1] then
+			t ..= " · " .. hl[1]:gsub("^Government: ", "")
 		end
 		return true, t
 	end

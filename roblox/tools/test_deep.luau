@@ -3,7 +3,7 @@
 -- Deep.lua reads `script.Parent` at load and the luau CLI sandboxes required modules, so its source is passed in as an argument and
 -- loaded with loadstring + setfenv into a stub environment (fake script/require, controllable os.time and math.random).
 -- Run from the repo root:
---   /tmp/dl/luau/luau roblox/tools/test_deep.luau -a "$(cat roblox/src/shared/Deep.lua)"
+--   /tmp/dl/luau/luau roblox/tools/test_deep.luau -a "$(cat roblox/src/shared/Deep.lua)" "$(cat roblox/src/shared/Death.lua)"
 local src = ...
 assert(type(src) == "string" and #src > 1000, "pass Deep.lua source as an argument (see header)")
 
@@ -54,6 +54,15 @@ local f, err = loadstring(src, "=Deep")
 assert(f, err)
 setfenv(f, env)
 local D = f()
+Stubs.Deep = D
+do -- Death.lua (web bunkPlayer) is what Deep.Tick calls for a strike on your city
+	local deathSrc = select(2, ...)
+	assert(type(deathSrc) == "string" and #deathSrc > 1000, "pass Death.lua as the 2nd argument (see header)")
+	local g, e2 = loadstring(deathSrc, "=Death")
+	assert(g, e2)
+	setfenv(g, env)
+	Stubs.Death = g()
+end
 local DAY = 3600
 
 check("tech API exists", type(D.TechGive) == "function" and type(D.RtMul) == "function" and type(D.Spd) == "function")
@@ -197,7 +206,7 @@ do
 		table.insert(g.ships, { id = 1, k = "f", n = "Freighter 1", loc = 0 })
 		D.Act(s, ctx(), "send", 1, a)
 		clock = g.ships[1].eta + 1
-		R.q = { 0.2, 0.5 }
+		R.q = { 0.999, 0.2, 0.5 } -- jump roll (no event), raid roll, loss roll
 		local log = {}
 		D.Tick(s, log, ctx())
 		R.q = {}
@@ -205,7 +214,53 @@ do
 	end
 	check("raid without shields", raided(nil) == true)
 	check("shields halve the raid chance", raided({ sh = 3 }) == false)
-	check("known route cuts the raid chance", raided(nil, 3) == false)
+	check("known route no longer cuts the raid chance (web shpRaid has no rtMul)", raided(nil, 3) == true)
+end
+
+-- wave 5: jump fail/drift/loss rolls (web SHPCFG, shpRisk, shpTick)
+do
+	local function trip(u, dev, extra)
+		local s = save()
+		s.cash = 1e15
+		local g = D.S(s)
+		local a = sysOf(2)
+		g.sid = 1
+		table.insert(g.ships, { id = 1, k = "f", n = "Freighter 1", loc = 0 })
+		D.Act(s, ctx(), "send", 1, a)
+		local eta = g.ships[1].eta
+		clock = eta + 1
+		R.q = { u, 0.5 }
+		local log = {}
+		local c = ctx()
+		c.dev = dev
+		local cash0 = s.cash
+		D.Tick(s, log, c)
+		R.q = {}
+		return s, g, log, eta, cash0
+	end
+	local a2 = sysOf(2)
+	local s0 = save()
+	local R0 = D.Risk(s0, a2, 0)
+	local rk = D.GXT[D.BY[a2].gi].rk
+	check("risk unsurveyed = base × galaxy rk", math.abs(R0.fail - 0.06 * rk) < 1e-9 and math.abs(R0.drift - 0.08 * rk) < 1e-9 and math.abs(R0.loss - 0.01 * rk) < 1e-9, R0.fail)
+	D.S(s0).sys[tostring(a2)] = 2
+	check("surveyed halves the risk", math.abs(D.Risk(s0, a2, 0).fail - 0.03 * rk) < 1e-9)
+	D.S(s0).rt[(0 < a2) and ("0|" .. a2) or (a2 .. "|0")] = 3
+	check("known route ×3 cuts it 30%", math.abs(D.Risk(s0, a2, 0).fail - 0.03 * rk * 0.7) < 1e-9)
+	local s, g, log = trip(0.005)
+	check("u < loss: ship lost", #g.ships == 0 and log[1]:find("lost on the jump", 1, true) ~= nil, log[1])
+	s, g, log = trip(0.005, true)
+	check("dev never loses a ship", #g.ships == 1)
+	local eta, c0
+	s, g, log, eta, c0 = trip(0.03)
+	check("drive failure: late, repairs 2%", g.ships[1].to ~= nil and g.ships[1].eta > eta + 3600 and c0 - s.cash >= math.floor(1e13 * 0.02 + 0.5) and log[1]:find("drive failure", 1, true) ~= nil, log[1])
+	s, g, log, eta, c0 = trip(0.1)
+	check("drift: late, no repair bill", g.ships[1].to ~= nil and g.ships[1].eta >= eta + 1800 and c0 - s.cash < 1e11 and log[1]:find("drifted", 1, true) ~= nil, log[1])
+	clock = g.ships[1].eta + 1
+	R.q = { 0.5 }
+	D.Tick(s, {}, ctx())
+	R.q = {}
+	check("arrives after the delay, no second roll", g.ships[1].to == nil and g.ships[1].r == nil)
 end
 
 -- repeat trade runs

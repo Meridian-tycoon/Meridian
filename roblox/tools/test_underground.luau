@@ -172,6 +172,18 @@ do
 	check("no loc: home city", select(2, UG.City({ home = { city = 2 } })) == 2)
 end
 
+-- wave 5: Justice log lines (web logCrime 6183-6184)
+do
+	local s = { cash = 0, shops = {}, job = { k = "x", city = 1 }, log = { "a", "b", "c" } }
+	DICE.q = { 0 }
+	UG.Arrest(s, "arms trafficking", 36, c, true)
+	check("Justice: arrest line", s.log[1]:find("^Justice: Arrested in " .. c.name .. " for arms trafficking") ~= nil, s.log[1])
+	check("Justice: lost job line (sentence > 24 h)", s.log[2] == "Justice: You lost your job while in prison" and s.job == nil and #s.log == 3)
+	local s2 = { cash = 0, shops = {}, job = { k = "x", city = 1 } }
+	DICE.q = { 0 }
+	UG.Arrest(s2, "x", 5, c, true)
+	check("short sentence keeps the job, one line", s2.job ~= nil and #s2.log == 1)
+end
 print(("underground: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")
