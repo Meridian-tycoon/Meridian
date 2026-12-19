@@ -473,7 +473,7 @@ local function officeUI(body, kit)
 	end
 	n += 1
 	local tb = kit.buttons(kit.row(body, n), 1)
-	for _, t in ipairs({ { "heads", "🏢 Departments" }, { "hr", "👷 Staff" }, { "cfo", "💼 CFO" } }) do
+	for _, t in ipairs({ { "heads", "🏢 Departments" }, { "hr", "👷 Staff" }, { "cfo", "💼 CFO" }, { "wr", "📊 Report" } }) do
 		kit.pill(tb, t[2], ui.tab == t[1] and "solid" or "ghost", function()
 			ui.tab = t[1]
 			kit.repaint()
@@ -481,6 +481,12 @@ local function officeUI(body, kit)
 	end
 	local o = type(s.off) == "table" and s.off or {}
 	local d = type(o.d) == "table" and o.d or {}
+	if ui.tab == "wr" then -- web wrHtml (wave 6): weekly empire report
+		for _, l in ipairs(require(Shared:WaitForChild("Report")).Lines(s, now)) do
+			txt(l[1], l[2] == "good" and T.good or l[2] == "bad" and T.bad or l[2] == "ink" and T.ink or T.muted)
+		end
+		return
+	end
 	if ui.tab == "heads" then
 		txt(("Department heads work from your HQ. Salaries %s/day. A head levels up every 24 days (max 5): perks +25%% and salary +10%% a level."):format(kit.money(S.Upkeep(s))))
 		if next(s.hq or {}) == nil then

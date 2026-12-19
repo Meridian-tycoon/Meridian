@@ -58,6 +58,11 @@ function G.Sync(s, dev)
 	label(text, 14, Color3.fromHex("e6ebf5"))
 	label("Your empire dies with you. Starting again erases this game and begins a fresh one. Your Roblox account stays.", 12, Color3.fromHex("9aa8bd"))
 	local action = RS:WaitForChild("Remotes"):WaitForChild("Action")
+	local why = label("", 13, Color3.fromHex("fbbf24")) -- the server's refusal (wave 6)
+	local function ask(...)
+		local ok, msg = action:InvokeServer(...)
+		why.Text = ok == false and tostring(msg or "Refused") or ""
+	end
 	button("Start a new game", Color3.fromHex("1d4ed8"), function(b)
 		if not G.sure then
 			G.sure = true
@@ -65,11 +70,11 @@ function G.Sync(s, dev)
 			b.BackgroundColor3 = Color3.fromHex("b91c1c")
 			return
 		end
-		action:InvokeServer("death", "new", "RESTART")
+		ask("death", "new", "RESTART")
 	end)
 	if dev then
 		button("❤ Revive myself (dev)", Color3.fromHex("15803d"), function()
-			action:InvokeServer("death", "revive")
+			ask("death", "revive")
 		end)
 	end
 end

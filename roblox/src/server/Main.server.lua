@@ -1335,7 +1335,7 @@ task.spawn(function()
 			do
 				local obLog = {}
 				OB.Tick(s, obLog)
-				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), inc = Bank.IncomeHr(s) })
+				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), px = MKT.px, inc = Bank.IncomeHr(s) })
 				UG.Tick(s, obLog)
 				require(Shared:WaitForChild("Sites")).Tick(s, obLog)
 				for _, line in ipairs(obLog) do
@@ -1489,7 +1489,7 @@ task.spawn(function()
 					Gov.Hour(s, smLog)
 					Antitrust.Hour(s, smLog, Economy.IsDev(player) and not Config.AntitrustTestNoImmunity)
 					War.Hour(s, smLog)
-					Army.Hour(s, smLog)
+					Army.Hour(s, smLog, Economy.IsDev(player))
 					Office.Hour(s, smLog)
 					Pres.Day(s, smLog)
 					Travel.Day(s, smLog)

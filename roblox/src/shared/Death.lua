@@ -13,7 +13,9 @@ local Data = require(Shared:WaitForChild("GameData"))
 local D = {}
 D.FATAL = { msl = false, clu = false, gas = false, emp = false, nuke = true, hbomb = true, icbm = true } -- web BUNKCFG.fatal
 -- kept by Start a new game: money already in flight between players and shared-world ownership the other servers still know about
-D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf" }
+-- pmk/pauc (wave 6): player-market and business-auction lots, escrow, unsettled buys, payouts owed and paid-sale ids live in the
+-- shared DataStores too (web: the Firestore listings outlive startNewGame); wiping them could pay a sale twice or lose a refund
+D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf", "pmk", "pauc" }
 -- actions allowed while dead
 D.ALLOW = { death = true }
 
@@ -64,7 +66,7 @@ function D.Hit(s, k, ci, by, mine, dev, log, rnd, now)
 	end
 	-- web: Iron Dome shields the developer from strikes they didn't order while it is on (S.dome !== 0); the web checks this
 	-- before present(c) but only toasts, so the line is logged only when you are in the city
-	if not mine and (dev or s.devp == true) and s.dome ~= 0 then
+	if not mine and dev == true and s.dome ~= 0 then -- server-verified ctx.dev only, never the saved s.devp
 		say(s, log, ("🛡 Iron Dome shielded you from the %s on %s"):format(string.lower(W.n), c.name))
 		return { here = 0, dome = 1 }
 	end
