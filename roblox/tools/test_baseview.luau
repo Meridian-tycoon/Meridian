@@ -141,7 +141,7 @@ local game = {
 	end,
 }
 
-local Mods = { GameData = Data }
+local Mods = { GameData = Data, BaseModels = require("../src/shared/BaseModels") }
 local Rooms = { Hq = { parts = {}, spawn = { 0, 0, 0 } } }
 local Interiors = {
 	WaitForChild = function(_, n)
@@ -170,6 +170,10 @@ local env = setmetatable({
 	end },
 	Enum = any,
 	Content = any,
+	UDim2 = any,
+	task = { spawn = function()
+		return {}
+	end, cancel = function() end, wait = function() end },
 }, { __index = getfenv(1) })
 env.require = function(n)
 	if type(n) == "table" and n._room then

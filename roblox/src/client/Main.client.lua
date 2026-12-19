@@ -5919,6 +5919,9 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	isDev = dev
 	roomUI.ready = true
 	updateNeeds()
+	if Interior.Key() == "base" then -- at the base: rebuild its buildings only if levels / builds changed (BaseView.Sync)
+		require(Shared:WaitForChild("BaseView")).Sync(s)
+	end
 	if light or UIS:GetFocusedTextBox() then
 		cashLabel.Text = money(state.cash)
 		return

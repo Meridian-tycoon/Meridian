@@ -3,7 +3,8 @@
 -- sends nothing to the server. The compound is built locally at its own ORIGIN (far from the globe, the Interior rooms
 -- and the CityWorld districts), the character walks in like an Interior room, and Exit destroys everything.
 -- PR 1 of 4 (roblox-plan/military-units.md): ground, ring road, access road, fence, gate, 4 watchtowers, Command Post.
--- Base buildings (PR 2), unit models (PR 3) and the globe pin (PR 4) come later; part budget 1,500 for all four.
+-- PR 2: the seven base buildings (BaseModels.lua) on their pads, scaffolding and countdown labels while being built,
+-- rebuilt only when BV.Sig changes. Unit models (PR 3) and the globe pin (PR 4) come later; part budget 1,500 for all four.
 local BV = {}
 
 -- web MBA_HALF: half-width of the fenced compound in metres, by land size (web default 80)
@@ -220,13 +221,104 @@ function BV.Can(s, now)
 	return true
 end
 
-local cur = nil -- { model, back, light, zoom }
+local cur = nil -- { model, back, light, zoom, s, sig, sz, bld, labels, th }
 function BV.Active()
 	return cur ~= nil
 end
 
--- Builds the compound into a new Model (not parented). Returns model, spawn position, part count.
-function BV.Build(s)
+-- One part tuple (web metres, see BV.Layout / BaseModels) -> an anchored Part under parent.
+local function mk(p, parent, O, SC)
+	local part = Instance.new("Part")
+	part.Anchored = true
+	part.CanTouch = false
+	part.CanQuery = false
+	part.CastShadow = false
+	part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	part.Size = Vector3.new(p[1] * SC, p[2] * SC, p[3] * SC)
+	local pos = O + Vector3.new(p[4] * SC, (p[5] + p[2] / 2) * SC, p[6] * SC)
+	local cf = CFrame.new(pos)
+	if p[10] then
+		cf = cf * CFrame.Angles(p[10][1], p[10][2], p[10][3])
+	end
+	if p[9] == "cyl" then
+		part.Shape = Enum.PartType.Cylinder
+		part.Size = Vector3.new(p[2] * SC, p[1] * SC, p[1] * SC)
+		cf = cf * CFrame.Angles(0, 0, math.pi / 2)
+	elseif p[9] == "xcyl" then
+		part.Shape = Enum.PartType.Cylinder -- Roblox cylinders lie along x already
+	elseif p[9] == "ball" then
+		part.Shape = Enum.PartType.Ball
+	end
+	part.CFrame = cf
+	part.Color = Color3.fromHex(p[7])
+	part.Material = p[9] == "neon" and Enum.Material.Neon or (p[7] == COL.D and Enum.Material.Grass or Enum.Material.SmoothPlastic)
+	part.Transparency = p[9] == "wall" and 1 or (p[9] == "glass" and 0.75 or 0)
+	part.CanCollide = p[8]
+	part.Parent = parent
+	return part
+end
+
+-- The seven base buildings (PR 2; models and pad layout in BaseModels.lua, web build.mbase B{}).
+local BMmod = nil
+local function BM()
+	BMmod = BMmod or require(script.Parent:WaitForChild("BaseModels"))
+	return BMmod
+end
+BV.CAPB = 700 -- parts the buildings may add at most (all seven at level 10, Vast, full detail)
+
+-- Rebuild key (web mbaSig): land size, graphics trim, each building's shown level and whether it is being built.
+function BV.Sig(s, now)
+	local m = type(s) == "table" and s.mbase
+	if type(m) ~= "table" then
+		return ""
+	end
+	return BM().Sig(m, now or os.time(), BV.Low(s))
+end
+
+-- Builds the buildings into a new Model "Buildings" (not parented). Returns model, part count and the timer labels
+-- { k, label } of the builds in progress (a BillboardGui over the scaffolding, counting down from b.to; no server calls).
+function BV.Buildings(s, now)
+	now = now or os.time()
+	local m = s.mbase
+	local low = BV.Low(s)
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	local P, L = BM().Layout(m, BV.Half(m.sz), now, low)
+	local model = Instance.new("Model")
+	model.Name = "Buildings"
+	for _, p in ipairs(P) do
+		mk(p, model, O, SC)
+	end
+	local labels = {}
+	for _, l in ipairs(L) do
+		local a = Instance.new("Part")
+		a.Name = "Timer"
+		a.Anchored, a.CanCollide, a.CanQuery, a.CanTouch = true, false, false, false
+		a.Transparency = 1
+		a.Size = Vector3.new(1, 1, 1)
+		a.CFrame = CFrame.new(O + Vector3.new(l[2] * SC, l[3] * SC, l[4] * SC))
+		local g = Instance.new("BillboardGui")
+		g.Size = UDim2.fromOffset(200, 46)
+		g.AlwaysOnTop = true
+		g.MaxDistance = 400
+		g.Adornee = a
+		local t = Instance.new("TextLabel")
+		t.Size = UDim2.fromScale(1, 1)
+		t.BackgroundColor3 = Color3.fromHex("111b2e")
+		t.BackgroundTransparency = 0.2
+		t.TextColor3 = Color3.fromHex("f59e0b")
+		t.Font = Enum.Font.GothamBold
+		t.TextSize = 15
+		t.Text = BM().Timer(l[1], m.b[l[1]], now)
+		t.Parent = g
+		g.Parent = a
+		a.Parent = model
+		table.insert(labels, { k = l[1], label = t })
+	end
+	return model, #P + #L, labels
+end
+
+-- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count.
+function BV.Build(s, now)
 	local m = s.mbase
 	local low = BV.Low(s)
 	local L = BV.Layout(m.sz, low)
@@ -235,28 +327,12 @@ function BV.Build(s)
 	model.Name = "MeridiaBase"
 	local cnt = 0
 	for _, p in ipairs(L) do
-		local part = Instance.new("Part")
-		part.Anchored = true
-		part.CanTouch = false
-		part.CanQuery = false
-		part.CastShadow = false
-		part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
-		part.Size = Vector3.new(p[1] * SC, p[2] * SC, p[3] * SC)
-		local pos = O + Vector3.new(p[4] * SC, (p[5] + p[2] / 2) * SC, p[6] * SC)
-		if p[9] == "cyl" then
-			part.Shape = Enum.PartType.Cylinder
-			part.Size = Vector3.new(p[2] * SC, p[1] * SC, p[1] * SC)
-			part.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.pi / 2)
-		else
-			part.CFrame = CFrame.new(pos)
-		end
-		part.Color = Color3.fromHex(p[7])
-		part.Material = p[9] == "neon" and Enum.Material.Neon or (p[7] == COL.D and Enum.Material.Grass or Enum.Material.SmoothPlastic)
-		part.Transparency = p[9] == "wall" and 1 or (p[9] == "glass" and 0.75 or 0)
-		part.CanCollide = p[8]
-		part.Parent = model
+		mk(p, model, O, SC)
 		cnt += 1
 	end
+	local bld, nb, labels = BV.Buildings(s, now)
+	bld.Parent = model
+	cnt += nb
 	-- "Leave the base" at the gate: the client's room handler (Interior.OnUse "exit") takes the player back
 	local H = BV.Half(m.sz)
 	local a = Instance.new("Part")
@@ -286,7 +362,7 @@ function BV.Build(s)
 	a.Parent = model
 	cnt += 1
 	local sp = BV.Spawn(m.sz)
-	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt
+	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt, bld, labels
 end
 
 local function controls(on)
@@ -318,14 +394,31 @@ function BV.Enter(s)
 	if not (hrp and hum) then
 		return false, "Your character hasn't loaded yet. Try again in a moment"
 	end
-	local model, spawn = BV.Build(s)
+	local now = os.time()
+	local model, spawn, _, bld, labels = BV.Build(s, now)
 	model.Parent = workspace
 	cur = {
 		model = model,
 		back = hrp.CFrame,
 		light = { Lighting.Ambient, Lighting.OutdoorAmbient, Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd },
 		zoom = { plr.CameraMaxZoomDistance, plr.CameraMinZoomDistance },
+		s = s,
+		sig = BV.Sig(s, now),
+		sz = s.mbase.sz,
+		bld = bld,
+		labels = labels,
 	}
+	-- one loop while inside: once a second, count the timers down and swap a finished build to its model (no per-frame work)
+	local c = cur
+	c.th = task.spawn(function()
+		while cur == c do
+			task.wait(1)
+			if cur ~= c then
+				break
+			end
+			BV.Tick(os.time())
+		end
+	end)
 	Lighting.Ambient = Color3.fromRGB(150, 150, 150)
 	Lighting.OutdoorAmbient = Color3.fromRGB(170, 170, 170)
 	Lighting.Brightness = 2
@@ -355,6 +448,10 @@ function BV.Exit()
 	end
 	local c = cur
 	cur = nil
+	if c.th then
+		pcall(task.cancel, c.th)
+		c.th = nil
+	end
 	local plr = game:GetService("Players").LocalPlayer
 	local Lighting = game:GetService("Lighting")
 	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
@@ -367,6 +464,46 @@ function BV.Exit()
 	c.model:Destroy()
 	workspace.CurrentCamera.CameraType = Enum.CameraType.Scriptable
 	controls(false)
+end
+
+-- New state from the server (Main.client's State handler) or the 1-second loop: rebuild only if BV.Sig changed. Only the
+-- buildings are rebuilt; a different land size rebuilds the whole compound in place. Returns true if anything was rebuilt.
+function BV.Sync(s, now)
+	if not cur or type(s) ~= "table" or type(s.mbase) ~= "table" then
+		return false
+	end
+	now = now or os.time()
+	cur.s = s
+	local sig = BV.Sig(s, now)
+	if sig == cur.sig then
+		return false
+	end
+	cur.sig = sig
+	if s.mbase.sz ~= cur.sz then
+		local model, _, _, bld, labels = BV.Build(s, now)
+		model.Parent = workspace
+		cur.model:Destroy()
+		cur.model, cur.bld, cur.labels, cur.sz = model, bld, labels, s.mbase.sz
+	else
+		cur.bld:Destroy()
+		local bld, _, labels = BV.Buildings(s, now)
+		bld.Parent = cur.model
+		cur.bld, cur.labels = bld, labels
+	end
+	return true
+end
+
+-- Once a second while inside: rebuild if a build finished (Sync), then refresh every timer label from the saved b.to.
+function BV.Tick(now)
+	if not cur then
+		return
+	end
+	now = now or os.time()
+	BV.Sync(cur.s, now)
+	local b = cur.s.mbase.b or {}
+	for _, l in ipairs(cur.labels) do
+		l.label.Text = BM().Timer(l.k, b[l.k], now)
+	end
 end
 
 return BV
