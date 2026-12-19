@@ -315,3 +315,4 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-roblox-porter] Cabinet doc.ops now kept 400 days (CB.C.opKeep): watch the "c<country>" doc size on busy countries; cap the ops count if it nears the 4 MB DataStore limit.
 - [ ] [meridian-tester] (medium, roblox/wwar) Studio check: master leaves mid-war and lease server hands over; stocks must not bounce or crash a second time; armistice bounces once
 - [ ] [meridian-tester] (high, roblox/cabinet) Studio check cabinet across two servers: seats, bills, votes, veto, fund deposit/withdraw, Leader withdraw after switching country only gets own deposit
+- [ ] [meridian-tester] (medium, roblox) wave 10 live multi-server test: shared auction bids/outbids/lost answers, event board rewards, Moon assaults (war re-check, sharded registry), Station Aurora alarms and warnings
