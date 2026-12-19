@@ -86,6 +86,12 @@ local function econMonth(s, log)
 		note(s, log, "eco", ("Bank: economy enters %s. Central bank rate %.2f%% → %.2f%%"):format(p.n, b0 * 100, E.base * 100))
 	end
 	E.mult = ph(s).def
+	-- web S.econ.h: base rate and phase each month (36 kept) for the Analytics base-rate chart
+	E.h = type(E.h) == "table" and E.h or {}
+	table.insert(E.h, { b = E.base, ph = E.ph })
+	while #E.h > 36 do
+		table.remove(E.h, 1)
+	end
 end
 local function T(o)
 	return C.tiers[o.tier]
@@ -259,7 +265,7 @@ local function default(s, o, x, src, cm)
 	x.st = "defaulted"
 	-- web obDefault: the default log (o.dlog, last 50)
 	o.dlog = type(o.dlog) == "table" and o.dlog or {}
-	table.insert(o.dlog, { n = x.n, bal = math.floor((x.bal or 0) + 0.5), src = src or "loan", m = o.m, cr = x.cr })
+	table.insert(o.dlog, { n = x.n, bal = math.floor((x.bal or 0) + 0.5), src = src or "loan", m = o.m, cr = x.cr, cid = x.cid })
 	while #o.dlog > 50 do
 		table.remove(o.dlog, 1)
 	end
@@ -723,7 +729,8 @@ function OB.Month(s, log)
 		note(s, log, "def", ("Bank: %d loan%s defaulted at %s (%s written off)"):format(o.nd, o.nd > 1 and "s" or "", o.name, money(o.wo)))
 	end
 	o.last = { p = p, inc = inc, exp = exp, add = add, lose = lose, li = li, wo = o.wo, ry = ry, sw = sw }
-	table.insert(o.hist, { m = o.m, p = math.floor(p), r = math.floor(o.reserves), dep = math.floor(o.deposits), c = o.nc })
+	-- d / recov: write-offs and collections recovered this month (web hist d, recov) for the Analytics sheet
+	table.insert(o.hist, { m = o.m, p = math.floor(p), r = math.floor(o.reserves), dep = math.floor(o.deposits), c = o.nc, d = math.floor((o.wo or 0) + 0.5), recov = math.floor((rc or 0) + 0.5) })
 	while #o.hist > C.histKeep do
 		table.remove(o.hist, 1)
 	end

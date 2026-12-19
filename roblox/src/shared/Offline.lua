@@ -88,6 +88,9 @@ function O.Run(s, d, ctx)
 		if ctx.shops then
 			ctx.shops(s, h, ctx.t0 and ctx.t0 + done * 3600)
 		end
+		if ctx.fleet and ctx.t0 then -- web alRun: vehicles, Auto-line and delivery lines stepped through the gap (Shared/Deliv.lua)
+			ctx.fleet(s, h, ctx.t0 + done * 3600)
+		end
 		if ctx.space then
 			ctx.space(s, h)
 		end

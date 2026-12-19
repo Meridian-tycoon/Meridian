@@ -498,7 +498,7 @@ local function wpnLand(s, n, k, ci, log)
 	if require(Shared:WaitForChild("Intel")).Foil(s, n, k, log) then
 		return
 	end
-	local by = A.Intercept(s, k, ci)
+	local by = A.Intercept(s, k, ci, A.hourDev == true)
 	if by then
 		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or "")
 		logm(m, t)
@@ -578,7 +578,9 @@ local function retal(s, n, w, log)
 end
 A.Retal = retal -- (tests)
 -- every real hour
-function A.Hour(s, log)
+-- dev = server-verified developer (Economy.IsDev): Iron Dome / dev-only batteries on AI retaliation strikes (TODO wave5 low)
+function A.Hour(s, log, dev)
+	A.hourDev = dev == true
 	local p = s.pol
 	if not p or not p.mil then
 		return

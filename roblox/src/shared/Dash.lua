@@ -172,9 +172,29 @@ local function spark(p, pts, h)
 	return f
 end
 D.ui = { title = title, kpis = kpis, card = card, empty = empty, cols = cols, item = item, kv = kv, pills = pills, spark = spark, lbl = lbl }
+-- Deliveries and Production dashboards live in Shared/DashX.lua (lazily required)
+D.KEYS.deliv, D.KEYS.prod = 1, 1
+D.TITLE.deliv, D.TITLE.prod = "🚚  Deliveries", "🏭  Production"
+for _, k in ipairs({ "deliv", "prod" }) do
+	D[k] = function(body, ctx)
+		local U = table.clone(D.ui)
+		U.money, U.C = money, C
+		require(Shared:WaitForChild("DashX"))[k](body, ctx, U)
+	end
+end
 
 -- MARKET DASHBOARD (web mkdOpen) ------------------------------------------------
-local MK = { days = 7, sort = "ch" }
+local MK = { days = 7, sort = "ch", tab = "all", own = false, find = "", q = "" } -- web MKD filters (tab, own only, search) and mkCQ
+-- a text box in the dashboard style (keeps focus across live repaints only until the next action)
+local function box(p, ph, val, cb)
+	local b = rnd(mk("TextBox", { Text = val, PlaceholderText = ph, ClearTextOnFocus = false, TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), PlaceholderColor3 = H("64748b"), BackgroundColor3 = H("0b1220"), TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = nx() }, p), 8)
+	str(b, H("334155"))
+	pad(b, 10, 0)
+	b.FocusLost:Connect(function()
+		cb(b.Text)
+	end)
+	return b
+end
 local function prices()
 	local mf = RS:FindFirstChild("Market")
 	local px, op, hist = {}, {}, {}
@@ -239,7 +259,32 @@ function D.stocks(body, ctx)
 		MK.sort = v
 		ctx.repaint()
 	end)
-	local L = table.clone(Market.ASSETS)
+	pills(c, { { "all", "All" }, { "s", "Stocks" }, { "c", "Crypto" } }, MK.tab, function(v)
+		MK.tab = v
+		ctx.repaint()
+	end)
+	pills(c, { { true, "★ Only what I own" }, { false, "Everything" } }, MK.own, function(v)
+		MK.own = v
+		ctx.repaint()
+	end)
+	box(c, "Search symbol or name", MK.find, function(v)
+		MK.find = v
+		ctx.repaint()
+	end)
+	-- web mkCQ custom amount: whole shares for stocks, up to 6 decimals for coins; the server caps buys to cash and sells to holdings
+	box(c, "Custom amount (shares or coins), then Buy / Sell on a row", MK.q, function(v)
+		MK.q = v
+		ctx.repaint()
+	end)
+	local cq = tonumber(MK.q)
+	cq = cq and cq > 0 and cq < 1e15 and cq or nil
+	local L = {}
+	local fnd = string.lower(MK.find or "")
+	for _, a in ipairs(Market.ASSETS) do
+		if (MK.tab == "all" or (MK.tab == "c") == (a.t == "c")) and (not MK.own or hold[a.s]) and (fnd == "" or string.find(string.lower(a.s .. " " .. a.n), fnd, 1, true)) then
+			table.insert(L, a)
+		end
+	end
 	table.sort(L, function(a, b)
 		if MK.sort == "px" then
 			return px[a.s] > px[b.s]
@@ -249,6 +294,9 @@ function D.stocks(body, ctx)
 		end
 		return chg[a.s] > chg[b.s]
 	end)
+	if #L == 0 then
+		lbl(c, "Nothing matches these filters.", 12, C.mut, SANS, { LayoutOrder = nx() })
+	end
 	for _, a in ipairs(L) do
 		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 58), LayoutOrder = nx() }, c)
 		local ch = chg[a.s]
@@ -262,7 +310,17 @@ function D.stocks(body, ctx)
 		lbl(r, ("%+.1f%%"):format(ch), 12, ch >= 0 and C.good or C.redl, MONO, { Position = UDim2.new(0.55, 0, 0, 28), Size = UDim2.new(0.12, 0, 0, 14), TextXAlignment = Enum.TextXAlignment.Right })
 		local bx = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 12), Size = UDim2.new(0.31, 0, 0, 30) }, r)
 		mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, bx)
-		for i, amt in ipairs({ 1e4, 1e6, 1e8 }) do
+		local q = cq and (a.t == "c" and math.floor(cq * 1e6 + 1e-9) / 1e6 or math.floor(cq))
+		if q and q > 0 then
+			for i, sg in ipairs({ 1, -1 }) do
+				local b = rnd(mk("TextButton", { Text = (sg > 0 and "Buy " or "Sell ") .. tostring(q), TextSize = 11, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H(sg > 0 and "0f766e" or "7f1d1d"), AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0), LayoutOrder = 10 + i }, bx), 999)
+				pad(b, 10, 0)
+				b.Activated:Connect(function()
+					ctx.act("trade", a.s, sg * q, "q")
+				end)
+			end
+		end
+		for i, amt in ipairs(q and {} or { 1e4, 1e6, 1e8 }) do
 			local b = rnd(mk("TextButton", { Text = "Buy " .. money(amt), TextSize = 11, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("16a34a"), AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0), LayoutOrder = i }, bx), 999)
 			pad(b, 10, 0)
 			b.Activated:Connect(function()

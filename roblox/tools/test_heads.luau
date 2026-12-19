@@ -21,7 +21,7 @@ local function check(name, cond, extra)
 	end
 end
 
-local Stubs = { GameData = Data }
+local Stubs = { GameData = Data, LcOps = { Log = function() end, Day = function() return 1, 0 end, Install = function() end, Drop = function() end, Tick = function() end }, Civil = { Unh = function() return false end } } -- wave 6 LcOps tested in test_lcops.luau
 local Shared = {
 	WaitForChild = function(_, n)
 		return n

@@ -254,7 +254,8 @@ do
 end
 
 -- 7. wpnLand (enemy strike on your cities) goes through Army.Intercept with the web log line
-check("wpnLand calls Intercept", armySrc:find("local by = A%.Intercept%(s, k, ci%)") ~= nil)
+check("wpnLand calls Intercept", armySrc:find("local by = A%.Intercept%(s, k, ci, A%.hourDev == true%)") ~= nil)
+check("A.Hour takes the server dev flag", armySrc:find("function A.Hour(s, log, dev)", 1, true) ~= nil and armySrc:find("A.hourDev = dev == true", 1, true) ~= nil)
 check("wpnLand intercept text", armySrc:find('"🛡 %s intercepted over %s%s"', 1, true) ~= nil)
 
 print(("airdef: %d passed, %d failed"):format(pass, fail))

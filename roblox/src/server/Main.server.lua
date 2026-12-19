@@ -448,9 +448,13 @@ function handlers.tut(player, s)
 	s.tut = 1
 	return true
 end
-function handlers.trade(player, s, sym, amt)
+function handlers.trade(player, s, sym, amt, qm)
 	local a = Market.ByS[sym]
 	amt = tonumber(amt)
+	local wq = qm == "q" and amt and amt == amt and math.abs(amt) < 1e15 and (a and a.t == "c" and math.floor(math.abs(amt) * 1e6 + 1e-9) / 1e6 or math.floor(math.abs(amt) + 1e-9)) or nil -- web mkCustom: a typed amount (whole shares, 6 decimals for coins)
+	if qm == "q" and not (wq and wq > 0) then
+		return false, "Enter an amount above 0"
+	end
 	if not a or not amt or amt ~= amt then
 		return false, "Unknown asset"
 	end
@@ -468,6 +472,9 @@ function handlers.trade(player, s, sym, amt)
 		XS.OnTrade(s, { uid = player.UserId, name = player.Name, owner = NYSE.owner, now = os.time(), id = function()
 			return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 		end }, v)
+	end
+	if wq and amt > 0 then
+		amt = wq * p * (1 + 1e-9)
 	end
 	if amt > 0 then -- amt = dollars to spend
 		local blk = XS.PubBlock(s, NYSE.owner, player.UserId, dev, sym)
@@ -489,6 +496,7 @@ function handlers.trade(player, s, sym, amt)
 		if a.t ~= "c" then
 			q = math.floor(q)
 		end
+		q = wq and math.min(q, wq) or q
 		if q <= 0 then
 			return false, "Not enough for one share"
 		end
@@ -508,7 +516,7 @@ function handlers.trade(player, s, sym, amt)
 		m.bd.s[sym] = (m.bd.s[sym] or 0) + p * q
 		return true, ("Bought %s %s"):format(a.t == "c" and ("%.4f"):format(q) or tostring(q), sym)
 	end
-	local q = h.q -- sell all
+	local q = wq and math.min(h.q, wq) or h.q -- sell all (or the typed amount, capped to the holding)
 	if q <= 0 then
 		return false, "You don't hold " .. sym
 	end
@@ -516,7 +524,8 @@ function handlers.trade(player, s, sym, amt)
 	s.cash += v
 	onTrade(p * q)
 	m.realized = (m.realized or 0) + (p - h.avg) * q
-	m.hold[sym] = nil
+	h.q -= q
+	m.hold[sym] = h.q > 1e-9 and h or nil
 	return true, ("Sold %s for $%d"):format(sym, math.floor(v))
 end
 
@@ -1335,9 +1344,9 @@ task.spawn(function()
 			do
 				local obLog = {}
 				OB.Tick(s, obLog)
-				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), inc = Bank.IncomeHr(s) })
+				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), px = MKT.px, inc = Bank.IncomeHr(s) })
 				UG.Tick(s, obLog)
-				require(Shared:WaitForChild("Sites")).Tick(s, obLog)
+				require(Shared:WaitForChild("Sites")).Tick(s, obLog, Economy.IsDev(player))
 				for _, line in ipairs(obLog) do
 					logLine(s, line)
 					notice(player, line)
@@ -1489,7 +1498,7 @@ task.spawn(function()
 					Gov.Hour(s, smLog)
 					Antitrust.Hour(s, smLog, Economy.IsDev(player) and not Config.AntitrustTestNoImmunity)
 					War.Hour(s, smLog)
-					Army.Hour(s, smLog)
+					Army.Hour(s, smLog, Economy.IsDev(player))
 					Office.Hour(s, smLog)
 					Pres.Day(s, smLog)
 					Travel.Day(s, smLog)
@@ -1982,6 +1991,7 @@ Players.PlayerAdded:Connect(function(player)
 						return b
 					end,
 					space = Space.Acc,
+					fleet = require(Shared:WaitForChild("Deliv")).Catch,
 					upk = HQ.TotalUpkeep,
 					tax = function(x, h)
 						local reg, un = HQ.Taxable(x, true)
@@ -2890,6 +2900,10 @@ do
 			end,
 			lcSub = function(c, g, q)
 				LC.Sub(LC.Get(s, c), g, q)
+				LC.Log(LC.Get(s, c), ("Listed %s %s for other players"):format(PM.gq(q), string.lower(Data.Goods[g].name)))
+			end,
+			lcLog = function(c, m) -- web lcLog on player-market moves of a center's stock
+				LC.Log(LC.Get(s, c), m)
 			end,
 			-- web pmBack: to the logistics center it came from, else the warehouse. Fuel goes back onto the rigs (web keeps it there
 			-- until an order is filled): Rigs.Tick keeps room on them for my escrowed listing, so it fits. Only if that room is gone
@@ -2911,6 +2925,7 @@ do
 				local L = LC.Get(s, c)
 				if src == "lc" and L then
 					L.inv[g] = (L.inv[g] or 0) + q
+					LC.Log(L, ("Player listing cancelled: %s %s back"):format(PM.gq(q), string.lower(Data.Goods[g] and Data.Goods[g].name or g)))
 					return "logistics center"
 				end
 				wh(c, g, q)

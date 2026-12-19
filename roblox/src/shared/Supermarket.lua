@@ -487,6 +487,9 @@ function SM.Hour(s, log)
 			t = SM.S(s, ci)
 			local c = Data.Cities[ci]
 			local tr = SM.TIER[t.tier]
+			if t.alc then -- web smHour -> smAutoLco: keep stocked from my logistics centers
+				pcall(require(Shared:WaitForChild("LcOps")).SmAuto, s, ci, t, log)
+			end
 			local spent = 0
 			for _, g in ipairs(t.ls) do
 				spent += fill(s, ci, t, g, true)
@@ -556,6 +559,24 @@ function SM.Act(s, ci, a, x, y)
 		s.cash -= cost
 		t.tier += 1
 		return true, "Upgraded to " .. nx.n
+	elseif a == "alc" then -- web smAct alc: keep stocked from centers on/off (places orders at once when turned on)
+		t.alc = not t.alc or nil
+		if t.alc then
+			local n = require(Shared:WaitForChild("LcOps")).SmAuto(s, ci, t, {})
+			return true, "Keep stocked from centers is on" .. (n > 0 and (": %d order%s placed"):format(n, n > 1 and "s" or "") or "")
+		end
+		return true, "Keep stocked from centers is off"
+	elseif a == "lco" then -- web smAct lco: order good x (y units) from the center in city t2 with its first idle vehicle
+		local Ops = require(Shared:WaitForChild("LcOps"))
+		local src = tonumber(type(y) == "table" and y[1])
+		local q = tonumber(type(y) == "table" and y[2])
+		local v = src and Ops.Vehicles(s, src, ci)[1]
+		if not v then
+			return false, "No idle plane, or truck on the same continent, parked at that center"
+		end
+		return Ops.LcoNew(s, ci, src, x, q, v.id, true, {})
+	elseif a == "lcox" then
+		return require(Shared:WaitForChild("LcOps")).LcoCancel(s, x, {})
 	elseif a == "mk" then
 		t.mk = math.clamp(math.floor(tonumber(x) or 3), 1, 5)
 		return true, SM.MK[t.mk].n .. " prices"

@@ -25,6 +25,7 @@ local function one()
 end
 local HQOK, GOVLIC, SITELAW = true, false, 1
 local Mods = {
+	LcOps = { Log = function() end, Day = function() return 1, 0 end, Install = function() end, Drop = function() end, Tick = function() end }, -- wave 6 (test_lcops.luau)
 	GameData = Data,
 	Config = { DaySeconds = 3600, SellSpread = 1, BuyMarkup = 1.15, MaxBusinessesPerPlayer = 60 },
 	Council = { Up = one },
@@ -378,6 +379,12 @@ do
 	check("never stocked: no alert", #L == 0)
 end
 
+do -- wave 6: web bzd "Hire staff for all" (one city, or 0 = everywhere)
+	local s = { shops = { { id = 1, k = "shop", city = 1, nostaff = true }, { id = 2, k = "shop", city = 2, nostaff = true }, { id = 3, k = "shop", city = 1 } } }
+	check("hireall one city", (H.hireall({}, s, 1)) and s.shops[1].nostaff == nil and s.shops[2].nostaff == true)
+	check("hireall everywhere", (H.hireall({}, s, 0)) and s.shops[2].nostaff == nil)
+	check("hireall nothing to do", not H.hireall({}, s, 0))
+end
 print(("sites: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_sites failed")

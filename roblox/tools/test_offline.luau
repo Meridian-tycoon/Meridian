@@ -200,6 +200,20 @@ do
 	check("no t0: inc gets nil (now)", nt == nil)
 end
 
+do -- wave 6: the vehicle / Auto-line hook (web alRun) runs once per simulated hour with that hour's start time
+	local calls = {}
+	local s = { cash = 100 }
+	O.Run(s, 3.5 * 3600, { t0 = 1000, fleet = function(_, h, t)
+		table.insert(calls, { h, t })
+	end })
+	check("fleet hook per hour", #calls == 4 and calls[1][2] == 1000 and calls[2][2] == 4600 and math.abs(calls[4][1] - 0.5) < 1e-9)
+	local n = 0
+	O.Run({ cash = 100 }, 3600, { fleet = function()
+		n += 1
+	end })
+	check("fleet hook needs t0", n == 0)
+end
+
 print(("test_offline: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_offline failed")

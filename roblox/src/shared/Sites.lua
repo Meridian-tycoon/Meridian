@@ -120,8 +120,9 @@ function Sites.SellGood(s, good, qty, ci, street)
 end
 
 -- every 5 s from Main (web: every shop tick / every second): store managers and the Warehouse Manager head
-function Sites.Tick(s, log)
+function Sites.Tick(s, log, isDev)
 	Sites.Drift(s)
+	require(Shared:WaitForChild("LcOps")).Tick(s, log, isDev) -- contracts, docks, center orders (web lcctTick)
 	require(Shared:WaitForChild("Supermarket")).MgrPull(s)
 	LC.KeepTick(s, log)
 	LC.SmUnload(s, log)
@@ -129,6 +130,17 @@ end
 Sites.JOB_GAP = 20 -- seconds between forklift jobs (server check: the web job is a hands-on minigame that takes time)
 
 function Sites.Install(handlers)
+	do
+		local Ops = require(Shared:WaitForChild("LcOps"))
+		Ops.Install(handlers, function(p)
+			return Economy.IsDev(p)
+		end)
+		Fleet.OnLco = Ops.Drop
+	end
+	-- web Deliveries dashboard actions (dvCreate / dvRecall / dvCancel / line pause): Shared/Deliv.lua
+	function handlers.dv(player, s, a, x, y)
+		return require(Shared:WaitForChild("Deliv")).Act(s, a, x, y)
+	end
 	-- web lcJobDone: "Take a forklift job" at the center's job board; ships a pallet of the fullest product
 	function handlers.lcjob(player, s, ci)
 		ci = tonumber(ci)
@@ -308,6 +320,18 @@ function Sites.Install(handlers)
 			end
 		end
 		return nil
+	end
+	-- web bzdAct hireall: hire staff for every unstaffed business (in one city, or everywhere for 0)
+	function handlers.hireall(player, s, ci)
+		ci = tonumber(ci) or 0
+		local n = 0
+		for _, x in ipairs(s.shops or {}) do
+			if x.nostaff and (ci == 0 or x.city == ci) then
+				x.nostaff = nil
+				n += 1
+			end
+		end
+		return n > 0, n > 0 and ("Hired staff for %d business%s. Wages start now."):format(n, n > 1 and "es" or "") or "Everything is staffed"
 	end
 	function handlers.staff(player, s, id)
 		local x = shopById(s, id)
@@ -592,6 +616,7 @@ function Sites.Install(handlers)
 		end
 		s.cash -= p
 		L.lv += 1
+		LC.Log(L, ("Expanded to level %d"):format(L.lv))
 		return true, ("Expanded to level %d"):format(L.lv)
 	end
 	function handlers.lcupg(player, s, ci, k)
@@ -610,6 +635,10 @@ function Sites.Install(handlers)
 		s.cash -= p
 		L.spent = (L.spent or 0) + p -- web L.spent (counted in lcSellV)
 		L.upg[k] = t + 1
+		LC.Log(L, ("Installed %s%s"):format(string.lower(u.n), u.max > 1 and (" tier " .. (t + 1)) or ""))
+		if k == "brk" and t + 1 >= 10 then -- web lcBuy: tier 10 break room
+			L.mor, L.fat = 100, 0
+		end
 		return true, "Installed " .. string.lower(u.n)
 	end
 	-- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp

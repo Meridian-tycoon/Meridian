@@ -651,7 +651,7 @@ function Fleet.Depart(s, v, to, g, qmax, emb)
 		v.cargo = { g = g, q = q }
 	end
 	v.from, v.dest, v.city = from, to, nil
-	v.dep = os.time()
+	v.dep = Fleet.NOW or os.time() -- Fleet.NOW: the offline catch-up clock (Shared/Deliv.lua Catch)
 	v.arr = v.dep + Fleet.LegSec(v, from, to, s)
 	local bd = Fleet.Wear(v, km) -- web depart -> fxWear
 	return true, ("%s left %s for %s (%.1f h, fuel $%d)%s"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel), bd and (". " .. bd) or "")
@@ -693,7 +693,7 @@ local function routeStep(s, v, log)
 	end
 end
 function Fleet.Run(s)
-	local log, now = {}, os.time()
+	local log, now = {}, Fleet.NOW or os.time()
 	Fleet.Day(s, now, log)
 	for _, v in ipairs(s.fleet or {}) do
 		-- web runFleet: a parked vehicle still holding cargo unloads once its city is habitable again
@@ -714,7 +714,10 @@ function Fleet.Run(s)
 		end
 		if v.arr and now >= v.arr then
 			local d = v.dest
-			if v.cargo then
+			if v.cargo and v.cargo.lco and Fleet.OnLco then
+				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
+				Fleet.OnLco(s, v, d, log) -- web lcoDrop: a center-to-center order load (Shared/LcOps.lua)
+			elseif v.cargo then
 				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
 				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, d, v.cargo.g, v.cargo.q) or v.cargo.q
 				if left > 0 then
