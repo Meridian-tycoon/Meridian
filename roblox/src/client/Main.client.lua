@@ -3570,7 +3570,7 @@ local function renderPhone(target, appKey, plain)
 		local u = state.ug or { heat = 0, rep = 0, cd = {}, turf = {}, earned = 0 }
 		local c, ci = UG.City(state)
 		local htx, heat = UG.HeatTxt(u, os.time())
-		text(body, ("%s · street rep %d · %s"):format(c.name, u.rep, htx), 13, heat > 66 and T.bad or T.ink, MONO, 1)
+		UG.Live(text(body, ("%s · street rep %d · %s"):format(c.name, u.rep, htx), 13, heat > 66 and T.bad or T.ink, MONO, 1), u, c.name, T)
 		local n = 1
 		if state.jail and state.jail["until"] > os.time() then
 			n += 1

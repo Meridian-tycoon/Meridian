@@ -167,7 +167,8 @@ function SM.S(s, ci)
 		end
 		f.g = g
 		f.pd = math.max(0, tonumber(f.pd) or 0)
-		if not (tonumber(f.i) and f.i >= 1) then
+		f.i = tonumber(f.i) -- a string id from a corrupted save no longer throws on the compare
+		if not (f.i and f.i >= 1) then
 			f.i = mx
 		end
 		mx = math.max(mx, f.i + 1)
