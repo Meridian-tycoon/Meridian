@@ -1065,6 +1065,73 @@ do
 	check("16: HOLD covers the undo window, the cache and skew", Case.HOLD >= Case.UNDO + 10 + 10)
 end
 
+-- ---------- 17. a ruling saves the Leader at most once per SVGAP s; a skipped save is owed and paid first (reviewer low) ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.SV[B], Case.PS[B] = nil, nil
+	Case.Sweep(Ld, ctxL(), ST)
+	local sa, sb = player(1e7), player(1e7)
+	openCase(sa)
+	local ida = sa.ml.cs.id
+	-- a second accused (another UserId) in the same country
+	force(0)
+	AT.Hour(sb, {}, false)
+	local cb = ctxA()
+	cb.uid, cb.name = X, "Xena"
+	Case.Sweep(sb, cb, ST)
+	local idb = sb.ml.cs and sb.ml.cs.id
+	check("17: two cases on the card", idb and Case.Sweep(Ld, ctxL(), ST) and #Ld.ml.ib == 2)
+	local SL = session(Ld, ctxL)
+	local later = 0
+	local function c17(dclk)
+		local c = SL.ctx()
+		clk += dclk - 5
+		c.clk = clk
+		c.later = function()
+			later += 1
+		end
+		return c
+	end
+	local appr = Ld.pol.appr
+	local ok = rawRule(Ld, c17(20), ST, ida, "w", {})
+	check("17: first ruling saved at once", ok and SL.saves == 1 and SL.disk.pol.appr == appr - D.wave and not Case.PS[B])
+	force(0.99)
+	ok = rawRule(Ld, c17(3), ST, idb, "d", {})
+	check("17: a second ruling 3 s later: save skipped, owed, later() asked", ok and SL.saves == 1 and Case.PS[B] == true and later == 1)
+	check("17: the skipped ruling is in memory, not on disk yet", Ld.ml.rl[idb] ~= nil and SL.disk.ml.rl[idb] == nil)
+	-- the accused pays after the hold; the Leader's sweep pays the owed save before it credits and drops the case
+	clock += Case.HOLD
+	local cx = ctxA()
+	cx.uid = X
+	local cash0 = sb.cash
+	Case.Sweep(sb, cx, ST)
+	local bribe = cash0 - sb.cash
+	check("17: accused paid the deal", bribe > 0 and cases() >= 1)
+	local lc = Ld.cash
+	local sv0 = SL.saves
+	Case.Sweep(Ld, c17(4), ST) -- 7 s after the last save: the owed save is still rate-limited, the drop's save is not
+	check("17: credited once and saved before the case left the record", Ld.cash == lc + bribe and SL.disk.cash == lc + bribe and SL.disk.ml.rl[idb] == nil and SL.saves > sv0)
+	check("17: owed save settled by that save", not Case.PS[B])
+	-- owed save with nothing to credit: the sweep pays it once the gap has passed
+	clock += D.cd + 10
+	local se = player(1e7)
+	force(0)
+	AT.Hour(se, {}, false)
+	local ce = ctxA()
+	ce.uid = 404
+	Case.Sweep(se, ce, ST)
+	local ide = se.ml.cs.id
+	Case.Sweep(Ld, c17(20), ST)
+	ok = rawRule(Ld, c17(20), ST, ide, "o", {})
+	check("17: ruling past the gap saved at once", ok and not Case.PS[B])
+	Case.PS[B] = true -- as if that save had failed
+	local sv1 = SL.saves
+	Case.Sweep(Ld, c17(11), ST)
+	check("17: sweep pays an owed save", SL.saves == sv1 + 1 and not Case.PS[B])
+	Case.SV[B], Case.PS[B] = nil, nil
+end
+
 print(("atcase: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("atcase tests failed")

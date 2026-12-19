@@ -21,6 +21,8 @@
 -- sent while the record says paid / bribed was never charged: its sweep charges it from the record. Leader side: s.ml.ib (open cases for the
 -- Government app card), s.ml.rl (what this Leader ruled, by case id), s.ml.cr (case ids already credited), s.ml.lc / hb (the
 -- country this save is listed as Leader of, last heartbeat). The credit is min(what the Leader ruled, what the accused paid).
+-- A ruling saves the Leader at once at most every C.SVGAP s (C.Flush); a skipped save is owed and made within C.SVGAP s, by the
+-- next sweep before any credit, or by the leave save, all before the accused applies the ruling (C.HOLD).
 -- Store down: Antitrust.lua hands every new case to the AI government at once (AT.Live false), and a case already sent goes to
 -- the AI an hour after its 24 h (web mlHour). Dev accounts never get a case (Antitrust open) and pay no fines (AT.Fine).
 -- Pure Luau apart from C.Roblox: the store is injected, so roblox/tools/test_atcase.luau runs it headless.
@@ -46,6 +48,9 @@ C.UMAXID = 2 ^ 53 - 1
 C.RCD = 2 -- seconds between one Leader's rulings
 C.RES = 0.3 -- rulings leave this share of the UpdateAsync request budget to saves and sweeps
 C.RT = {} -- UserId -> time of the last ruling that reached the store
+C.SVGAP = 10 -- a ruling saves the Leader at once at most once per this many seconds (a save key takes ~1 write per 6 s)
+C.SV = {} -- UserId -> clk of the last full save this module made
+C.PS = {} -- UserId -> true: a ruling's consequences are not saved yet (rate limit or a failed save)
 C.UNDO = 5 -- a Leader who left takes a ruling back only within this many seconds of writing it (the Leader server's os.time)
 C.HOLD = 30 -- the accused applies a ruling only this long after its time (rt): past the undo window, the 10 s read cache and
 -- clock skew between servers, so an undo never races the accused's sweep
@@ -248,6 +253,32 @@ local function saved(ctx)
 	end
 	return live(ctx)
 end
+-- saved() that also records the save for the ruling rate limit and settles a ruling's owed save
+local function put(ctx)
+	local me = ctx.uid
+	if saved(ctx) then
+		C.SV[me], C.PS[me] = fin(ctx.clk) and ctx.clk or ctx.now, nil
+		return true
+	end
+	return false
+end
+-- a ruling's save, at most once per C.SVGAP s per Leader; a skipped or failed one stays owed (C.PS) and is paid by
+-- ctx.later (Roblox: within C.SVGAP s, well before the accused applies the ruling at C.HOLD s), the Leader's next sweep (before
+-- it credits or drops anything), the autosave or the leave save
+function C.Flush(ctx)
+	local me = ctx.uid
+	local t = fin(ctx.clk) and ctx.clk or ctx.now
+	local last = C.SV[me]
+	if last and t >= last and t - last < C.SVGAP then
+		C.PS[me] = true
+		return false
+	end
+	if put(ctx) then
+		return true
+	end
+	C.PS[me] = true
+	return false
+end
 -- an answer for this case is already queued: it was charged on this save
 local function queued(m, id)
 	for _, e in ipairs(m.ob) do
@@ -402,7 +433,7 @@ function C.Sweep(s, ctx, st)
 			ch = true
 		end
 	end
-	if #m.ob > 0 and not saved(ctx) then
+	if #m.ob > 0 and not put(ctx) then
 		return log, ch -- not saved (store error, or I left): the answers stay for the next sweep
 	end
 	for _, e in ipairs(table.clone(m.ob)) do
@@ -475,6 +506,12 @@ function C.Sweep(s, ctx, st)
 			m.lc, m.hb = L, now
 		end
 	end
+	if C.PS[me] then
+		C.Flush(ctx) -- a ruling's owed save goes before any credit (the drop below saves again in any case)
+		if not live(ctx) then
+			return log, ch
+		end
+	end
 	local rec = read(st, L, now, D)
 	if not rec or not live(ctx) then
 		return log, ch
@@ -535,7 +572,7 @@ function C.Sweep(s, ctx, st)
 		C.Prune(o)
 	end
 	-- the settled cases leave the record only once the credit (and m.cr) is saved; until then m.cr stops a second credit here
-	if #done > 0 and saved(ctx) then
+	if #done > 0 and put(ctx) then
 		local set = {}
 		for _, id in ipairs(done) do
 			set[id] = true
@@ -677,8 +714,10 @@ function C.Rule(s, ctx, st, id, v, log)
 		end
 	end
 	-- the consequences are in s now (no yield since the alive check), so a leave from here on saves them; saving at once also
-	-- keeps them through a crash before the next autosave
-	saved(ctx)
+	-- keeps them through a crash before the next autosave. At most once per C.SVGAP s: a skipped save is owed (C.Flush)
+	if not C.Flush(ctx) and ctx.later then
+		ctx.later()
+	end
 	return true, "Ruling recorded"
 end
 
@@ -701,7 +740,7 @@ function C.Roblox(E)
 	end)
 	local Players = game:GetService("Players")
 	Players.PlayerRemoving:Connect(function(p)
-		C.RT[p.UserId] = nil
+		C.RT[p.UserId], C.SV[p.UserId], C.PS[p.UserId] = nil, nil, nil -- the leave save covers an owed ruling save
 	end)
 	-- keep: share of the full budget (60 + 10 per player a minute) to leave unspent
 	local function budget(kind, keep)
@@ -755,9 +794,22 @@ function C.Roblox(E)
 		local function alive()
 			return E.st[p] == s and p.Parent ~= nil -- p.Parent: a player who left (PlayerRemoving's save still yielding) is gone
 		end
-		return { uid = p.UserId, name = p.Name, now = os.time(), tm = os.time, clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
+		local c = { uid = p.UserId, name = p.Name, now = os.time(), tm = os.time, clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
 			return alive() and E.sv ~= nil and E.sv(p) == true and alive() -- alive again: E.sv yields
 		end }
+		-- an owed ruling save: retried every C.SVGAP s while owed and the player is here (a few tries; the sweep and the leave
+		-- save cover the rest)
+		c.later = function()
+			task.spawn(function()
+				for _ = 1, 3 do
+					task.wait(C.SVGAP)
+					if not (C.PS[p.UserId] and alive()) or C.Flush(ctx(p, s)) then
+						return
+					end
+				end
+			end)
+		end
+		return c
 	end
 	local function report(p, s, log)
 		for _, l in ipairs(log) do
