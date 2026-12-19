@@ -36755,8 +36755,9 @@ return O
 -- finished), each bay holds LCBAY t (200 t, +25% per High-bay racking tier), a product that needs several bays takes the next free
 -- ones; Roblox has no pins (web lcPin), so nothing is pinned. Drawing: every filled bay gets 1-3 shelf levels (fill f x 3), two pallet
 -- positions a level (the second only when that level is at least half full), wrapped cartons / bulk bags / 4 drums / crates by kind
--- (web kindOf, tintOf), and a label over the first bay of each product. The exported hall is the web's level-1 room (one rack row),
--- so only row A is drawn; with more rows the back wall carries the web's annex sign ("Rows B+ in the annex", web MAXR sign).
+-- (web kindOf, tintOf), and a label over the first bay of each product. The hall grows with the level like the web (W.rows =
+-- min(MAXR 130, lv), 26 rows a block, blocks side by side): R.Hall draws the bigger floor, roof, walls and the rack frames of rows B+
+-- around the exported level-1 room (whose back / side walls R.HideOld hides); past 130 rows the back wall carries the annex sign.
 -- Parts are pooled and reused between redraws, redrawn only when the layout changes, and none are drawn in low graphics
 -- (BaseView.Low: s.set.gfx low or Roblox graphics quality 1-3).
 local Shared = script.Parent
@@ -36854,18 +36855,99 @@ function R.Tint(g)
 end
 
 -- boxes for the drawn bays (web units): {shape, w, h, d, col, x, yBottom, z, transparency}
-local function bayX(b)
-	return -R.BAYS * R.BW / 2 + R.BW / 2 + b * R.BW
+-- web: rows A-Z run down the middle block, AA-AZ start a block on the right, BA-BZ on the left, ... (blkX, rowX, bayX, rowZ)
+R.MAXR, R.RPB, R.WH, R.DOCK = 130, 26, 10, 24
+R.BPITCH = R.BAYS * R.BW + 5
+function R.BlkX(b)
+	return b == 0 and 0 or (b % 2 == 1 and 1 or -1) * math.ceil(b / 2) * R.BPITCH
+end
+local function bayX(b, r)
+	return R.BlkX((r or 0) // R.RPB) - R.BAYS * R.BW / 2 + R.BW / 2 + b * R.BW
 end
 local function rowZ(r)
-	return -((r % 26) * R.ROWP) - R.ROWP / 2
+	return -((r % R.RPB) * R.ROWP) - R.ROWP / 2
 end
-function R.Boxes(lay, tpuF)
+R.BayX, R.RowZ = bayX, rowZ
+-- rows drawn in the hall for a center level (web W.rows = min(MAXR, lv))
+function R.Rows(lv)
+	return math.clamp(math.floor(tonumber(lv) or 1), 1, R.MAXR)
+end
+-- web hall size: HW = BAYS*BW/2 + 4.5 + max |blkX| over the blocks, back wall zBack = -(min(rows, RPB) * ROWP) - 2
+function R.HallSize(lv)
+	local rows = R.Rows(lv)
+	local nb = math.max(1, math.ceil(rows / R.RPB))
+	local m = 0
+	for b = 0, nb - 1 do
+		m = math.max(m, math.abs(R.BlkX(b)))
+	end
+	return R.BAYS * R.BW / 2 + 4.5 + m, -(math.min(rows, R.RPB) * R.ROWP) - 2, rows, nb
+end
+-- the hall grown past the exported level-1 room (web units): {w, h, d, col, x, yBottom, z, solid}. The exported room covers
+-- x = +-HW1, z = zBack1 .. DOCK; this adds the floor, roof, side / back / front walls of the bigger hall and a steel frame
+-- (uprights and three beam levels, web buildRacks rack frames) for every row the exported room doesn't have (row B on, and row A of
+-- the side blocks). Pure, so the test checks it.
+function R.Hall(lv)
 	local out = {}
+	local HW1, z01 = R.HallSize(1)
+	local HW, z0, rows = R.HallSize(lv)
+	if rows <= 1 then
+		return out
+	end
+	local z1 = R.DOCK
+	local function box(w, h, d, col, x, y, z, solid)
+		table.insert(out, { w, h, d, col, x, y, z, solid })
+	end
+	-- floor and roof over the new area: the deeper strip behind the old back wall, and the side strips for wider halls
+	if z0 < z01 then
+		box(HW * 2, 0.1, z01 - z0, "9ca3af", 0, -0.1, (z0 + z01) / 2, true)
+		box(HW * 2, 0.3, z01 - z0, "374151", 0, R.WH, (z0 + z01) / 2, true)
+	end
+	if HW > HW1 then
+		for _, sg in ipairs({ -1, 1 }) do
+			local w, x = HW - HW1, sg * (HW1 + HW) / 2
+			box(w, 0.1, z1 - z01, "9ca3af", x, -0.1, (z01 + z1) / 2, true)
+			box(w, 0.3, z1 - z01, "374151", x, R.WH, (z01 + z1) / 2, true)
+			box(w, R.WH, 0.3, "e5e7eb", x, 0, z1 + 0.15, true) -- entrance wall carried to the new corner
+		end
+	end
+	-- walls: sides over the full length, the back wall
+	for _, sg in ipairs({ -1, 1 }) do
+		box(0.3, R.WH, z1 - z0, "e5e7eb", sg * (HW + 0.15), 0, (z0 + z1) / 2, true)
+	end
+	box(HW * 2 + 0.6, R.WH, 0.3, "e5e7eb", 0, 0, z0 - 0.15, true)
+	-- rack frames for every new row: 11 uprights (front and back in one post), 3 beam levels
+	for r = 1, rows - 1 do
+		local z = rowZ(r)
+		for b = 0, R.BAYS do
+			box(0.12, R.RACKH, R.RACKD, "1d4ed8", bayX(0, r) - R.BW / 2 + b * R.BW, 0, z, false)
+		end
+		for l = 0, 2 do
+			box(R.BAYS * R.BW, 0.12, R.RACKD, "f97316", bayX(0, r) - R.BW / 2 + R.BAYS * R.BW / 2, 0.08 + l * R.LVH, z, false)
+		end
+	end
+	return out
+end
+-- the exported room's parts that the bigger hall replaces (studs, relative to the room origin): its back wall and plinth when the
+-- hall is deeper, its side walls and plinths when it is wider
+function R.HideOld(rel, size, lv)
+	local HW1, z01 = R.HallSize(1)
+	local HW, z0 = R.HallSize(lv)
+	local SC = R.SC
+	if z0 < z01 and size.X > HW1 * SC and size.Z < 2 and math.abs(rel.Z - z01 * SC) < 2 then
+		return true
+	end
+	if HW > HW1 and size.Z > 60 and size.X < 2 and math.abs(math.abs(rel.X) - HW1 * SC) < 2 then
+		return true
+	end
+	return false
+end
+function R.Boxes(lay, tpuF, rows)
+	local out = {}
+	rows = rows or R.ROWS
 	for _, B in ipairs(lay.bays) do
-		if B.row < R.ROWS then
+		if B.row < rows then
 			local kd, lv = R.Kind(B.g, tpuF), math.max(1, math.ceil(B.f * 3 - 1e-9))
-			local x, z, tint = bayX(B.bay), rowZ(B.row), R.Tint(B.g)
+			local x, z, tint = bayX(B.bay, B.row), rowZ(B.row), R.Tint(B.g)
 			for l = 0, lv - 1 do
 				local y = 0.2 + l * R.LVH
 				local part = l == lv - 1 and math.max(0.34, B.f * 3 - (lv - 1)) or 1
@@ -36896,6 +36978,14 @@ end
 
 -- pooled drawing ------------------------------------------------------------------------------------------------------------
 local pool, labels, folder, sig = {}, {}, nil, nil
+local hall, hallSig = {}, nil
+-- web lcRowName: A..Z, AA..AZ, BA..
+function R.RowName(r)
+	local function nm(i)
+		return i < 26 and string.char(65 + i) or (nm(i // 26 - 1) .. string.char(65 + i % 26))
+	end
+	return nm(r)
+end
 local function getPart(i)
 	local p = pool[i]
 	if not p then
@@ -36950,6 +37040,13 @@ function R.Sync(s, model, origin, ci)
 			sig = nil
 			hide()
 		end
+		if hallSig then
+			hallSig = nil
+			for _, p in ipairs(hall) do
+				p:Destroy()
+			end
+			hall = {}
+		end
 		return
 	end
 	local low = false
@@ -36983,7 +37080,32 @@ function R.Sync(s, model, origin, ci)
 	end
 	hide()
 	local SC, base = R.SC, CFrame.new(origin)
-	for i, b in ipairs(R.Boxes(lay)) do
+	local rows = R.Rows(L.lv)
+	-- the hall grows with the level (web W.rows / HW / zBack): hide the exported walls it replaces, draw the bigger hall once per level
+	if hallSig ~= tostring(model) .. "|" .. rows then
+		hallSig = tostring(model) .. "|" .. rows
+		for _, p in ipairs(hall) do
+			p:Destroy()
+		end
+		hall = {}
+		for _, d in ipairs(model:GetDescendants()) do
+			if d:IsA("BasePart") and R.HideOld(d.Position - origin, d.Size, L.lv) then
+				d.Transparency, d.CanCollide, d.CanQuery = 1, false, false
+			end
+		end
+		for _, b in ipairs(R.Hall(L.lv)) do
+			local p = Instance.new("Part")
+			p.Anchored, p.CanTouch, p.CastShadow = true, false, false
+			p.CanCollide, p.CanQuery = b[8], b[8]
+			p.Material = b[8] and Enum.Material.Concrete or Enum.Material.Metal
+			p.Size = Vector3.new(b[1] * SC, b[2] * SC, b[3] * SC)
+			p.CFrame = base * CFrame.new(b[5] * SC, (b[6] + b[2] / 2) * SC, b[7] * SC)
+			p.Color = Color3.fromHex(b[4])
+			p.Parent = folder
+			table.insert(hall, p)
+		end
+	end
+	for i, b in ipairs(R.Boxes(lay, nil, rows)) do
 		local p = getPart(i)
 		p.Shape = b[1] == "c" and Enum.PartType.Cylinder or Enum.PartType.Block
 		p.Color = Color3.fromHex(b[5])
@@ -37000,23 +37122,25 @@ function R.Sync(s, model, origin, ci)
 	end
 	local n = 0
 	for _, it in ipairs(lay.items) do
-		if it.row < R.ROWS then
+		if it.row < rows then
 			n += 1
 			local e = getLabel(n)
 			e.p.Size = Vector3.new((R.BW - 0.2) * SC, 0.62 * SC, 0.05 * SC)
-			e.p.CFrame = base * CFrame.new(bayX(it.bay) * SC, (R.RACKH - 0.35) * SC, (rowZ(it.row) + R.RACKD / 2 + 0.08) * SC)
+			e.p.CFrame = base * CFrame.new(bayX(it.bay, it.row) * SC, (R.RACKH - 0.35) * SC, (rowZ(it.row) + R.RACKD / 2 + 0.08) * SC)
 			e.p.Color = Color3.fromHex("f8fafc")
 			e.t.TextColor3 = Color3.fromHex("0f172a")
 			e.t.Text = ("%s\n%s · %d t"):format(Data.Goods[it.g] and Data.Goods[it.g].name or it.g, qty(it.q), math.floor(it.t + 0.5))
 			e.p.Parent = folder
 		end
 	end
-	if (tonumber(L.lv) or 1) > R.ROWS then
+	if (tonumber(L.lv) or 1) > R.MAXR then
+		-- web: past MAXR rows the rest is in the annex (sign on the back wall)
 		n += 1
 		local e = getLabel(n)
+		local _, z0 = R.HallSize(L.lv)
 		e.p.Size = Vector3.new(8 * SC, 1.3 * SC, 0.05 * SC)
-		e.p.CFrame = base * CFrame.new(0, 6.5 * SC, (-(R.ROWS * R.ROWP) - 2 + 0.3) * SC)
-		e.t.Text = "Rows B+ in the annex\nSee the computer for every location"
+		e.p.CFrame = base * CFrame.new(0, 6.5 * SC, (z0 + 0.3) * SC)
+		e.t.Text = "Rows " .. R.RowName(R.MAXR) .. "+ in the annex\nSee the computer for every location"
 		e.p.Color = Color3.fromHex("7c2d12")
 		e.t.TextColor3 = Color3.new(1, 1, 1)
 		e.p.Parent = folder
@@ -41365,7 +41489,8 @@ return MK
 -- (never yours), one every 2 game days, each base grows by one building every 2 game days up to 40. Display only: no cash or goods.
 -- Up/Demolish take a kind (the lowest-level one of that kind) or a building's index in s.mb.b (web mbUpgrade/mbDemolish by id);
 -- a demolish that leaves life support short warns first (M.DemoWarn) and needs a second tap.
--- Not ported: the Mars globe and shared online Mars list (AI bases are listed in the Space phone instead).
+-- Globe spots: every building has lng/lat (web mbBuild); build takes "kind@lng,lat" checked by M.Spot (web mbSpot, 2° gap from
+-- your and other players' buildings, |lat| <= 80); old saves get spots once (M.Pos / M.AutoSpot). The globe is Shared/MarsGlobe.lua.
 local Data = require(script.Parent:WaitForChild("GameData"))
 local M = {}
 local H = 3600
@@ -41602,6 +41727,17 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		return false, "Only a player government or a licensed company can build on Mars"
 	end
 	if a == "build" then
+		-- web mbBuild(lng, lat): "kind@lng,lat" places at a globe spot (checked with mbSpot); a bare kind takes the next free spot
+		local lng, lat
+		if type(x) == "string" then
+			local k, a1, a2 = x:match("^(%a+)@(-?[%d%.]+),(-?[%d%.]+)$")
+			if k then
+				x, lng, lat = k, tonumber(a1), tonumber(a2)
+				if not (lng and lat and lng == lng and lat == lat and math.abs(lng) <= 180 and math.abs(lat) <= 90) then
+					return false, "Pick a spot on the planet"
+				end
+			end
+		end
 		local K = M.K[x]
 		if not K then
 			return false, "Pick a building"
@@ -41610,8 +41746,19 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		elseif s.cash < K[3] then
 			return false, K[1] .. " costs " .. money(K[3])
 		end
+		M.Pos(s)
+		local others = M.Others and M.Others(s) or {}
+		if lng then
+			lng, lat = M.R3(lng), M.R3(lat)
+			local why = M.Spot(lng, lat, m.b, others)
+			if why ~= "" then
+				return false, why
+			end
+		else
+			lng, lat = M.AutoSpot(m.b, others, M.Seed(s))
+		end
 		s.cash -= K[3]
-		table.insert(m.b, { k = x, lv = 1, at = os.time() })
+		table.insert(m.b, { k = x, lv = 1, at = os.time(), lng = lng, lat = lat })
 		return true, K[2] .. " " .. K[1] .. " built on Mars"
 	elseif a == "up" or a == "demo" then
 		if x == "ics" then
@@ -41682,6 +41829,75 @@ local function spH(u)
 		h = (h * 16777619) % 4294967296
 	end
 	return h
+end
+M.spH = spH
+
+-- ===== globe spots (web mbSpot / mbBuild lng,lat; Roblox: AutoSpot for old saves and builds without a spot) =====
+M.GAP = 2 -- web MBCFG.gap (degrees)
+function M.R3(v)
+	return math.floor(v * 1000 + 0.5) / 1000 -- web +v.toFixed(3)
+end
+-- web mbSpot: "" when the spot is free; others = flat list of {lng, lat} from other players' bases
+function M.Spot(lng, lat, mine, others)
+	if math.abs(lat) > 80 then
+		return "Too close to the pole: the ice cap can't hold a building"
+	end
+	local cl = math.cos(math.rad(lat))
+	local function near(b)
+		local bl, ba = tonumber(b.lng), tonumber(b.lat)
+		return bl and ba and math.sqrt(((bl - lng) * cl) ^ 2 + (ba - lat) ^ 2) < M.GAP
+	end
+	for _, b in ipairs(others or {}) do
+		if near(b) then
+			return "Too close to another player's building"
+		end
+	end
+	for _, b in ipairs(mine or {}) do
+		if near(b) then
+			return "Too close to another building"
+		end
+	end
+	return ""
+end
+-- base centre for a save with no placed building: from the company / player name, like the web AI bases (mbAiObs lng0/lat0)
+function M.Seed(s)
+	return tostring(s.uid or s.name or s.co or "base")
+end
+function M.AutoSpot(mine, others, seed)
+	local l0, a0
+	for _, b in ipairs(mine or {}) do
+		if tonumber(b.lng) and tonumber(b.lat) then
+			l0, a0 = tonumber(b.lng), tonumber(b.lat)
+			break
+		end
+	end
+	if not l0 then
+		local h = spH("mb:" .. tostring(seed))
+		l0, a0 = h % 300 - 150, (h // 512) % 100 - 50
+	end
+	for i = 0, 4000 do
+		local r, t = M.GAP * 1.1 * math.sqrt(i), i * 2.4
+		local lat = math.clamp(a0 + r * math.sin(t), -78, 78)
+		local lng = l0 + r * math.cos(t) / math.max(0.3, math.cos(math.rad(lat)))
+		lng = (lng + 180) % 360 - 180
+		lng, lat = M.R3(lng), M.R3(lat)
+		if M.Spot(lng, lat, mine, others) == "" then
+			return lng, lat
+		end
+	end
+	return M.R3(l0), M.R3(a0)
+end
+-- old Roblox buildings (and the Command Station placed by Deep) get a spot once; returns true when any changed
+function M.Pos(s)
+	local m = M.S(s)
+	local ch = false
+	for _, b in ipairs(m.b) do
+		if type(b) == "table" and not (tonumber(b.lng) and tonumber(b.lat)) then
+			b.lng, b.lat = M.AutoSpot(m.b, nil, M.Seed(s))
+			ch = true
+		end
+	end
+	return ch
 end
 local function countries()
 	return require(script.Parent:WaitForChild("Diplomacy")).COUNTRIES
@@ -41762,12 +41978,18 @@ function M.AiObs(s, now)
 		if type(x) == "table" and type(x.c) == "string" then
 			local at = tonumber(x.at) or now
 			local n = math.clamp(M.AI.b0 + math.floor(math.max(0, now - at) / (M.AI.grow * H)), M.AI.b0, M.AI.bMax)
-			local cnt = {}
+			local cnt, bs = {}, {}
+			-- web mbAiObs: base centre from spH("mbai:"..c), buildings on a spiral around it
+			local h = spH("mbai:" .. x.c)
+			local lng0, lat0 = h % 300 - 150, (h // 512) % 100 - 50
 			for j = 0, n - 1 do
-				local k = j < 2 and (j == 1 and "lander" or "hab") or M.KS[spH(x.c .. ":" .. j) % #M.KS + 1]
+				local q = spH(x.c .. ":" .. j)
+				local k = j < 2 and (j == 1 and "lander" or "hab") or M.KS[q % #M.KS + 1]
 				cnt[k] = (cnt[k] or 0) + 1
+				local r, t = 2.2 * math.sqrt(j + 1), j * 2.4 + (q % 100) / 100
+				table.insert(bs, { k = k, lng = M.R3(lng0 + r * math.cos(t) / math.max(0.3, math.cos(math.rad(lat0)))), lat = M.R3(math.clamp(lat0 + r * math.sin(t), -78, 78)) })
 			end
-			table.insert(out, { c = x.c, at = at, n = n, cnt = cnt })
+			table.insert(out, { c = x.c, at = at, n = n, cnt = cnt, b = bs })
 		end
 	end
 	return out
@@ -41788,6 +42010,7 @@ function M.Tick(s, log)
 	if not m.crew then
 		return
 	end
+	pcall(M.Pos, s)
 	if not m.inT then
 		m.inT = now
 		return
@@ -41818,6 +42041,452 @@ return M
         </Properties>
       </Item>
       <Item class="ModuleScript" referent="79">
+        <Properties>
+          <string name="Name">MarsGlobe</string>
+          <string name="Source"><![CDATA[-- Mars globe (web parts/mars-globe.js: mgOpen / mgSync / mgHud / mgBar / mgCard / mgFly / mgStorm / mgSun / mgAtmo).
+-- Client only, opened lazily from the Space phone Mars base card. A 3D Mars in a ViewportFrame:
+--   your buildings (s.mb.b lng/lat, Shared/Mars.lua) bright, other players' bases from the shared SpaceNet list (attribute MARSB,
+--   p = "k|lng|lat", web marsb/{uid}.b) and AI government bases (Mars.AiObs b) dimmed, the 16 Mars sites (web COLP.mars sites),
+--   a green terraform tint (web layer "terra": opacity min(.25, tf/400)), the sun side lit (web mgSun), dust storms (web mgStorm,
+--   about one sol in six) as a haze, the base status panel (web mgHud) and the building bar (web mgBar): pick a kind, tap the
+--   planet to build there ("kind@lng,lat", the server checks the spot with Mars.Spot and the price). Tap a building for its card
+--   (web mgCard: level, output, invested, refund, Upgrade / Demolish by index@at). Drag to turn, wheel or -/+ to zoom.
+-- Parts are pooled and recoloured on refresh; low graphics: no sites, no other players' buildings past 300, no haze or tint shells.
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RS = game:GetService("ReplicatedStorage")
+local Http = game:GetService("HttpService")
+local Shared = script.Parent
+local Mars = require(Shared:WaitForChild("Mars"))
+
+local M = {}
+M.R = 50
+M.DAY = 3600 -- one game day (web DAYMS) = one real hour on Roblox
+-- web COLP.mars sites [name, ore, x, y] -> lng = (x - .5) * 360, lat = (.5 - y) * 170 (web mgStyle sites)
+M.SITES = { { "Olympus Mons", 0.15, 0.4 }, { "Valles Marineris", 0.45, 0.53 }, { "Hellas Basin", 0.75, 0.72 }, { "Jezero Crater", 0.68, 0.38 }, { "Gale Crater", 0.86, 0.53 }, { "Utopia Planitia", 0.72, 0.24 },
+	{ "Elysium", 0.9, 0.4 }, { "Arcadia Planitia", 0.2, 0.24 }, { "Tharsis", 0.28, 0.45 }, { "Syrtis Major", 0.6, 0.47 }, { "Argyre", 0.45, 0.82 }, { "Noctis Labyrinthus", 0.34, 0.58 },
+	{ "Acidalia Planitia", 0.52, 0.17 }, { "Chryse Planitia", 0.4, 0.32 }, { "Isidis Planitia", 0.8, 0.6 }, { "Amazonis Planitia", 0.08, 0.55 } }
+-- marker colours per kind (web MG3 parts main colour)
+M.COL = { hab = "7dd3fc", green = "4ade80", lander = "fbbf24", solar = "1e3a8a", ice = "f97316", lab = "e2e8f0", mast = "ef4444", oxy = "38bdf8", food = "d97706", rover = "cbd5e1", ics = "818cf8" }
+
+local V = { yaw = 1, pitch = 0.3, zoom = 1, sel = nil, pick = nil, gui = nil, pool = {}, conns = {} }
+
+local function low()
+	local ok, q = pcall(function()
+		return UserSettings():GetService("UserGameSettings").SavedQualityLevel.Value
+	end)
+	q = ok and tonumber(q) or 0
+	return q >= 1 and q <= 3
+end
+local function imul(a, b) -- Math.imul as unsigned 32-bit
+	local lo = (a % 65536) * b
+	local hi = ((a // 65536) * (b % 65536)) % 65536 * 65536
+	return (lo + hi) % 4294967296
+end
+-- web mgStorm: 0 on most sols, else a storm strength 0..1 across the sol
+function M.Storm(now)
+	local n = math.floor(now / M.DAY)
+	local h = imul(bit32.bxor(n % 4294967296, 0x5bd1e995), 2654435761)
+	if h % 6 ~= 0 then
+		return 0
+	end
+	return math.sin(math.pi * (now % M.DAY) / M.DAY) ^ 0.6
+end
+-- web mgSun: the longitude under the sun
+function M.SunLng(now)
+	return ((180 - (now % M.DAY) / M.DAY * 360) % 360 + 540) % 360 - 180
+end
+function M.P(lng, lat, r)
+	local a, b = math.rad(lng), math.rad(lat)
+	r = r or M.R
+	return Vector3.new(r * math.cos(b) * math.sin(a), r * math.sin(b), r * math.cos(b) * math.cos(a))
+end
+function M.LL(v)
+	local u = v.Unit
+	return math.deg(math.atan2(u.X, u.Z)), math.deg(math.asin(math.clamp(u.Y, -1, 1)))
+end
+-- web mbO list: other players' bases (MARSB) and the AI government bases, each {c, n, b = {{k, lng, lat}}}
+function M.Others(s, me)
+	local out = {}
+	local ok, l = pcall(function()
+		return Http:JSONDecode(RS:GetAttribute("MARSB") or "[]")
+	end)
+	for _, r in ipairs(ok and type(l) == "table" and l or {}) do
+		if type(r) == "table" and r.u ~= me and type(r.p) == "table" then
+			table.insert(out, { c = tostring(r.c or "?"), n = tostring(r.n or ""), b = r.p })
+		end
+	end
+	for _, o in ipairs(Mars.AiObs(s)) do
+		table.insert(out, { c = o.c, n = "AI government", b = o.b or {}, ai = true })
+	end
+	return out
+end
+
+local function mk(c, props, parent)
+	local o = Instance.new(c)
+	for k, v in pairs(props) do
+		o[k] = v
+	end
+	o.Parent = parent
+	return o
+end
+local function cam()
+	local d = 170 / V.zoom
+	return CFrame.lookAt(M.P(math.deg(V.yaw), math.deg(V.pitch), d), Vector3.zero)
+end
+local function part(i)
+	local p = V.pool[i]
+	if not p then
+		p = mk("Part", { Anchored = true, CanCollide = false, CanTouch = false, CanQuery = false, CastShadow = false, Material = Enum.Material.SmoothPlastic }, V.world)
+		V.pool[i] = p
+	end
+	p.Parent = V.world
+	return p
+end
+
+-- redraw: every marker from the pool (web mgSync + mg3Data), the tint and haze shells (web terra / dust layers), the light (web mgAtmo)
+function M.Draw(kit)
+	if not (V.vp and V.vp.Parent) then
+		return
+	end
+	local s = kit.get()
+	local now = os.time()
+	local lo = low()
+	local mb = Mars.S(table.clone(s))
+	local n = 0
+	V.marks = {}
+	local function mark(lng, lat, col, sz, tr, info)
+		lng, lat = tonumber(lng), tonumber(lat)
+		if not (lng and lat) then
+			return
+		end
+		n += 1
+		local p = part(n)
+		p.Shape = Enum.PartType.Block
+		p.Size = Vector3.new(sz, sz * 1.4, sz)
+		local pos = M.P(lng, lat, M.R + sz * 0.6)
+		p.CFrame = CFrame.lookAt(pos, pos * 2) * CFrame.Angles(-math.pi / 2, 0, 0)
+		p.Color = Color3.fromHex(col)
+		p.Transparency = tr
+		p.Material = tr > 0 and Enum.Material.SmoothPlastic or Enum.Material.Neon
+		if info then
+			info.pos = pos
+			table.insert(V.marks, info)
+		end
+	end
+	-- the 16 Mars sites (web layer "site": small pale dots)
+	if not lo then
+		for _, q in ipairs(M.SITES) do
+			mark((q[2] - 0.5) * 360, (0.5 - q[3]) * 170, "fef3c7", 0.5, 0.35)
+		end
+	end
+	local me = Players.LocalPlayer and Players.LocalPlayer.UserId
+	local cap = lo and 300 or 3000
+	for _, o in ipairs(M.Others(s, me)) do
+		for _, b in ipairs(o.b) do
+			if n >= cap then
+				break
+			end
+			local K = Mars.K[b.k]
+			mark(b.lng, b.lat, M.COL[b.k] or "94a3b8", 1.1, 0.45, { o = o, b = b, name = K and K[1] or "Command Station" })
+		end
+	end
+	for i, b in ipairs(mb.b) do
+		local big = b.k == "ics"
+		local sel = V.sel and V.sel.i == i
+		mark(b.lng, b.lat, sel and "ffffff" or (M.COL[b.k] or "e2e8f0"), (big and 2.6 or 1.5) + (sel and 0.6 or 0), 0, { i = i, b = b })
+	end
+	for i = n + 1, #V.pool do
+		V.pool[i].Parent = nil
+	end
+	-- terraform tint and dust haze (web "terra" opacity min(.25, tf/400), "dust" .06 + .3 x storm)
+	local tf = Mars.Pct(s)
+	local st = M.Storm(now)
+	V.terra.Transparency = lo and 1 or (1 - math.min(0.25, tf / 400))
+	V.dust.Transparency = lo and 1 or (1 - (0.06 + 0.3 * st))
+	local sun = M.P(M.SunLng(now), 0, 1)
+	V.vp.LightDirection = -sun
+	V.vp.LightColor = Color3.fromHex(st > 0.15 and "e0a070" or "ffe2c4")
+	V.cam.CFrame = cam()
+	-- base status (web mgHud)
+	local L, e = Mars.Life(s), Mars.Eco(s)
+	local lines = {
+		("🏗️ Buildings %d / %d"):format(#mb.b, Mars.C.max),
+		("👩‍🚀 Colonists %d"):format(L.pop),
+		("💰 Income %s/day"):format(kit.money(e.day)),
+		("🔆 Power %d / %d"):format(e.pw, e.need),
+		("🫧 Habitability %s"):format(L.hab > 0 and (math.floor(100 * L.ok / L.hab) .. "%") or "–"),
+		("🫁 Air %d/%d · 🥫 Food %d/%d · 🧊 Water %d/%d"):format(math.floor(L.cap.air), math.floor(L.hab), math.floor(L.cap.food), math.floor(L.hab), math.floor(L.cap.water), math.floor(L.hab)),
+		("🌱 Terraformed %d%%"):format(math.floor(tf)),
+		(math.cos(math.rad(math.deg(V.yaw) - M.SunLng(now))) > -0.05 and "☀️ Daytime" or "🌙 Night") .. " · " .. (st > 0.15 and ("🌪️ Dust storm " .. math.floor(st * 100 + 0.5) .. "%") or "Clear sky"),
+	}
+	for _, b in ipairs(mb.b) do
+		if b.k == "solar" then
+			table.insert(lines, ("🧹 Panel dust %d%%"):format(math.floor(Mars.DustAvg(s) * 100 + 0.5)))
+			break
+		end
+	end
+	if V.pick then
+		table.insert(lines, ("👆 Tap the planet to place your %s (tap it again below to cancel)"):format(Mars.K[V.pick][1]))
+	end
+	V.hud.Text = table.concat(lines, "\n")
+end
+
+-- nearest marker within 20 px, else the planet spot under the tap (ray against the sphere)
+local function rayAt(px, py)
+	local sz = V.vp.AbsoluteSize
+	local cf = V.cam.CFrame
+	local tanH = math.tan(math.rad(V.cam.FieldOfView) / 2)
+	local x = (px - sz.X / 2) / (sz.Y / 2) * tanH
+	local y = -(py - sz.Y / 2) / (sz.Y / 2) * tanH
+	return cf.Position, cf:VectorToWorldSpace(Vector3.new(x, y, -1)).Unit
+end
+local function pickMark(px, py)
+	local sz = V.vp.AbsoluteSize
+	local cf = V.cam.CFrame
+	local tanH = math.tan(math.rad(V.cam.FieldOfView) / 2)
+	local best, bd = nil, 20
+	for _, m in ipairs(V.marks or {}) do
+		local lp = cf:PointToObjectSpace(m.pos)
+		-- only the near side of the planet
+		if lp.Z < -1 and m.pos:Dot(cf.Position - m.pos) > 0 then
+			local sx = sz.X / 2 + (lp.X / -lp.Z) / tanH * (sz.Y / 2)
+			local sy = sz.Y / 2 - (lp.Y / -lp.Z) / tanH * (sz.Y / 2)
+			local d = math.sqrt((sx - px) ^ 2 + (sy - py) ^ 2)
+			if d < bd then
+				best, bd = m, d
+			end
+		end
+	end
+	return best
+end
+function M.Hit(o, d, r)
+	local b = o:Dot(d)
+	local c = o:Dot(o) - r * r
+	local disc = b * b - c
+	if disc < 0 then
+		return nil
+	end
+	local t = -b - math.sqrt(disc)
+	return t > 0 and o + d * t or nil
+end
+
+-- the card (web mgCard / mgCardO)
+local function card(kit)
+	local c = V.card
+	for _, ch in ipairs(c:GetChildren()) do
+		if ch:IsA("GuiObject") then
+			ch:Destroy()
+		end
+	end
+	local m = V.sel
+	if not m then
+		c.Visible = false
+		return
+	end
+	local n = 0
+	local function t(txt, col, size)
+		n += 1
+		mk("TextLabel", { BackgroundTransparency = 1, Text = txt, TextWrapped = true, TextSize = size or 12, Font = size and Enum.Font.GothamBold or Enum.Font.Gotham, TextColor3 = Color3.fromHex(col or "e5e7eb"), TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = n }, c)
+	end
+	local function b(txt, col, fn)
+		n += 1
+		local x = mk("TextButton", { Text = txt, TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.fromHex(col), Size = UDim2.new(1, 0, 0, 30), LayoutOrder = n }, c)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, x)
+		x.Activated:Connect(fn)
+	end
+	c.Visible = true
+	local bd = m.b
+	if m.o then
+		t(("%s %s"):format(Mars.K[bd.k] and Mars.K[bd.k][2] or "🛰️", m.name), "ffffff", 14)
+		t(m.o.c .. (m.o.n ~= "" and (" · " .. m.o.n) or ""), "fdba74")
+		t(("%.1f°, %.1f°"):format(tonumber(bd.lat) or 0, tonumber(bd.lng) or 0), "cbd5e1")
+		return
+	end
+	if bd.k == "ics" then
+		t("🛰️ Interplanetary Command Station", "c4b5fd", 14)
+		t(("Level %d · %.1f°, %.1f°"):format(bd.lv or 1, bd.lat or 0, bd.lng or 0), "cbd5e1")
+		t("Upgrade it, send probes and open the galaxy map from the Galaxy app.", "cbd5e1")
+		return
+	end
+	local K = Mars.K[bd.k]
+	if not K then
+		return
+	end
+	t(K[2] .. " " .. K[1], "ffffff", 14)
+	t(K[4])
+	t(("Built %s · %.1f°, %.1f°"):format(tonumber(bd.at) and os.date("%Y-%m-%d", bd.at) or "long ago", bd.lat or 0, bd.lng or 0), "cbd5e1")
+	t(("Level %d / %d · output ×%.1f · invested %s · demolish refund %s"):format(bd.lv or 1, Mars.UP.max, Mars.W(bd), kit.money(Mars.Spent(bd)), kit.money(math.floor(Mars.Spent(bd) * Mars.C.refund + 0.5))), "cbd5e1")
+	local id = m.i .. "@" .. math.floor(tonumber(bd.at) or 0)
+	if (bd.lv or 1) < Mars.UP.max then
+		b(("⬆ Upgrade to level %d · %s"):format((bd.lv or 1) + 1, kit.money(Mars.UpCost(bd))), "7c3aed", function()
+			kit.act("mars", "up", id)
+		end)
+	end
+	b("🧨 Demolish", "b91c1c", function()
+		kit.act("mars", "demo", id)
+		V.sel = nil
+	end)
+end
+
+-- kit = {get = function() return state end, act = act (remote), money = money}
+function M.Open(kit)
+	M.Close()
+	local gui = mk("ScreenGui", { Name = "MeridiaMars", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 60 }, Players.LocalPlayer:WaitForChild("PlayerGui"))
+	V.gui = gui
+	local vp = mk("ViewportFrame", { BackgroundColor3 = Color3.fromHex("05060d"), Size = UDim2.fromScale(1, 1), Ambient = Color3.fromHex("3a2430"), LightColor = Color3.fromHex("ffe2c4") }, gui)
+	V.vp = vp
+	V.world = mk("WorldModel", {}, vp)
+	V.cam = mk("Camera", { FieldOfView = 45 }, vp)
+	vp.CurrentCamera = V.cam
+	mk("Part", { Shape = Enum.PartType.Ball, Size = Vector3.one * M.R * 2, Anchored = true, Color = Color3.fromHex("c1653a"), Material = Enum.Material.Sand }, V.world)
+	V.terra = mk("Part", { Shape = Enum.PartType.Ball, Size = Vector3.one * (M.R * 2 + 0.3), Anchored = true, Color = Color3.fromHex("22c55e"), Material = Enum.Material.SmoothPlastic, Transparency = 1 }, V.world)
+	V.dust = mk("Part", { Shape = Enum.PartType.Ball, Size = Vector3.one * (M.R * 2 + 3), Anchored = true, Color = Color3.fromHex("b0602f"), Material = Enum.Material.SmoothPlastic, Transparency = 1 }, V.world)
+	-- start over your base (web mgFly)
+	local mb = Mars.S(table.clone(kit.get()))
+	local b0 = mb.b[1]
+	if b0 and tonumber(b0.lng) then
+		V.yaw, V.pitch = math.rad(b0.lng), math.rad(b0.lat)
+	end
+	local top = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0, 8, 0, 48), Size = UDim2.new(1, -16, 0, 30) }, gui)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, top)
+	local function btn(parent, txt, col, fn)
+		local x = mk("TextButton", { Text = txt, TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.fromHex(col), Size = UDim2.new(0, 0, 0, 30), AutomaticSize = Enum.AutomaticSize.X }, parent)
+		mk("UICorner", { CornerRadius = UDim.new(1, 0) }, x)
+		mk("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, x)
+		x.Activated:Connect(fn)
+		return x
+	end
+	mk("TextLabel", { BackgroundTransparency = 1, Text = "🔴 Mars", TextSize = 18, Font = Enum.Font.GothamBold, TextColor3 = Color3.fromHex("fde68a"), Size = UDim2.new(0, 70, 0, 30) }, top)
+	btn(top, "🎯 My base", "c2410c", function()
+		local l = Mars.S(table.clone(kit.get())).b[1]
+		if l and tonumber(l.lng) then
+			V.yaw, V.pitch, V.zoom = math.rad(l.lng), math.rad(l.lat), 2.2
+		end
+		M.Draw(kit)
+	end)
+	btn(top, "−", "1f2937", function()
+		V.zoom = math.max(0.6, V.zoom / 1.25)
+		M.Draw(kit)
+	end)
+	btn(top, "+", "1f2937", function()
+		V.zoom = math.min(5, V.zoom * 1.25)
+		M.Draw(kit)
+	end)
+	btn(top, "✕ Close", "374151", function()
+		M.Close()
+	end)
+	V.hud = mk("TextLabel", { BackgroundColor3 = Color3.fromHex("120c10"), BackgroundTransparency = 0.38, Position = UDim2.new(0, 8, 0, 86), Size = UDim2.new(0, 260, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextColor3 = Color3.fromHex("fde68a"), TextSize = 12, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, Text = "" }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(0, 12) }, V.hud)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, V.hud)
+	V.card = mk("Frame", { BackgroundColor3 = Color3.fromHex("120c10"), BackgroundTransparency = 0.18, Position = UDim2.new(1, -8, 0, 86), AnchorPoint = Vector2.new(1, 0), Size = UDim2.new(0, 260, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Visible = false }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(0, 12) }, V.card)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10) }, V.card)
+	mk("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, V.card)
+	-- the building bar (web mgBar)
+	local bar = mk("ScrollingFrame", { BackgroundColor3 = Color3.fromHex("120c10"), BackgroundTransparency = 0.38, Position = UDim2.new(0, 8, 1, -10), AnchorPoint = Vector2.new(0, 1), Size = UDim2.new(1, -16, 0, 48), CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X, ScrollBarThickness = 3 }, gui)
+	mk("UICorner", { CornerRadius = UDim.new(0, 14) }, bar)
+	mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 8) }, bar)
+	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, bar)
+	local function bars()
+		for _, ch in ipairs(bar:GetChildren()) do
+			if ch:IsA("TextButton") then
+				ch:Destroy()
+			end
+		end
+		local cnt = {}
+		for _, b in ipairs(Mars.S(table.clone(kit.get())).b) do
+			cnt[b.k] = (cnt[b.k] or 0) + 1
+		end
+		for _, k in ipairs(Mars.ORDER) do
+			local K = Mars.K[k]
+			btn(bar, ("%s %s%s · %s"):format(K[2], K[1], cnt[k] and (" ×" .. cnt[k]) or "", kit.money(K[3])), V.pick == k and "c2410c" or "2a1d24", function()
+				V.pick = V.pick ~= k and k or nil
+				bars()
+				M.Draw(kit)
+			end)
+		end
+	end
+	V.bars = bars
+	bars()
+	local drag, moved, last = false, 0, nil
+	table.insert(V.conns, vp.InputBegan:Connect(function(io)
+		if io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch then
+			drag, moved, last = true, 0, io.Position
+		elseif io.UserInputType == Enum.UserInputType.MouseWheel then
+			V.zoom = math.clamp(V.zoom * (io.Position.Z > 0 and 1.15 or 1 / 1.15), 0.6, 5)
+			V.cam.CFrame = cam()
+		end
+	end))
+	table.insert(V.conns, UIS.InputChanged:Connect(function(io)
+		if drag and last and (io.UserInputType == Enum.UserInputType.MouseMovement or io.UserInputType == Enum.UserInputType.Touch) then
+			local d = io.Position - last
+			last = io.Position
+			moved += math.abs(d.X) + math.abs(d.Y)
+			V.yaw -= d.X * 0.006 / V.zoom
+			V.pitch = math.clamp(V.pitch + d.Y * 0.006 / V.zoom, -1.4, 1.4)
+			V.cam.CFrame = cam()
+		end
+	end))
+	table.insert(V.conns, UIS.InputEnded:Connect(function(io)
+		if drag and (io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch) then
+			drag = false
+			if moved < 6 then
+				local p = io.Position - Vector3.new(vp.AbsolutePosition.X, vp.AbsolutePosition.Y, 0)
+				if V.pick then
+					-- web map click with MG.pick: mbBuild(lng, lat); the server re-checks spot, kind and cash
+					local o, d = rayAt(p.X, p.Y)
+					local hit = M.Hit(o, d, M.R)
+					if hit then
+						local lng, lat = M.LL(hit)
+						kit.act("mars", "build", ("%s@%.3f,%.3f"):format(V.pick, lng, lat))
+						V.pick = nil
+						task.delay(0.6, function()
+							pcall(bars)
+							pcall(M.Draw, kit)
+						end)
+					end
+				else
+					V.sel = pickMark(p.X, p.Y)
+					card(kit)
+				end
+				M.Draw(kit)
+			end
+		end
+	end))
+	M.Draw(kit)
+	-- follow the save and the shared list while open (web mgFxTick / MBO onSnapshot)
+	local alive = gui
+	task.spawn(function()
+		while V.gui == alive do
+			task.wait(2)
+			if V.gui ~= alive then
+				break
+			end
+			pcall(M.Draw, kit)
+			if V.sel and V.sel.i then
+				local b = Mars.S(table.clone(kit.get())).b[V.sel.i]
+				V.sel = b and { i = V.sel.i, b = b } or nil
+				pcall(card, kit)
+			end
+		end
+	end)
+end
+function M.Close()
+	for _, c in ipairs(V.conns) do
+		c:Disconnect()
+	end
+	V.conns = {}
+	if V.gui then
+		V.gui:Destroy()
+	end
+	V.gui, V.vp, V.pool, V.marks, V.sel, V.pick = nil, nil, {}, {}, nil, nil
+end
+return M
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -41943,7 +42612,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">MissionCtl</string>
           <string name="Source"><![CDATA[-- Mission control screen (web spOpen / spDraw, index.html ~14390): Overview KPIs and the spaceport table, the Fleet orbit table
@@ -42095,7 +42764,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">MktDev</string>
           <string name="Source"><![CDATA[-- Dev market event (web dvmHtml / data-dev dvgo / dvstop) on the shared market. The handler (Main.server.lua mktdev) checks the
@@ -42135,7 +42804,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -42222,7 +42891,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -42237,7 +42906,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -43348,7 +44017,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">ObUI</string>
           <string name="Source"><![CDATA[-- Client-only bank sheets (web obTabs2 "an" Analytics with obChart, and "cu" Customers with the obCust detail sheet), shown under the
@@ -43544,7 +44213,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -44414,7 +45083,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -44805,7 +45474,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -44985,7 +45654,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -45716,7 +46385,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -46677,7 +47346,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -48528,7 +49197,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -48886,7 +49555,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -49333,7 +50002,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">PresDecor</string>
           <string name="Source"><![CDATA[-- Presidential office decor (web PRES_ITEMS kind "decor", presData items/inv, presBuy, presSpotOk, presAutoPlace, presWallSnap,
@@ -49668,7 +50337,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -50355,7 +51024,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="96">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">Pulse</string>
           <string name="Source"><![CDATA[-- Shared world pulse across every Roblox server (wave 7): the live strike feed and government announcements.
@@ -50689,7 +51358,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="97">
+      <Item class="ModuleScript" referent="98">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -51033,7 +51702,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="98">
+      <Item class="ModuleScript" referent="99">
         <Properties>
           <string name="Name">Report</string>
           <string name="Source"><![CDATA[-- Weekly empire report (web wrS, wrSeg, wrDay, wrHtml 12368-12392). Rules only; the card is the "📊 Report" tab of the Head
@@ -51296,7 +51965,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="99">
+      <Item class="ModuleScript" referent="100">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -51497,7 +52166,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="100">
+      <Item class="ModuleScript" referent="101">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -52206,7 +52875,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="101">
+      <Item class="ModuleScript" referent="102">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -52905,7 +53574,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="102">
+      <Item class="ModuleScript" referent="103">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -53127,7 +53796,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="103">
+      <Item class="ModuleScript" referent="104">
         <Properties>
           <string name="Name">Royo</string>
           <string name="Source"><![CDATA[-- Royalty offers between players (web royOfferPub / royoListen / royoOpen / royTake / royCancel, Firestore royoffer/{cityId}).
@@ -53349,7 +54018,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="104">
+      <Item class="ModuleScript" referent="105">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -53632,7 +54301,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="105">
+      <Item class="ModuleScript" referent="106">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -53747,7 +54416,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="106">
+      <Item class="ModuleScript" referent="107">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -54395,7 +55064,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="107">
+      <Item class="ModuleScript" referent="108">
         <Properties>
           <string name="Name">ShopPos</string>
           <string name="Source"><![CDATA[-- Map placement of shops (web entities / autoPos 3029 / ensurePositions 3046 / pickSpot / confirmPlace 3747, S.pos).
@@ -54645,7 +55314,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="108">
+      <Item class="ModuleScript" referent="109">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -55469,7 +56138,7 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="109">
+      <Item class="ModuleScript" referent="110">
         <Properties>
           <string name="Name">SmStore</string>
           <string name="Source"><![CDATA[-- Walk-in 3D supermarket and build mode (web parts/supermarket.js: build, bmToggle, palRender, ghost, bmMove, bmClick, bmKey).
@@ -55960,7 +56629,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="110">
+      <Item class="ModuleScript" referent="111">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -56262,7 +56931,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="111">
+      <Item class="ModuleScript" referent="112">
         <Properties>
           <string name="Name">SpaceNet</string>
           <string name="Source"><![CDATA[-- Shared space world across every Roblox server (wave 10). Web systems (index.html):
@@ -56288,7 +56957,7 @@ local Shared = script.Parent
 local function req(n)
 	return require(Shared:WaitForChild(n))
 end
-local N = { BACK = { 5, 15, 60, 300 }, PUB = 600, ASKEEP = 3600, ASMAX = 30, HMMAX = 20, SITEW = 4, MBGAP = 120, MBDAY = 86400, MBTTL = 30 * 86400 }
+local N = { BACK = { 5, 15, 60, 300 }, PUB = 600, ASKEEP = 3600, ASMAX = 30, HMMAX = 20, SITEW = 4, MBGAP = 120, MBPOS = 60, MBDAY = 86400, MBTTL = 30 * 86400 }
 local function whole(v)
 	v = tonumber(v)
 	if not v or v ~= v or v == math.huge or v == -math.huge then
@@ -56591,14 +57260,18 @@ function N.MarsRec(s, uid, name)
 	if type(m) ~= "table" or type(m.b) ~= "table" or (#m.b == 0 and not m.crew) then
 		return nil
 	end
-	local k = {}
+	local k, p = {}, {}
 	for _, b in ipairs(m.b) do
 		if type(b) == "table" and type(b.k) == "string" then
 			k[b.k] = (k[b.k] or 0) + 1
+			-- web mbPub b: ["k|lng|lat"] so other players see each building on the Mars globe (capped at N.MBPOS)
+			if #p < N.MBPOS and tonumber(b.lng) and tonumber(b.lat) then
+				table.insert(p, ("%s|%.2f|%.2f"):format(b.k, b.lng, b.lat))
+			end
 		end
 	end
 	local g = s.pol and (s.pol.r or -1) >= 1 and s.pol.c or nil
-	return { u = uid, n = clean(name, 20), c = g and clean(g) or ("🏢 " .. clean(name, 30)), k = k, nb = #m.b }
+	return { u = uid, n = clean(name, 20), c = g and clean(g) or ("🏢 " .. clean(name, 30)), k = k, nb = #m.b, p = p }
 end
 function N.MarsSig(r)
 	if not r then
@@ -56609,7 +57282,26 @@ function N.MarsSig(r)
 		table.insert(t, k .. v)
 	end
 	table.sort(t)
-	return r.c .. "|" .. table.concat(t, ",")
+	return r.c .. "|" .. table.concat(t, ",") .. "|" .. #(r.p or {})
+end
+
+-- shared record positions (untrusted: other servers wrote them): {k, lng, lat} with a known kind, finite, in range
+function N.MarsPos(p)
+	local out = {}
+	local Mars = req("Mars")
+	for _, q in ipairs(type(p) == "table" and p or {}) do
+		if #out >= N.MBPOS then
+			break
+		end
+		if type(q) == "string" then
+			local k, a, b = q:match("^(%a+)|(-?[%d%.]+)|(-?[%d%.]+)$")
+			a, b = tonumber(a), tonumber(b)
+			if k and (Mars.K[k] or k == "ics") and a and b and math.abs(a) <= 180 and math.abs(b) <= 90 then
+				table.insert(out, { k = k, lng = a, lat = b })
+			end
+		end
+	end
+	return out
 end
 
 -- ===== server =====
@@ -56822,6 +57514,7 @@ function N.Install(deps)
 			end
 		end
 	end
+	local mbList = {}
 	local function readMars()
 		if not st.mb or not okNow("mb") then
 			return
@@ -56843,13 +57536,27 @@ function N.Install(deps)
 						k[kk] = whole(n)
 					end
 				end
-				table.insert(list, { u = whole(v.u), n = clean(v.n, 20), c = clean(v.c), k = k, nb = whole(v.nb), at = whole(v.at) })
+				table.insert(list, { u = whole(v.u), n = clean(v.n, 20), c = clean(v.c), k = k, nb = whole(v.nb), at = whole(v.at), p = N.MarsPos(v.p) })
 			end
 		end
 		table.sort(list, function(a, b)
 			return a.nb > b.nb
 		end)
 		set("MARSB", list)
+		mbList = list
+	end
+	-- web mbSpot checks other players' buildings: the server checks a build spot against this server's last read
+	req("Mars").Others = function(s)
+		local me = CO.UidOf and CO.UidOf(s)
+		local out = {}
+		for _, r in ipairs(mbList) do
+			if r.u ~= me then
+				for _, q in ipairs(r.p or {}) do
+					table.insert(out, q)
+				end
+			end
+		end
+		return out
 	end
 	Players.PlayerRemoving:Connect(function(p)
 		sigAt[p.UserId], sig[p.UserId], mbAt[p.UserId], mbSig[p.UserId] = nil, nil, nil, nil
@@ -56957,7 +57664,7 @@ return N
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="112">
+      <Item class="ModuleScript" referent="113">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -57616,7 +58323,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="113">
+      <Item class="ModuleScript" referent="114">
         <Properties>
           <string name="Name">StockTabs</string>
           <string name="Source"><![CDATA[-- Stocks phone app tab layout (web mktApp 6742: the ph-seg row 📈 Stocks / 🪙 Crypto / ⏳ Futures / 👥 Players / 🚀 My IPO /
@@ -57681,7 +58388,7 @@ return ST
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="114">
+      <Item class="ModuleScript" referent="115">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -58572,7 +59279,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="115">
+      <Item class="ModuleScript" referent="116">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -59418,7 +60125,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="116">
+      <Item class="ModuleScript" referent="117">
         <Properties>
           <string name="Name">TravelUI</string>
           <string name="Source"><![CDATA[-- Travel app pieces kept out of Main.client.lua (lazily required): web rideOptions "🚗 Ride" tab and the full LUX list (luxHtml).
@@ -59487,7 +60194,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="117">
+      <Item class="ModuleScript" referent="118">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -59863,7 +60570,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="118">
+      <Item class="ModuleScript" referent="119">
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
@@ -60510,7 +61217,7 @@ return WW
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="119">
+      <Item class="ModuleScript" referent="120">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -61228,7 +61935,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="120">
+      <Item class="ModuleScript" referent="121">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -62102,7 +62809,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="121">
+      <Item class="ModuleScript" referent="122">
         <Properties>
           <string name="Name">Weekly</string>
           <string name="Source"><![CDATA[-- Shared weekly auction house and world-event leaderboard across every Roblox server (wave 10). Web systems (index.html):
@@ -62686,7 +63393,7 @@ return W
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="122">
+      <Item class="ModuleScript" referent="123">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -62797,7 +63504,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="123">
+      <Item class="ModuleScript" referent="124">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -63462,7 +64169,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="124">
+      <Item class="ModuleScript" referent="125">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -63654,11 +64361,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="125">
+  <Item class="ServerScriptService" referent="126">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="126">
+    <Item class="Script" referent="127">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -67477,7 +68184,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="127">
+    <Item class="ModuleScript" referent="128">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -68022,15 +68729,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="128">
+  <Item class="StarterPlayer" referent="129">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="129">
+    <Item class="StarterPlayerScripts" referent="130">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="130">
+      <Item class="LocalScript" referent="131">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -72023,6 +72730,10 @@ local function renderPhone(target, appKey, plain)
 				else
 					local e, L = Mars.Eco(state), Mars.Life(state)
 					n += 1
+					pill(buttonRow(row(body, n), 1), "🔴 Mars globe", "solid", function() -- web mgOpen (Shared/MarsGlobe.lua)
+						pcall(function() require(Shared:WaitForChild("MarsGlobe")).Open({ get = function() return state end, act = act, money = money }) end)
+					end)
+					n += 1
 					text(body, ("💰 %s/day · 🔆 power %d/%d%s · 👥 %d colonists · life support for %d of %d habitats · +%d%% bonus%s"):format(money(e.day), e.pw, e.need, e.pr < 1 and (" (income at " .. math.floor(e.pr * 100) .. "%)") or "", L.pop, L.ok, L.hab, math.floor(e.bonus * 100), mb.earned and (" · earned " .. money(mb.earned)) or ""), 12, T.good, SANS, n)
 					local cnt = {}
 					for _, b in ipairs(mb.b) do
@@ -75304,12 +76015,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="131">
+  <Item class="Workspace" referent="132">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="132">
+    <Item class="Part" referent="133">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -75336,7 +76047,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="133">
+    <Item class="SpawnLocation" referent="134">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
