@@ -188,6 +188,11 @@ local function conquer(s, w, a, b, log)
 		end
 	end
 	say(s, ("🏳 %s surrenders: %s now rules %s"):format(b, a, b), log, true)
+	if a ~= me then -- web stConq (story arc 3, narration only)
+		pcall(function()
+			require(Shared:WaitForChild("Bazaar")).StConq(s, log, a, b, me)
+		end)
+	end
 end
 -- web warSide: "a" or "b" for country n in war w
 local function side(w, n)
@@ -381,6 +386,9 @@ function D.Day(s, log)
 				d.ruler[n] = nil
 				gov(s, n).appr = 55
 				say(s, ("%s breaks free from %s and is independent again"):format(n, by), log, true)
+				pcall(function() -- web stFree
+					require(Shared:WaitForChild("Bazaar")).StFree(s, log, n, by)
+				end)
 			end
 		end
 		for _, w in ipairs(s.wars or {}) do
@@ -523,6 +531,11 @@ function D.Day(s, log)
 				end,
 				conquer = function(w, a, b)
 					conquer(s, w, a, b, log)
+				end,
+				st = function(w, n, c, k) -- web stBattle (story arc 3)
+					pcall(function()
+						require(Shared:WaitForChild("Bazaar")).StBattle(s, log, w, n, c, k)
+					end)
 				end,
 				-- the side you govern collapsed: the winner invades your country (web dipConquer would hand it over at once)
 				invade = function(w, by)

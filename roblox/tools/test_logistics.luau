@@ -101,7 +101,36 @@ for _, n in ipairs({ "Rep", "Sell", "Mkt" }) do
 end
 check("TPOL has the 5 web policies in order", type(L.TPOL) == "table" and #L.TPOL == 5 and L.TPOL[1][1] == "off" and L.TPOL[2][1] == "pay" and L.TPOL[3][1] == "rate" and L.TPOL[4][1] == "near" and L.TPOL[5][1] == "fast")
 if fail > 0 then
-	print(("logistics: %d passed, %d failed"):format(pass, fail))
+	-- wave 14: LCVEH ride-on vehicles (web lcBuy "veh", lcShopP) and the auto-sorter order (web lcAdd with L.upg.sort)
+do
+	local P = Economy.PRICE[Data.Cities[1].size or 3]
+	local s = { cash = 1e6, lc = { ["1"] = { lv = 1, inv = { wheat = 5, bread = 3, steel = 1 }, upg = {}, log = {} } } }
+	check("veh: no center", LC.Veh(s, 2, "buy", "jack") == false)
+	check("veh: unknown", LC.Veh(s, 1, "buy", "tank") == false)
+	check("veh: walking speed 1", LC.RideSp(s, 1) == 1)
+	check("veh: buy jack at city price", LC.Veh(s, 1, "buy", "jack") == true and s.cash == 1e6 - math.floor(15000 * P + 0.5) and s.lc["1"].ride == "jack")
+	check("veh: jack speed 1.6", LC.RideSp(s, 1) == 1.6)
+	check("veh: owned twice refused", LC.Veh(s, 1, "buy", "jack") == false)
+	check("veh: spent counted", s.lc["1"].spent == math.floor(15000 * P + 0.5))
+	check("veh: ride unowned refused", LC.Veh(s, 1, "ride", "cart") == false)
+	check("veh: walk", LC.Veh(s, 1, "ride", "") == true and LC.RideSp(s, 1) == 1)
+	local poor = { cash = 1, lc = { ["1"] = { lv = 1, inv = {}, upg = {}, log = {} } } }
+	check("veh: cash short", LC.Veh(poor, 1, "buy", "cart") == false and poor.cash == 1)
+	check("upg list has led and sort", LC.UPGK.led ~= nil and LC.UPGK.sort ~= nil)
+	local o = LC.Order(s, 1)
+	check("order by name without sorter", #o == 3 and o[1] == "bread")
+	s.lc["1"].upg.sort = 1
+	o = LC.Order(s, 1)
+	local T = { raw = 0, mid = 1, fin = 2 }
+	local ok = true
+	for i = 2, #o do
+		if T[Data.Goods[o[i - 1]].tier] > T[Data.Goods[o[i]].tier] then
+			ok = false
+		end
+	end
+	check("sorter files raw, parts, finished", ok and Data.Goods[o[1]].tier == "raw")
+end
+print(("logistics: %d passed, %d failed"):format(pass, fail))
 	error("logistics API missing")
 end
 

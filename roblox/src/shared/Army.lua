@@ -104,6 +104,55 @@ function A.Terrain(n)
 	end
 	return A.C.terrains[hashS(n) % 5 + 1]
 end
+-- web wmdPeaceOk (7661): a foreign country you don't govern, control or occupy can be struck without a war
+-- web milOccLeft: the occupation countdown text
+function A.OccLeft(s, n)
+	local p = type(s.pol) == "table" and s.pol or {}
+	local m = type(p.mil) == "table" and p.mil or {}
+	local o = m.occ and m.occ[n]
+	if not o then
+		return ""
+	end
+	local C = A.C
+	local need, full = math.max(1, A.Scale(n) * 0.5), C.occDays * 24
+	local dr = C.occDrift - C.occGar * 2 * math.min(1.5, (o.gar or 0) / need) + (p.r == 3 and 0 or 0.5)
+	if (o.resist or 0) < C.occCalm then
+		return (" · ⏳ ~%dh left (calm %d/%dh)"):format(math.max(1, full - (o.calm or 0)), o.calm or 0, full)
+	end
+	if dr >= 0 then
+		return " · ⏳ add garrison to calm it"
+	end
+	return (" · ⏳ ~%dh left"):format(math.ceil(((o.resist or 0) - C.occCalm) / -dr) + full)
+end
+function A.PeaceOk(s, n)
+	local p = type(s.pol) == "table" and s.pol or {}
+	local m = type(p.mil) == "table" and p.mil or {}
+	if type(n) ~= "string" or n == p.c or (p.ctrl and p.ctrl[n]) or (m.occ and m.occ[n]) or (m.wars and m.wars[n]) then
+		return false
+	end
+	local Data = require(script.Parent:WaitForChild("GameData"))
+	for _, c in ipairs(Data.Cities) do
+		if c.country == n then
+			return true
+		end
+	end
+	return false
+end
+-- web Army app "Strike without war" picker (8392): sorted countries that pass wmdPeaceOk
+function A.PeaceList(s)
+	local Data = require(script.Parent:WaitForChild("GameData"))
+	local seen, out = {}, {}
+	for _, c in ipairs(Data.Cities) do
+		if not seen[c.country] then
+			seen[c.country] = true
+			if A.PeaceOk(s, c.country) then
+				table.insert(out, c.country)
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
 function A.Enemy(n)
 	local C = A.C
 	return math.floor(math.max(C.enemyMin, A.Scale(n) * C.enemyStr * (1 - C.enemyVar + (hashS(n .. "#") % 100) / 100 * 2 * C.enemyVar)) + 0.5)
@@ -686,6 +735,9 @@ function A.Hour(s, log, dev)
 		local need = math.max(1, A.Scale(n) * 0.5)
 		o.resist = math.max(0, math.min(100, o.resist + C.occDrift - C.occGar * 2 * math.min(1.5, (o.gar or 0) / need) + (ld and 0 or 0.5) + (math.random() - 0.5)))
 		o.calm = o.resist < C.occCalm and (o.calm or 0) + 1 or 0
+		pcall(function() -- web stOcc (story arc 3: occupation timer lines, narration only)
+			require(Shared:WaitForChild("Bazaar")).StOcc(s, log, n, o, C.occDays * 24, A.OccLeft(s, n), m.occ)
+		end)
 		if o.calm >= C.occDays * 24 then
 			m.occ[n] = nil
 			p.ctrl[n] = { since = now, loy = C.occLoy }

@@ -67,7 +67,48 @@ local DAY = 3600
 
 check("tech API exists", type(D.TechGive) == "function" and type(D.RtMul) == "function" and type(D.Spd) == "function")
 if type(D.TechGive) ~= "function" or type(D.RtMul) ~= "function" or type(D.Spd) ~= "function" then
-	print(("deep: %d passed, %d failed"):format(pass, fail))
+	-- wave 14: Scythe spy / restock / gear / watch list (web scySpy, scyRestock, scyRestockAll, scyWatchT, scySpyP)
+do
+	Stubs.WorldExtras.S = function(st)
+		st.gx = st.gx or { act = {} }
+		return st.gx
+	end
+	Stubs.WorldExtras.DZ = { k = { quake = { n = "Earthquake" } } }
+	local s = save(1e14)
+	local dctx = { now = clock, dev = true, players = { { uid = 7, name = "Ann", nw = 5e6, city = 1, govC = nil }, { uid = 8, name = "Bo", nw = 1, city = 2, govC = Data.Cities[1].country } } }
+	check("non-dev spy refused", D.Act(s, { now = clock, players = {} }, "spy", 1) == false)
+	D.Act(s, dctx, "sbuild")
+	s.gx = { act = { ["1"] = { k = "quake", left = 3 } } }
+	check("spy city", D.Act(s, dctx, "spy", 1) == true and s.scy.spy.c == Data.Cities[1].name .. ", " .. Data.Cities[1].country)
+	check("spy lists the disaster first", s.scy.spy.l[1] == "⚠️ Earthquake here, 3 d left", s.scy.spy.l[1])
+	check("spy lists based player and ruler", #s.scy.spy.l == 3 and s.scy.spy.l[2]:find("based here") ~= nil and s.scy.spy.l[3]:find("runs") ~= nil)
+	check("spy empty city", D.Act(s, dctx, "spy", 3) == true and s.scy.spy.l[#s.scy.spy.l] == "No players based here")
+	check("spy a player's city", D.Act(s, dctx, "spyp", 8) == true and s.scy.spy.c:find(Data.Cities[2].name, 1, true) ~= nil)
+	check("spy unknown player refused", D.Act(s, dctx, "spyp", 99) == false)
+	local c0 = s.cash
+	check("buy stealth L1", D.Act(s, dctx, "restock", "stl") == true and s.scy.stl == 1 and c0 - s.cash == 5e9)
+	check("laser once", D.Act(s, dctx, "restock", "laser") == true and D.Act(s, dctx, "restock", "laser") == false)
+	check("gear once", D.Act(s, dctx, "restock", "cam") == true and s.scy.cam == 1 and D.Act(s, dctx, "restock", "cam") == false)
+	check("unknown item", D.Act(s, dctx, "restock", "boom") == false)
+	for _ = 1, 4 do
+		D.Act(s, dctx, "restock", "drone")
+	end
+	check("drones cap 4", s.scy.drones == 4 and D.Act(s, dctx, "restock", "drone") == false)
+	c0 = s.cash
+	check("restock all buys 3 flares", D.Act(s, dctx, "restockall") == true and s.scy.flare == 3 and c0 - s.cash == 9e9)
+	check("restock all when full refused", D.Act(s, dctx, "restockall") == false)
+	local poor = save(1)
+	D.Scy(poor)
+	poor.scy.on, poor.scy.till = true, clock + 999
+	check("cash short refused", D.Act(poor, dctx, "restock", "flare") == false and poor.cash == 1)
+	check("watch add", D.Act(s, dctx, "watch", 7) == true and s.scy.watch[1] == 7)
+	check("watch toggle off", D.Act(s, dctx, "watch", 7) == true and #s.scy.watch == 0)
+	for u = 1, 12 do
+		D.Act(s, dctx, "watch", u + 100)
+	end
+	check("watch caps 12", D.Act(s, dctx, "watch", 5) == false and #s.scy.watch == 12)
+end
+print(("deep: %d passed, %d failed"):format(pass, fail))
 	error("tests failed")
 end
 
@@ -470,7 +511,8 @@ do
 		D.Act(s, dctx, "sq", { a = "bless", x = 1 }, 86400)
 	end
 	check("queue caps at 10", D.Act(s, dctx, "sq", { a = "bless", x = 1 }, 0) == false and #s.scy.q == 10)
-	check("remove a job", D.Act(s, dctx, "sqx", 10) == true and #s.scy.q == 9)
+	check("remove a job", D.Act(s, dctx, "sqx", s.scy.q[10].id) == true and #s.scy.q == 9)
+	check("remove by unknown id refused", D.Act(s, dctx, "sqx", -5) == false)
 	local log = {}
 	D.ScyQTick(s, { now = clock + 10, dev = true }, log)
 	check("not due: nothing fires", #s.scy.q == 9 and #log == 0)

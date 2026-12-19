@@ -1,0 +1,67 @@
+-- Stub tests for wave 13 client visuals (Shared/GlobeFx.lua; web drawStorms / lnFly / drawWarMarks / bunker pill).
+-- Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_globefx.luau -a "$(cat roblox/src/shared/GlobeFx.lua)"
+local src = ...
+local V = {}
+V.__index = V
+local function v3(x, y, z) return setmetatable({ X = x, Y = y, Z = z }, V) end
+V.__add = function(a, b) return v3(a.X + b.X, a.Y + b.Y, a.Z + b.Z) end
+V.__mul = function(a, k) return v3(a.X * k, a.Y * k, a.Z * k) end
+V.__div = function(a, k) return v3(a.X / k, a.Y / k, a.Z / k) end
+function V.Dot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+V.__index = function(t, k)
+	if k == "Unit" then local m = math.sqrt(V.Dot(t, t)); return v3(t.X / m, t.Y / m, t.Z / m) end
+	if k == "Magnitude" then return math.sqrt(V.Dot(t, t)) end
+	return V[k]
+end
+local f = assert(loadstring(src, "=GlobeFx"))
+setfenv(f, setmetatable({ Vector3 = { new = v3, one = v3(1, 1, 1) } }, { __index = getfenv(1) }))
+local G = f()
+local pass, fail = 0, 0
+local function check(n, c) if c then pass += 1 else fail += 1; print("FAIL " .. n) end end
+check("low gfx 1-3", G.Low(2) and not G.Low(0) and not G.Low(7))
+local a, b = G.Unit(0, 0), G.Unit(0, 90)
+check("arc starts on surface+0", math.abs(G.Arc(a, b, 0, 100).Magnitude - 100) < 1e-6)
+check("arc raised mid-way", G.Arc(a, b, 0.5, 100).Magnitude > 105)
+check("arc ends at target", math.abs(G.Arc(a, b, 1, 100):Dot(b) - 100) < 1e-6)
+local Data = { Cities = { { name = "A", country = "X", size = 2, lat = 1, lon = 1 }, { name = "B", country = "X", size = 5, lat = 2, lon = 2 } } }
+check("country city = biggest", G.CountryCity(Data, "X").name == "B")
+check("unknown country nil", G.CountryCity(Data, "Q") == nil)
+local seen = {}
+local rows = { { id = "1", t = 100, c = 1, f = "X", i = 1 }, { id = "2", t = 10, c = 1, f = "X" }, { id = "3", t = 99, c = 2, f = "X" } }
+local nf = G.NewFlights(rows, seen, 100, 0, 6)
+check("recent only", #nf == 2 and nf[1].icpt and not nf[2].icpt)
+check("seen once", #G.NewFlights(rows, seen, 100, 0, 6) == 0)
+check("cap", #G.NewFlights({ { id = "9", t = 100, c = 1 } }, {}, 100, 6, 6) == 0)
+local wm = G.WarMarks({ { a = "X", b = "Y", l = 3 }, { a = "X", b = "Z", l = 4 }, { a = "P", b = "Q", l = 2 } }, 12)
+check("war marks lvl3+", wm.X == 4 and wm.Y == 3 and wm.Z == 4 and wm.P == nil)
+check("war cap", (function() local n = 0 for _ in pairs(G.WarMarks({ { a = "X", b = "Y", l = 4 } }, 1)) do n += 1 end return n end)() == 1)
+check("pill off", G.BunkPill({ bunk = { lv = 2 } }) == nil and G.BunkPill({}) == nil)
+check("pill on", G.BunkPill({ bunk = { lv = 2, inb = true } }, true) == "🛡 In bunker · L2 · air defense on")
+check("Stop safe", pcall(G.Stop))
+-- wave 14: troop links / marches, fronts, tankers, launches, landmark night
+do
+	local s = { pol = { c = "X", mil = { agar = { Y = 5, Z = 0 } } }, wars = { { a = "P", b = "Q", al = { X = "b" }, l = 3, bt = { c = 2, s = "a" } } } }
+	local L = G.TroopLinks(s)
+	check("links: garrison + war side, empty garrison skipped", L["X>Y"] and L["X>Q"] and not L["X>Z"])
+	check("links: old save", next(G.TroopLinks({})) == nil)
+	local d = G.MarchDiff({ ["X>Y"] = true, ["X>W"] = true }, L)
+	check("march out on new, home on dropped", #d == 2 and d[1][1] == "W" and d[1][2] == "X" and d[2][1] == "X" and d[2][2] == "Q")
+	local f = G.Fronts(s, 3)
+	check("front from pushing side to battle city", #f == 1 and f[1].from == "P" and f[1].c == 2)
+	local memo = {}
+	local rs = { rigs = { { id = 1, lat = 0, lon = 0, tk = { { id = 1, back = 300 } }, sh = { { tk = 1, to = 2, t = 100, arr = 200 } } } } }
+	local t = G.Tankers(rs, 150, memo)
+	check("tanker half way out", #t == 1 and math.abs(t[1].k - 0.5) < 1e-9 and not t[1].back)
+	rs.rigs[1].sh = {}
+	t = G.Tankers(rs, 250, memo)
+	check("tanker coming back (memo after arrival)", #t == 1 and t[1].back and math.abs(t[1].k - 0.5) < 1e-9 and t[1].to == 2)
+	check("tanker home: none", #G.Tankers(rs, 301, memo) == 0)
+	local seen = {}
+	local ls = { space = { log = { { t = 50, city = 2, ok = true }, { t = 5, city = 1, ok = false } } } }
+	local n = G.NewLaunches(ls, 10, seen)
+	check("launch since join once", #n == 1 and n[1].city == 2 and #G.NewLaunches(ls, 10, seen) == 0)
+	check("night hours", G.IsNight(22) and G.IsNight(3) and not G.IsNight(12) and not G.IsNight(6))
+	check("night colours", G.NightHex("C3C6CA") == "7d8186" and G.NightHex("123456") == nil)
+end
+print(("%d passed, %d failed"):format(pass, fail))

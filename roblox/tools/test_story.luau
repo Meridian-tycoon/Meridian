@@ -104,6 +104,51 @@ do
 	local old = { days = 1 }
 	check("old save: no Priya call", B.StPriyaAns(old, true, {}) == false)
 end
+-- wave 14 §27: all fault-line rows (web FL), generals (stBattle), conquest (stConq), liberation (stFree), occupation (stOcc)
+do
+	check("Europe row tense (filtered by @UK,France)", B.FlNews("Germany", "Poland", 1, {}) == 'Ewa Kowalczyk accuses Matthias Brandl of pipeline "games"', B.FlNews("Germany", "Poland", 1, {}))
+	check("Europe row war", B.FlNews("France", "Germany", 4, { fav = "Germany" }) == "Europe at war: Germany and France exchange fire. Kerem Aydınlı calls for talks", B.FlNews("France", "Germany", 4, { fav = "Germany" }))
+	check("USA-Canada row: Canada line", B.FlNews("Canada", "USA", 1, {}):find("taxes cloud traffic") ~= nil)
+	check("no real brands in any row", B.FlNews("USA", "Canada", 1, {}):find("Amazon") == nil and B.FlNews("USA", "Canada", 2, {}):find("Walmart") == nil)
+	local tk = B.FlNews("Greece", "Türkiye", 1, {})
+	check("Bosporus row: Türkiye either side", tk:find("Drone sales") ~= nil, tk)
+	check("Gulf row brink", B.FlNews("UAE", "Saudi Arabia", 3, {}):find("Fujairah") ~= nil)
+	local s = { days = 10, pol = { c = "USA" } }
+	local log = {}
+	local w = { a = "USA", b = "Canada", id = 7 }
+	local c = Data.Cities[1]
+	B.StBattle(s, log, w, "USA", c, 1)
+	check("general speaks on capture", #log == 1 and log[1]:find("General Dana Reyes after taking " .. c.name, 1, true) ~= nil, log[1])
+	B.StBattle(s, log, w, "USA", c, 0)
+	check("one line per war per 5 days", #log == 1)
+	s.days = 15
+	B.StBattle(s, log, w, "USA", c, 0)
+	check("after 5 days: hold line", #log == 2 and log[2]:find("holding") ~= nil)
+	B.StBattle(s, log, { a = "Chad", b = "Niger" }, "Chad", c, 1)
+	check("no general: silent", #log == 2)
+	log = {}
+	B.StConq(s, log, "China", "Japan", "USA")
+	check("conquest: general + exile minister", #log == 2 and log[1]:find("General Gao Wenbo", 1, true) ~= nil and log[2]:find("Shingo Kurata, from exile in Istanbul", 1, true) ~= nil, log[1])
+	log = {}
+	B.StConq(s, log, "Chad", "Niger", "USA")
+	check("conquest without general", #log == 1 and log[1]:find("Chad takes control of Niger", 1, true) ~= nil)
+	log = {}
+	B.StFree(s, log, "Niger", "Chad")
+	check("liberation line", log[1]:find("Niger is free again", 1, true) ~= nil)
+	log = {}
+	local o = { calm = 1, resist = 19.6 }
+	B.StOcc(s, log, "Mexico", o, 12, " · ⏳ ~11h left", { Mexico = o })
+	check("occupation calm line from the general", #log == 1 and log[1]:find("Dana Reyes", 1, true) ~= nil and log[1]:find("down to 20%", 1, true) ~= nil and log[1]:find("11h left", 1, true) ~= nil, log[1])
+	B.StOcc(s, log, "Mexico", o, 12, "", { Mexico = o })
+	check("once a day", #log == 1)
+	o.calm = 6
+	B.StOcc(s, log, "Mexico", o, 12, "", { Mexico = o })
+	check("half-way line", #log == 2 and log[2]:find("6 h until Mexico is ours", 1, true) ~= nil, log[2])
+	s.story.oc.Gone = { d = 1 }
+	o.calm = 7
+	B.StOcc(s, log, "Mexico", o, 12, "", { Mexico = o })
+	check("no line between beats", #log == 2)
+end
 print(("story: %d passed, %d failed"):format(pass, fail))
 	error("story API missing")
 end
@@ -154,8 +199,8 @@ do
 	local w = B.FlNews("China", "Japan", 4, { fav = "China" })
 	check("war line fav", w:find("China and Japan exchange fire") ~= nil, w)
 	check("no real brand names", B.FlNews("Japan", "South Korea", 4, {}):find("Toyota") == nil)
-	check("generic row", B.FlNews("France", "Germany", 1, {}):find("^Old wounds: France recalls its ambassador from ") ~= nil)
-	check("generic war empty", B.FlNews("France", "Germany", 4, {}) == "")
+	check("generic row", B.FlNews("Egypt", "Mexico", 1, {}):find("^Old wounds: Egypt recalls its ambassador from ") ~= nil)
+	check("generic war empty", B.FlNews("Egypt", "Mexico", 4, {}) == "")
 end
 
 local function world(v, wars)
@@ -255,19 +300,19 @@ end
 
 -- fault lines for other pairs (stSeen), at most 2, not the arc's own pair
 do
-	local s = { days = 5, wf = { tens = { ["France|Germany"] = { v = 30 }, ["China|Japan"] = { v = 60 } } }, wars = {} }
+	local s = { days = 5, wf = { tens = { ["Egypt|Mexico"] = { v = 30 }, ["China|Japan"] = { v = 60 } } }, wars = {} }
 	s.story = { ys = { st = 2, pair = "China|Japan" } }
 	local log = {}
 	B.StSeen(s, false, log)
-	check("seen line", has(log, "Old wounds: France"))
+	check("seen line", has(log, "Old wounds: Egypt"))
 	check("arc pair skipped", not has(log, "Kestrel") and not has(log, "Our waters"))
-	check("seen stored", s.story.seen["France|Germany"] == 1 and s.story.seen["China|Japan"] == 2)
+	check("seen stored", s.story.seen["Egypt|Mexico"] == 1 and s.story.seen["China|Japan"] == 2)
 	log = {}
 	B.StSeen(s, false, log)
 	check("no repeat", #log == 0)
-	s.wf.tens["France|Germany"] = nil
+	s.wf.tens["Egypt|Mexico"] = nil
 	B.StSeen(s, false, {})
-	check("dropped when calm", s.story.seen["France|Germany"] == nil)
+	check("dropped when calm", s.story.seen["Egypt|Mexico"] == nil)
 end
 
 -- feud lines F1-F5

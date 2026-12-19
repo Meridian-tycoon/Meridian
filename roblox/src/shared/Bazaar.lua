@@ -10,8 +10,8 @@
 -- Event price moves (web WEVFX prices, wevGoodF, wevFuelF, wevPropF, wevRenoF, wevStk, wevBoom/wevRnd/wevPropAt): GoodF, FuelF, PropF,
 -- RenoF, WevStk, Boom. Every factor comes from the shared week (os.time), never from a per-server roll, so all servers agree; read by
 -- Economy.CityF/BuyPrice (goods, both ways as web cityF), Fleet.FuelM, Props.Mk/RvCost and Market.WevStep.
--- Not ported: story: fault-line rows other than
--- the Yellow Sea one, backer-offer echoes (B3/B4), Priya/Ines calls, generals and occupation lines, the F2 needle trigger (F2 fires 2 days in).
+-- Story: every fault-line row (web FL), backer-offer echoes, Priya/Ines calls (wave 12), generals, conquest, liberation and occupation
+-- lines (wave 14) are in. Not ported: the F2 needle trigger (F2 fires 2 days in).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -758,12 +758,38 @@ local function rn(i)
 end
 -- fault lines (web FL): the Yellow Sea row and the catch-all row; t/h/b/w = Tense, Hostile, Brink, War start
 local FL = {
-	{ YSC, { t = { '@Japan:Hideaki Morosawa: "We do not forget eleven names"', "@South Korea:Park Ji-hwan urges calm as {A} and {B} swap ambassadors' protests" },
+	{ YSC, 0, { t = { '@Japan:Hideaki Morosawa: "We do not forget eleven names"', "@South Korea:Park Ji-hwan urges calm as {A} and {B} swap ambassadors' protests" },
 		h = { "Boat rammed off Kestrel Shoal; {A} and {B} blame each other", '@China:Lin Shoumei: "Our waters, our laws"; Seoul closes its airspace' },
 		b = { "@China:{A} mobilises reservists, {B} carrier group leaves Qingdao", '@South Korea:Talia Okonjo, Busan: "Streets are empty, ports are not"' },
 		w = { "War in the Yellow Sea: {fav} and {oth} exchange fire after anonymous money surges", "@Japan:War in the Yellow Sea: {fav} and {oth} exchange fire after anonymous money surges. " .. rn(3) .. " halts Tokyo lines" } } },
-	{ nil, { t = { "Old wounds: {A} recalls its ambassador from {capB}" }, h = { "{A}-{B} talks collapse; markets slide" }, b = { "Brink: {A} mobilises reservists, {B} closes its border" }, w = {} } },
+	-- §27 (wave 14): the other fault lines (web FL rows 2-9), real brand names swapped for the Roblox rivals
+	{ { "USA", "Canada" }, 0, { t = { "{B} taxes cloud traffic; Ruth Calloway calls " .. rn(2) .. ' "a company with a country attached"', "@Canada:Mark Dev recalls trade envoy from {capA}" },
+		h = { "{A}-{B} talks collapse in {capB}; truckers block the border at {city}", "Dale Pruett: " .. rn(1) .. ' shelves "at risk" if the Data Act stays' },
+		b = { "Reservists called up on both sides of the 49th parallel", 'Doug Tremblay: "Not one more tariff" as {capA} masses on the border' },
+		w = { "Unthinkable: {fav} and {oth} at war after a surge of anonymous funding" } } },
+	{ { "Saudi Arabia", "UAE", "Iraq", "India" }, 0, { t = { "{A} undercuts {B} on crude again", '@Saudi Arabia,UAE:{A} undercuts {B} on crude again; Hassan Kirkuki "listens to both"' },
+		h = { "OPEC-style talks fail in Istanbul; Kerem Aydınlı offers a new round", "Pipeline row: India quietly funds a bypass" },
+		b = { "{A} moves armour toward the {B} border; tankers wait off Fujairah", "Sir Alistair Penrose denies " .. rn(4) .. " money is behind the build-up" },
+		w = { "Gulf war: {fav} and {oth} clash; Brent jumps, Lars Vinding reroutes the fleet" } } },
+	{ { "UK", "France", "Germany", "Poland" }, 0, { t = { '@UK,France:Clare Ashdown recalls envoy; Étienne Marchais: "Paris will not be lectured"', '@Germany,Poland:Ewa Kowalczyk accuses Matthias Brandl of pipeline "games"' },
+		h = { "{A}-{B} fishing and port talks collapse; Claudine Vautrin: \"" .. rn(8) .. ' has no comment"', "@UK:Dominic Faulke demands a Channel blockade" },
+		b = { "Nuclear powers {A} and {B} on alert; Solène Darrieux calls for a general strike", "{A} and {B} on alert; Solène Darrieux calls for a general strike" },
+		w = { "Europe at war: {fav} and {oth} exchange fire. Kerem Aydınlı calls for talks" } } },
+	{ { "Brazil", "Argentina", "Chile" }, 0, { t = { '@Brazil,Argentina:Rodrigo Bastião: "The Cone is ours"; Mariela Quiroga closes another port to {B} steel' },
+		h = { "Grain dispute turns to ban: {A} and {B} expel ambassadors; Chile sells copper to both" },
+		b = { "{A} troops mass on the River Plate; " .. rn(1) .. " warns of empty shelves in {capB}" },
+		w = { "South America at war: {fav} advances on {oth}'s grain belt" } } },
+	{ { "DR Congo", "Kenya", "South Africa", "Nigeria" }, 0, { t = { "{A} accuses {B} of smuggling cobalt through Lubumbashi" },
+		h = { "Mine seized at Kolwezi; Dr Amara Nwosu counts new arrivals at Nairobi camps" },
+		b = { "Mercenaries cross the {A}-{B} border; every battery maker watches the price" },
+		w = { "War over the Copper Belt: {fav} moves on {oth}. " .. rn(5) .. "'s Mina Castell flies to {capA}" } } },
+	{ { "Singapore", "Indonesia", "Thailand" }, 0, { t = { "Toll hike on the lane; " .. rn(6) .. ' "reviewing routes"' }, h = { "{A} detains a tanker; Lars Vinding raises rates" }, b = {}, w = { "Straits closed: {fav} and {oth} at war, ships detour via Lombok" } } },
+	{ { "Australia", "New Zealand" }, 0, { t = { "Sheep tariff: Kieran Walsh vs Hana Te Rangi" }, h = { 'Both ambassadors recalled; "this is not a joke anymore"' }, b = {}, w = { "Tasman war: {fav} and {oth} exchange fire, farmers fume" } } },
+	{ { "Türkiye" }, 1, { t = { "Drone sales to {B} anger {A}; Selin Oztürkmen demands an inquiry" }, h = { "{A} suspends talks hosted in Istanbul; Yusuf Demirel flies shuttle to {capB}" }, b = { "Turkish drones spotted on both sides of the {A}-{B} line" },
+		w = { '{fav} and {oth} at war; Istanbul offers to host the ceasefire talks "the moment anyone asks"' } } },
+	{ nil, 0, { t = { "Old wounds: {A} recalls its ambassador from {capB}" }, h = { "{A}-{B} talks collapse; markets slide" }, b = { "Brink: {A} mobilises reservists, {B} closes its border" }, w = {} } },
 }
+B.FL = FL
 local function pick(t)
 	return t[math.random(#t)]
 end
@@ -806,12 +832,15 @@ end
 -- web flNews
 function B.FlNews(a, b, lv, x)
 	x = x or {}
-	local f = FL[2]
-	if idx(YSC, a) and idx(YSC, b) then
-		f = FL[1]
+	local f = FL[#FL]
+	for _, e in ipairs(FL) do -- web FL.find: first row whose countries hold both (row flag 1: the first country is either side)
+		if not e[1] or (e[2] == 1 and (e[1][1] == a or e[1][1] == b)) or (e[2] ~= 1 and idx(e[1], a) and idx(e[1], b)) then
+			f = e
+			break
+		end
 	end
 	local A, Bc = a, b
-	if lv < 4 and f[1] and idx(f[1], a) > idx(f[1], b) then
+	if lv < 4 and f[1] and f[2] ~= 1 and idx(f[1], a) > idx(f[1], b) then
 		A, Bc = b, a
 	end
 	local fav = x.fav == Bc and Bc or A
@@ -819,7 +848,7 @@ function B.FlNews(a, b, lv, x)
 	local cs = cty(Bc)
 	local cx = { A = A, B = Bc, fav = fav, oth = oth, capA = (capOf(A) or {}).name or A, capB = (capOf(Bc) or {}).name or Bc, city = #cs > 0 and pick(cs).name or Bc, co = rn(math.random(#Retail.RIVALS)) }
 	local rows = {}
-	for _, r in ipairs(f[2][({ "t", "h", "b", "w" })[lv]] or {}) do
+	for _, r in ipairs(f[3][({ "t", "h", "b", "w" })[lv]] or {}) do
 		local m = r:match("^@([^:]+):")
 		local ok = true
 		if m then
@@ -872,6 +901,7 @@ local function stS(s)
 	return st
 end
 -- web stNews + stJournal: a journal line (from = a character's phone message) and a log line
+local STMIN_ -- set below (STMIN)
 local function news(s, log, t, from)
 	local st = stS(s)
 	table.insert(st.j, 1, { t = t, f = from, d = s.days or 0 })
@@ -881,10 +911,76 @@ local function news(s, log, t, from)
 	table.insert(log, from and ("📨 " .. from .. ": " .. t) or ("📰 " .. t))
 end
 B.StNews = news -- other modules' story/news lines (Civil court news)
+-- Arc 3 (web stBattle, stConq, stFree, stOcc; docs/story/arc-wars.md): generals on captures and holds (one line per war per 5 days),
+-- conquest, liberation and the occupation timer. Narration only. s.story.wg = {war key = day a general last spoke}, s.story.oc = {country = {d, h}}
+B.STGEN = { USA = { "General Dana Reyes", "Hold the line, count the cost." }, China = { "General Gao Wenbo", "The sea does not forget." }, India = { "General Vikram Rathore", "We do not start, we finish." },
+	Japan = { "Admiral Noriko Hayakawa", "The tide decides, not the speech." }, UK = { "General Sir Rupert Ainsley", "Steady, gentlemen." }, France = { "General Bastien Roche", "We carry our own flag." },
+	["Türkiye"] = { "General Orhan Tekin", "Air is cheaper than blood." }, Brazil = { "General Ana Beatriz Lacerda", "Supply first, glory later." } }
+local function wgS(s)
+	local st = stS(s)
+	st.wg = type(st.wg) == "table" and st.wg or {}
+	st.oc = type(st.oc) == "table" and st.oc or {}
+	return st
+end
+-- k: 0 hold, 1 capture, 2 recapture
+function B.StBattle(s, log, w, n, c, k)
+	local st, day = wgS(s), s.days or 0
+	local id = tostring(w.id or w.gid or ((w.a or "") .. "|" .. (w.b or "")))
+	for i, v in pairs(st.wg) do
+		if v < day - 30 then
+			st.wg[i] = nil
+		end
+	end
+	local g = B.STGEN[n]
+	if not g or (st.wg[id] ~= nil and day < st.wg[id] + 5) then
+		return
+	end
+	st.wg[id] = day
+	news(s, log, ('%s after %s %s: "%s"'):format(g[1], k == 2 and "retaking" or k == 1 and "taking" or "holding", c.name, g[2]))
+end
+function B.StConq(s, log, a, b, pc)
+	local g, m = B.STGEN[a], STMIN_[b]
+	local cb = capOf(b)
+	news(s, log, g and ('%s: "%s has fallen." Meridian Wire: the map has changed'):format(g[1], cb and cb.name or b) or ('%s takes control of %s; Meridian Wire: "the map has changed"'):format(a, b))
+	if m and b ~= pc then
+		news(s, log, ('%s, from exile in Istanbul: "%s is not a province of %s"'):format(m, b, a))
+	end
+end
+function B.StFree(s, log, n, by)
+	local cn = capOf(n)
+	news(s, log, ("%s is free again; crowds fill %s as %s's garrison leaves"):format(n, cn and cn.name or n, by))
+end
+-- o = occupation record after this hour's calm update; full = occDays x 24; left = web milOccLeft text
+function B.StOcc(s, log, n, o, full, left, occ)
+	local st, day = wgS(s), s.days or 0
+	local pc = s.pol and s.pol.c
+	local g = B.STGEN[pc or ""]
+	local who = g and g[1] or "Your chief of staff"
+	local x = st.oc[n] or {}
+	st.oc[n] = x
+	local t = ""
+	if o.calm == 1 and x.d ~= day then
+		t = ("Resistance in %s down to %d%%"):format((capOf(n) or { name = n }).name, math.floor((o.resist or 0) + 0.5))
+	elseif o.calm == math.ceil(full / 2) and x.h ~= day then
+		x.h = day
+		t = ("Garrison holds; %d h until %s is ours"):format(full - o.calm, n)
+	end
+	if t == "" then
+		return
+	end
+	x.d = day
+	news(s, log, t .. (left or ""), who)
+	for k in pairs(st.oc) do
+		if not (occ and occ[k]) and k ~= n then
+			st.oc[k] = nil
+		end
+	end
+end
 -- WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, rv.off): Mr Gray delivers backer offers, Dr Amara Nwosu thanks
 -- a player who declined 3, Priya Lindqvist calls about the Ledger on the 3rd taken offer (and when an echo turns to war/conquest),
 -- Ines Barros sometimes leaks after you talk to Priya. Flavour only: no cash or odds change.
 local STMIN = { USA = "Marcus Whitlock", China = "Zhao Yilan", India = "Kavita Menon", Japan = "Shingo Kurata", UK = "Hugh Marlowe", France = "Camille Duvernay", ["Türkiye"] = "Berna Karaca", Brazil = "Tiago Valadares", Canada = "Mark Dev", ["South Korea"] = "Park Ji-hwan", ["Saudi Arabia"] = "Faisal al-Qadri", UAE = "Noor bint Rashed", Iraq = "Hassan Kirkuki", Argentina = "Mariela Quiroga", ["DR Congo"] = "Joseph-Désiré Mbala", Australia = "Kieran Walsh", ["New Zealand"] = "Hana Te Rangi", Germany = "Matthias Brandl", Poland = "Ewa Kowalczyk" }
+STMIN_ = STMIN
 local OFFN = { [0] = "Councillor", [1] = "Minister", [2] = "👑 Leader" }
 local function rvOff(s)
 	local r = stS(s).rv

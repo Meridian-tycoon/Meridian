@@ -641,6 +641,13 @@ function Sites.Install(handlers)
 		end
 		return true, "Installed " .. string.lower(u.n)
 	end
+	-- web lcBuy "veh" (LCVEH) and the ride pick: ride-on vehicles for the walk-in center
+	function handlers.lcveh(player, s, ci, a, k)
+		if (a ~= "buy" and a ~= "ride") or type(k) ~= "string" or not Data.Cities[tonumber(ci) or 0] then
+			return false, "Unknown item"
+		end
+		return LC.Veh(s, ci, a, k)
+	end
 	-- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
 	function handlers.lcoffice(player, s, ci, act, k, x, z)
 		local L = LC.Get(s, ci)

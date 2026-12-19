@@ -18,7 +18,20 @@ LC.UPG = {
 	{ k = "brk", n = "Break room", d = "Each tier: the crew tires 7% slower and morale rises (3 + tier) points a day. Tier 10: morale is always 100% and the crew never tires.", max = 10, p = 150000, pp = { 15e4, 75e4, 25e5, 75e5, 2e7, 5e7, 1e8, 2e8, 35e7, 5e8 } },
 	{ k = "conv", n = "Overhead conveyors", d = "Orders turn around 10% faster and the crew tires half as fast.", max = 1, p = 400000 },
 	{ k = "robo", n = "Robot pickers", d = "Each tier: +8% order speed (and +5% to the speed cap) and worker wages 10% lower.", max = 3, p = 600000 },
+	-- web LCUPG led / sort: brighter floor lights in the walk-in center; the auto-sorter files goods by type (raw, parts, finished)
+	{ k = "led", n = "LED high-bay lighting", d = "Brighter, whiter light across the whole floor.", max = 1, p = 30000 },
+	{ k = "sort", n = "Auto-sorter", d = "New deliveries are filed by type (raw, parts, finished) automatically.", max = 1, p = 90000 },
 }
+-- web LCVEH: ride-on vehicles for the walk-in center (L.veh owned ids, L.ride the one you drive); price x city PRICE (lcShopP)
+LC.VEH = {
+	{ k = "jack", n = "Electric pallet jack", e = "🛒", sp = 1.6, p = 15000, d = "Ride-on jack. 1.6× walking speed." },
+	{ k = "fork", n = "Forklift", e = "🚜", sp = 2.1, p = 60000, d = "Sit-down counterbalance forklift. 2.1× walking speed." },
+	{ k = "cart", n = "Warehouse cart", e = "🛺", sp = 2.8, p = 110000, d = "Electric tug cart for long aisles. 2.8× walking speed." },
+}
+LC.VEHK = {}
+for _, v in ipairs(LC.VEH) do
+	LC.VEHK[v.k] = v
+end
 LC.UPGK = {}
 for _, u in ipairs(LC.UPG) do
 	LC.UPGK[u.k] = u
@@ -43,6 +56,71 @@ function LC.UpgCost(ci, k, tier)
 		return math.floor(u.pp[math.min(tier, #u.pp - 1) + 1] * price(ci) + 0.5)
 	end
 	return math.floor(LC.UPGK[k].p * price(ci) * (tier + 1) + 0.5)
+end
+function LC.VehCost(ci, k)
+	return math.floor(LC.VEHK[k].p * price(ci) + 0.5)
+end
+-- web lcBuy "veh": buy once, start driving it; "ride": switch to an owned one ("" = walk)
+function LC.Veh(s, ci, a, k)
+	local L = LC.Get(s, ci)
+	if not L then
+		return false, "No logistics center"
+	end
+	L.veh = type(L.veh) == "table" and L.veh or {}
+	if a == "ride" then
+		if k ~= "" and not table.find(L.veh, k) then
+			return false, "You don't own that"
+		end
+		L.ride = k
+		return true, k == "" and "On foot" or ("Driving the " .. string.lower(LC.VEHK[k].n))
+	end
+	local v = LC.VEHK[k]
+	if not v then
+		return false, "Unknown item"
+	end
+	if table.find(L.veh, k) then
+		return false, "Already owned"
+	end
+	local p = LC.VehCost(ci, k)
+	if s.cash < p then
+		return false, ("Needs $%s"):format(tostring(p):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+	end
+	s.cash -= p
+	table.insert(L.veh, k)
+	L.ride = k
+	L.spent = (L.spent or 0) + p
+	LC.Log(L, "Bought from the shop: " .. string.lower(v.n))
+	return true, "Bought: " .. v.n
+end
+-- walk speed multiplier inside the center (1 on foot)
+function LC.RideSp(s, ci)
+	local L = LC.Get(s, ci)
+	local v = L and type(L.veh) == "table" and L.ride and table.find(L.veh, L.ride) and LC.VEHK[L.ride]
+	return v and v.sp or 1
+end
+-- web lcAdd with the auto-sorter: goods listed raw, parts, finished, then by name; without it, by name
+function LC.Order(s, ci)
+	local L = LC.Get(s, ci)
+	local out = {}
+	for g in pairs(L and L.inv or {}) do
+		table.insert(out, g)
+	end
+	local T = { raw = 0, mid = 1, part = 1, fin = 2, finished = 2 }
+	local srt = L and (L.upg or {}).sort
+	local function nm(g)
+		return string.lower(Data.Goods[g] and Data.Goods[g].name or g)
+	end
+	table.sort(out, function(a, b)
+		if srt then
+			local ta = T[Data.Goods[a] and Data.Goods[a].tier or ""] or 3
+			local tb = T[Data.Goods[b] and Data.Goods[b].tier or ""] or 3
+			if ta ~= tb then
+				return ta < tb
+			end
+		end
+		return nm(a) < nm(b)
+	end)
+	return out
 end
 function LC.Cap(s, ci)
 	local L = LC.Get(s, ci)
