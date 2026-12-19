@@ -102,6 +102,9 @@ function S.Clean(raw, now)
 	if type(e) == "table" and type(e.sec) == "string" and fin(e.lf) and e.lf >= 1 and e.lf <= 1.25 then
 		r.evx = { sec = e.sec, lf = e.lf }
 	end
+	if fin(raw.wwx) then
+		r.wwx = raw.wwx
+	end
 	local b = raw.xb2
 	if type(b) == "table" and fin(b.t0) and b.t0 <= now + 30 and fin(b.lf) and b.lf >= 1 and b.lf <= Market.XRPB.peak + 1 then
 		r.xb2 = { t0 = b.t0, lf = b.lf, ["end"] = b.e == true or nil }
@@ -131,6 +134,7 @@ function S.Pack(MK, lease, seq, now, news)
 	if type(MK.evx) == "table" then
 		rec.evx = { sec = MK.evx.sec, lf = MK.evx.lf }
 	end
+	rec.wwx = tonumber(MK.wwx) -- World War crash applied (Shared/WWar.lua, Market.WwStep)
 	if type(MK.xb2) == "table" then
 		rec.xb2 = { t0 = MK.xb2.t0, lf = MK.xb2.lf or 1, e = MK.xb2["end"] == true }
 	end
@@ -248,6 +252,7 @@ function SM:adopt(rec, now, force)
 		MK.day = rec.day
 	end
 	MK.evx = rec.evx and { sec = rec.evx.sec, lf = rec.evx.lf } or nil
+	MK.wwx = rec.wwx
 	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl"),
 	-- also when the record still holds an older, ended rally; for a minute at most, and never against a rally running there
 	local mine, rb = MK.xb2, rec.xb2
@@ -529,6 +534,7 @@ function SM:Run(now, wev)
 	if self:Steps() then
 		news = Market.Step(MK.px, MK.hist, MK) -- MK: the pull to p0 leaves the event / rally factor out
 		Market.WevStep(MK, now, wev and wev(now)) -- web wevMk, before the RPL step like web mktStep
+		Market.WwStep(MK, Market.WW) -- web wwarStocks: the shared World War crash / armistice bounce, once each
 		local cool = Market.RplStep(MK, now)
 		local h = MK.hist[Market.XRPB.sym]
 		if h and #h > 0 then

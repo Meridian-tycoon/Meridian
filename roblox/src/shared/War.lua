@@ -5,7 +5,7 @@
 -- Conquest and diplomacy live in Shared/Diplomacy.lua.
 -- A collapse of the side you govern starts the invasion of your country (Diplomacy.Invade) instead of handing it over at once.
 -- World-war alert level (web wwScore/wwHour, s.wwL) runs at the end of War.Hour; War.TensList feeds the Gov tab "Rising tensions" list (web tensHtml).
--- Not ported: the shared online tension board, the World War itself (web WWCFG/wwarDay), arrests, the living-war map drawing (wlDraw*, wlMarch).
+-- Shared online wars, wjoin and the World War (web wwPublish/wwMirror/wjPub/WWCFG/wwarDay) are in Shared/WWar.lua.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 -- web lawRisk() (Underground.LawRisk), loaded lazily
@@ -130,6 +130,9 @@ function War.Hour(s, log)
 	local glob = War.Tension(s)
 	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, w in ipairs(ws) do
+		if w.gid then
+			continue -- a shared war mirrored from the master world (Shared/WWar.lua) moves only there
+		end
 		-- web: w.pin > day (a war just started by war funding) can't de-escalate
 		local up, dn, r = 0.05 + glob / 800, (w.pin or 0) > os.time() and 0 or w.l >= 4 and 0.05 or 0.07, math.random()
 		if w.inv then
@@ -187,6 +190,9 @@ function War.Hour(s, log)
 	require(Shared:WaitForChild("Diplomacy")).Day(s, log)
 	War.SupDay(s, log)
 	War.WwHour(s, log)
+	pcall(function()
+		require(Shared:WaitForChild("WWar")).Day(s, log, false) -- web wwarDay (World War), Shared/WWar.lua
+	end)
 end
 
 -- web wwFullWars: wars at stage 4, minus ruled countries and minus your-country-vs-X wars already counted as a player war
@@ -222,6 +228,10 @@ function War.WwCount(s)
 		if type(w.al) == "table" and next(w.al) then
 			al += 1
 		end
+	end
+	-- web wwPlayerWars: player wars count as allied when you have an active player alliance (Commons s.pal)
+	if type(s.pal) == "table" and next(s.pal) then
+		al += pn
 	end
 	return { n = #ws + pn, al = al }
 end
@@ -423,9 +433,9 @@ local function wlGov(s, w, sd)
 	return (pc and w[sd] == pc and not (w.al and w.al[pc])) and War.WlPT(s) or 0
 end
 War.WlGov = wlGov
--- web wlSide (no online players joining shared wars on Roblox)
+-- web wlSide; online players who joined this shared war on that side (web wlRemote, Shared/WWar.lua sets War.Remote)
 function War.WlSide(s, w, sd)
-	local v = (type(w.tr) == "table" and w.tr[sd] or 0) + wlGov(s, w, sd)
+	local v = (type(w.tr) == "table" and w.tr[sd] or 0) + wlGov(s, w, sd) + (War.Remote and War.Remote(s, w, sd) or 0)
 	for n, t in pairs(w.at or {}) do
 		if w.al and w.al[n] == sd then
 			v += tonumber(t) or 0

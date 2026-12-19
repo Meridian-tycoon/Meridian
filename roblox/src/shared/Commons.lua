@@ -106,7 +106,9 @@ function CM.DirEntry(s, uid, name, now)
 		end
 	end
 	local mb = type(s.mb) == "table" and s.mb.crew and type(s.mb.b) == "table" and #s.mb.b > 0 and 1 or nil
-	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, t = now }
+	-- w = net worth in $K and s = time in office for the cabinet seat rules (Shared/Cabinet.lua, web players/{uid} nw / govS)
+	local w = CM.nwOf and math.floor((tonumber(CM.nwOf(s)) or 0) / 1000) or nil
+	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, w = w, s = tonumber(s.pol.since) or 0, t = now }
 end
 function CM.DirValid(e, now)
 	return type(e) == "table" and type(e.u) == "number" and isC(e.c) and type(e.r) == "number" and type(e.t) == "number" and now - e.t < CM.DIR.ttl
@@ -819,11 +821,23 @@ function CM.TkWhy(s, n)
 	if not isC(n) or n == p.c or CM.TkOwn(s)[n] then
 		return "Pick a country"
 	end
+	if CM.CsbOn(s, n) then
+		return ("Your purchase of %s from a player is still going through"):format(n)
+	end
 	local m = type(p.mil) == "table" and p.mil or {}
 	if (type(m.wars) == "table" and m.wars[n]) or (type(m.occ) == "table" and m.occ[n]) then
 		return ("You are at war with %s: no takeover deals"):format(n)
 	end
 	return nil
+end
+-- a held player purchase (s.csb) of country n: no AI buy or second purchase while it settles (one country, paid once)
+function CM.CsbOn(s, n)
+	for _, h in pairs(type(s.csb) == "table" and s.csb or {}) do
+		if type(h) == "table" and h.c == n then
+			return true
+		end
+	end
+	return false
 end
 function CM.TkBuy(s, n, now, log)
 	local why = CM.TkWhy(s, n)
@@ -1066,7 +1080,7 @@ function CM._act(s, ctx, srv, uid, a, x, y, z)
 		-- web tkAccept: hold and save the price first, then accept atomically; an unclear answer is settled by the next round
 		local ie = CM.TkFind(CM.inbox[uid], tostring(x))
 		local n, price = ie.c, whole(ie.p)
-		if not isC(n) or n == (s.pol and s.pol.c) or CM.TkOwn(s)[n] then
+		if not isC(n) or n == (s.pol and s.pol.c) or CM.TkOwn(s)[n] or CM.CsbOn(s, n) then
 			return false, "You can't buy " .. tostring(n)
 		end
 		if (s.cash or 0) < price then
@@ -1895,6 +1909,20 @@ function CM.Install(deps)
 	CM.srv = (st.deals and srv) or nil
 	CM.report = deps.report
 	CM.cache = cache
+	CM.nwOf = deps.nw
+	-- wave 9: cabinet + bills, shared wars / World War (own modules, same deps, the directory read here)
+	local cdeps = setmetatable({ devUid = function(u) return deps.dev({ UserId = u }) end, dir = function() return CM.dir end, uidOf = CM.uidOf }, { __index = deps })
+	local okC, errC = pcall(function() req("Cabinet").Install(cdeps) end)
+	if not okC then warn("Cabinet install:", errC) end
+	local okW, errW = pcall(function() req("WWar").Install(cdeps) end)
+	if not okW then warn("WWar install:", errW) end
+	req("Office").SeatHook = function(s, n, r, isDev)
+		local uid = uidOf[s]
+		if not uid then
+			return nil
+		end
+		return req("Cabinet").Seat(CM.dir, n, r, uid, cdeps.devUid, isDev)
+	end
 end
 
 -- ===== Client =====

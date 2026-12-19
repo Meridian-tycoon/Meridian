@@ -299,7 +299,11 @@ end
 function Fleet.FuelM(t)
 	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
 	local f = ok and type(B) == "table" and B.FuelF and B.FuelF(t) or 1
-	return Fleet.FuelWalk(Fleet.GameDay(t)).fuel * ((type(f) == "number" and f >= 0.75 and f <= 1.3) and f or 1)
+	local fu = Fleet.FuelWalk(Fleet.GameDay(t)).fuel
+	if Fleet.WW then -- web wwarDay: fuel x1.4 (max 2) when the World War starts and never under 1.3 while it lasts (Shared/WWar.lua)
+		fu = math.max(1.3, math.min(2, fu * 1.4))
+	end
+	return fu * ((type(f) == "number" and f >= 0.75 and f <= 1.3) and f or 1)
 end
 -- web FX(): defaults every field (old saves have none)
 function Fleet.FX(s)

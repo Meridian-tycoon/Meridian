@@ -268,6 +268,9 @@ local function worldMap(p, s, h, focus)
 			end
 		end
 	end
+	if not focus then
+		pcall(require(Shared:WaitForChild("WWar")).MapFx, box, s, pos, mk) -- web wlDraw marks + wwarBan
+	end
 	return box
 end
 
@@ -320,6 +323,17 @@ function W.bud(body, ctx)
 	for i, a in ipairs(all) do
 		if a[1] == c then
 			rk = i
+		end
+	end
+	-- web pcd-cty (presSwitch): govern another country you own from this desk
+	local own = type(s.pol) == "table" and type(s.pol.own) == "table" and s.pol.own or {}
+	if next(own) and lead(s) then
+		local gi = B.it(body)
+		B.txt(gi, "👑 Country this office governs: " .. tostring(c), 13, C.ink, BOLD)
+		for n in pairs(own) do
+			B.b(gi, "Govern " .. n, function()
+				ctx.act("office", "govern", n)
+			end, nil, false, true)
 		end
 	end
 	local it = B.it(body)
@@ -460,6 +474,7 @@ end
 -- web wlHtml: living wars (level 3+) with troops, the front, the battle under way and captured cities
 local WLCOL = { a = "4aa3ff", b = "ff7a59" }
 local function wlCards(body, s)
+	pcall(require(Shared:WaitForChild("WWar")).Pull)
 	local K = War.WlK
 	local any = false
 	for _, w in ipairs(s.wars or {}) do
@@ -512,6 +527,9 @@ local function wlCards(body, s)
 					if o == sd then
 						table.insert(j, ("%s%s %s"):format(n, n == myC(s) and " (you)" or "", K((w.at or {})[n])))
 					end
+				end
+				for _, x in ipairs(require(Shared:WaitForChild("WWar")).Joined(w, sd)) do -- web wlRemote: online players
+					table.insert(j, ("%s (%s) %s"):format(tostring(x.name), tostring(x.c), K(x.n)))
 				end
 				table.sort(j)
 				if #j > 0 then
@@ -964,9 +982,8 @@ function W.mbaMini(body, ctx)
 end
 
 -- Calendar (web PCW.cal 10292): your country's election, the next season, the World Council voting week, executive orders and
--- trade deals running out, an invasion warning. Read-only and built from your own state only. Not ported: Cabinet bill votes
--- (no online cabinet bills on Roblox).
-function G.CalEvents(s, now)
+-- trade deals running out, an invasion warning, open cabinet bills closing (cab = the Shared/Cabinet.lua view). Read-only.
+function G.CalEvents(s, now, cab)
 	now = now or os.time()
 	local ev = {}
 	local function add(t, ic, n)
@@ -999,6 +1016,11 @@ function G.CalEvents(s, now)
 			add(t, "🤝", "Trade deal with " .. tostring(n) .. " ends")
 		end
 	end
+	for _, b in ipairs(type(cab) == "table" and type(cab.b) == "table" and cab.b or {}) do
+		if type(b) == "table" and b.st == "open" and (tonumber(b.exp) or 0) > now then
+			add(b.exp, "📜", "Cabinet vote closes: " .. require(Shared:WaitForChild("Cabinet")).Title(b))
+		end
+	end
 	local d = type(s.dip) == "table" and s.dip or {}
 	local inv = type(d.inv) == "table" and d.inv or nil
 	if inv and inv.stage == 1 then
@@ -1014,7 +1036,7 @@ function G.CalEvents(s, now)
 end
 function W.cal(body, ctx)
 	local now = os.time()
-	local ev = G.CalEvents(ctx.state, now)
+	local ev = G.CalEvents(ctx.state, now, require(Shared:WaitForChild("Cabinet")).Mine())
 	if #ev == 0 then
 		B.m(body, "Nothing scheduled.")
 		return

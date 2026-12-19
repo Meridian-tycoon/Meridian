@@ -342,10 +342,14 @@ function A.Pace(s, w)
 	local low = (w.enemyMax > 0 and w.enemyStr <= w.enemyMax * A.PACE.low) or ((w.myMax or 0) > 0 and mine <= w.myMax * A.PACE.low)
 	return (low and A.PACE.lowMult or 1) * (1 + A.PACE.rfMult * math.min(A.PACE.rfMax, w.rf or 0))
 end
-local function atHome(s, city)
+-- web polAtHome: standing in the governed country or any country you own (the server's own location, not the client's city)
+local function atHome(s)
 	local p = s.pol
-	local c = city and Data.Cities[city]
-	return c and (c.country == p.c or (p.ctrl and p.ctrl[c.country]))
+	local h = require(Shared:WaitForChild("Office")).Here(s)
+	return h ~= nil and (h == p.c or (type(p.own) == "table" and p.own[h] ~= nil))
+end
+function A.AtHome(s)
+	return s.pol ~= nil and atHome(s)
 end
 function A.EndWar(s, n, kind, log)
 	local m, p = A.M(s)

@@ -1,5 +1,5 @@
 -- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
--- polIncome salary part; MBACFG, mbase, mbaCost, mbaTime, buildings). Roblox has no cabinet of other players, so seats are never full.
+-- polIncome salary + influence share, polAnnex/bid*, polLoyal, polRelease, presSwitch; MBACFG, mbase, mbaCost, mbaTime, buildings). Seats of other players (cabCheck/cabWeak) come from Shared/Cabinet.lua through Off.SeatHook.
 -- Election campaigns for the next office (web ELCFG, elCamp, elCost, elBonus, elDebateChance, elAct): ads, rallies and debates build
 -- support 0-100 in that country, worth up to +35% win chance in Off.Chance; support is spent when the race is run.
 -- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd, camp = {c, r, sup, ad, ra, db, rcd, dcd}};
@@ -16,7 +16,9 @@ Off.O = {
 	{ n = "Minister", nw = 15e6, cost = 250e3, win = 0.45, pay = 1200 },
 	{ n = "👑 Leader", nw = 75e6, cost = 1.5e6, win = 0.35, pay = 6000 },
 }
-Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3, loyDrift = -0.4, loyLowAppr = -1.5, loyLose = 12 }
+Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3, loyDrift = -0.4, loyLowAppr = -1.5, loyLose = 12,
+	-- web GOVCFG takeover elections (polAnnex / bid*), aid (polLoyal), influence income (share); day cooldowns in real hours
+	annexCd = 2 * 3600, annexWin = 0.5, annexStepWin = -0.04, annexFailAppr = -8, annexAppr = 4, bidAppr = 95, bidFund = 10, share = 3000, loyStart = 60, loyCost = 0.015, loyGain = 15 }
 -- web ELCFG.land / landWin (7186): 80+ campaign support is a landslide
 Off.LAND, Off.LANDWIN = 80, 0.85
 local function jailed(s)
@@ -199,6 +201,10 @@ function Off.Pay(s)
 	for n in pairs(type(p.own) == "table" and p.own or {}) do
 		v += Off.O[#Off.O].pay * (G().SCALE[n] or 0)
 	end
+	-- web polIncome: GOVCFG.share per unit of size of every country in your sphere of influence
+	for n in pairs(type(p.ctrl) == "table" and p.ctrl or {}) do
+		v += Off.C.share * (G().SCALE[n] or 0)
+	end
 	return v
 end
 -- web polPRq: gain ×(1 + presFx pr) and cost ×(1 − presFx cost) with presidential office tools (pass s)
@@ -280,6 +286,182 @@ function Off.Hour(s, log)
 		end
 		if p.tax ~= nil then
 			g.laws.tax = p.tax
+		end
+	end
+end
+
+-- Takeover elections (web bidLaw, bidStage, bidCost, bidChance, bidFree, bidWhy, polAnnex) --------------------------------------
+local function nCtrl(p)
+	local k = 0
+	for _ in pairs(type(p.ctrl) == "table" and p.ctrl or {}) do
+		k += 1
+	end
+	return k
+end
+function Off.BidLaw(s, n)
+	for _, x in ipairs(s.shops or {}) do
+		local c = Data.Cities[x.city]
+		if x.k == "lawfirm" and c and c.country == n then
+			return true
+		end
+	end
+	return false
+end
+function Off.BidStage(s, n)
+	local b = s.pol and s.pol.bid
+	return type(b) == "table" and b.c == n and math.clamp(tonumber(b.r) or 0, 0, #Off.O - 1) or 0
+end
+function Off.BidCost(s, n, dev)
+	if dev or s.devp then
+		return 0
+	end
+	return math.floor(Off.Cost(Off.BidStage(s, n) + 1, n) * Off.C.bidFund * (1 - fx(s, "cost")) + 0.5)
+end
+function Off.BidChance(s, n, dev)
+	if dev or s.devp then
+		return 1
+	end
+	local p = Off.P(s)
+	local O = Off.O[Off.BidStage(s, n) + 1]
+	return math.clamp(O.win + 0.2 + Off.C.annexStepWin * nCtrl(p) + (p.appr - 50) / 200, 0.1, 0.85)
+end
+function Off.BidWhy(s, n, dev)
+	if dev or s.devp then
+		return nil
+	end
+	local p = Off.P(s)
+	if p.appr < Off.C.bidAppr then
+		return ("Needs %d%% approval (you have %d%%)"):format(Off.C.bidAppr, math.floor(p.appr + 0.5))
+	end
+	local St = require(Shared:WaitForChild("Staff"))
+	if not (St.Has(s, "camp") and St.Has(s, "mkt")) then
+		return "Hire Campaign and Marketing heads in your HQ office"
+	end
+	if not Off.BidLaw(s, n) then
+		return "Own a law firm in " .. n
+	end
+	local c = Off.BidCost(s, n, dev)
+	if s.cash < c then
+		return "Campaign funding is " .. money(c)
+	end
+	return nil
+end
+-- web polAnnex: run that country's elections in order; winning the Leader race puts it in your sphere of influence
+function Off.Annex(s, n, now, dev)
+	local p = Off.P(s)
+	p.ctrl = type(p.ctrl) == "table" and p.ctrl or {}
+	if not Off.Leader(s) then
+		return false, "Only a Leader can take over other countries"
+	end
+	if type(n) ~= "string" or not G().SCALE[n] or n == p.c or p.ctrl[n] then
+		return false, "Pick another country"
+	end
+	if not (dev or s.devp) and now < (tonumber(p.acd) or 0) then
+		return false, ("Campaign cooldown: %d min"):format(math.ceil((p.acd - now) / 60))
+	end
+	local why = Off.BidWhy(s, n, dev)
+	if why then
+		return false, why
+	end
+	if type(p.bid) ~= "table" or p.bid.c ~= n then
+		p.bid = { c = n, r = 0 }
+	end
+	local r = Off.BidStage(s, n)
+	local O, cost, ch = Off.O[r + 1], Off.BidCost(s, n, dev), Off.BidChance(s, n, dev)
+	s.cash -= cost
+	if math.random() < ch then
+		if r < #Off.O - 1 then
+			p.bid.r = r + 1
+			return true, ("You won the %s race in %s. Next: %s"):format(O.n, n, Off.O[r + 2].n)
+		end
+		p.bid = nil
+		p.ctrl[n] = { since = now, loy = Off.C.loyStart }
+		p.appr = math.min(95, p.appr + Off.C.annexAppr)
+		return true, ("You won the Leader election in %s: it joined your sphere of influence"):format(n)
+	end
+	p.acd = (dev or s.devp) and 0 or now + Off.C.annexCd * (1 - fx(s, "cd"))
+	if not s.devp then
+		p.appr = math.max(0, p.appr + Off.C.annexFailAppr)
+	end
+	return false, ("You lost the %s race in %s (%d%% chance)"):format(O.n, n, math.floor(ch * 100 + 0.5))
+end
+-- web presSwitch (pcd-cty): govern an owned country from the presidential desk; the old one stays yours, each keeps its own army
+function Off.Govern(s, n, now)
+	local p = Off.P(s)
+	local own = type(p.own) == "table" and p.own or {}
+	if not Off.Leader(s) or not p.c or n == p.c or type(own[n]) ~= "table" then
+		return false, "Pick a country you own"
+	end
+	if own[n].hold then
+		return false, ("Cancel the sale offer for %s first"):format(n)
+	end
+	local old, o = p.c, own[n]
+	own[n] = nil
+	own[old] = { since = now, buy = 0, mil = p.mil or {} }
+	p.mil = type(o.mil) == "table" and o.mil or nil
+	p.c = n
+	p.own = own
+	return true, ("👑 Now governing %s from the presidential office. %s stays yours"):format(n, old)
+end
+-- Leader panel (Cabinet app): sphere of influence, takeover elections, owned countries
+function Off.UI(body, kit, nx)
+	local s, T = kit.state, kit.T
+	local p = s.pol or {}
+	local A = require(Shared:WaitForChild("Army"))
+	kit.section(body, "🌐 Sphere of influence", nx())
+	local any = false
+	for n, c in pairs(type(p.ctrl) == "table" and p.ctrl or {}) do
+		any = true
+		local r = kit.row(body, nx())
+		kit.text(r, ("%s · loyalty %d%% · +%s/h"):format(n, math.floor((tonumber(c.loy) or 0) + 0.5), money(Off.C.share * (G().SCALE[n] or 0))), 13, T.ink, kit.BOLD, 1)
+		local b = kit.buttons(r, 2)
+		kit.pill(b, "Aid package " .. money(math.floor(A.AnnexCost(s, n) * Off.C.loyCost + 0.5)), "solid", function()
+			kit.act("office", "aid", n)
+		end)
+		kit.pill(b, "Release", "ghost", function()
+			kit.act("office", "release", n)
+		end)
+	end
+	if not any then
+		kit.text(body, "No countries in your sphere yet.", 12, T.muted, kit.SANS, nx())
+	end
+	local now = os.time()
+	local cd = (tonumber(p.acd) or 0) > now and not kit.dev
+	kit.text(body, ("Take over a country by winning its Councillor, Minister and Leader races in order. Each race needs %d%% approval, Campaign and Marketing heads in your HQ office, a law firm you own there and campaign funding.%s"):format(Off.C.bidAppr, cd and (" Cooldown %d min."):format(math.ceil((p.acd - now) / 60)) or ""), 12, T.muted, kit.SANS, nx())
+	local b = type(p.bid) == "table" and p.bid or nil
+	local list = {}
+	for _, n in ipairs(require(Shared:WaitForChild("War")).COUNTRIES) do
+		if n ~= p.c and not (p.ctrl or {})[n] and (not b or b.c == n or Off.BidLaw(s, n) or kit.dev) then
+			table.insert(list, n)
+		end
+	end
+	table.sort(list, function(x, y)
+		return (b and x == b.c and 0 or 1) .. x < (b and y == b.c and 0 or 1) .. y
+	end)
+	for i, n in ipairs(list) do
+		if i > 12 then
+			break
+		end
+		local st = Off.BidStage(s, n)
+		local r = kit.row(body, nx())
+		kit.text(r, ("%s · next race: %s · %d%% · %s"):format(n, Off.O[st + 1].n, math.floor(Off.BidChance(s, n, kit.dev) * 100 + 0.5), money(Off.BidCost(s, n, kit.dev))), 13, T.ink, kit.SANS, 1)
+		local why = Off.BidWhy(s, n, kit.dev)
+		if why then
+			kit.text(r, why, 12, T.muted, kit.SANS, 2)
+		end
+		kit.pill(kit.buttons(r, 3), "Run", why and "ghost" or "solid", function()
+			kit.act("office", "annex", n)
+		end)
+	end
+	local own = type(p.own) == "table" and p.own or {}
+	if next(own) then
+		kit.section(body, "👑 Govern from the presidential desk", nx())
+		kit.text(body, "You govern " .. tostring(p.c) .. ". Switch to another country you own; each keeps its own army.", 12, T.muted, kit.SANS, nx())
+		local gb = kit.buttons(body, nx())
+		for n in pairs(own) do
+			kit.pill(gb, n, "ghost", function()
+				kit.act("office", "govern", n)
+			end)
 		end
 	end
 end
@@ -477,6 +659,11 @@ function Off.Act(s, a, x, nw, isDev)
 		if s.cash < cost then
 			return false, "Campaign costs " .. money(cost)
 		end
+		-- web cabFull / cabWeak: a full office (other players' seats, Shared/Cabinet.lua) means challenging its weakest holder
+		local foe = Off.SeatHook and Off.SeatHook(s, n, r, isDev)
+		if type(foe) == "string" then
+			return false, foe
+		end
 		-- web polRun 7229: campaign support is spent on the race (cleared on a win, zeroed on a loss);
 		-- a landslide (support >= ELCFG.land) wins at least landWin and a loss keeps half the support with no cooldown
 		local camp = type(p.camp) == "table" and p.camp.c == n and p.camp.r == r and p.camp or nil
@@ -488,7 +675,7 @@ function Off.Act(s, a, x, nw, isDev)
 			p.r, p.c, p.since = r, n, now
 			p.appr = math.max(r > 1 and p.appr or 0, Off.C.apprStart)
 			pcall(function() require(Shared:WaitForChild("Pulse")).Ann(s, n, r == #Off.O and "elect" or "office", r < #Off.O and O.n or nil, now) end) -- web govAnn
-			return true, ("You won! You are now %s of %s"):format(O.n, n)
+			return true, (type(foe) == "table" and ("You beat %s for a %s seat. "):format(tostring(foe.n), O.n) or "") .. ("You won! You are now %s of %s"):format(O.n, n)
 		end
 		if land then
 			camp.sup = math.floor(camp.sup / 2 + 0.5)
@@ -504,6 +691,31 @@ function Off.Act(s, a, x, nw, isDev)
 		return false, ("You lost the race for %s of %s (%d%% chance)"):format(O.n, n, math.floor(ch * 100 + 0.5))
 	elseif a == "camp" then
 		return Off.Campaign(s, x, nw, now)
+	elseif a == "annex" then
+		return Off.Annex(s, x, now, isDev)
+	elseif a == "aid" or a == "release" then
+		local c = type(p.ctrl) == "table" and p.ctrl[x]
+		if not c then
+			return false, "Not in your sphere of influence"
+		end
+		if a == "release" then
+			p.ctrl[x] = nil
+			return true, "You released " .. x
+		end
+		-- web polLoyal
+		local v = math.floor(require(Shared:WaitForChild("Army")).AnnexCost(s, x) * Off.C.loyCost + 0.5)
+		if math.floor((tonumber(c.loy) or 0) + 0.5) >= 100 then
+			c.loy = 100
+			return false, "Loyalty is maxed"
+		end
+		if s.cash < v then
+			return false, "Aid package costs " .. money(v)
+		end
+		s.cash -= v
+		c.loy = math.min(100, (tonumber(c.loy) or 0) + Off.C.loyGain)
+		return true, ("%s loyalty +%d"):format(x, Off.C.loyGain)
+	elseif a == "govern" then
+		return Off.Govern(s, x, now)
 	elseif a == "pr" then
 		if p.r < 1 then
 			return false, "You hold no office"
