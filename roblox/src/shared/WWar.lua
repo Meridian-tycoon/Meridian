@@ -156,7 +156,7 @@ function WW.Mirror(s, doc, quiet, log)
 		for _, x in ipairs(doc.tl) do
 			local seen = false
 			for _, y in ipairs(W.l) do
-				seen = seen or (type(y) == "table" and y.t == x.t and y.by == x.by)
+				seen = seen or (type(x) == "table" and type(y) == "table" and y.t == x.t and y.by == x.by)
 			end
 			if type(x) == "table" and A.W[x.k] and (tonumber(x.t) or 0) > 0 and isC(x.by) and not seen then
 				local t = ("%s %s %s"):format(x.by, x.fail and "failed a" or "tested a", A.W[x.k].n:lower())
