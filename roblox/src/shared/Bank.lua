@@ -291,8 +291,11 @@ end
 function Bank.Hour(s)
 	local b, log = Bank.State(s), {}
 	local cred = require(script.Parent:WaitForChild("Staff")).CredK(s) -- web cfoCredK
+	local St = require(script.Parent:WaitForChild("Staff"))
 	for _, l in ipairs(b.loans) do
-		l.bal *= 1 + Bank.RateNow(s, l)
+		local rn = Bank.RateNow(s, l)
+		St.Sav(s, "cfo", l.bal * ((tonumber(l.rate) or 0) - rn)) -- web ofSav("cfo", bal x rate x (1 - cut))
+		l.bal *= 1 + rn
 		local due = math.min(l.pay, l.bal)
 		if s.cash >= due then
 			s.cash -= due

@@ -350,6 +350,7 @@ local function mgrRestock(s, x, c, rate, now, msgs)
 	end
 	x.ms = nil
 	s.cash -= cost
+	require(Shared:WaitForChild("Staff")).Sav(s, "log", cost * (1.1 / fee - 1), now) -- web ofSav("log", cost x (1.1 / mf - 1))
 	if dep > 0 then
 		inv.fuel -= dep
 		if inv.fuel < 1e-6 then
