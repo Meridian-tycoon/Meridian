@@ -7281,3 +7281,6 @@ game:GetService("Players").LocalPlayer:GetAttributeChangedSignal("OpenApp"):Conn
 		render()
 	end
 end)
+task.spawn(function() -- shared strike feed + government announcements (Shared/Pulse.lua, web sfShow / gaShow)
+	require(Shared:WaitForChild("Pulse")).Client({ toast = showToast })
+end)

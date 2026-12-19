@@ -5,7 +5,7 @@
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
--- (scyGuard), other players' batteries (adPeer), peacetime barrage (single peacetime strikes are in: web wmdPeaceOk), the shared online strike feed, the ICBM fallout zone,
+-- (scyGuard), other players' batteries (adPeer), peacetime barrage (single peacetime strikes are in: web wmdPeaceOk), (shared strike feed: Pulse.lua), the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
@@ -503,6 +503,7 @@ local function wpnLand(s, n, k, ci, log)
 		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or "")
 		logm(m, t)
 		table.insert(log, "Government: " .. t)
+		pcall(function() require(Shared:WaitForChild("Pulse")).Strike(s, k, n, ci, true, n .. " government", true) end) -- web sfPost (wave 7 shared feed)
 		return
 	end
 	local now = os.time()
@@ -513,6 +514,7 @@ local function wpnLand(s, n, k, ci, log)
 		end
 	end
 	table.insert(m.strikes, { city = ci, k = k, t = now, till = now + W.days * H, dmg = W.city * E.city, from = n, foe = true })
+	pcall(function() require(Shared:WaitForChild("Pulse")).Strike(s, k, n, ci, false, n .. " government", true, now) end)
 	wlStrike(s, k, ci)
 	if w then
 		w.front = math.max(0, w.front - E.front)
@@ -1215,6 +1217,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			end
 		end
 		table.insert(m.strikes, { city = ci, k = x, t = now, till = now + W.days * H, dmg = W.city * A.WC.ownHit, from = p.c })
+		pcall(function() require(Shared:WaitForChild("Pulse")).Strike(s, x, p.c, ci, false, nil, false, now) end) -- web sfPost
 		wlStrike(s, x, ci)
 		local t = ("%s %s hit %s, %s: enemy −%d, front +%s%s"):format(W.i, W.n, c.name, c.country, math.floor(kl + 0.5), tostring(push), (W.appr ~= 0 and not isDev) and (", approval " .. W.appr) or "")
 		logm(m, t)

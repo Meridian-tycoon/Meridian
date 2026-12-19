@@ -482,6 +482,7 @@ function Off.Act(s, a, x, nw, isDev)
 			p.camp = nil
 			p.r, p.c, p.since = r, n, now
 			p.appr = math.max(r > 1 and p.appr or 0, Off.C.apprStart)
+			pcall(function() require(Shared:WaitForChild("Pulse")).Ann(s, n, r == #Off.O and "elect" or "office", r < #Off.O and O.n or nil, now) end) -- web govAnn
 			return true, ("You won! You are now %s of %s"):format(O.n, n)
 		end
 		if land then

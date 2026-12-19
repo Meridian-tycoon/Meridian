@@ -2598,6 +2598,7 @@ do
 		return t0 ~= nil and os.clock() - t0 < XO.JOIN
 	end
 	joinSyncing = syncing
+	require(Shared:WaitForChild("Pulse")).Install({ states = states, joinOk = function(p) return not syncing(p) end }) -- wave 7 shared strike feed / gov announcements
 	XF.st = {
 		qget = function(uid)
 			return pcall(function()
