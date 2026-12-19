@@ -2101,8 +2101,9 @@ return AT
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick); the parked God's Scythe (Deep.ScyGuard, web scyGuard) is checked
--- in A.Intercept and fire (wave 15). Not ported: city scorch marks, missile flight animations, other players' batteries (adPeer), peacetime barrage (wave 11: barrage uses web wmdPeaceOk too), (shared strike feed: Pulse.lua), the ICBM fallout zone,
--- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
+-- in A.Intercept and fire (wave 15). Other players' batteries (adPeer) and the launch countdown for fire and barrage (lnStart) come from
+-- Commons through A.PreFire; garrisons go to AI allies and player-pact allies (allies(), web allySet + paAllyC); scorch marks, fallout zones
+-- and flight arcs are client visuals in GlobeFx.lua.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
 -- A.Kill is web milKill for War.WlDay when the side you govern takes losses. AI missiles (Intel) and test misfires don't call it yet.
@@ -2325,7 +2326,7 @@ function A.Gar(s)
 	end
 	return g + A.AgTot(s)
 end
--- web allySet: your AI allies (Pres.lua); never your own country
+-- web allySet: your AI allies (Pres.lua) and player-pact allies (paAllyC); never your own country
 local function allies(s)
 	local o = {}
 	local p = s.pol
@@ -2336,6 +2337,13 @@ local function allies(s)
 	for n in pairs(type(s.pres) == "table" and type(s.pres.ally) == "table" and s.pres.ally or {}) do
 		if n ~= me then
 			o[n] = true
+		end
+	end
+	-- web paAllyC: countries of the player governments you have a pact with (Commons player alliances, s.pal[id].c)
+	for _, a in pairs(type(s.pal) == "table" and s.pal or {}) do
+		local c = type(a) == "table" and a.c
+		if type(c) == "string" and c ~= me and require(Shared:WaitForChild("War")).SCALE[c] ~= nil then
+			o[c] = true
 		end
 	end
 	return o
@@ -2634,7 +2642,31 @@ function A.IronDome(s, ci, dev)
 end
 -- web bunkIntercept: Iron Dome, then your batteries (adRoll), then the bunker's own air defence (BUNKCFG.ad, Level 2+, regular missiles only).
 -- Returns "dome" | "ad" | "bunk" when the strike is shot down, nil when it lands.
+-- web wpnLand / aimLand m.icpt: every interception is remembered for the globe ring (GlobeFx.NewIcpt); kept 60 s, at most 8
+local function icpt(s, ci)
+	local m = type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	if not m then
+		return
+	end
+	local now = os.time()
+	local l = {}
+	for _, x in ipairs(type(m.icpt) == "table" and m.icpt or {}) do
+		if type(x) == "table" and now - (tonumber(x.t) or 0) < 60 and #l < 7 then
+			table.insert(l, x)
+		end
+	end
+	A.icN = (A.icN or 0) + 1
+	table.insert(l, { city = tonumber(ci), t = now, n = A.icN % 1000 })
+	m.icpt = l
+end
 function A.Intercept(s, k, ci, dev, rnd)
+	local by = A.Intercept0(s, k, ci, dev, rnd)
+	if by then
+		pcall(icpt, s, ci)
+	end
+	return by
+end
+function A.Intercept0(s, k, ci, dev, rnd)
 	if A.IronDome(s, ci, dev) then
 		return "dome"
 	end
@@ -12143,7 +12175,7 @@ return C
 -- one shared Moon registry for every server (CO.Reg, CO.Live). With it live, founding and assault landings wait (m.res == nil) until
 -- SpaceNet has claimed or attacked the site in one UpdateAsync and written the outcome into m.res; arrive() then follows m.res.
 -- Another player's site (CO.Held) can be assaulted only at war with its country (web intAtWar) and never a dev account's (colImm).
--- Not ported: the God's Scythe switch (dev-only web scyDev). The Office "saved" tally (ofSav space) is in (wave 14).
+-- The God's Scythe switch (dev-only web scyAutoMgr) is Deep.ScyMgr (wave 15). The Office "saved" tally (ofSav space) is in (wave 14).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -12752,7 +12784,7 @@ end
 -- every is in seconds (web 20000 ms); autoBelow = web COLCFG.autoBelow (supply days).
 CO.MGR = { every = 20, minGoodsMissions = 2, fee = 0.1, far = 0.25, sellAt = 20, keep = 10000000, maxPerTick = 6, autoBelow = 15 }
 CO.ORE = { "lice", "ilm", "he3", "kreep", "anor", "rglass", "dice" } -- web COLORE (the ores in GameData)
-CO.MGRK = { on = true, crew = true, supply = true, stock = true, sell = true }
+CO.MGRK = { on = true, crew = true, supply = true, stock = true, sell = true, scy = true } -- scy: dev-only Scythe switch (Deep.ScyMgr)
 local function mod(n)
 	return require(Shared:WaitForChild(n))
 end
@@ -12780,6 +12812,7 @@ function CO.MgrS(s)
 		m[k] = (m[k] == 0 or m[k] == false) and 0 or 1
 	end
 	m.sell = (m.sell == 1 or m.sell == true) and 1 or 0
+	m.scy = (m.scy == 1 or m.scy == true) and 1 or 0
 	m.keep = fin(m.keep) and m.keep >= 0 and math.min(1e15, m.keep) or CO.MGR.keep
 	local hub = tonumber(m.hub)
 	m.hub = hub and Data.Cities[hub] and hub or nil
@@ -13119,7 +13152,7 @@ function CO.MgrAct(s, k, v)
 			end
 			return true, "🤖 Space manager " .. (want == 1 and "on" or "off")
 		end
-		local nm = { crew = "Crew", supply = "Supply", stock = "Stock", sell = "Auto-sell" }
+		local nm = { crew = "Crew", supply = "Supply", stock = "Stock", sell = "Auto-sell", scy = "Scythe" }
 		return true, ("%s %s"):format(nm[k], want == 1 and "on" or "off")
 	elseif k == "keep" then
 		local n = tonumber(v)
@@ -13159,7 +13192,7 @@ return CO
 --   shared terraforming (TF, tfApply, tfFund, world/terra) and Mars licences (MBLIC, mbLicGovs, mbLicFee, mbLicAsk, mbLicDecide,
 --   mbLicSweep), player-decided research licences (RSQ, uranGov, uranIGov, rsApply, rsCancel, rsSweep, uranRule).
 -- Stores (all pcall'd, throttled, retried with backoff; Studio without API access: everything shared is off and the solo rules stay):
---   MemoryStore sorted map "meridia_pdir_v1"   player directory: {u, n, c, r, ad, adc, mb, al, t, pk, pt, sa} per player in government (TTL 3 days),
+--   MemoryStore sorted map "meridia_pdir_v1"   player directory: {u, n, c, r, ad, adc, mb, al, t, pk, pt, sy, sa} per player in government (TTL 3 days),
 --                                              written at most once a minute per player (every 10 min unchanged), read every 60 s.
 --   MemoryStore sorted map "meridia_wfund_v1"  war-funding board records {id, k, to, vs, amt, t} with NO sender (TTL 7 days), read 60 s.
 --   DataStore "meridia_world_v1"               key "terra" {tot, top, feed, ids} (UpdateAsync, idempotent by id), key "rivals"
@@ -13246,7 +13279,7 @@ function CM.AdPub(s)
 	return n > 0 and o or nil, math.floor(tonumber(m and m.adc) or 0)
 end
 -- the entry this server publishes for a player (from the save and the server's Player only)
-function CM.DirEntry(s, uid, name, now)
+function CM.DirEntry(s, uid, name, now, dev)
 	local c = gov(s)
 	if not c then
 		return nil
@@ -13261,10 +13294,11 @@ function CM.DirEntry(s, uid, name, now)
 	local mb = type(s.mb) == "table" and s.mb.crew and type(s.mb.b) == "table" and #s.mb.b > 0 and 1 or nil
 	-- w = net worth in $K and s = time in office for the cabinet seat rules (Shared/Cabinet.lua, web players/{uid} nw / govS)
 	local w = CM.nwOf and math.floor((tonumber(CM.nwOf(s)) or 0) / 1000) or nil
-	-- pk/pt: the dev's parked God's Scythe (web scyPub pk) so strikes on that country are blocked on every server (Deep.ScyGuard)
-	local z = type(s.scy) == "table" and s.scy
+	-- pk/pt: the dev's parked God's Scythe (web scyPub pk) so strikes on that country are blocked on every server (Deep.ScyGuard);
+	-- published only for the server-verified dev account (web scyPub runs only under scyDev), never from another save's s.scy
+	local z = dev == true and type(s.scy) == "table" and s.scy
 	local pk = z and z.on == true and type(z.pk) == "string" and (tonumber(z.till) or 0) > now and z.pk or nil
-	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, w = w, s = tonumber(s.pol.since) or 0, t = now, pk = pk, pt = pk and z.till or nil, sa = (tonumber(s.sats) or 0) >= 1 and math.floor(s.sats) or nil }
+	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, w = w, s = tonumber(s.pol.since) or 0, t = now, pk = pk, pt = pk and z.till or nil, sy = z and z.on == true and (tonumber(z.till) or 0) > now and math.floor(z.till) or nil, sa = (tonumber(s.sats) or 0) >= 1 and math.floor(s.sats) or nil }
 end
 function CM.DirValid(e, now)
 	return type(e) == "table" and type(e.u) == "number" and isC(e.c) and type(e.r) == "number" and type(e.t) == "number" and now - e.t < CM.DIR.ttl
@@ -14848,7 +14882,8 @@ function CM.Install(deps)
 			local e = it.value
 			if CM.DirValid(e, now) then
 				d[e.u] = e
-				table.insert(pub, { u = e.u, n = e.n, c = e.c, r = e.r, mb = e.mb, sa = tonumber(e.sa) })
+				-- pk/pt/sy: the dev's God's Scythe (parked country / in orbit until), drawn on every globe (GlobeFx.ScyAt, web scyPub)
+				table.insert(pub, { u = e.u, n = e.n, c = e.c, r = e.r, mb = e.mb, sa = tonumber(e.sa), pk = type(e.pk) == "string" and e.pk or nil, pt = tonumber(e.pt), sy = tonumber(e.sy) })
 			end
 		end
 		CM.dir = d
@@ -14927,8 +14962,8 @@ function CM.Install(deps)
 		end
 		-- directory (web onPublish: at most once a minute, refreshed every 10 min)
 		if st.dir and now - (pubAt[p] or 0) >= CM.DIR.pub then
-			local e = CM.DirEntry(s, p.UserId, p.Name, now)
-			local sig = e and J({ e.c, e.r, e.ad, e.adc, e.mb, e.al, e.pk, e.sa }) or "none"
+			local e = CM.DirEntry(s, p.UserId, p.Name, now, deps.dev and deps.dev(p) == true)
+			local sig = e and J({ e.c, e.r, e.ad, e.adc, e.mb, e.al, e.pk, e.sa, e.sy }) or "none"
 			if sig ~= pubSig[p] or now - (pubAt[p] or 0) >= CM.DIR.keep then
 				pubAt[p] = now
 				local ok = pcall(function()
@@ -18656,6 +18691,65 @@ function D.Worth(s)
 	return t
 end
 
+-- web SCYM / scyAutoMgr (17666): the Space manager's dev-only "Scythe" switch (s.col.mgr.scy). Every 60 s while the manager is on:
+-- launch the Scythe when it is not in orbit (only while you hold an office), refuel it (+7 days for $5B) under 2 days left, and keep
+-- 2 flares and 4 drones; never spends below the manager's cash reserve. The bays need no buying on Roblox: the dev Scythe refills them
+-- (web scyInf). Log lines go to the Space manager log (Colony.MgrLog). Roblox has no "landed" Scythe (it burns up at the end).
+D.SCYM = { fuel = 5e9, fuelDays = 7, refuelBelow = 2 * DAY, every = 60 }
+function D.ScyMgr(s, ctx)
+	if not ctx.dev then
+		return
+	end
+	local m = type(s.col) == "table" and type(s.col.mgr) == "table" and s.col.mgr
+	if not (m and m.on == 1 and m.scy == 1) then
+		return
+	end
+	local now, z, M = ctx.now, D.Scy(s), D.SCYM
+	if now - (tonumber(z.mt) or 0) < M.every and (tonumber(z.mt) or 0) <= now then
+		return
+	end
+	z.mt = now
+	local keep = tonumber(m.keep) or 0
+	local CO = require(Shared:WaitForChild("Colony"))
+	local function buy(x, f, txt)
+		if s.cash - x < keep then
+			return false
+		end
+		s.cash -= x
+		f()
+		CO.MgrLog(m, "🛰 Scythe: " .. txt .. " for " .. money(x), now)
+		return true
+	end
+	if not D.ScyOn(s, now) then
+		if (tonumber(type(s.pol) == "table" and s.pol.r) or -1) < 1 then -- Roblox offices are 1..3, -1 = none
+			return
+		end
+		if s.cash - D.SCY.cost < keep then
+			CO.MgrLog(m, "🛰 Scythe: waiting for cash to launch", now)
+			return
+		end
+		local ok = scyAct(s, ctx, "sbuild")
+		if not ok then
+			return
+		end
+		CO.MgrLog(m, "🛰 Scythe: launched for " .. money(D.SCY.cost), now)
+	end
+	if (z.till or 0) - now < M.refuelBelow then
+		buy(M.fuel, function()
+			z.till = (z.till or now) + M.fuelDays * DAY
+		end, "refuelled (+7 days)")
+	end
+	if (tonumber(z.flare) or 0) < 2 then
+		buy(D.SCYG.flare, function()
+			z.flare = (tonumber(z.flare) or 0) + 1
+		end, "restocked flares")
+	end
+	if (tonumber(z.drones) or 0) < 4 then
+		buy(D.SCYG.drone, function()
+			z.drones = (tonumber(z.drones) or 0) + 1
+		end, "replaced a drone")
+	end
+end
 function D.Tick(s, log, ctx)
 	local now = ctx.now
 	-- bunker: construction, then strikes on the city you are in
@@ -18692,6 +18786,7 @@ function D.Tick(s, log, ctx)
 			struck("msl", tonumber(x.city), x, x.att)
 		end
 	end
+	pcall(D.ScyMgr, s, ctx)
 	D.ScyQTick(s, ctx, log)
 	if type(s.scy) == "table" and s.scy.on and (s.scy.till or 0) <= now then
 		s.scy.on = false
@@ -21672,7 +21767,8 @@ function Economy.RunDay(biz, stock, mult, room, s, dev)
 	end
 	-- web runIndustry: no licence -> k = 0, why "Needs a nuclear licence"; nothing used or made, upkeep still due
 	if Economy.NlcWhy(op, s, dev) then
-		biz.why = Economy.NLC_WHY
+		-- web 1661: the uranium mine itself shows "Permit revoked" (uranPermit = nlcOk), plants that burn uranium the licence text
+		biz.why = op.gate == "uranium" and "Permit revoked" or Economy.NLC_WHY
 		return {}, upkeep
 	end
 	-- web runIndustry: crewF 0 (paused, or no crew while you're away) -> k = 0: nothing used or made, upkeep still due
@@ -25412,12 +25508,13 @@ return G
 -- landmark night look (landmark(.., night)). Wave 15: strike scorch marks and ICBM fallout zones (G.Scorches), street snow (G.WxKind), rig helicopter shuttles (G.RigHub/G.Shuttle). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
 -- Heartbeat that is disconnected by G.Stop(). Markers live under workspace.Planet, so they hide in street view.
 local G = {}
-G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8, heli = 4 }
+G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8, heli = 4, icpt = 4 }
 -- wave 15: strike scorch radius (web WPNCFG r, px at zoom 1) and its size on the globe (degrees per px, approximate)
 G.SCR = { r = { msl = 6, clu = 14, gas = 12, nuke = 22, hbomb = 30, emp = 40, icbm = 34 }, deg = 0.12 }
 G.MARCH = 3 -- seconds a troop march (web troopFly / wlMarch) takes
 G.TRAIL = 5 -- seconds a launch trail (web space launch animation) climbs
 G.FLY = 4 -- seconds a strike flight takes on screen
+G.ICPT = 3.2 -- seconds an interception ring shows (web WPNCFG.animMs 3200)
 G.LIFT = 1.2 -- arc height over the globe (studs per unit of arc)
 
 -- low graphics (Roblox quality 1-3, not Automatic) turns all of this off, like web "low gfx"
@@ -25596,6 +25693,67 @@ function G.NewLaunches(s, since, seen, cap)
 	end
 	return out
 end
+-- wave 15: interception rings (web drawStrikes m.icpt: a blue ring growing over the city for animMs with "🛡 INTERCEPTED").
+-- Army.Intercept writes s.pol.mil.icpt {city, t}; rows younger than `since` seconds ago and not seen yet are new. {ci}
+function G.NewIcpt(s, now, seen, cap, since)
+	local out = {}
+	local m = type(s) == "table" and type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	for _, x in ipairs(m and type(m.icpt) == "table" and m.icpt or {}) do
+		local ci, t = type(x) == "table" and tonumber(x.city), type(x) == "table" and tonumber(x.t)
+		local id = tostring(ci) .. "/" .. tostring(t) .. "/" .. tostring(x.n or "")
+		if ci and t and now - t <= (since or 30) and t <= now + 5 and not seen[id] and #out < (cap or G.CAP.icpt) then
+			seen[id] = true
+			table.insert(out, { ci = ci })
+		end
+	end
+	return out
+end
+-- wave 15: the God's Scythe orbit view (web scyLayer / scyWhere / scyPos / scyCtr): the dev's Scythe circles the globe once every
+-- SCY.per seconds (lon sweeps -180..180, lat 51.6 x sin), or hovers over the parked country's size-weighted centre. Your own Scythe
+-- (dev save s.scy) or the one in the player directory (PDIR rows sy = in orbit until, pk/pt = parked). Returns {lat, lon} or nil.
+G.SCY = { per = 180, lat = 51.6, alt = 1.25 }
+local ctrC = {}
+function G.Ctr(Data, n)
+	if ctrC[n] then
+		return ctrC[n]
+	end
+	local w, x, y = 0, 0, 0
+	for _, c in ipairs(Data.Cities) do
+		if c.country == n then
+			local k = math.max(1, tonumber(c.size) or 1)
+			w, x, y = w + k, x + c.lon * k, y + c.lat * k
+		end
+	end
+	if w == 0 then
+		return nil
+	end
+	ctrC[n] = { lat = y / w, lon = x / w }
+	return ctrC[n]
+end
+function G.ScyPos(t)
+	local ph = (t % G.SCY.per) / G.SCY.per
+	return { lon = ph * 360 - 180, lat = G.SCY.lat * math.sin(ph * 2 * math.pi) }
+end
+function G.ScyAt(Data, s, pdir, t)
+	local z = type(s) == "table" and type(s.scy) == "table" and s.scy
+	local on, pk = false, nil
+	if z and z.on == true and (tonumber(z.till) or 0) > t then
+		on, pk = true, type(z.pk) == "string" and z.pk or nil
+	else
+		for _, e in ipairs(type(pdir) == "table" and pdir or {}) do
+			if type(e) == "table" and (tonumber(e.sy) or 0) > t then
+				on = true
+				pk = type(e.pk) == "string" and (tonumber(e.pt) or 0) > t and e.pk or nil
+				break
+			end
+		end
+	end
+	if not on then
+		return nil
+	end
+	local c = pk and G.Ctr(Data, pk)
+	return c or G.ScyPos(t), c ~= nil
+end
 -- landmark night look (web landmark(n, x, z, night)): darker day colours, warm ring lights on the CN Tower and Space Needle decks
 G.NIGHT = { ["6e5b49"] = "4a3d30", c3c6ca = "7d8186", ["9aa0a6"] = "555a5f", eef0f2 = "8a8e92", cdb677 = "6a6350", ["9fb4c7"] = "56606b" }
 G.RING = { cn = { y = 342.6 / 555, r = 15.2 / 555, h = 3.2 / 555 }, needle = { y = 148.5 / 184, r = 21.7 / 184, h = 2 / 184 } }
@@ -25763,6 +25921,20 @@ function G.Client(ctx)
 		end
 		trails[i] = tr
 	end
+	-- the God's Scythe (wave 15 orbit view): a dark body with a spinning cyan ring, hidden until G.ScyAt says it is up
+	local scyM = { b = part(Color3.fromRGB(30, 41, 59), Vector3.new(0.9, 0.5, 0.5), Enum.PartType.Block), r = part(Color3.fromRGB(103, 232, 249), Vector3.new(0.08, 1.6, 1.6), Enum.PartType.Cylinder), at = nil }
+	scyM.b.Material = Enum.Material.Metal
+	-- interception rings (wave 15): pooled flat blue rings with a pooled "🛡 INTERCEPTED" label
+	local ix = { pool = {}, seen = {} }
+	for i = 1, G.CAP.icpt do
+		local rp = part(Color3.fromRGB(56, 189, 248), Vector3.new(0.1, 1, 1), Enum.PartType.Cylinder)
+		local bb = Instance.new("BillboardGui")
+		bb.Size, bb.AlwaysOnTop, bb.StudsOffsetWorldSpace, bb.Enabled = UDim2.fromOffset(120, 18), true, Vector3.new(0, 0, 0), false
+		local tl = Instance.new("TextLabel")
+		tl.Size, tl.BackgroundTransparency, tl.Text, tl.TextColor3, tl.Font, tl.TextScaled = UDim2.fromScale(1, 1), 1, "🛡 INTERCEPTED", Color3.fromRGB(56, 189, 248), Enum.Font.GothamBold, true
+		tl.Parent, bb.Adornee, bb.Parent = bb, rp, rp
+		ix.pool[i] = { p = rp, bb = bb, tl = tl }
+	end
 	local marches, links, joinT, lseen, tmemo, frontT = {}, nil, os.time(), {}, {}, 0
 	local function march(a, b, n, col)
 		local fa, fb = G.CountryCity(Data, a), type(b) == "number" and Data.Cities[b] or G.CountryCity(Data, b)
@@ -25899,6 +26071,33 @@ function G.Client(ctx)
 					table.remove(marches, i)
 				elseif t >= 0 then
 					mm.p.Position, mm.p.Transparency = C + G.Arc(mm.a, mm.b, t, R) * (1 - 0.03 * math.sin(math.pi * t)), 0.1
+				end
+			end
+			-- God's Scythe: placed every frame from the last G.ScyAt answer (orbit moves smoothly with the clock)
+			if scyM.on and not low then
+				local now2 = workspace:GetServerTimeNow()
+				local q = scyM.pk or G.ScyPos(now2)
+				local u = G.Unit(q.lat, q.lon)
+				local P = C + u * (R * G.SCY.alt)
+				scyM.b.CFrame = CFrame.lookAt(P, P + u) * CFrame.Angles(0, 0, now2 % (2 * math.pi))
+				scyM.r.CFrame = CFrame.lookAt(P, P + u) * CFrame.Angles(0, math.rad(90), 0) * CFrame.Angles(now2 * 2 % (2 * math.pi), 0, 0)
+				scyM.b.Transparency, scyM.r.Transparency = 0, 0.2
+			elseif scyM.b.Transparency < 1 then
+				scyM.b.Transparency, scyM.r.Transparency = 1, 1
+			end
+			-- interception rings: grow from 0.3R to 1.7R and fade over G.ICPT (web drawStrikes m.icpt)
+			for _, r in ipairs(ix.pool) do
+				if r.busy then
+					local k = (os.clock() - r.t0) / G.ICPT
+					if low or k >= 1 then
+						r.busy, r.p.Transparency, r.bb.Enabled = false, 1, false
+					else
+						local d = R * 0.06 * (0.3 + 1.4 * k)
+						r.p.Size = Vector3.new(0.1, d, d)
+						r.p.CFrame = CFrame.lookAt(C + r.u * (R + 0.8), C + r.u * (R + 3)) * CFrame.Angles(0, math.rad(90), 0)
+						r.p.Transparency = 0.3 + 0.7 * k
+						r.bb.Enabled, r.tl.TextTransparency = true, k
+					end
 				end
 			end
 			-- launch trails: rocket climbing from the spaceport with a fading exhaust trail
@@ -26045,6 +26244,30 @@ function G.Client(ctx)
 							tr.side = (math.abs(u:Dot(e)) > 0.95 and Vector3.new(1, 0, 0) or e:Cross(u).Unit)
 							break
 						end
+					end
+				end
+			end
+			-- God's Scythe orbit view: your own (dev) or the directory's, parked = hover over that country
+			do
+				local okP, pd = pcall(function()
+					return require(script.Parent:WaitForChild("Commons")).Attr("PDIR")
+				end)
+				local t2 = workspace:GetServerTimeNow()
+				local at, parked = nil, false
+				if not low then
+					at, parked = G.ScyAt(Data, s, okP and pd or nil, t2)
+				end
+				scyM.on = at ~= nil
+				scyM.pk = parked and at or nil
+			end
+			-- interception rings for your own interceptions (Army.Intercept writes s.pol.mil.icpt)
+			for _, x in ipairs(low and {} or G.NewIcpt(s, now, ix.seen, G.CAP.icpt, 30)) do
+				local c = Data.Cities[x.ci]
+				for _, r in ipairs(ix.pool) do
+					if c and not r.busy then
+						r.busy, r.t0, r.u = true, os.clock(), G.Unit(c.lat, c.lon)
+						r.bb.StudsOffsetWorldSpace = r.u * 2.5
+						break
 					end
 				end
 			end
@@ -41921,6 +42144,33 @@ function Off.Act(s, a, x, nw, isDev)
 	end
 	return false, "Unknown action"
 end
+-- web bigMove (7152): a big purchase by an office holder becomes a public note ("Minister of X: builds an offshore oil rig ($…)"),
+-- kept in s.pol.notes (12, newest first, no repeat of the newest) and written to the story journal (Bazaar.StNews). Only when
+-- amt >= max($250k, 3% of net worth) unless always. nw is optional (0 when the caller has no net worth).
+function Off.BigMove(s, txt, amt, always, nw)
+	local p = type(s) == "table" and s.pol
+	local O = p and Off.O[tonumber(p.r) or -1]
+	if not (O and type(p.c) == "string") then
+		return false
+	end
+	if not always and not ((tonumber(amt) or 0) >= math.max(250e3, 0.03 * (tonumber(nw) or 0))) then
+		return false
+	end
+	local nm = O.n:gsub("^[^%w]+%s*", "")
+	local t = (nm .. " of " .. p.c .. ": " .. tostring(txt)):sub(1, 200)
+	p.notes = type(p.notes) == "table" and p.notes or {}
+	if p.notes[1] and p.notes[1].t == t then
+		return false
+	end
+	table.insert(p.notes, 1, { t = t, at = os.time() })
+	while #p.notes > 12 do
+		table.remove(p.notes)
+	end
+	pcall(function()
+		require(Shared:WaitForChild("Bazaar")).StNews(s, {}, t)
+	end)
+	return true
+end
 return Off
 ]]></string>
         </Properties>
@@ -42519,6 +42769,8 @@ return O
 -- (a Roblox server holds separate worlds per player; those need a shared world first).
 local O = { KEY = "online" }
 O.MIN, O.CAP, O.DEVCAP = 1, 5e11, 1e14 -- XF_MIN, XF_CAP, XF_DEV_CAP
+-- web gcSend takes any finite amount ("e.g. 8e18"); a dev grant / Set cash is capped only at O.GCAP so a typo can't write inf
+O.GCAP = 1e30
 O.AMT = { 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 5e11 }
 O.QMAX = 200 -- entries an inbox holds before new transfers are refused (refunded)
 O.KEEP = 30 * 86400 -- claimed ids are remembered at least this long (and in s.xfd until the inbox no longer holds them)
@@ -42719,7 +42971,8 @@ end
 -- Web writes Firestore grant/{uid} and the player's client adds it (gcTick). Roblox: the same inbox as Send Money, entry marked g = 1
 -- and sent from the dev UserId, so the recipient's sweep pays it up to O.DEVCAP (ctx.devUid; a non-dev entry is capped at O.CAP).
 -- Same save-first / outbox retry as Send, but nothing is taken from the dev's cash and a full inbox refunds nothing.
--- Not ported: web "Set cash" (overwrites S.cash; an inbox entry can only add) and amounts above O.DEVCAP per grant.
+-- web gcSend(1) "Set cash": amt = {set = n} sends sc = 1, the recipient's sweep sets cash to n (0 allowed) instead of adding.
+-- Grants and Set cash go up to O.GCAP (web: any finite amount); Send Money keeps O.DEVCAP.
 function O.Grant(s, ctx, st, to, toName, amt, note)
 	O.S(s)
 	if not ctx.dev then
@@ -42728,7 +42981,8 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	to = tonumber(to)
 	-- web rvSend: amt == "revive" sends a revive (rv = 1, no cash); the recipient's sweep clears their GAME OVER (Death.Revive)
 	local rv = amt == "revive"
-	amt = rv and 0 or whole(amt)
+	local sc = type(amt) == "table" and amt.set ~= nil
+	amt = rv and 0 or whole(sc and amt.set or amt)
 	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
 	end
@@ -42737,11 +42991,11 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	end
 	if rv then
 		-- skip the cash checks
-	elseif not finite(amt) or amt < O.MIN then
+	elseif not finite(amt) or amt < (sc and 0 or O.MIN) then
 		return false, "Type an amount, e.g. 1000000"
 	end
-	if amt > O.DEVCAP then
-		return false, ("Max %s per grant"):format(money(O.DEVCAP))
+	if amt > O.GCAP then
+		return false, ("Max %s per grant"):format(money(O.GCAP))
 	end
 	if ctx.syncing then
 		return false, O.SYNC
@@ -42752,7 +43006,7 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	return guarded(O.busy, ctx.uid, function()
 		toName = string.sub(tostring(toName or "Player"), 1, 20)
 		local id = ctx.id()
-		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1, rv = rv and 1 or nil }
+		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1, rv = rv and 1 or nil, sc = sc and 1 or nil }
 		local n = cleanNote(note)
 		if n ~= "" then
 			e.n = n
@@ -42776,7 +43030,7 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 		if r == "ok" then
 			s.xfo[id] = nil
 			ctx.save()
-			return true, rv and ("☠→❤ %s will be revived next time their game is open"):format(toName) or ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
+			return true, rv and ("☠→❤ %s will be revived next time their game is open"):format(toName) or sc and ("💰 %s's cash will be set to %s next time their game is open"):format(toName, money(amt)) or ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
 		elseif r == "full" then
 			s.xfo[id] = nil
 			ent.fail = true
@@ -42891,7 +43145,7 @@ function O._sweep(s, ctx, st, log)
 				and tonumber(e.to) == ctx.uid
 				and finite(amt)
 				and amt > O.CAP
-				and amt <= O.DEVCAP
+				and amt <= (e.g and O.GCAP or O.DEVCAP)
 				and not (f and ctx.devUid(f))
 			then
 				continue -- kept for later: not paid, not claimed, not tombstoned
@@ -42905,7 +43159,14 @@ function O._sweep(s, ctx, st, log)
 			end
 			if not s.xfd[e.id] then
 				-- same check as xfClaim: addressed to me, $1 up to the sender's cap (NaN and ±inf are never paid)
-				if tonumber(e.to) == ctx.uid and finite(amt) and amt >= O.MIN and amt <= ((f and ctx.devUid(f)) and O.DEVCAP or O.CAP) then
+				local dv = f and ctx.devUid(f)
+				if e.sc and e.g and dv and tonumber(e.to) == ctx.uid and finite(amt) and amt >= 0 and amt <= O.GCAP then
+					-- web gcTick st: the developer set your cash (applied once, like a grant)
+					s.cash = amt
+					table.insert(log, ("💰 The developer set your cash to %s"):format(money(amt)))
+				elseif e.sc and pend then
+					continue
+				elseif not e.sc and tonumber(e.to) == ctx.uid and finite(amt) and amt >= O.MIN and amt <= (dv and (e.g and O.GCAP or O.DEVCAP) or O.CAP) then
 					s.cash += amt
 					local fn = string.sub(tostring(e.fn or "Player"), 1, 20)
 					hist(s, { from = fn, u = f, v = amt, t = ctx.now, note = type(e.n) == "string" and e.n:sub(1, 40) or nil })
@@ -43153,6 +43414,14 @@ local function sendUI(body, kit)
 			kit.pill(sb, "💰 Dev: grant (free)", "chip", function()
 				local amt = math.floor(tonumber((ui.amt:gsub("[,%s%$]", ""))) or 0)
 				if kit.act("xfer", "grant", ui.to, amt, ui.note) then
+					ui.to, ui.tn, ui.amt, ui.note = nil, nil, "", ""
+				end
+				kit.repaint()
+			end)
+			-- web rvHtml "Set cash" (gcSend(1)): the player's cash becomes the amount typed (0 allowed)
+			kit.pill(sb, "💰 Dev: set cash", "chip", function()
+				local amt = math.floor(tonumber((ui.amt:gsub("[,%s%$]", ""))) or -1)
+				if amt >= 0 and kit.act("xfer", "setcash", ui.to, amt, ui.note) then
 					ui.to, ui.tn, ui.amt, ui.note = nil, nil, "", ""
 				end
 				kit.repaint()
@@ -49598,6 +49867,12 @@ end
 R.Active = active
 
 -- actions: permit, build (x = city index the rig goes off), up, tkbuy, tksell, ship, sell, fxdel, scsign, scdev
+-- web bigMove on rig build / upgrade / tanker buy (8123, 8148, 8150): Office.BigMove, never fatal to the purchase
+function R.Big(s, txt, amt)
+	pcall(function()
+		require(Shared:WaitForChild("Office")).BigMove(s, txt, amt, false, R.nwOf and R.nwOf(s) or 0)
+	end)
+end
 function R.Act(s, a, x, y, dev)
 	local now = os.time()
 	R.Tick(s, nil, now)
@@ -49656,6 +49931,7 @@ function R.Act(s, a, x, y, dev)
 		local hub = R.Hub(r)
 		r.n = ("Rig %d%s"):format(id, hub and (" · off " .. Data.Cities[hub].name) or "")
 		table.insert(s.rigs, r)
+		R.Big(s, ("builds an offshore oil rig (%s)"):format(money(L.cost)), L.cost)
 		return true, ("🛢 %s built%s: %s of oil a day"):format(L.n, hub and (" off " .. Data.Cities[hub].name) or "", money(L.val))
 	end
 	if a == "fxdel" then
@@ -49727,6 +50003,7 @@ function R.Act(s, a, x, y, dev)
 		end
 		s.cash -= L.cost
 		r.lv += 1
+		R.Big(s, ("upgrades an oil rig to %s (%s)"):format(L.n, money(L.cost)), L.cost)
 		return true, ("🛢 %s is now a %s: %s of oil a day"):format(r.n, L.n, money(L.val))
 	elseif a == "sell" then
 		local v = math.floor((r.st.fuel or 0) * R.Px("fuel") * C.sell + 0.5)
@@ -49753,6 +50030,7 @@ function R.Act(s, a, x, y, dev)
 		n += 1
 		s.cash -= T.cost
 		table.insert(R.Tk(r), { id = n, k = y, back = 0 })
+		R.Big(s, ("buys a %s (%s)"):format(string.lower(T.n), money(T.cost)), T.cost)
 		return true, ("🛳️ %s #%d joins %s"):format(T.n, n, r.n)
 	elseif a == "tksell" then
 		local tk = R.Tk(r)
@@ -55239,7 +55517,7 @@ function WW.Mirror(s, doc, quiet, log)
 		for _, x in ipairs(doc.tl) do
 			local seen = false
 			for _, y in ipairs(W.l) do
-				seen = seen or (type(y) == "table" and y.t == x.t and y.by == x.by)
+				seen = seen or (type(x) == "table" and type(y) == "table" and y.t == x.t and y.by == x.by)
 			end
 			if type(x) == "table" and A.W[x.k] and (tonumber(x.t) or 0) > 0 and isC(x.by) and not seen then
 				local t = ("%s %s %s"):format(x.by, x.fail and "failed a" or "tested a", A.W[x.k].n:lower())
@@ -59716,6 +59994,7 @@ function handlers.mars(player, s, a, x, from)
 	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
 end
 function handlers.rig(player, s, a, x, y)
+	Rigs.nwOf = netWorth -- web bigMove threshold: 3% of net worth
 	return Rigs.Act(s, a, x, y, Economy.IsDev(player))
 end
 function handlers.colony(player, s, a, i, t, from, u, b)
@@ -62313,7 +62592,7 @@ do
 	}
 	local xfer = handlers.xfer
 	function handlers.xfer(player, s, a, x, y, z)
-		if a ~= "grant" and a ~= "revive" then
+		if a ~= "grant" and a ~= "revive" and a ~= "setcash" then
 			return xfer(player, s, a, x, y, z)
 		end
 		if not Economy.IsDev(player) then
@@ -62381,7 +62660,7 @@ do
 				return okS
 			end,
 		}
-		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, a == "revive" and "revive" or y, type(z) == "string" and z or "")
+		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, a == "revive" and "revive" or a == "setcash" and { set = y } or y, type(z) == "string" and z or "")
 		if ok and r == "ok" then
 			-- a recipient in this server is swept at once; other servers sweep on this ping (every 60 s anyway)
 			local rp = Players:GetPlayerByUserId(to)
@@ -67031,6 +67310,7 @@ local function renderPhone(target, appKey, plain)
 						{ "supply", "Supply", ("Flies a supply run to any colony under %d days."):format(Colony.MGR.autoBelow) },
 						{ "stock", "Stock", ("Buys medicine, bread and fuel for the next %d crew and supply runs per colony: market price +%d%%, or +%d%% space freight from the nearest depot city."):format(Colony.MGR.minGoodsMissions, math.floor(fee * 100 + 0.5), math.floor(far * 100 + 0.5)) },
 						{ "sell", "Auto-sell", ("Sells any ore stack over %d units in a spaceport depot to the Space broker."):format(Colony.MGR.sellAt) },
+						isDev and { "scy", "🛰 Scythe", "Developer: launches the God's Scythe while you hold office, refuels it under 2 days left (+7 days, $5B), keeps 2 flares and 4 drones." } or nil,
 					}) do
 						n += 1
 						local r = row(body, n)
