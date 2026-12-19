@@ -14,7 +14,7 @@
 -- one shared Moon registry for every server (CO.Reg, CO.Live). With it live, founding and assault landings wait (m.res == nil) until
 -- SpaceNet has claimed or attacked the site in one UpdateAsync and written the outcome into m.res; arrive() then follows m.res.
 -- Another player's site (CO.Held) can be assaulted only at war with its country (web intAtWar) and never a dev account's (colImm).
--- Not ported: the God's Scythe switch (dev-only web scyDev). The Office "saved" tally (ofSav space) is in (wave 14).
+-- The God's Scythe switch (dev-only web scyAutoMgr) is Deep.ScyMgr (wave 15). The Office "saved" tally (ofSav space) is in (wave 14).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -623,7 +623,7 @@ end
 -- every is in seconds (web 20000 ms); autoBelow = web COLCFG.autoBelow (supply days).
 CO.MGR = { every = 20, minGoodsMissions = 2, fee = 0.1, far = 0.25, sellAt = 20, keep = 10000000, maxPerTick = 6, autoBelow = 15 }
 CO.ORE = { "lice", "ilm", "he3", "kreep", "anor", "rglass", "dice" } -- web COLORE (the ores in GameData)
-CO.MGRK = { on = true, crew = true, supply = true, stock = true, sell = true }
+CO.MGRK = { on = true, crew = true, supply = true, stock = true, sell = true, scy = true } -- scy: dev-only Scythe switch (Deep.ScyMgr)
 local function mod(n)
 	return require(Shared:WaitForChild(n))
 end
@@ -651,6 +651,7 @@ function CO.MgrS(s)
 		m[k] = (m[k] == 0 or m[k] == false) and 0 or 1
 	end
 	m.sell = (m.sell == 1 or m.sell == true) and 1 or 0
+	m.scy = (m.scy == 1 or m.scy == true) and 1 or 0
 	m.keep = fin(m.keep) and m.keep >= 0 and math.min(1e15, m.keep) or CO.MGR.keep
 	local hub = tonumber(m.hub)
 	m.hub = hub and Data.Cities[hub] and hub or nil
@@ -990,7 +991,7 @@ function CO.MgrAct(s, k, v)
 			end
 			return true, "🤖 Space manager " .. (want == 1 and "on" or "off")
 		end
-		local nm = { crew = "Crew", supply = "Supply", stock = "Stock", sell = "Auto-sell" }
+		local nm = { crew = "Crew", supply = "Supply", stock = "Stock", sell = "Auto-sell", scy = "Scythe" }
 		return true, ("%s %s"):format(nm[k], want == 1 and "on" or "off")
 	elseif k == "keep" then
 		local n = tonumber(v)

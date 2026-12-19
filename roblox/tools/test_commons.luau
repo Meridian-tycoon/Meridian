@@ -44,6 +44,13 @@ local ciF = 1
 local s = { cash = 1e15, pol = { r = 3, c = "Spain", mil = { ad = { [tostring(ciF)] = { pat = 2 } }, adc = 4 } } }
 local e = CM.DirEntry(s, 10, "Ann", now)
 check("dir entry", e and e.c == "Spain" and e.ad[tostring(ciF)] == 2 and e.adc == 4)
+do -- wave 15: the parked Scythe (pk/pt) is published only for the dev
+	local z = { pol = s.pol, scy = { on = true, pk = "France", till = now + 100 } }
+	check("pk not published for non-dev", CM.DirEntry(z, 10, "Ann", now).pk == nil)
+	local d = CM.DirEntry(z, 10, "Ann", now, true)
+	check("pk published for dev", d.pk == "France" and d.pt == now + 100 and d.sy == now + 100)
+	check("sy not published for non-dev", CM.DirEntry(z, 10, "Ann", now).sy == nil)
+end
 check("no gov no entry", CM.DirEntry({ pol = { r = -1 } }, 1, "x", now) == nil)
 check("dir valid", CM.DirValid(e, now) and not CM.DirValid(e, now + 4 * 86400))
 local dir = { [10] = e, [11] = { u = 11, n = "Bo", c = "Spain", r = 1, t = now } }

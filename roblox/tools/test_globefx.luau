@@ -82,4 +82,31 @@ do -- wave 15: strike scorches (web drawStrikes) and ICBM fallout zones
 	check("globe pick lat/lon round trip", math.abs(la - 37.5) < 1e-6 and math.abs(lo + 122.25) < 1e-6)
 	check("snow above 48 degrees", G.WxKind(55) == "snow" and G.WxKind(-60) == "snow" and G.WxKind(40) == "rain" and G.WxKind(nil) == "rain")
 end
+do -- wave 15: interception rings (web m.icpt)
+	local seen = {}
+	local s = { pol = { mil = { icpt = { { city = 3, t = 1000, n = 1 }, { city = 4, t = 900, n = 2 }, { city = "x", t = 1000 } } } } }
+	local a = G.NewIcpt(s, 1010, seen, 4, 30)
+	check("icpt: new recent ring only", #a == 1 and a[1].ci == 3, #a)
+	check("icpt: seen once", #G.NewIcpt(s, 1011, seen, 4, 30) == 0)
+	check("icpt: old save without icpt", #G.NewIcpt({}, 1, {}, 4) == 0 and #G.NewIcpt({ pol = { mil = {} } }, 1, {}, 4) == 0)
+	s.pol.mil.icpt = { { city = 1, t = 1000, n = 3 }, { city = 2, t = 1000, n = 4 }, { city = 5, t = 1000, n = 5 } }
+	check("icpt: capped", #G.NewIcpt(s, 1001, {}, 2, 30) == 2)
+end
+do -- wave 15: God's Scythe orbit view (web scyWhere / scyPos / scyCtr)
+	local Data = { Cities = { { country = "A", lat = 10, lon = 20, size = 1 }, { country = "A", lat = 30, lon = 40, size = 3 } } }
+	check("scy: none", G.ScyAt(Data, {}, {}, 100) == nil)
+	local p0 = G.ScyPos(0)
+	check("scy: orbit starts at -180, equator", p0.lon == -180 and math.abs(p0.lat) < 1e-9)
+	local p4 = G.ScyPos(G.SCY.per / 4)
+	check("scy: quarter orbit at max lat", math.abs(p4.lat - 51.6) < 1e-9 and math.abs(p4.lon + 90) < 1e-9)
+	local at, pk = G.ScyAt(Data, { scy = { on = true, till = 200 } }, nil, 100)
+	check("scy: own Scythe in orbit", at and not pk)
+	at, pk = G.ScyAt(Data, { scy = { on = true, till = 200, pk = "A" } }, nil, 100)
+	check("scy: parked over size-weighted centre", pk and math.abs(at.lat - 25) < 1e-9 and math.abs(at.lon - 35) < 1e-9, at and at.lat)
+	check("scy: expired own Scythe hidden", G.ScyAt(Data, { scy = { on = true, till = 50 } }, nil, 100) == nil)
+	at, pk = G.ScyAt(Data, {}, { { u = 1, sy = 300, pk = "A", pt = 300 } }, 100)
+	check("scy: directory Scythe parked", at and pk)
+	at, pk = G.ScyAt(Data, {}, { { u = 1, sy = 300, pk = "A", pt = 50 } }, 100)
+	check("scy: directory Scythe park expired, orbiting", at and not pk)
+end
 print(("%d passed, %d failed"):format(pass, fail))

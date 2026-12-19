@@ -481,6 +481,12 @@ end
 R.Active = active
 
 -- actions: permit, build (x = city index the rig goes off), up, tkbuy, tksell, ship, sell, fxdel, scsign, scdev
+-- web bigMove on rig build / upgrade / tanker buy (8123, 8148, 8150): Office.BigMove, never fatal to the purchase
+function R.Big(s, txt, amt)
+	pcall(function()
+		require(Shared:WaitForChild("Office")).BigMove(s, txt, amt, false, R.nwOf and R.nwOf(s) or 0)
+	end)
+end
 function R.Act(s, a, x, y, dev)
 	local now = os.time()
 	R.Tick(s, nil, now)
@@ -539,6 +545,7 @@ function R.Act(s, a, x, y, dev)
 		local hub = R.Hub(r)
 		r.n = ("Rig %d%s"):format(id, hub and (" · off " .. Data.Cities[hub].name) or "")
 		table.insert(s.rigs, r)
+		R.Big(s, ("builds an offshore oil rig (%s)"):format(money(L.cost)), L.cost)
 		return true, ("🛢 %s built%s: %s of oil a day"):format(L.n, hub and (" off " .. Data.Cities[hub].name) or "", money(L.val))
 	end
 	if a == "fxdel" then
@@ -610,6 +617,7 @@ function R.Act(s, a, x, y, dev)
 		end
 		s.cash -= L.cost
 		r.lv += 1
+		R.Big(s, ("upgrades an oil rig to %s (%s)"):format(L.n, money(L.cost)), L.cost)
 		return true, ("🛢 %s is now a %s: %s of oil a day"):format(r.n, L.n, money(L.val))
 	elseif a == "sell" then
 		local v = math.floor((r.st.fuel or 0) * R.Px("fuel") * C.sell + 0.5)
@@ -636,6 +644,7 @@ function R.Act(s, a, x, y, dev)
 		n += 1
 		s.cash -= T.cost
 		table.insert(R.Tk(r), { id = n, k = y, back = 0 })
+		R.Big(s, ("buys a %s (%s)"):format(string.lower(T.n), money(T.cost)), T.cost)
 		return true, ("🛳️ %s #%d joins %s"):format(T.n, n, r.n)
 	elseif a == "tksell" then
 		local tk = R.Tk(r)

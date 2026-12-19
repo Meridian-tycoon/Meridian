@@ -876,6 +876,65 @@ function D.Worth(s)
 	return t
 end
 
+-- web SCYM / scyAutoMgr (17666): the Space manager's dev-only "Scythe" switch (s.col.mgr.scy). Every 60 s while the manager is on:
+-- launch the Scythe when it is not in orbit (only while you hold an office), refuel it (+7 days for $5B) under 2 days left, and keep
+-- 2 flares and 4 drones; never spends below the manager's cash reserve. The bays need no buying on Roblox: the dev Scythe refills them
+-- (web scyInf). Log lines go to the Space manager log (Colony.MgrLog). Roblox has no "landed" Scythe (it burns up at the end).
+D.SCYM = { fuel = 5e9, fuelDays = 7, refuelBelow = 2 * DAY, every = 60 }
+function D.ScyMgr(s, ctx)
+	if not ctx.dev then
+		return
+	end
+	local m = type(s.col) == "table" and type(s.col.mgr) == "table" and s.col.mgr
+	if not (m and m.on == 1 and m.scy == 1) then
+		return
+	end
+	local now, z, M = ctx.now, D.Scy(s), D.SCYM
+	if now - (tonumber(z.mt) or 0) < M.every and (tonumber(z.mt) or 0) <= now then
+		return
+	end
+	z.mt = now
+	local keep = tonumber(m.keep) or 0
+	local CO = require(Shared:WaitForChild("Colony"))
+	local function buy(x, f, txt)
+		if s.cash - x < keep then
+			return false
+		end
+		s.cash -= x
+		f()
+		CO.MgrLog(m, "🛰 Scythe: " .. txt .. " for " .. money(x), now)
+		return true
+	end
+	if not D.ScyOn(s, now) then
+		if (tonumber(type(s.pol) == "table" and s.pol.r) or -1) < 1 then -- Roblox offices are 1..3, -1 = none
+			return
+		end
+		if s.cash - D.SCY.cost < keep then
+			CO.MgrLog(m, "🛰 Scythe: waiting for cash to launch", now)
+			return
+		end
+		local ok = scyAct(s, ctx, "sbuild")
+		if not ok then
+			return
+		end
+		CO.MgrLog(m, "🛰 Scythe: launched for " .. money(D.SCY.cost), now)
+	end
+	if (z.till or 0) - now < M.refuelBelow then
+		buy(M.fuel, function()
+			z.till = (z.till or now) + M.fuelDays * DAY
+		end, "refuelled (+7 days)")
+	end
+	if (tonumber(z.flare) or 0) < 2 then
+		buy(D.SCYG.flare, function()
+			z.flare = (tonumber(z.flare) or 0) + 1
+		end, "restocked flares")
+	end
+	if (tonumber(z.drones) or 0) < 4 then
+		buy(D.SCYG.drone, function()
+			z.drones = (tonumber(z.drones) or 0) + 1
+		end, "replaced a drone")
+	end
+end
 function D.Tick(s, log, ctx)
 	local now = ctx.now
 	-- bunker: construction, then strikes on the city you are in
@@ -912,6 +971,7 @@ function D.Tick(s, log, ctx)
 			struck("msl", tonumber(x.city), x, x.att)
 		end
 	end
+	pcall(D.ScyMgr, s, ctx)
 	D.ScyQTick(s, ctx, log)
 	if type(s.scy) == "table" and s.scy.on and (s.scy.till or 0) <= now then
 		s.scy.on = false

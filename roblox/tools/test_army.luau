@@ -67,6 +67,7 @@ local Mods = {
 		Lvl = function()
 			return 0
 		end,
+		SCALE = { France = 1, Germany = 1, Canada = 1, Spain = 1 },
 	},
 	-- Office.BLv stub: levels from s.blvT so the Army side of the base effects can be checked
 	Office = {
@@ -125,6 +126,14 @@ do
 	check("garrison abroad stays out of battles (Str)", A.Str(s) == 55 * A.C.units.inf.str, A.Str(s))
 	ok = A.Act(s, "agsend", "Germany", 1)
 	check("agsend to a non-ally refused", not ok and m.agar.Germany == nil)
+	-- wave 15: web allySet includes paAllyC (player pacts, s.pal from Commons)
+	s.pal = { x1 = { u = 9, n = "Bo", c = "Spain" }, x2 = { u = 8, c = "Atlantis" }, x3 = { c = "Canada" } }
+	ok = A.Act(s, "agsend", "Spain", 1)
+	check("agsend to a player-pact ally", ok and m.agar.Spain == 5, m.agar.Spain)
+	check("agsend to an unknown country refused", not (A.Act(s, "agsend", "Atlantis", 1)))
+	A.Act(s, "aghome", "Spain")
+	m.agar.Spain = nil
+	s.pal = nil
 	ok = A.Act(s, "agsend", { "France" }, 1)
 	check("agsend with a table refused", not ok)
 	for _ = 1, 20 do
@@ -384,6 +393,23 @@ do
 	ok = A.Act(s, "barrage", fr)
 	check("no peacetime barrage at a country you occupy", not ok and m.wpn.msl == 10)
 	m.occ.France = nil
+	-- web wpnBarrage + govRival: a barrage at a country another player governs starts the launch countdown (A.PreFire countOnly)
+	local seen
+	A.PreFire = function(_, k, c2, dev, _, n, go, countOnly)
+		seen = { k = k, c = c2, n = n, go = go, co = countOnly }
+		if go then
+			return nil, nil -- web: a due launch (go) skips the countdown
+		end
+		return "⏱ countdown", nil
+	end
+	ok, msg = A.Act(s, "barrage", ci)
+	check("barrage on a player government waits for the countdown", ok and msg == "⏱ countdown" and m.wpn.msl == 10 and seen.n == 10 and seen.co == true, msg)
+	A.go = true
+	ok, msg = A.Act(s, "barrage", ci)
+	A.go = false
+	check("due barrage (A.go) fires", ok and m.wpn.msl == 0, tostring(m.wpn.msl) .. " " .. tostring(ok))
+	A.PreFire = nil
+	m.wpn.msl = 10
 	s.pol.r = 1
 	ok = A.Act(s, "barrage", ci)
 	check("barrage Leader only", not ok and m.wpn.msl == 10)

@@ -205,6 +205,11 @@ do
 	local s = leader({ bunk = { lv = 2 } })
 	check("bunker shoots a missile down", A.Intercept(s, "msl", ci, false, 0.5) == "bunk")
 	check("bunker misses at 0.7", A.Intercept(s, "msl", ci, false, 0.7) == nil)
+	check("interception remembered for the globe ring (m.icpt)", type(s.pol.mil.icpt) == "table" and #s.pol.mil.icpt >= 1 and s.pol.mil.icpt[#s.pol.mil.icpt].city == ci)
+	for _ = 1, 12 do
+		A.Intercept(s, "msl", ci, false, 0.5)
+	end
+	check("icpt list capped at 8", #s.pol.mil.icpt == 8, #s.pol.mil.icpt)
 	check("bunker ignores cluster", A.Intercept(s, "clu", ci, false, 0.1) == nil)
 	-- batteries roll first and use the charge
 	local m = A.ADSt(s)

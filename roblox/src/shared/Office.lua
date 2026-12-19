@@ -834,4 +834,31 @@ function Off.Act(s, a, x, nw, isDev)
 	end
 	return false, "Unknown action"
 end
+-- web bigMove (7152): a big purchase by an office holder becomes a public note ("Minister of X: builds an offshore oil rig ($…)"),
+-- kept in s.pol.notes (12, newest first, no repeat of the newest) and written to the story journal (Bazaar.StNews). Only when
+-- amt >= max($250k, 3% of net worth) unless always. nw is optional (0 when the caller has no net worth).
+function Off.BigMove(s, txt, amt, always, nw)
+	local p = type(s) == "table" and s.pol
+	local O = p and Off.O[tonumber(p.r) or -1]
+	if not (O and type(p.c) == "string") then
+		return false
+	end
+	if not always and not ((tonumber(amt) or 0) >= math.max(250e3, 0.03 * (tonumber(nw) or 0))) then
+		return false
+	end
+	local nm = O.n:gsub("^[^%w]+%s*", "")
+	local t = (nm .. " of " .. p.c .. ": " .. tostring(txt)):sub(1, 200)
+	p.notes = type(p.notes) == "table" and p.notes or {}
+	if p.notes[1] and p.notes[1].t == t then
+		return false
+	end
+	table.insert(p.notes, 1, { t = t, at = os.time() })
+	while #p.notes > 12 do
+		table.remove(p.notes)
+	end
+	pcall(function()
+		require(Shared:WaitForChild("Bazaar")).StNews(s, {}, t)
+	end)
+	return true
+end
 return Off
