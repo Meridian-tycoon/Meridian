@@ -245,6 +245,49 @@ function G.Shuttle(sec, off, t)
 	local u = ((t + off) % sec) / sec
 	return u < 0.5 and u * 2 or 2 - u * 2
 end
+-- inverse of G.Unit: a unit vector from the globe centre to lat, lon in degrees (the Planet does not rotate; the camera does)
+function G.LatLon(u)
+	return math.deg(math.asin(math.clamp(u.Y, -1, 1))), math.deg(math.atan2(u.X, u.Z))
+end
+-- one-shot globe pick (web map click modes _rigPick / mbaMap): the next click or tap on workspace.Planet calls cb(lat, lon);
+-- Escape or a second call cancels. Returns a cancel function.
+local pickConn
+function G.Pick(Config, cb)
+	if pickConn then
+		pickConn:Disconnect()
+		pickConn = nil
+	end
+	local UIS = game:GetService("UserInputService")
+	pickConn = UIS.InputBegan:Connect(function(io, gp)
+		if io.KeyCode == Enum.KeyCode.Escape then
+			pickConn:Disconnect()
+			pickConn = nil
+			return
+		end
+		if gp or not (io.UserInputType == Enum.UserInputType.MouseButton1 or io.UserInputType == Enum.UserInputType.Touch) then
+			return
+		end
+		local cam, planet = workspace.CurrentCamera, workspace:FindFirstChild("Planet")
+		if not (cam and planet) then
+			return
+		end
+		local ray = cam:ViewportPointToRay(io.Position.X, io.Position.Y)
+		local rp = RaycastParams.new()
+		rp.FilterType, rp.FilterDescendantsInstances = Enum.RaycastFilterType.Include, { planet }
+		local hit = workspace:Raycast(ray.Origin, ray.Direction * 5000, rp)
+		if hit then
+			pickConn:Disconnect()
+			pickConn = nil
+			cb(G.LatLon((hit.Position - Config.GlobeCenter).Unit))
+		end
+	end)
+	return function()
+		if pickConn then
+			pickConn:Disconnect()
+			pickConn = nil
+		end
+	end
+end
 -- web street weather (3682): a storm over a city above 48° latitude snows, elsewhere it rains
 function G.WxKind(lat)
 	return math.abs(tonumber(lat) or 0) > 48 and "snow" or "rain"

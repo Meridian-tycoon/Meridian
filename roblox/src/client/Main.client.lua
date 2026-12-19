@@ -2342,6 +2342,12 @@ local rigPage = setmetatable({ hub = nil, coast = nil }, {
 			pill(bb, "Build", "solid", function()
 				act("rig", "build", self.hub)
 			end)
+			pill(bb, "📍 Pick on globe", "ghost", function() -- web rigPlace: any open-ocean spot (server checks it is sea)
+				require(Shared:WaitForChild("GlobeFx")).Pick(Config, function(la, lo)
+					act("rig", "buildat", la, lo)
+				end)
+				showToast("Close the phone and tap the ocean on the globe to place the rig (Esc cancels)")
+			end)
 		end
 		-- each rig
 		local depots = {}

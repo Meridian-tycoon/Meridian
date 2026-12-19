@@ -501,17 +501,31 @@ function R.Act(s, a, x, y, dev)
 		end
 		s.rigPmt = { ok = false, next = now + P.wait * DAY / 24 }
 		return false, "📜 Drilling permit refused. Apply again in " .. R.Dur(P.wait * DAY / 24)
-	elseif a == "build" then
+	elseif a == "build" or a == "buildat" then
+		-- build: off a chosen coastal city (R.SpotNear); buildat: any open-ocean spot picked on the globe (web rigPlace + wtLand)
 		local ci = tonumber(x)
 		local L = C.lv[1]
 		if not (s.rigPmt and s.rigPmt.ok) then
 			return false, "You need an offshore drilling permit first"
-		elseif #R.List(s) >= C.max then
+		end
+		local lat, lon
+		if a == "buildat" then
+			lat, lon = tonumber(x), tonumber(y)
+			if not (lat and lon and lat == lat and lon == lon and math.abs(lat) <= 85 and math.abs(lon) <= 180) then
+				return false, "Pick a spot on the globe"
+			end
+			if not R.IsSea(lat, lon) then
+				return false, "That's land: oil rigs go in the ocean"
+			end
+		end
+		if #R.List(s) >= C.max then
 			return false, ("At most %d oil rigs"):format(C.max)
 		elseif s.cash < L.cost then
 			return false, "An oil rig costs " .. money(L.cost)
 		end
-		local lat, lon = R.SpotNear(ci)
+		if a == "build" then
+			lat, lon = R.SpotNear(ci)
+		end
 		if not lat then
 			return false, "No open ocean near that city: pick a coastal city"
 		end

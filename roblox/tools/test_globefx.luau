@@ -78,6 +78,8 @@ do -- wave 15: strike scorches (web drawStrikes) and ICBM fallout zones
 	local D = { Cities = { { lat = 0, lon = 0 }, { lat = 10, lon = 10 }, { lat = 50, lon = 50 } } }
 	check("rig hub nearest city", G.RigHub(D, { lat = 9, lon = 9 }, {}, 0) == 2)
 	check("rig hub skips fallout", G.RigHub(D, { lat = 9, lon = 9 }, { unh = { ["2"] = 99 } }, 0) == 1)
+	local la, lo = G.LatLon(G.Unit(37.5, -122.25))
+	check("globe pick lat/lon round trip", math.abs(la - 37.5) < 1e-6 and math.abs(lo + 122.25) < 1e-6)
 	check("snow above 48 degrees", G.WxKind(55) == "snow" and G.WxKind(-60) == "snow" and G.WxKind(40) == "rain" and G.WxKind(nil) == "rain")
 end
 print(("%d passed, %d failed"):format(pass, fail))
