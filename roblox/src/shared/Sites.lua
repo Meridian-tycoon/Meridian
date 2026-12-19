@@ -247,7 +247,7 @@ function Sites.Install(handlers)
 			return false, "Business not found"
 		end
 		x.nostaff = not x.nostaff or nil
-		return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you live in this city." or "Staff hired. Wages start now."
+		return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you are in this city." or "Staff hired. Wages start now."
 	end
 	function handlers.restock(player, s, id, hours)
 		local x = shopById(s, id)
@@ -342,7 +342,7 @@ function Sites.Install(handlers)
 			return false, "Site not found"
 		end
 		b.nocrew = not b.nocrew or nil
-		return true, b.nocrew and "Crew let go. The site only works (40%) while you live in this city." or "Crew hired. Full output."
+		return true, b.nocrew and "Crew let go. The site only works (40%) while you are in this city." or "Crew hired. Full output."
 	end
 	-- Land (buy a zoned plot, then build an operation on it).
 	function handlers.buyplot(player, s, cityIndex, zone, size)

@@ -543,7 +543,7 @@ function D.props(body, ctx)
 		local cty = Data.Cities[pj.city]
 		local stg = RE.Stages(pj)
 		local why = RE.Why and RE.Why(s, pj)
-		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Paid(pj, s)), money(RE.Val(pj, s))) or ("Stage %d/%d · %d%% · %s"):format(pj.s, stg, math.floor((pj.p or 0) * 100), why or "building")
+		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Paid(pj, s)), money(RE.Val(pj, s))) or ("Stage %d/%d · %d%% · %s%s"):format(pj.s, type(stg) == "table" and #stg or stg, math.floor((pj.p or 0) * 100), (RE.WHY and RE.WHY[why or ""]) or why or "building", (RE.Delays and RE.Delays(pj) ~= "") and (" · delays: " .. RE.Delays(pj)) or "")
 		if pj.done then
 			item(c, ("%s %s · %s"):format(T.i or "🏢", T.n or pj.k, cty and cty.name or "?"), sub, "Upgrade · " .. money(RE.UpCost(pj)), function()
 				ctx.act("sky", "upg", pj.id)

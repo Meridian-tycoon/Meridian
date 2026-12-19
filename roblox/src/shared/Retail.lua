@@ -85,7 +85,11 @@ function Retail.UseRate(x, c)
 	local m = Retail.MenuOf(x)
 	return S.r * (1 + 0.55 * ((x.level or 1) - 1)) * (m and m.u or 1)
 end
+-- web unitCost: fuel businesses pay the city's market fuel price px(c, "fuel"); the rest SUP c × city price
 function Retail.UnitCost(x, c)
+	if x.k == "gasstation" and Data.Goods.fuel then
+		return Data.Goods.fuel.price * require(Shared:WaitForChild("Economy")).CityF("fuel", c)
+	end
 	return Retail.SUP[x.k].c * Retail.PRICE[c.size or 3]
 end
 
@@ -226,7 +230,8 @@ function Retail.Step(s, h)
 		local op = 1
 		if x.nostaff and not Retail.TENANT[x.k] then
 			op = 0
-			if s.home and s.home.city == x.city then
+			-- web shopStep: self-run only while you are present (S.loc, not on a trip)
+			if not s.trip and require(Shared:WaitForChild("Travel")).Loc(s) == x.city then
 				local b = Retail.ByKey[x.k]
 				local W = Retail.Wage(b, c, x.level or 1, s, x.city)
 				local save = x.opf

@@ -218,4 +218,13 @@ do
 	check("left = 0.5 x 3 + 2 + 2", near(RE.Left(pj), 5.5), RE.Left(pj))
 end
 
+-- wave 2: skyHtml WHY texts and the delay line
+do
+	check("WHY texts for every reason", RE.WHY.rad:find("uninhabitable") ~= nil and RE.WHY.storm:find("Storm") ~= nil and RE.WHY.funds ~= nil and RE.WHY.mats ~= nil and RE.WHY.strike ~= nil and RE.WHY[""] ~= nil)
+	local pj = { dh = { w = 2.4, s = 0, x = 5 } }
+	local t, h = RE.Delays(pj)
+	check("delay line", t == "weather 2 h, war 5 h" and near(h, 7.4), t)
+	check("no delays: empty", RE.Delays({}) == "")
+end
+
 print(("realestate: %d passed, %d failed"):format(pass, fail))

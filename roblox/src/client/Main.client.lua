@@ -846,7 +846,7 @@ local function bizList(parent, filterCity)
 				end)
 			end
 			if b.nocrew then
-				text(r, "No crew: 40% output only while you live here, 20% upkeep.", 12, T.bad, SANS, 6)
+				text(r, "No crew: 40% output only while you are in this city, 20% upkeep.", 12, T.bad, SANS, 6)
 			end
 			if not filterCity then
 				pill(br, "City", "chip", function()
@@ -916,7 +916,7 @@ shopRows = function(parent, filterCity, order)
 				act("staff", x.id)
 			end)
 			if x.nostaff and not Retail.TENANT[x.k] then
-				text(r, "No staff: opens (up to 60%) only while you live here. Wages 25%.", 12, T.bad, SANS, 6)
+				text(r, "No staff: opens (up to 60%) only while you are in this city. Wages 25%.", 12, T.bad, SANS, 6)
 			end
 			if Retail.SUP[x.k] then
 				local S, rate = Retail.SUP[x.k], Retail.UseRate(x, c)
@@ -1153,7 +1153,7 @@ local function shopPage(parent, ci)
 				local r = row(parent, n)
 				local why = RE.Why(state, pj)
 				if pj.done then
-					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state))), 14, T.own, BOLD, 1)
+					text(r, ("%s %s · level %d · %s/hr rent%s"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state)), select(2, RE.Delays(pj)) >= 1 and (" · built with %d h of delays"):format(math.floor(select(2, RE.Delays(pj)) + 0.5)) or ""), 14, T.own, BOLD, 1)
 				else
 					local st = RE.Stages(pj)[pj.s]
 					local extra = ""
@@ -1168,6 +1168,11 @@ local function shopPage(parent, ci)
 						extra = " · 💰 needs " .. money(RE.Quote(state, pj).v)
 					elseif why == "strike" then
 						extra = " · 🪧 crews on strike"
+					else -- web skyHtml WHY: rad, storm, or building
+						extra = " · " .. RE.WHY[why]
+					end
+					if RE.Delays(pj) ~= "" then
+						extra ..= " · delays: " .. RE.Delays(pj)
 					end
 					text(r, ("%s %s · %s %d%%%s"):format(Tt.i, Tt.n, st.n, math.floor(pj.p * 100), extra), 14, T.ink, BOLD, 1)
 				end
