@@ -185,7 +185,7 @@ do
 		return "z"
 	end }, st)
 	check("sweep credits both", s.exch.cap == 4000 + 2e6 and #log == 2, s.exch.cap)
-	check("sweep commission in today's stats", s.exch.d.n == 1 and s.exch.d.vol == 1e6 and s.exch.d.com == 4000 + 2e6)
+	check("sweep commission and listing fee in today's stats (web exCollect: vol + n for every doc)", s.exch.d.n == 2 and s.exch.d.vol == 1e6 + 2e8 and s.exch.d.com == 4000 + 2e6)
 	check("sweep commission listed", s.exch.cl and s.exch.cl[1].bn == "Alice" and s.exch.cl[1].amt == 4000)
 	check("sweep listing fee", s.exch.lfee == 2e6 and s.exch.lst[1].tk == "ZED" and s.exch.lst[1].by == "Bob")
 	check("sweep inbox emptied", #box.q == 0)

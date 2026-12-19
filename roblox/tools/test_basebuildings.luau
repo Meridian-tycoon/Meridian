@@ -129,6 +129,7 @@ local character = {
 local player = { Character = character, CameraMaxZoomDistance = 400, CameraMinZoomDistance = 2, WaitForChild = function()
 	error("no PlayerModule in the stub")
 end }
+HB = nil
 local Lighting = { Ambient = "amb", OutdoorAmbient = "oamb", Brightness = 1, ClockTime = 3, FogEnd = 500 }
 local game = {
 	GetService = function(_, n)
@@ -136,6 +137,14 @@ local game = {
 			return { LocalPlayer = player }
 		elseif n == "Lighting" then
 			return Lighting
+		elseif n == "RunService" then
+			-- radar spin hook (BaseView.Enter): records the Heartbeat function, Disconnect counted
+			return { Heartbeat = { Connect = function(_, fn)
+				HB = { fn = fn, on = true }
+				return { Disconnect = function()
+					HB.on = false
+				end }
+			end } }
 		end
 		return any
 	end,
@@ -614,6 +623,30 @@ do
 	local c = created
 	th.fn() -- a stale loop that wakes after Exit exits at once
 	check("stale loop builds nothing", created == c)
+end
+
+-- wave 11: radar dish spin (web dyn "spin"): the dish and arm turn on one Heartbeat hook while inside, none in low graphics
+do
+	local s = base("Medium", { rad = { lv = 3 } })
+	BV.Enter(s)
+	local bld = find(workspaceStub:GetChildren()[1], "Buildings")[1]
+	check("radar: dish and arm registered to spin", BV.SPIN[bld] ~= nil and #BV.SPIN[bld] == 2)
+	check("radar: Heartbeat hook on", HB ~= nil and HB.on == true and type(HB.fn) == "function")
+	check("radar: a step turns both parts", BV.SpinStep(bld, 0.1) == 2)
+	HB.fn(1 / 60) -- the hook runs without error
+	BV.Exit()
+	check("radar: Exit disconnects the hook", HB.on == false)
+	check("radar: a stale step does nothing", BV.SpinStep(bld, 0.1) == 0)
+	local lo = base("Medium", { rad = { lv = 3 } })
+	lo.set.gfx = "low"
+	BV.Enter(lo)
+	local b2 = find(workspaceStub:GetChildren()[1], "Buildings")[1]
+	check("radar: no spin in low graphics", BV.SPIN[b2] == nil and BV.SpinStep(b2, 0.1) == 0)
+	BV.Exit()
+	local nr = base("Medium", { bar = { lv = 3 } })
+	BV.Enter(nr)
+	check("no radar: nothing spins", BV.SPIN[find(workspaceStub:GetChildren()[1], "Buildings")[1]] == nil)
+	BV.Exit()
 end
 
 -- every size, max levels with every build in progress: clean enter / exit

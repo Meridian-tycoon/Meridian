@@ -6,8 +6,9 @@
 -- Demolish (web mbDemolish): refunds 50% of what the building cost incl. upgrades (mbSpent); the Command Station can never be demolished.
 -- AI Mars governments (web MBAICFG, MBAI, mbAiTop, mbAiObs, mbAiTick): s.mbai = {g={{c,at}}, t}, up to 4 top-quartile-GDP countries
 -- (never yours), one every 2 game days, each base grows by one building every 2 game days up to 40. Display only: no cash or goods.
--- Not ported: the Mars globe and shared online Mars list (AI bases are listed in the Space phone instead), picking a building by id
--- (Roblox demolishes/upgrades the lowest-level one of a kind) and the life-support warning before a demolish.
+-- Up/Demolish take a kind (the lowest-level one of that kind) or a building's index in s.mb.b (web mbUpgrade/mbDemolish by id);
+-- a demolish that leaves life support short warns first (M.DemoWarn) and needs a second tap.
+-- Not ported: the Mars globe and shared online Mars list (AI bases are listed in the Space phone instead).
 local Data = require(script.Parent:WaitForChild("GameData"))
 local M = {}
 local H = 3600
@@ -167,6 +168,33 @@ function M.ShipWhy(s, hasMars, gov, inv)
 	end
 	return nil
 end
+-- web mbDemolish warning: which life-support needs (air, food, water) would run short without building b; nil when none
+local DW = setmetatable({}, { __mode = "k" }) -- pending demolish confirmations (per save table, never saved)
+M.LSN = { air = "Air", food = "Food", water = "Water" } -- web MBLS names
+function M.DemoWarn(s, b)
+	local m = M.S(s)
+	local L0 = M.Life(s)
+	local keep, rest = m.b, {}
+	for _, x in ipairs(keep) do
+		if x ~= b then
+			table.insert(rest, x)
+		end
+	end
+	m.b = rest
+	local L1 = M.Life(s)
+	m.b = keep
+	local lost = {}
+	for _, k in ipairs({ "air", "food", "water" }) do
+		if L1.cap[k] < L1.hab and L1.cap[k] < L0.cap[k] then
+			table.insert(lost, string.lower(M.LSN[k]))
+		end
+	end
+	if #lost == 0 then
+		return nil
+	end
+	local pct = L1.hab > 0 and math.floor(L1.ok / L1.hab * 100 + 0.5) or 100 -- web mbLife pct
+	return ("⚠ Warning: %s would run short. Habitability drops to %d%% and %d colonists lose their homes."):format(table.concat(lost, " and "), pct, L0.pop - L1.pop)
+end
 function M.Act(s, a, x, inv, hasMars, gov, from)
 	local m = M.S(s)
 	if a == "ship" then
@@ -233,15 +261,32 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 			return false, "The Command Station can't be demolished"
 		end
 		local b
-		for i = #m.b, 1, -1 do
-			if m.b[i].k == x and (not b or (m.b[i].lv or 1) < (b.lv or 1)) then
-				b = m.b[i]
+		local id = tonumber(x)
+		if id then
+			-- web mbUpgrade(id) / mbDemolish(id): a specific building, by its place in the base list
+			b = id == math.floor(id) and m.b[id] or nil
+			if type(b) ~= "table" or not M.K[b.k] then
+				return false, "That building is gone"
+			end
+			x = b.k
+		else
+			for i = #m.b, 1, -1 do
+				if m.b[i].k == x and (not b or (m.b[i].lv or 1) < (b.lv or 1)) then
+					b = m.b[i]
+				end
 			end
 		end
 		if not b then
 			return false, "You have none of those"
 		end
 		if a == "demo" then
+			-- web mbDemolish confirm(): warn when life support would run short; a second tap within 15 s demolishes
+			local w = M.DemoWarn(s, b)
+			if w and not (DW[s] and DW[s].b == b and os.clock() - DW[s].t < 15) then
+				DW[s] = { b = b, t = os.clock() }
+				return false, w .. " Tap Demolish again to confirm."
+			end
+			DW[s] = nil
 			-- web mbDemolish 15289: refund MBCFG.refund of mbSpent (base + upgrades), rounded
 			local back = math.floor(M.Spent(b) * M.C.refund + 0.5)
 			table.remove(m.b, table.find(m.b, b))

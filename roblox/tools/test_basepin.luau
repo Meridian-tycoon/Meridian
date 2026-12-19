@@ -177,6 +177,10 @@ local game = {
 			return { LocalPlayer = player }
 		elseif n == "Lighting" then
 			return Lighting
+		elseif n == "RunService" then -- BaseView.Enter radar spin hook
+			return { Heartbeat = { Connect = function()
+				return { Disconnect = function() end }
+			end } }
 		end
 		return any
 	end,

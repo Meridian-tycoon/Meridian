@@ -78,6 +78,18 @@ if type(M.Dust) == "function" then
 	check("Command Station can't be demolished", not ok2 and why == "The Command Station can't be demolished", why)
 	local ng = { cash = 0, mb = { crew = { at = 0 }, b = { { k = "hab", lv = 1 } } } }
 	check("non-government can't demolish", not M.Act(ng, "demo", "hab", nil, true, false) and ng.cash == 0)
+	-- wave 11: by index (web mbUpgrade/mbDemolish(id)) and the life-support warning before a demolish
+	local w = { cash = 1e15, mb = { crew = { at = 0 }, b = { { k = "hab", lv = 1 }, { k = "oxy", lv = 1 }, { k = "food", lv = 1 }, { k = "ice", lv = 1 }, { k = "hab", lv = 2 } } } }
+	local okU = M.Act(w, "up", 1, nil, true, true)
+	check("upgrade by index picks that building", okU and w.mb.b[1].lv == 2 and w.mb.b[5].lv == 2)
+	check("bad index refused", not M.Act(w, "up", 99, nil, true, true) and not M.Act(w, "demo", 0.5, nil, true, true))
+	local c0 = w.cash
+	local okD, msg = M.Act(w, "demo", 2, nil, true, true)
+	check("demolish that leaves air short warns first", not okD and #w.mb.b == 5 and w.cash == c0 and string.find(msg, "air would run short", 1, true) ~= nil, msg)
+	check("warning names habitability and colonists", string.find(msg, "Habitability drops to 0%", 1, true) ~= nil and string.find(msg, "colonists lose their homes", 1, true) ~= nil, msg)
+	okD = M.Act(w, "demo", 2, nil, true, true)
+	check("second tap demolishes", okD and #w.mb.b == 4 and w.mb.b[2].k == "food" and w.cash == c0 + M.Spent({ k = "oxy", lv = 1 }) / 2)
+	check("no warning when nothing runs short", M.DemoWarn({ mb = { crew = { at = 0 }, b = { { k = "solar", lv = 1 } } } }, { k = "solar", lv = 1 }) == nil)
 	-- AI governments
 	local a = { cash = 0, pol = { r = 0, c = "A" } }
 	local log = {}
