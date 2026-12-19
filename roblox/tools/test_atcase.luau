@@ -129,6 +129,14 @@ local function copy(v)
 	return t
 end
 local store = { val = {}, fail = false, nobudget = false, gets = 0, sets = 0 }
+-- store.hook(kind): runs once, as if other code ran while this call yielded (e.g. the player leaves)
+local function yielded(kind)
+	local h = store.hook
+	if h then
+		store.hook = nil
+		h(kind)
+	end
+end
 local ST = {
 	get = function(k)
 		if store.nobudget then
@@ -138,7 +146,9 @@ local ST = {
 			return false, "stub outage"
 		end
 		store.gets += 1
-		return true, copy(store.val[k])
+		local v = copy(store.val[k])
+		yielded("get")
+		return true, v
 	end,
 	upd = function(k, fn)
 		if store.nobudget then
@@ -152,6 +162,7 @@ local ST = {
 			store.val[k] = copy(new)
 			store.sets += 1
 		end
+		yielded("upd")
 		return true
 	end,
 }
@@ -638,6 +649,127 @@ do
 	Case.Sweep(L2, ctxL(B, false), ST)
 	check("lost office: delisted, card cleared", #store.val[KEY].ld == 0 and L2.ml.lc == nil and L2.ml.ib == nil)
 	check("Needs: nothing left to sweep", not Case.Needs(L2, nil))
+end
+
+-- ---------- 10. leaving or a failed save never creates money (reviewer blocker) ----------
+-- a session: s is the live state while here; leave() is PlayerRemoving (saves s, drops it); save() is the transfer-style save
+local function session(sv, mk)
+	local S = { s = sv, here = true, saves = 0, failSave = false }
+	S.ctx = function()
+		local c = (mk or ctxA)()
+		c.alive = function()
+			return S.here
+		end
+		c.save = function()
+			if not S.here or S.failSave then
+				return false
+			end
+			S.saves += 1
+			S.disk = copy(S.s)
+			return true
+		end
+		return c
+	end
+	S.leave = function()
+		S.disk = copy(S.s)
+		S.here = false
+	end
+	return S
+end
+local function dealCase(sa, Ld)
+	clock += D.cd + 10
+	openCase(sa)
+	local id = sa.ml.cs.id
+	Case.Sweep(Ld, ctxL(), ST)
+	force(0.99) -- no scandal
+	local ok = Case.Rule(Ld, ctxL(), ST, id, "d", {})
+	return ok and id, math.floor(sa.ml.cs.fine * D.bribe + 0.5)
+end
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	local sa = player(1e7)
+	local id, bribe = dealCase(sa, Ld)
+	check("10: deal ruled", id and only().st == "d")
+	local cash0, lc0 = sa.cash, Ld.cash
+	-- the accused leaves while the sweep reads the record
+	local S = session(sa)
+	store.hook = function(k)
+		if k == "get" then
+			S.leave()
+		end
+	end
+	Case.Sweep(sa, S.ctx(), ST)
+	store.hook = nil
+	check("left during read: record not marked bribed", only() and only().st == "d", only() and only().st)
+	check("left during read: saved state uncharged, case still open", S.disk.cash == cash0 and S.disk.ml.cs and S.disk.ml.cs.st == "s")
+	Case.Sweep(Ld, ctxL(), ST)
+	check("left during read: no bribe credited to the Leader", Ld.cash == lc0, Ld.cash - lc0)
+	-- rejoin from the saved state: charged once, written once, credited once
+	local S2 = session(copy(S.disk))
+	Case.Sweep(S2.s, S2.ctx(), ST)
+	check("rejoin: charged the bribe once", S2.s.cash == cash0 - bribe, cash0 - S2.s.cash)
+	check("rejoin: saved before the record says bribed", S2.saves >= 1 and S2.disk.cash == cash0 - bribe and only().st == "bribed")
+	Case.Sweep(Ld, ctxL(), ST)
+	check("rejoin: Leader credited once; no money created", Ld.cash == lc0 + bribe and S2.s.cash + Ld.cash == cash0 + lc0)
+
+	-- the accused's save fails: the answer stays in the outbox, nothing credited, never charged twice
+	sa = S2.s
+	id, bribe = dealCase(sa, Ld)
+	cash0, lc0 = sa.cash, Ld.cash
+	local S3 = session(sa)
+	S3.failSave = true
+	Case.Sweep(sa, S3.ctx(), ST)
+	check("save fails: charged in memory, answer kept in the outbox", sa.cash == cash0 - bribe and #sa.ml.ob == 1 and sa.ml.ob[1].id == id)
+	check("save fails: record still d", only() and only().st == "d")
+	Case.Sweep(Ld, ctxL(), ST)
+	check("save fails: Leader credited nothing", Ld.cash == lc0)
+	Case.Sweep(sa, S3.ctx(), ST)
+	check("save fails again: no second charge", sa.cash == cash0 - bribe and #sa.ml.ob == 1)
+	S3.failSave = false
+	Case.Sweep(sa, S3.ctx(), ST)
+	check("save works: record bribed, outbox empty", only() and only().st == "bribed" and #sa.ml.ob == 0)
+	Case.Sweep(Ld, ctxL(), ST)
+	check("save works: Leader credited once", Ld.cash == lc0 + bribe and sa.cash == cash0 - bribe)
+	-- a stale save whose case was already charged (answer queued) is never charged again by a second "d" read
+	sa.ml.cs = { city = CI, n = N, fine = 1000, at = clock, st = "s", id = "9:9:9", by = B }
+	table.insert(sa.ml.ob, { id = "9:9:9", n = N, st = "bribed", v = 400, t = clock })
+	store.val[KEY].cs["9:9:9"] = { id = "9:9:9", u = A, by = B, c = N, st = "d", city = CI, fine = 1000, bribe = 400, at = clock, nm = "Accused" }
+	local c1 = sa.cash
+	Case.Sweep(sa, session(sa).ctx(), ST)
+	check("queued answer = already charged: no second charge", sa.cash == c1 and sa.ml.cs == nil)
+	store.val[KEY].cs["9:9:9"] = nil
+	sa.ml.ob = {}
+
+	-- the accused leaves while the answer is written (after the save): consistent, no second write or charge on rejoin
+	id, bribe = dealCase(sa, Ld)
+	cash0, lc0 = sa.cash, Ld.cash
+	local S4 = session(sa)
+	store.hook = function(k)
+		if k == "upd" then
+			S4.leave()
+		end
+	end
+	Case.Sweep(sa, S4.ctx(), ST)
+	store.hook = nil
+	check("left during the answer write: record bribed, save has the charge and the answer", only().st == "bribed" and S4.disk.cash == cash0 - bribe and #S4.disk.ml.ob == 1)
+	local S5 = session(copy(S4.disk))
+	Case.Sweep(S5.s, S5.ctx(), ST)
+	check("rejoin: answer cleared, no second charge", #S5.s.ml.ob == 0 and S5.s.cash == cash0 - bribe)
+	-- the Leader leaves while its sweep reads the record: no credit on the dropped state, the case stays for next time
+	local SL = session(Ld, ctxL)
+	store.hook = function(k)
+		if k == "get" then
+			SL.leave()
+		end
+	end
+	Case.Sweep(Ld, SL.ctx(), ST)
+	store.hook = nil
+	check("Leader left during read: nothing credited, case kept", SL.disk.cash == lc0 and only() and only().st == "bribed")
+	local SL2 = session(copy(SL.disk), ctxL)
+	Case.Sweep(SL2.s, SL2.ctx(), ST)
+	check("Leader rejoin: credited once (saved before the case is dropped)", SL2.s.cash == lc0 + bribe and SL2.disk.cash == lc0 + bribe and cases() == 0)
 end
 
 print(("atcase: %d passed, %d failed"):format(pass, fail))

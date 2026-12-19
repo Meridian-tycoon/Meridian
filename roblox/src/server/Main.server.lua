@@ -338,6 +338,7 @@ local function save(player)
 	if not ok then
 		warn("Meridia: save failed for", player.Name, err)
 	end
+	return ok
 end
 
 -- Helpers ---------------------------------------------------------------------
@@ -4085,6 +4086,6 @@ do
 	end)
 end
 -- player-Leader antitrust cases + the antitrust handlers (Shared/ATCase.lua)
-require(Shared:WaitForChild("ATCase")).Roblox({ h = handlers, st = states, log = logLine, nt = notice, push = push, js = joinSyncing, dev = function(p)
+require(Shared:WaitForChild("ATCase")).Roblox({ h = handlers, st = states, log = logLine, nt = notice, push = push, js = joinSyncing, sv = save, dev = function(p)
 	return Economy.IsDev(p) and not Config.AntitrustTestNoImmunity
 end })

@@ -221,6 +221,18 @@ end
 local function note(log, t)
 	table.insert(log, "Antitrust: " .. t)
 end
+-- ctx.alive() -> false once this save is no longer the player's live state (they left, or were loaded again): after every
+-- DataStore yield the sweep stops before touching s. ctx.save() -> true only if s itself was written to the player's save.
+-- Headless tests may leave both out (always alive, always saved).
+local function live(ctx)
+	return not ctx.alive or ctx.alive() == true
+end
+local function saved(ctx)
+	if ctx.save then
+		return ctx.save() == true
+	end
+	return live(ctx)
+end
 local function cityName(ci)
 	local c = req("GameData").Cities[ci]
 	return c and c.name or "a city"
@@ -269,8 +281,8 @@ function C.Sweep(s, ctx, st)
 			rec.cs[id] = x
 			return true
 		end)
-		if ok == nil or m.cs ~= cs then
-			return log, ch -- no request budget yet (try next sweep), or the case changed while the write was in flight
+		if ok == nil or m.cs ~= cs or not live(ctx) then
+			return log, ch -- no request budget yet (try next sweep), the case changed while the write was in flight, or I left
 		end
 		ch = true
 		if ok and res then
@@ -284,6 +296,9 @@ function C.Sweep(s, ctx, st)
 	elseif cs and cs.st == "s" and type(cs.id) == "string" then
 		-- 2. a sent case: follow the Leader's ruling (web mlSweep)
 		local rec = read(st, cs.n, now, D)
+		if not live(ctx) then
+			return log, ch -- left during the read: this s was already saved and dropped, charging it would create money
+		end
 		if rec and m.cs == cs then
 			local ci, n = tonumber(cs.city), cs.n
 			local d = rec.cs[cs.id]
@@ -307,12 +322,20 @@ function C.Sweep(s, ctx, st)
 				drop(st, n, now, D, cs.id, "u", me, { w = true })
 			elseif d.st == "d" then
 				ch = true
-				local v = AT.Fine(s, math.min(math.max(0, d.bribe or 0), r0(math.max(0, cs.fine) * D.bribe)), nil, true, ctx.dev, log)
+				-- the charge, the closed case and the answer to write change s together (no yield in between), so a save has all
+				-- or none of them; an answer already queued for this case means it was charged: never charge it again
+				local had = false
+				for _, e in ipairs(m.ob) do
+					had = had or (type(e) == "table" and e.id == cs.id)
+				end
 				AT.Done(s, ci)
-				note(log, ("You paid %s to make the %s case go away"):format(money(v), cityName(ci)))
-				table.insert(m.ob, { id = cs.id, n = n, st = "bribed", v = v, t = now })
-				while #m.ob > 5 do
-					table.remove(m.ob, 1)
+				if not had then
+					local v = AT.Fine(s, math.min(math.max(0, d.bribe or 0), r0(math.max(0, cs.fine) * D.bribe)), nil, true, ctx.dev, log)
+					note(log, ("You paid %s to make the %s case go away"):format(money(v), cityName(ci)))
+					table.insert(m.ob, { id = cs.id, n = n, st = "bribed", v = v, t = now })
+					while #m.ob > 5 do
+						table.remove(m.ob, 1)
+					end
 				end
 			elseif d.st == "p" and now - d.at > D.wait then
 				ch = true
@@ -323,24 +346,39 @@ function C.Sweep(s, ctx, st)
 		end
 	end
 
-	-- 3. write my answers back to the cases (web mlAct "paid" / mlSweep "bribed")
+	-- 3. write my answers back to the cases (web mlAct "paid" / mlSweep "bribed"). The Leader is credited from the record, so
+	-- "paid" / "bribed" is written only once the save holding the charge was written: a failed save or a crash leaves the
+	-- charge and the answer (m.ob) unsaved together, never a credit for money nobody paid. A rewrite finds the case already
+	-- answered and changes nothing.
+	if not live(ctx) then
+		return log, ch
+	end
+	for i = #m.ob, 1, -1 do
+		local e = m.ob[i]
+		if not (type(e) == "table" and str(e.id, 64) and type(e.n) == "string" and (e.st == "paid" or e.st == "bribed") and fin(e.v) and e.v >= 0 and fin(e.t) and now - e.t <= C.KEEP) then
+			table.remove(m.ob, i)
+			ch = true
+		end
+	end
+	if #m.ob > 0 and not saved(ctx) then
+		return log, ch -- not saved (store error, or I left): the answers stay for the next sweep
+	end
 	for _, e in ipairs(table.clone(m.ob)) do
-		local good = type(e) == "table" and str(e.id, 64) and type(e.n) == "string" and (e.st == "paid" or e.st == "bribed") and fin(e.v) and e.v >= 0 and fin(e.t)
-		local ok = true
-		if good and now - e.t <= C.KEEP then
-			local from = e.st == "paid" and "o" or "d"
-			ok = upd(st, e.n, now, D, function(rec)
-				local x = rec.cs[e.id]
-				if x and x.u == me and x.st == from then
-					x.st = e.st
-					if e.st == "paid" then
-						x.fine = math.min(r0(e.v), D.fineCap)
-					else
-						x.bribe = math.min(r0(e.v), r0(x.fine * D.bribe))
-					end
-					return true
+		local from = e.st == "paid" and "o" or "d"
+		local ok = upd(st, e.n, now, D, function(rec)
+			local x = rec.cs[e.id]
+			if x and x.u == me and x.st == from then
+				x.st = e.st
+				if e.st == "paid" then
+					x.fine = math.min(r0(e.v), D.fineCap)
+				else
+					x.bribe = math.min(r0(e.v), r0(x.fine * D.bribe))
 				end
-			end)
+				return true
+			end
+		end)
+		if not live(ctx) then
+			return log, ch
 		end
 		if ok then
 			local i = table.find(m.ob, e)
@@ -362,11 +400,14 @@ function C.Sweep(s, ctx, st)
 					return true
 				end
 			end
-		end) then
+		end) and live(ctx) then
 			if m.lc == old then
 				m.lc, m.hb = nil, nil
 			end
 		end
+	end
+	if not live(ctx) then
+		return log, ch
 	end
 	if not L then
 		if m.ib then
@@ -388,12 +429,12 @@ function C.Sweep(s, ctx, st)
 				table.remove(rec.ld)
 			end
 			return true
-		end) then
+		end) and live(ctx) then
 			m.lc, m.hb = L, now
 		end
 	end
 	local rec = read(st, L, now, D)
-	if not rec then
+	if not rec or not live(ctx) then
 		return log, ch
 	end
 	m.cr = type(m.cr) == "table" and m.cr or {}
@@ -451,7 +492,8 @@ function C.Sweep(s, ctx, st)
 	for _, o in ipairs({ m.cr, m.rl }) do
 		C.Prune(o)
 	end
-	if #done > 0 then
+	-- the settled cases leave the record only once the credit (and m.cr) is saved; until then m.cr stops a second credit here
+	if #done > 0 and saved(ctx) then
 		local set = {}
 		for _, id in ipairs(done) do
 			set[id] = true
@@ -570,7 +612,7 @@ end
 
 -- ---------- live server wiring (one line in Main.server.lua) ----------
 -- E = {h = handlers, st = states, log = logLine, nt = notice, push = push, dev = function(player) -> antitrust immunity,
---      js = joinSyncing (player) -> true in the join window}
+--      js = joinSyncing (player) -> true in the join window, sv = save (player) -> true if states[player] was written}
 function C.Roblox(E)
 	local AT = req("Antitrust")
 	local Off = req("Office")
@@ -624,8 +666,15 @@ function C.Roblox(E)
 	local function lead(s)
 		return Off.Leader(s) and s.pol and type(s.pol.c) == "string" and s.pol.c or nil
 	end
+	-- alive / save as Send Money's XF.ctx: s is still the player's live state; save writes s itself (E.sv = Main's save, which
+	-- saves states[p] and returns true only on a successful SetAsync)
 	local function ctx(p, s)
-		return { uid = p.UserId, name = p.Name, now = os.time(), dev = E.dev(p), lead = lead(s) }
+		local function alive()
+			return E.st[p] == s
+		end
+		return { uid = p.UserId, name = p.Name, now = os.time(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
+			return alive() and E.sv ~= nil and E.sv(p) == true and alive()
+		end }
 	end
 	local function report(p, s, log)
 		for _, l in ipairs(log) do
