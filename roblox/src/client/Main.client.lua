@@ -6523,7 +6523,12 @@ function openCity(i)
 end
 -- 🏰 base pin on the globe (web mbaSync; Shared/BasePin.lua): tap it to turn the globe there and get "Visit base"
 pcall(require(Shared:WaitForChild("BasePin")).Init, { planet = planet, gui = gui, T = T, inset = inset, toast = showToast, fly = focusCity, visit = function(m)
-	enterRoom("base", ("🏰 %s military base"):format(m.cty or ""))
+	-- web mbaView fly-in: the globe turns to the base, then you walk in at the gate
+	pcall(focusCity, m)
+	showToast("🏰 Flying to your military base")
+	task.delay(0.7, function()
+		enterRoom("base", ("🏰 %s military base"):format(m.cty or ""))
+	end)
 end })
 
 -- Tapping the needs bars opens Life in your home city (like the web game).
