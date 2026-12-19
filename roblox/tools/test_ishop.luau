@@ -157,6 +157,7 @@ do
 	check("store: all stored", B.IshMove(s, "tractor", nil, 5) == "All units are already stored" and B.IshStored(s, "tractor") == 3)
 	check("store: not stored there", B.IshMove(s, "tractor", 9, 3) == "Not stored there")
 	check("store: move 3 -> 5", B.IshMove(s, "tractor", 3, 5) == "" and B.IshLoc(s, "tractor")["5"] == 2 and B.IshLoc(s, "tractor")["3"] == 1)
+	check("store: same city refused", B.IshMove(s, "tractor", 5, 5) == "Already stored there" and B.IshLoc(s, "tractor")["5"] == 2)
 	local ok = act(s, "isell", "tractor")
 	check("store: sell takes the last sent city", ok and B.IshLoc(s, "tractor")["5"] == 1 and B.IshLoc(s, "tractor")["3"] == 1, B.IshLocTxt(s, "tractor"))
 	s.shops = { { k = "trucking", city = 3 } }

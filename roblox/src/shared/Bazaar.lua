@@ -1608,7 +1608,7 @@ function B.IshMove(s, k, from, to)
 			return "Not stored there"
 		end
 		if from == to then
-			return ""
+			return "Already stored there"
 		end
 	elseif B.IshStored(s, k) >= S.own[k] then
 		return "All units are already stored"

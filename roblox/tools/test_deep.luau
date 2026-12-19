@@ -671,6 +671,62 @@ do
 	check("new save v2", fresh.deepV == 2)
 	check("old save without deep", D.Migrate({}, {}) == true)
 end
+do -- migration is all-or-nothing; in-flight trips keep their remaining fraction at the new distance
+	local function ser(v)
+		if type(v) ~= "table" then
+			return type(v) .. ":" .. tostring(v)
+		end
+		local ks = {}
+		for k in pairs(v) do
+			table.insert(ks, k)
+		end
+		table.sort(ks, function(a, b)
+			return tostring(a) < tostring(b)
+		end)
+		local o = {}
+		for _, k in ipairs(ks) do
+			table.insert(o, ser(k) .. "=" .. ser(v[k]))
+		end
+		return "{" .. table.concat(o, ",") .. "}"
+	end
+	local M, OD = D.OldMap()
+	local function old()
+		return { cash = 1, deep = { lv = 3, sys = { ["101"] = 2, ["205"] = 1 }, op = { ["101"] = { at = 1, paid = 2 } }, pr = { { id = 305, due = clock + 1000 } },
+			ships = { { id = 1, k = "scout", n = 1, loc = 0, to = 102, from = 0, eta = clock + 2000 }, { id = 2, k = "scout", n = 1, loc = 101 } }, rt = { ["0|101"] = 4 } } }
+	end
+	local s = old()
+	local before = ser(s)
+	local warned = 0
+	local ow = env.warn
+	env.warn = function()
+		warned += 1
+	end
+	D._migFault = function()
+		error("boom")
+	end
+	check("fault: migrate returns false", D.Migrate(s, s.deep, clock) == false)
+	check("fault: save byte-identical", ser(s) == before)
+	check("fault: deepV unset", s.deepV == nil)
+	D.Migrate(s, s.deep, clock)
+	check("fault: warns once", warned == 1, warned)
+	local ok = pcall(D.S, s)
+	check("fault: D.S still works", ok and s.deepV == nil and type(s.deep.tech) == "table")
+	D._migFault = nil
+	env.warn = ow
+	s = old()
+	local shipRef = s.deep.ships[1]
+	check("migrate ok", D.Migrate(s, s.deep, clock) == true and s.deepV == 2)
+	check("old ship table untouched (copied)", shipRef.to == 102 and shipRef.eta == clock + 2000)
+	local r1 = D.BY[M[305]].d / OD[305]
+	check("probe eta rescaled", s.deep.pr[1].id == M[305] and math.abs(s.deep.pr[1].due - (clock + 1000 * r1)) <= 1, s.deep.pr[1].due)
+	local r2 = D.BY[M[102]].d / OD[102]
+	check("ship eta rescaled", s.deep.ships[1].to == M[102] and math.abs(s.deep.ships[1].eta - (clock + 2000 * r2)) <= 1, s.deep.ships[1].eta)
+	check("docked ship has no eta", s.deep.ships[2].eta == nil and s.deep.ships[2].loc == M[101])
+	local past = old()
+	past.deep.pr[1].due = clock - 5
+	D.Migrate(past, past.deep, clock)
+	check("arrived probe due kept", past.deep.pr[1].due == clock - 5)
+end
 print(("deep: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

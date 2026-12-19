@@ -209,12 +209,12 @@ D.GAL, D.BY = GAL, BY
 -- the same species' systems; the rest keep their distance rank (rank r of 24 -> the matching rank of 149/150),
 -- moved to the next free system on a clash, so no two old systems share a new id (no outpost or scan is lost).
 D.DEEPV = 2
-local OLDMAP
+local OLDMAP, OLDD
 function D.OldMap()
 	if OLDMAP then
-		return OLDMAP
+		return OLDMAP, OLDD
 	end
-	OLDMAP = {}
+	OLDMAP, OLDD = {}, {}
 	local SYL = { "ar", "be", "ca", "dor", "el", "fen", "gal", "hy", "is", "jo", "kor", "lu", "mi", "nor", "os", "pra", "qu", "ri", "sol", "tu", "ur", "vel", "xa", "ze" }
 	local OG = {}
 	for gi = 1, #D.GLXN do
@@ -231,6 +231,7 @@ function D.OldMap()
 			end
 			r()
 			table.insert(l, { id = gi * 100 + j, d = d })
+			OLDD[gi * 100 + j] = d
 		end
 		table.sort(l, function(a, b)
 			return a.d < b.d
@@ -270,54 +271,112 @@ function D.OldMap()
 			end
 		end
 	end
-	return OLDMAP
+	return OLDMAP, OLDD
 end
-function D.Migrate(s, x)
+-- All-or-nothing: new tables are built from shallow copies inside pcall; only on success are they assigned and deepV set
+-- (last). On failure the save is left untouched, one warning is logged and D.S keeps working (no migration this load).
+-- In-flight probes/ships keep the remaining fraction of their trip, rescaled to the new distance.
+local migWarned = false
+function D.Migrate(s, x, now)
 	if (tonumber(s.deepV) or 0) >= D.DEEPV then
 		return false
 	end
-	s.deepV = D.DEEPV
-	local M = D.OldMap()
-	local function m(v)
-		local n = tonumber(v)
-		return n and M[n] or v
-	end
-	local function keys(t, merge)
-		if type(t) ~= "table" then
-			return t
+	now = now or os.time()
+	local ok, res = pcall(function()
+		local M, OD = D.OldMap()
+		local function m(v)
+			local n = tonumber(v)
+			return n and M[n] or v
 		end
-		local o = {}
-		for k, v in pairs(t) do
-			local nk = tostring(m(k))
-			o[nk] = (o[nk] ~= nil and merge) and merge(o[nk], v) or v
-		end
-		return o
-	end
-	x.sys = keys(x.sys, math.max)
-	x.op = keys(x.op)
-	for _, p in ipairs(type(x.pr) == "table" and x.pr or {}) do
-		if type(p) == "table" then
-			p.id = m(p.id)
-		end
-	end
-	for _, sh in ipairs(type(x.ships) == "table" and x.ships or {}) do
-		if type(sh) == "table" then
-			sh.loc, sh.to, sh.from, sh.rt = m(sh.loc), m(sh.to), m(sh.from), m(sh.rt)
-		end
-	end
-	if type(x.rt) == "table" then
-		local o = {}
-		for k, v in pairs(x.rt) do
-			local a, b = tostring(k):match("^(%-?%d+)|(%-?%d+)$")
-			local nk = k
-			if a then
-				a, b = m(tonumber(a)), m(tonumber(b))
-				nk = a < b and (a .. "|" .. b) or (b .. "|" .. a)
+		local function keys(t, merge)
+			if type(t) ~= "table" then
+				return t
 			end
-			o[nk] = math.min(D.RT.max, (tonumber(o[nk]) or 0) + (tonumber(v) or 0))
+			local o = {}
+			for k, v in pairs(t) do
+				local nk = tostring(m(k))
+				o[nk] = (o[nk] ~= nil and merge) and merge(o[nk], v) or v
+			end
+			return o
 		end
-		x.rt = o
+		local function ratio(...)
+			for _, v in ipairs({ ... }) do
+				local n = tonumber(v)
+				if n and n ~= 0 and OD[n] and M[n] and BY[M[n]] then
+					return BY[M[n]].d / OD[n]
+				end
+			end
+			return 1
+		end
+		local function rescale(t, r)
+			t = tonumber(t)
+			if not t or t <= now then
+				return t
+			end
+			return now + math.floor((t - now) * r + 0.5)
+		end
+		local out = { sys = keys(x.sys, math.max), op = keys(x.op) }
+		if type(x.pr) == "table" then
+			out.pr = {}
+			for i, p in ipairs(x.pr) do
+				if type(p) == "table" then
+					local c = table.clone(p)
+					c.id, c.due = m(p.id), rescale(p.due, ratio(p.id)) or p.due
+					p = c
+				end
+				out.pr[i] = p
+			end
+		end
+		if type(x.ships) == "table" then
+			out.ships = {}
+			for i, sh in ipairs(x.ships) do
+				if type(sh) == "table" then
+					local c = table.clone(sh)
+					c.loc, c.to, c.from, c.rt = m(sh.loc), m(sh.to), m(sh.from), m(sh.rt)
+					if sh.to and sh.eta then
+						c.eta = rescale(sh.eta, ratio(sh.to, sh.from)) or sh.eta
+					end
+					sh = c
+				end
+				out.ships[i] = sh
+			end
+		end
+		if type(x.rt) == "table" then
+			local o = {}
+			for k, v in pairs(x.rt) do
+				local a, b = tostring(k):match("^(%-?%d+)|(%-?%d+)$")
+				local nk = k
+				if a then
+					a, b = m(tonumber(a)), m(tonumber(b))
+					nk = a < b and (a .. "|" .. b) or (b .. "|" .. a)
+				end
+				o[nk] = math.min(D.RT.max, (tonumber(o[nk]) or 0) + (tonumber(v) or 0))
+			end
+			out.rt = o
+		end
+		if D._migFault then
+			D._migFault()
+		end
+		return out
+	end)
+	if not ok then
+		if not migWarned then
+			migWarned = true
+			warn("[Deep] save migration failed, skipped this load: " .. tostring(res))
+		end
+		return false
 	end
+	x.sys, x.op = res.sys, res.op
+	if res.pr then
+		x.pr = res.pr
+	end
+	if res.ships then
+		x.ships = res.ships
+	end
+	if res.rt then
+		x.rt = res.rt
+	end
+	s.deepV = D.DEEPV
 	return true
 end
 function D.S(s)
