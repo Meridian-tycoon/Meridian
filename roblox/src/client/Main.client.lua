@@ -1797,7 +1797,7 @@ local function officeBox(parent, n0, here)
 				n0 += 1
 				local r5 = row(parent, n0)
 				text(r5, ("%s %s · L%d%s"):format(B.i, B.n, lv, cur and cur.to and (" · building, %d min left"):format(math.ceil((cur.to - os.time()) / 60)) or ""), 14, T.ink, BOLD, 1)
-				text(r5, B.fx:format(B.k * math.max(1, lv)), 12, T.muted, SANS, 2)
+				text(r5, B.fx:format(B.k * math.max(1, lv), (B.k2 or 0) * math.max(1, lv)), 12, T.muted, SANS, 2)
 				if lv < Office.MB.lvMax and not (cur and cur.to) then
 					pill(buttonRow(r5, 3), (lv == 0 and "Build · " or "Upgrade · ") .. money(Office.BCost(k, lv)), "solid", function()
 						act("office", "mbuild", k)
