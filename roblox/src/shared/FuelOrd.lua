@@ -202,6 +202,14 @@ function FO._fill(s, ctx, st, id, ok)
 		got = x
 		return b
 	end)
+	if not okU and ok then
+		-- the write may have landed even though it reported failure: re-read before giving the fuel back
+		local okR, bk = st.bget(ctx.uid)
+		local x = okR and type(bk) == "table" and type(bk.o) == "table" and bk.o[id]
+		if type(x) == "table" and x.st == "filled" and math.floor(tonumber(x.q) or 0) == q then
+			okU, got = true, x
+		end
+	end
 	if not okU or not got then
 		if ok then
 			ctx.rigTake(-q)
