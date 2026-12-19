@@ -3588,6 +3588,8 @@ local function renderPhone(target, appKey, plain)
 					end
 				end
 			end
+			-- web obTabs2 Analytics and Customers sheets (Shared/ObUI.lua, lazily required)
+			n = require(Shared:WaitForChild("ObUI")).Render(body, n, { state = state, text = text, pill = pill, section = section, buttons = buttonRow, money = money, T = T, SANS = SANS, MONO = MONO, repaint = render })
 		end
 	elseif app == "ug" then
 		local u = state.ug or { heat = 0, rep = 0, cd = {}, turf = {}, earned = 0 }

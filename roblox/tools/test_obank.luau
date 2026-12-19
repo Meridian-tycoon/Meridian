@@ -196,4 +196,18 @@ do
 	check("muted alert skips the log, kept in bank log", #lg == 1 and lg[1] == "y" and o.blog[#o.blog] == "y" and o.blog[#o.blog - 1] == "x")
 end
 
+-- wave 6: Analytics data (web hist d / recov, S.econ.h) and the default log's customer id (detail sheet)
+do
+	local s, o = bank()
+	o.rcv = 123
+	OB.Month(s, {})
+	local h = o.hist[#o.hist]
+	check("hist keeps write-offs and recoveries", h.d ~= nil and h.recov == 123, h.recov)
+	check("econ history kept", type(s.econ.h) == "table" and #s.econ.h == 1 and s.econ.h[1].b == s.econ.base)
+	for _ = 1, 40 do
+		OB.Month(s, {})
+	end
+	check("econ history capped at 36", #s.econ.h == 36 and #o.hist <= OB.C.histKeep)
+end
+
 print(("obank: %d passed, %d failed"):format(pass, fail))
