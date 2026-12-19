@@ -2142,10 +2142,14 @@ function A.Pace(s, w)
 	local low = (w.enemyMax > 0 and w.enemyStr <= w.enemyMax * A.PACE.low) or ((w.myMax or 0) > 0 and mine <= w.myMax * A.PACE.low)
 	return (low and A.PACE.lowMult or 1) * (1 + A.PACE.rfMult * math.min(A.PACE.rfMax, w.rf or 0))
 end
-local function atHome(s, city)
+-- web polAtHome: standing in the governed country or any country you own (the server's own location, not the client's city)
+local function atHome(s)
 	local p = s.pol
-	local c = city and Data.Cities[city]
-	return c and (c.country == p.c or (p.ctrl and p.ctrl[c.country]))
+	local h = require(Shared:WaitForChild("Office")).Here(s)
+	return h ~= nil and (h == p.c or (type(p.own) == "table" and p.own[h] ~= nil))
+end
+function A.AtHome(s)
+	return s.pol ~= nil and atHome(s)
 end
 function A.EndWar(s, n, kind, log)
 	local m, p = A.M(s)
@@ -8160,6 +8164,1077 @@ return B
       </Item>
       <Item class="ModuleScript" referent="20">
         <Properties>
+          <string name="Name">Cabinet</string>
+          <string name="Source"><![CDATA[-- Cabinet and bills shared by every office holder of a country across all Roblox servers (wave 9). Web (index.html):
+--   CAB / cabOthers / cabFull / cabWeak / cabCheck / cabHtml (seats: 6 Councillors, 3 Ministers, 1 Leader per country, from the online
+--   player list seen in the last 3 days), CABCFG / CB / cabSeats / cabState / cabTitle / cabApply / cabPropose / cabVote / cabVeto /
+--   cabMove (fund / withdraw) / cabCost / cabFundOf / cabRun / cabDash (Military dashboard "Cabinet" page) and the cabinet chat (cabSay).
+-- Roblox:
+--   Seats come from the player directory (Shared/Commons.lua, MemoryStore "meridia_pdir_v1", 3-day TTL = web's 3 days); the directory
+--   entry carries net worth (w) and time in office (s) so cabCheck can drop the weakest older holder on every server. A full office makes
+--   Office "run" challenge the weakest holder (Office.SeatHook). The dev account is immune (web GOV_IMMUNE).
+--   Bills and funds live in DataStore "meridia_cab_v1", key "c<country>": {b = {bill}, f = {war, arms, wto}, dep = {[uid] = {war, arms,
+--   wto}}, ops = {[op id] = {a, why, t}}}. Every write is one UpdateAsync. Votes, proposals and vetoes are written at once.
+--   Money moves exactly once with an op queue in the player's own save (s.cabq): the op is stored (and, for a deposit, the cash taken)
+--   and the save WRITTEN before the shared doc is touched; the doc applies an op id once and keeps its result in ops[id]; the player's
+--   server applies that result to the save and drops the op in the same table change. A lost answer is retried and reads the stored
+--   result, so a deposit is never taken twice, a withdrawal never paid twice and a passed bill never carried out twice.
+--   Passed law and embargo bills apply once on each member's own save (s.pol.cabA, web cabApply), read every 60 s.
+--   Cabinet chat: a TextChatService channel per country for the office holders in this server (Roblox filters it); not across servers,
+--   same reason as the Government chat in Commons (free text between servers needs a filtered, moderated store).
+-- Budget: one GetAsync per governed country per server per minute; per player at most CB.W.max cabinet writes in a rolling minute
+--   (actions and the op drain share it). pcall everywhere, failed writes back off (CB.Back). Studio without API access: the cabinet
+--   says the online world is unavailable (web cabGate), nothing is taken.
+local Shared = script.Parent
+local function req(n)
+	return require(Shared:WaitForChild(n))
+end
+local Data = req("GameData")
+
+local CB = { KEY = "cab", APP = { "cabinet", "Cabinet", "7f1d1d", "🏛️" } }
+CB.SEATS = { 6, 3, 1 } -- web CAB (index 0..2 there, office 1..3 here)
+CB.C = { billHrs = 24 * 3600, warWin = 0.42, warCost = 0.5, maxFund = 1e12, open = 8, keep = 20, min = 1000, opKeep = 30 * 86400, cabA = 60 }
+CB.W = { max = 2, win = 60 } -- writes per player per rolling minute
+CB.Back = { 5, 15, 60, 300 }
+CB.FUNDS = { "war", "arms", "wto" }
+CB.FN = { war = "wars", arms = "arms", wto = "take-over" }
+CB.KINDS = { { "law", "Law or tax" }, { "emb", "Trade embargo" }, { "unemb", "Lift an embargo" }, { "war", "Resolve a war" }, { "arms", "Buy arms" }, { "wto", "World take-over step" } }
+CB.AMTS = { 1e6, 1e7, 1e8, 1e9, 1e10, 1e11 }
+
+local function clean(x, n)
+	x = tostring(x or ""):gsub("[%c<>&\"]", "")
+	return x:sub(1, n or 40)
+end
+local function whole(v)
+	local n = math.floor(tonumber(v) or 0)
+	if n ~= n or n == math.huge or n == -math.huge then
+		return 0
+	end
+	return n
+end
+local function money(v)
+	local a = math.abs(v)
+	for _, u in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+		if a >= u[1] then
+			return ("$%.2f%s"):format(a / u[1], u[2])
+		end
+	end
+	return ("$%d"):format(math.floor(a))
+end
+CB.money = money
+local function isC(n)
+	return type(n) == "string" and req("War").SCALE[n] ~= nil
+end
+-- the country whose cabinet this save sits in (any office: Councillor, Minister or Leader)
+local function myC(s)
+	local p = s.pol
+	return p and (tonumber(p.r) or -1) >= 1 and p.c or nil
+end
+CB.MyC = myC
+local function leader(s)
+	return s.pol ~= nil and s.pol.r == #CB.SEATS
+end
+
+-- ===== Seats (web cabOthers / cabFull / cabWeak / cabSeats / cabCheck) =====
+function CB.Others(dir, c, r, me)
+	local o = {}
+	for _, e in pairs(dir or {}) do
+		if type(e) == "table" and e.c == c and e.r == r and e.u ~= me then
+			table.insert(o, e)
+		end
+	end
+	table.sort(o, function(a, b)
+		return (a.u or 0) < (b.u or 0)
+	end)
+	return o
+end
+function CB.Seats(dir, c, me, iAmIn)
+	local n = 0
+	for r = 1, #CB.SEATS do
+		n += #CB.Others(dir, c, r, me)
+	end
+	if iAmIn then
+		n += 1
+	end
+	return math.max(1, n)
+end
+-- weakest holder that can be challenged (immune: the dev account)
+function CB.Weak(dir, c, r, me, devUid)
+	local b
+	for _, e in ipairs(CB.Others(dir, c, r, me)) do
+		if not (devUid and devUid(e.u)) and (not b or (tonumber(e.w) or 0) < (tonumber(b.w) or 0)) then
+			b = e
+		end
+	end
+	return b
+end
+-- Office.SeatHook: nil = a free seat; entry = the holder you challenge; string = refused
+function CB.Seat(dir, c, r, me, devUid, isDev)
+	if isDev then
+		return nil
+	end
+	local o = CB.Others(dir, c, r, me)
+	if #o < CB.SEATS[r] then
+		return nil
+	end
+	local w = CB.Weak(dir, c, r, me, devUid)
+	if not w then
+		return ("Every %s seat in %s is held by immune players"):format(req("Office").O[r].n, c)
+	end
+	return w
+end
+-- web cabCheck: more holders than seats: the newest keeps the seat, the lowest net worth of the rest loses it. Returns true if I lost mine.
+function CB.Check(s, dir, me, nw, devUid, log)
+	local p = s.pol
+	local c = myC(s)
+	if not c or s.devp then
+		return false
+	end
+	local o = CB.Others(dir, c, p.r, me)
+	if #o < CB.SEATS[p.r] then
+		return false
+	end
+	local mine = { nw = nw or 0, s = tonumber(p.since) or 0, me = true }
+	local all = { mine }
+	for _, e in ipairs(o) do
+		table.insert(all, { nw = (tonumber(e.w) or 0) * 1000, s = tonumber(e.s) or 0, imm = devUid and devUid(e.u) or false, u = e.u })
+	end
+	local newest = all[1]
+	for _, x in ipairs(all) do
+		if x.s > newest.s or (x.s == newest.s and x ~= newest and (x.u or 0) > (newest.u or 0)) then
+			newest = x
+		end
+	end
+	local pool = {}
+	for _, x in ipairs(all) do
+		if x ~= newest and not x.imm then
+			table.insert(pool, x)
+		end
+	end
+	table.sort(pool, function(a, b)
+		if a.nw ~= b.nw then
+			return a.nw < b.nw
+		end
+		return (a.u or 0) > (b.u or 0)
+	end)
+	for i = 1, #all - CB.SEATS[p.r] do
+		if pool[i] == mine then
+			local n = req("Office").O[p.r].n
+			if req("Office").Fall(s) then
+				table.insert(log, ("Politics: You lost your seat as %s of %s: a challenger beat you for it"):format(n, c))
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- ===== Bills (web cabState / cabTitle / cabCost / cabFundOf) =====
+function CB.State(b, now)
+	if b.st ~= "open" then
+		return b.st
+	end
+	local y, n, s = #(b.yes or {}), #(b.no or {}), math.max(1, tonumber(b.seats) or 1)
+	if y * 2 > s then
+		return "passed"
+	end
+	if s - n <= s / 2 or now > (tonumber(b.exp) or 0) then
+		return "failed"
+	end
+	return "open"
+end
+function CB.Title(b)
+	local G, A = req("Gov"), req("Army")
+	if b.k == "law" and G.LAWS[b.key] then
+		return ("%s: %s"):format(G.LAWS[b.key].n, G.LAWS[b.key].v[(tonumber(b.val) or 0) + 1] or "?")
+	elseif b.k == "war" then
+		return ("Resolve the war with %s (%d%% chance)"):format(tostring(b.tg), math.floor(CB.C.warWin * 100 + 0.5))
+	elseif b.k == "arms" then
+		return ("Buy %d %s"):format(A.C.batch, (A.C.units[b.key] or { n = "units" }).n)
+	elseif b.k == "wto" then
+		return ("Take-over step: bring %s under our influence"):format(tostring(b.tg))
+	elseif b.k == "emb" then
+		return "Embargo: block all imports from " .. tostring(b.tg)
+	elseif b.k == "unemb" then
+		return "Lift the embargo on " .. tostring(b.tg)
+	end
+	return "Bill"
+end
+function CB.FundOf(b)
+	return b.k == "war" and "war" or b.k == "arms" and "arms" or "wto"
+end
+function CB.Cost(s, b)
+	local A = req("Army")
+	if b.k == "war" then
+		return math.floor(A.AnnexCost(s, b.tg) * A.C.warMob * CB.C.warCost + 0.5)
+	elseif b.k == "arms" then
+		local U = A.C.units[b.key]
+		return U and math.floor(U.cost * A.C.batch * (1 - A.Pfx(s, "cost")) + 0.5) or 0
+	elseif b.k == "wto" then
+		return A.AnnexCost(s, b.tg)
+	end
+	return 0
+end
+-- a clean bill from the player's choice (web cabPropose checks); nil, why when refused
+function CB.Bill(s, k, x, y)
+	local G = req("Gov")
+	local c = myC(s)
+	if not c then
+		return nil, "Only office holders can table bills"
+	end
+	local d = { k = k, key = "", val = 0, tg = "" }
+	local emb = type(s.gov) == "table" and type(s.gov[c]) == "table" and type(s.gov[c].emb) == "table" and s.gov[c].emb or {}
+	if k == "law" then
+		local L = G.LAWS[x]
+		if not L then
+			return nil, "Pick a law"
+		end
+		d.key, d.val = x, math.clamp(whole(y), 0, #L.v - 1)
+	elseif k == "arms" then
+		if not req("Army").C.units[x] then
+			return nil, "Pick a unit"
+		end
+		d.key = x
+	elseif k == "emb" or k == "unemb" or k == "war" or k == "wto" then
+		if not isC(x) or x == c then
+			return nil, "Pick a country"
+		end
+		if k == "emb" and emb[x] then
+			return nil, "We already embargo " .. x
+		elseif k == "unemb" and not emb[x] then
+			return nil, "We have no embargo on that country"
+		end
+		d.tg = x
+	else
+		return nil, "Pick a kind of bill"
+	end
+	return d
+end
+local function docOf(old)
+	local d = type(old) == "table" and old or {}
+	d.b = type(d.b) == "table" and d.b or {}
+	d.f = type(d.f) == "table" and d.f or {}
+	for _, k in ipairs(CB.FUNDS) do
+		d.f[k] = math.max(0, whole(d.f[k]))
+	end
+	d.dep = type(d.dep) == "table" and d.dep or {}
+	d.ops = type(d.ops) == "table" and d.ops or {}
+	return d
+end
+CB.Doc = docOf
+local function bill(doc, id)
+	for _, b in ipairs(doc.b) do
+		if type(b) == "table" and b.id == id then
+			return b
+		end
+	end
+end
+CB.Find = bill
+-- UpdateAsync transforms: return newDoc | nil (no write), outcome / why
+function CB.TPropose(old, d, now)
+	local doc = docOf(old)
+	local open = 0
+	for _, b in ipairs(doc.b) do
+		if CB.State(b, now) == "open" then
+			open += 1
+		end
+	end
+	if open >= CB.C.open then
+		return nil, "Too many open bills: vote on those first"
+	end
+	if bill(doc, d.id) then
+		return nil, "dup"
+	end
+	table.insert(doc.b, 1, d)
+	while #doc.b > CB.C.keep do
+		table.remove(doc.b)
+	end
+	return doc, "ok"
+end
+function CB.TVote(old, id, uid, yes, now)
+	local doc = docOf(old)
+	local b = bill(doc, id)
+	if not b or CB.State(b, now) ~= "open" then
+		return nil, "That bill is closed"
+	end
+	b.yes, b.no = type(b.yes) == "table" and b.yes or {}, type(b.no) == "table" and b.no or {}
+	if table.find(b.yes, uid) or table.find(b.no, uid) then
+		return nil, "You already voted"
+	end
+	table.insert(yes and b.yes or b.no, uid)
+	local y, n, s = #b.yes, #b.no, math.max(1, tonumber(b.seats) or 1)
+	b.st = y * 2 > s and "passed" or (s - n <= s / 2) and "failed" or "open"
+	return doc, b.st
+end
+function CB.TVeto(old, id, now)
+	local doc = docOf(old)
+	local b = bill(doc, id)
+	if not b or CB.State(b, now) ~= "open" then
+		return nil, "That bill is closed"
+	end
+	b.st = "vetoed"
+	return doc, "vetoed"
+end
+-- money ops, applied once per op id: dep {k, amt}, wd {k, want, lead}, run {bill, k, amt}
+function CB.TOp(old, op, uid, now)
+	local doc = docOf(old)
+	for id, r in pairs(doc.ops) do
+		if type(r) ~= "table" or now - (tonumber(r.t) or 0) > CB.C.opKeep then
+			doc.ops[id] = nil
+		end
+	end
+	local had = doc.ops[op.id]
+	if had then
+		return nil, had
+	end
+	local k = op.k
+	if not table.find(CB.FUNDS, k) then
+		return nil, { a = 0, why = "bad fund" }
+	end
+	local key = tostring(uid)
+	local dp = type(doc.dep[key]) == "table" and doc.dep[key] or nil
+	local res
+	if op.t == "dep" then
+		local amt = whole(op.amt)
+		if amt < 1 or doc.f[k] + amt > CB.C.maxFund then
+			res = { a = 0, why = "the fund is full" }
+		else
+			doc.f[k] += amt
+			dp = dp or {}
+			dp[k] = whole(dp[k]) + amt
+			doc.dep[key] = dp
+			res = { a = amt }
+		end
+	elseif op.t == "wd" then
+		local f, d = doc.f[k], dp and whole(dp[k]) or 0
+		local amt = math.min(whole(op.want), op.lead and f or d, f)
+		if amt < 1 then
+			res = { a = 0, why = "nothing to withdraw" }
+		else
+			doc.f[k] -= amt
+			if dp then
+				dp[k] = math.max(0, d - amt)
+			end
+			res = { a = amt }
+		end
+	elseif op.t == "run" then
+		local b = bill(doc, op.bill)
+		local amt = whole(op.amt)
+		if not b or b.done or CB.State(b, now) ~= "passed" then
+			res = { a = 0, why = "the bill can't be carried out" }
+		elseif doc.f[k] < amt then
+			res = { a = 0, why = "fund too small" }
+		else
+			doc.f[k] -= amt
+			b.done = true
+			res = { a = amt }
+		end
+	else
+		return nil, { a = 0, why = "bad op" }
+	end
+	res.t = now
+	doc.ops[op.id] = res
+	return doc, res
+end
+-- apply an op's stored result to the save once (the op leaves s.cabq in the same change). Returns a message.
+function CB.Settle(s, op, res, ctx, log)
+	s.cabq = type(s.cabq) == "table" and s.cabq or {}
+	if s.cabq[op.id] ~= op then
+		return nil
+	end
+	s.cabq[op.id] = nil
+	local a = whole(res and res.a)
+	local why = res and res.why or "refused"
+	if op.t == "dep" then
+		if a < 1 then
+			s.cash += whole(op.amt)
+			return ("Funding refused (%s): %s back"):format(why, money(whole(op.amt)))
+		end
+		return ("%s added to the %s fund"):format(money(a), CB.FN[op.k])
+	elseif op.t == "wd" then
+		if a < 1 then
+			return "Withdrawal refused: " .. why
+		end
+		s.cash += a
+		return ("%s withdrawn from the %s fund"):format(money(a), CB.FN[op.k])
+	end
+	if a < 1 then
+		return "Couldn't carry it out: " .. why
+	end
+	-- web cabRun: the fund pays, then the bill runs through the normal mechanics
+	local b = op.b or {}
+	local A = req("Army")
+	if b.k == "war" then
+		local L = {}
+		if (ctx.rnd or math.random)() < CB.C.warWin then
+			A.EndWar(s, b.tg, "win", L)
+		else
+			A.Kill(s, 0.15)
+			A.EndWar(s, b.tg, "wePay", L)
+			table.insert(L, ("The push on %s failed"):format(tostring(b.tg)))
+		end
+		for _, l in ipairs(L) do
+			table.insert(log, l)
+		end
+		return ("Cabinet war bill carried out (%s from the war fund)"):format(money(a))
+	elseif b.k == "arms" then
+		s.cash += a
+		local ok, msg = A.Act(s, "rec", b.key, nil, nil, false, ctx.dev)
+		return ok and ("Cabinet arms bill: " .. tostring(msg)) or ("Arms fund paid out %s, but: %s"):format(money(a), tostring(msg))
+	end
+	s.cash += a
+	local ok, msg = req("Office").Annex(s, b.tg, ctx.now or os.time(), ctx.dev)
+	return (ok and "Cabinet take-over step: " or ("Take-over fund paid out %s, but: "):format(money(a))) .. tostring(msg)
+end
+-- web cabApply: passed laws and embargoes apply once on every member's save
+function CB.Apply(s, doc, now, log)
+	local c = myC(s)
+	if not c or type(doc) ~= "table" or type(doc.b) ~= "table" then
+		return 0
+	end
+	local p, G = s.pol, req("Gov")
+	p.cabA = type(p.cabA) == "table" and p.cabA or {}
+	local n = 0
+	for i = #doc.b, 1, -1 do
+		local b = doc.b[i]
+		if type(b) == "table" and type(b.id) == "string" and not table.find(p.cabA, b.id) and CB.State(b, now) == "passed" then
+			if b.k == "law" and G.LAWS[b.key] then
+				local v = math.clamp(whole(b.val), 0, #G.LAWS[b.key].v - 1)
+				G.G(s, c).laws[b.key] = v
+				if b.key == "tax" then
+					p.tax = v
+				end
+			elseif (b.k == "emb" or b.k == "unemb") and isC(b.tg) and b.tg ~= c then
+				local g = G.G(s, c)
+				g.emb = type(g.emb) == "table" and g.emb or {}
+				g.emb[b.tg] = b.k == "emb" and now or nil
+			else
+				continue
+			end
+			table.insert(p.cabA, 1, b.id)
+			n += 1
+			table.insert(log, "Government: Cabinet passed: " .. CB.Title(b))
+		end
+	end
+	while #p.cabA > CB.C.cabA do
+		table.remove(p.cabA)
+	end
+	return n
+end
+-- the doc as the client sees it (my deposits only)
+function CB.View(doc, c, uid, now)
+	doc = docOf(doc)
+	local bills = {}
+	for _, b in ipairs(doc.b) do
+		if type(b) == "table" then
+			table.insert(bills, { id = b.id, k = b.k, key = b.key, val = b.val, tg = b.tg, bn = clean(b.bn, 20), seats = b.seats, y = #(b.yes or {}), n = #(b.no or {}), me = (table.find(b.yes or {}, uid) or table.find(b.no or {}, uid)) and 1 or nil, st = CB.State(b, now), done = b.done and 1 or nil, exp = b.exp })
+		end
+	end
+	local dp = doc.dep[tostring(uid)] or {}
+	return { c = c, b = bills, f = doc.f, d = { war = whole(dp.war), arms = whole(dp.arms), wto = whole(dp.wto) }, t = now }
+end
+
+-- ===== Actions (handlers.more key "cab") =====
+CB.busy, CB.wt = {}, {}
+local OFF = "The online world is unavailable right now"
+-- per-player rolling-minute write token
+function CB.Tok(uid, now, take)
+	local l = CB.wt[uid] or {}
+	for i = #l, 1, -1 do
+		if now - l[i] >= CB.W.win then
+			table.remove(l, i)
+		end
+	end
+	CB.wt[uid] = l
+	if #l >= CB.W.max then
+		return false
+	end
+	if take then
+		table.insert(l, now)
+	end
+	return true
+end
+function CB.Act(s, ctx, a, x, y, z)
+	local srv = CB.srv
+	if not srv then
+		return false, OFF
+	end
+	local uid = ctx.player and ctx.player.UserId
+	if not uid or CB.busy[uid] then
+		return false, "Busy, try again in a moment"
+	end
+	local c = myC(s)
+	if not c then
+		return false, "Only office holders (Councillor, Minister or Leader) can use the cabinet. Run for office in the Government app"
+	end
+	if not CB.Tok(uid, ctx.now, false) then
+		return false, "One cabinet change every few seconds: try again shortly"
+	end
+	CB.busy[uid] = true
+	local r = table.pack(pcall(CB._act, s, ctx, srv, uid, c, a, x, y, z))
+	CB.busy[uid] = nil
+	if not r[1] then
+		warn("Cabinet:", r[2])
+		return false, "Something went wrong"
+	end
+	return table.unpack(r, 2, r.n)
+end
+function CB._act(s, ctx, srv, uid, c, a, x, y, z)
+	local now = ctx.now
+	if a == "prop" then
+		local d, why = CB.Bill(s, tostring(x), y, z)
+		if not d then
+			return false, why
+		end
+		d.id = srv.id()
+		d.by, d.bn, d.at, d.exp = uid, clean(ctx.player.Name, 20), now, now + CB.C.billHrs
+		d.seats = math.min(10, CB.Seats(CB.dir and CB.dir() or {}, c, uid, true))
+		d.yes, d.no, d.st, d.done = { uid }, {}, "open", false
+		CB.Tok(uid, now, true)
+		local out
+		local ok = srv.cupd(c, function(old)
+			local nd
+			nd, out = CB.TPropose(old, d, now)
+			return nd
+		end)
+		if not ok then
+			return false, "Bill refused: the cabinet couldn't be reached"
+		end
+		srv.refresh(c)
+		if out ~= "ok" then
+			return false, out
+		end
+		return true, d.seats <= 1 and "Bill tabled and passed (you hold the only seat)" or "Bill tabled"
+	elseif a == "vote" or a == "veto" then
+		if a == "veto" and not leader(s) then
+			return false, "Only the Leader can veto"
+		end
+		local id = tostring(x)
+		CB.Tok(uid, now, true)
+		local out
+		local ok = srv.cupd(c, function(old)
+			local nd
+			if a == "veto" then
+				nd, out = CB.TVeto(old, id, now)
+			else
+				nd, out = CB.TVote(old, id, uid, y == true, now)
+			end
+			return nd
+		end)
+		if not ok then
+			return false, "Refused: the cabinet couldn't be reached"
+		end
+		srv.refresh(c)
+		if out == "open" then
+			return true, "Vote cast"
+		elseif out == "passed" or out == "failed" or out == "vetoed" then
+			return true, "Bill " .. out
+		end
+		return false, out
+	elseif a == "fund" or a == "wd" or a == "run" then
+		s.cabq = type(s.cabq) == "table" and s.cabq or {}
+		if next(s.cabq) then
+			return false, "Your last cabinet payment is still going through"
+		end
+		local op = { id = srv.id(), c = c, at = now }
+		if a == "fund" or a == "wd" then
+			local k, amt = tostring(x), whole(y)
+			if not table.find(CB.FUNDS, k) then
+				return false, "Pick a fund"
+			end
+			if amt < CB.C.min or amt > CB.C.maxFund then
+				return false, "Enter at least 1,000"
+			end
+			op.k = k
+			if a == "fund" then
+				if (s.cash or 0) < amt then
+					return false, "Not enough cash"
+				end
+				op.t, op.amt = "dep", amt
+				s.cash -= amt
+			else
+				local v = CB.view and CB.view[uid]
+				local have = v and v.c == c and (leader(s) and whole(v.f[k]) or math.min(whole(v.d[k]), whole(v.f[k]))) or 0
+				if have < CB.C.min then
+					return false, "You have nothing to withdraw from this fund"
+				end
+				op.t, op.want, op.lead = "wd", amt, leader(s)
+			end
+		else
+			if not leader(s) then
+				return false, "Only the Leader carries out bills"
+			end
+			local v = CB.view and CB.view[uid]
+			local b
+			for _, x2 in ipairs(v and v.c == c and v.b or {}) do
+				if x2.id == x then
+					b = x2
+				end
+			end
+			if not b or b.st ~= "passed" or b.done or not (b.k == "war" or b.k == "arms" or b.k == "wto") then
+				return false, "That bill can't be carried out"
+			end
+			local k, cost = CB.FundOf(b), CB.Cost(s, b)
+			local m = s.pol.mil or {}
+			if b.k == "war" and not (type(m.wars) == "table" and m.wars[b.tg]) then
+				return false, ("You are not at war with %s"):format(tostring(b.tg))
+			end
+			if b.k == "wto" and ((type(s.pol.ctrl) == "table" and s.pol.ctrl[b.tg]) or b.tg == c) then
+				return false, tostring(b.tg) .. " is already ours"
+			end
+			if b.k == "wto" and now < (tonumber(s.pol.acd) or 0) and not ctx.dev then
+				return false, ("Influence cooldown: %d min"):format(math.ceil((s.pol.acd - now) / 60))
+			end
+			if b.k == "arms" and not req("Army").AtHome(s) then
+				return false, "Recruit from " .. c
+			end
+			if whole(v.f[k]) < cost then
+				return false, ("The %s fund needs %s"):format(k == "wto" and "take-over" or k, money(cost))
+			end
+			op.t, op.k, op.bill, op.amt, op.b = "run", k, b.id, cost, { k = b.k, tg = b.tg, key = b.key }
+		end
+		s.cabq[op.id] = op
+		if not srv.save(ctx.player, s) then
+			s.cabq[op.id] = nil
+			if op.t == "dep" then
+				s.cash += op.amt
+			end
+			return false, "Couldn't go ahead, nothing was taken (your game couldn't be saved). Try again in a moment"
+		end
+		CB.Tok(uid, now, true)
+		local msg = srv.drain(ctx.player, s, op)
+		return true, msg or "Sent to the cabinet: it goes through within a minute"
+	end
+	return false, "Unknown action"
+end
+function CB.Tick() end
+
+-- ===== Server =====
+-- deps = { states, dev(player), devUid(uid), save(player, s) -> ok, report(player, s, log), nw(s), joinOk(player), dir() -> directory }
+function CB.Install(deps)
+	local Http = game:GetService("HttpService")
+	local Players = game:GetService("Players")
+	local st
+	pcall(function()
+		st = game:GetService("DataStoreService"):GetDataStore("meridia_cab_v1")
+	end)
+	CB.dir = deps.dir
+	local back = {}
+	local function okNow(k)
+		local b = back[k]
+		return not b or os.clock() >= b.till
+	end
+	local function fail(k)
+		local n = back[k] and back[k].n + 1 or 1
+		back[k] = { n = n, till = os.clock() + CB.Back[math.min(n, #CB.Back)] }
+	end
+	local cache = {}
+	CB.view = {}
+	local srv = {}
+	srv.id = function()
+		return Http:GenerateGUID(false):gsub("-", ""):sub(1, 16)
+	end
+	srv.save = function(player, s)
+		return deps.states[player] == s and deps.save(player, s) == true
+	end
+	srv.cupd = function(c, fn)
+		if not st then
+			return false
+		end
+		local doc
+		local ok = pcall(function()
+			st:UpdateAsync("c" .. c, function(old)
+				local nd = fn(old)
+				doc = nd or old
+				return nd
+			end)
+		end)
+		if ok then
+			cache[c] = docOf(doc)
+		end
+		return ok
+	end
+	local function J(v)
+		local ok, r = pcall(Http.JSONEncode, Http, v)
+		return ok and r or "null"
+	end
+	local function publish(p, s)
+		local c = myC(s)
+		local doc = c and cache[c]
+		CB.view[p.UserId] = doc and CB.View(doc, c, p.UserId, os.time()) or nil
+		pcall(function()
+			p:SetAttribute("CAB", J(CB.view[p.UserId] or false))
+		end)
+	end
+	srv.refresh = function(c)
+		for p, s in pairs(deps.states) do
+			if myC(s) == c then
+				publish(p, s)
+			end
+		end
+	end
+	-- run one op through the shared doc and settle it (UpdateAsync is atomic; a lost answer is retried later and reads ops[id])
+	srv.drain = function(player, s, op)
+		if not okNow("o" .. op.id) then
+			return nil
+		end
+		local res
+		local ok = srv.cupd(op.c, function(old)
+			local nd
+			nd, res = CB.TOp(old, op, player.UserId, os.time())
+			return nd
+		end)
+		if not ok or type(res) ~= "table" then
+			fail("o" .. op.id)
+			return nil
+		end
+		local log = {}
+		local msg = CB.Settle(s, op, res, { dev = deps.dev(player), now = os.time() }, log)
+		if msg then
+			table.insert(log, 1, "Government: " .. msg)
+			srv.save(player, s)
+			deps.report(player, s, log)
+		end
+		srv.refresh(op.c)
+		return msg
+	end
+	CB.srv = st and srv or nil
+	-- cabinet chat channels (TextChatService), one per country, this server only
+	local chans, member = {}, {}
+	local function chatSync()
+		local TCS = game:GetService("TextChatService")
+		local parent = TCS:FindFirstChild("TextChannels") or TCS
+		for p, s in pairs(deps.states) do
+			local c = myC(s)
+			local m = member[p]
+			if m and (m.c ~= c or not (m.so and m.so.Parent)) then
+				pcall(function()
+					m.so:Destroy()
+				end)
+				member[p], m = nil, nil
+			end
+			if c and not m then
+				local ch = chans[c]
+				if not ch then
+					ch = Instance.new("TextChannel")
+					ch.Name = ("Cabinet %s"):format(c):sub(1, 50)
+					ch.Parent = parent
+					chans[c] = ch
+				end
+				local ok, so, added = pcall(ch.AddUserAsync, ch, p.UserId)
+				if ok and added and so then
+					member[p] = { c = c, so = so }
+				end
+			end
+		end
+		for p, m in pairs(member) do
+			if not deps.states[p] then
+				pcall(function()
+					m.so:Destroy()
+				end)
+				member[p] = nil
+			end
+		end
+	end
+	task.spawn(function()
+		local tMin = -1e9
+		while true do
+			task.wait(5)
+			local now = os.time()
+			if os.clock() - tMin >= 60 then
+				tMin = os.clock()
+				-- read each governed country's doc once
+				local cs = {}
+				for p, s in pairs(deps.states) do
+					local c = myC(s)
+					if c then
+						cs[c] = true
+					end
+				end
+				for c in pairs(cs) do
+					if st and okNow("r" .. c) then
+						local ok, d = pcall(function()
+							local o = Instance.new("DataStoreGetOptions")
+							o.UseCache = false
+							return st:GetAsync("c" .. c, o)
+						end)
+						if ok then
+							cache[c] = docOf(d)
+						else
+							fail("r" .. c)
+						end
+					end
+				end
+				for p, s in pairs(deps.states) do
+					if deps.joinOk == nil or deps.joinOk(p) then
+						local okP, err = pcall(function()
+							local log = {}
+							local c = myC(s)
+							if c and cache[c] then
+								CB.Apply(s, cache[c], now, log)
+							end
+							CB.Check(s, CB.dir and CB.dir() or {}, p.UserId, deps.nw and deps.nw(s) or 0, deps.devUid, log)
+							if #log > 0 then
+								deps.report(p, s, log)
+							end
+							publish(p, s)
+						end)
+						if not okP then
+							warn("Cabinet:", err)
+						end
+					end
+				end
+			end
+			-- op drain: one pending op per player when the token allows
+			for p, s in pairs(deps.states) do
+				if type(s.cabq) == "table" and next(s.cabq) and not CB.busy[p.UserId] and CB.Tok(p.UserId, now, false) and (deps.joinOk == nil or deps.joinOk(p)) then
+					local _, op = next(s.cabq)
+					if type(op) == "table" and type(op.id) == "string" and isC(op.c) then
+						if okNow("o" .. op.id) then
+							CB.busy[p.UserId] = true
+							CB.Tok(p.UserId, now, true)
+							local okD, err = pcall(srv.drain, p, s, op)
+							CB.busy[p.UserId] = nil
+							if not okD then
+								warn("Cabinet:", err)
+							end
+						end
+					else
+						s.cabq = {} -- malformed (never written by this code)
+					end
+				end
+			end
+			pcall(chatSync)
+		end
+	end)
+	Players.PlayerRemoving:Connect(function(p)
+		CB.view[p.UserId] = nil
+		CB.wt[p.UserId] = nil
+	end)
+end
+
+-- ===== Client (phone app "Cabinet", web cabDash) =====
+local ui = { k = "law", law = "tax", val = 0, tg = nil, unit = "inf", amt = 1e6, ann = nil }
+function CB.Mine()
+	local ok, v = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(game:GetService("Players").LocalPlayer:GetAttribute("CAB") or "false")
+	end)
+	return ok and type(v) == "table" and v or nil
+end
+function CB.UI(body, kit)
+	local s, T = kit.state, kit.T
+	local n = 0
+	local function nx()
+		n += 1
+		return n
+	end
+	local function txt(t, col, size, font)
+		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, nx())
+	end
+	local G, A = req("Gov"), req("Army")
+	local Off = req("Office")
+	local c = myC(s)
+	local p = s.pol or {}
+	local lead = leader(s)
+	-- sphere of influence and owned countries (Office: polAnnex / polLoyal / polRelease / presSwitch), Leaders only
+	if lead then
+		Off.UI(body, kit, nx)
+	end
+	if not c then
+		kit.section(body, "🏛️ Cabinet", nx())
+		txt("Only office holders (Councillor, Minister or Leader) can use the cabinet. Run for office in the Government app.")
+		return
+	end
+	local v = CB.Mine()
+	local me = game:GetService("Players").LocalPlayer.UserId
+	local dir = req("Commons").Attr("PDIR") or {}
+	kit.section(body, "🏛️ Cabinet of " .. c, nx())
+	for r = #CB.SEATS, 1, -1 do
+		local a = {}
+		if p.r == r then
+			table.insert(a, "You")
+		end
+		for _, e in ipairs(CB.Others(dir, c, r, me)) do
+			table.insert(a, clean(e.n, 20))
+		end
+		txt(("%ss %d/%d: %s"):format(Off.O[r].n, #a, CB.SEATS[r], #a > 0 and table.concat(a, ", ") or "open"), T.ink, 13)
+	end
+	txt(("A bill passes when more than half the seats vote yes (seats counted when it is tabled). It fails after %d h. The Leader can veto any open bill. Cabinet chat: the \"Cabinet %s\" channel in the chat window (office holders in this server)."):format(CB.C.billHrs // 3600, c))
+	if not v or v.c ~= c then
+		txt("Loading the cabinet… (the online world must be reachable)")
+		return
+	end
+	-- bills
+	kit.section(body, "📜 Bills and laws", nx())
+	local kb = kit.buttons(body, nx())
+	for _, kd in ipairs(CB.KINDS) do
+		kit.pill(kb, kd[2], ui.k == kd[1] and "solid" or "ghost", function()
+			ui.k, ui.tg = kd[1], nil
+			kit.repaint()
+		end)
+	end
+	local emb = ((s.gov or {})[c] or {}).emb or {}
+	if ui.k == "law" then
+		local lb = kit.buttons(body, nx())
+		for _, k in ipairs(G.LORDER) do
+			kit.pill(lb, G.LAWS[k].n, ui.law == k and "solid" or "ghost", function()
+				ui.law, ui.val = k, 0
+				kit.repaint()
+			end)
+		end
+		local vb = kit.buttons(body, nx())
+		for i, t in ipairs((G.LAWS[ui.law] or G.LAWS.tax).v) do
+			kit.pill(vb, t, ui.val == i - 1 and "solid" or "ghost", function()
+				ui.val = i - 1
+				kit.repaint()
+			end)
+		end
+	elseif ui.k == "arms" then
+		local ub = kit.buttons(body, nx())
+		for _, k in ipairs(A.ORDER) do
+			kit.pill(ub, A.C.units[k].n, ui.unit == k and "solid" or "ghost", function()
+				ui.unit = k
+				kit.repaint()
+			end)
+		end
+	else
+		local opts = {}
+		local m = p.mil or {}
+		if ui.k == "war" and lead and next(m.wars or {}) then
+			for w in pairs(m.wars) do
+				table.insert(opts, w)
+			end
+		else
+			for _, x in ipairs(req("War").COUNTRIES) do
+				if x ~= c and (ui.k ~= "emb" or not emb[x]) and (ui.k ~= "unemb" or emb[x]) then
+					table.insert(opts, x)
+				end
+			end
+		end
+		table.sort(opts)
+		if not table.find(opts, ui.tg) then
+			ui.tg = opts[1]
+		end
+		local tb = kit.buttons(body, nx())
+		for i, x in ipairs(opts) do
+			if i > 40 then
+				break
+			end
+			kit.pill(tb, x, ui.tg == x and "solid" or "ghost", function()
+				ui.tg = x
+				kit.repaint()
+			end)
+		end
+	end
+	kit.pill(kit.buttons(body, nx()), "Table bill", "solid", function()
+		if ui.k == "law" then
+			kit.act("more", CB.KEY, "prop", "law", ui.law, ui.val)
+		elseif ui.k == "arms" then
+			kit.act("more", CB.KEY, "prop", "arms", ui.unit)
+		elseif ui.tg then
+			kit.act("more", CB.KEY, "prop", ui.k, ui.tg)
+		end
+	end)
+	if #v.b == 0 then
+		txt("No bills yet.")
+	end
+	for _, b in ipairs(v.b) do
+		local r = kit.row(body, nx())
+		local stN = ({ open = "Open", passed = "Passed", failed = "Failed", vetoed = "Vetoed" })[b.st] or tostring(b.st)
+		kit.text(r, CB.Title(b), 13, T.ink, kit.BOLD, 1)
+		kit.text(r, ("%s · %d yes / %d no of %d seats · by %s"):format(stN, b.y or 0, b.n or 0, b.seats or 1, tostring(b.bn)), 12, T.muted, kit.SANS, 2)
+		local br = kit.buttons(r, 3)
+		if b.st == "open" then
+			if b.me then
+				kit.text(r, "You voted", 12, T.muted, kit.SANS, 4)
+			else
+				kit.pill(br, "Yes", "solid", function()
+					kit.act("more", CB.KEY, "vote", b.id, true)
+				end)
+				kit.pill(br, "No", "ghost", function()
+					kit.act("more", CB.KEY, "vote", b.id, false)
+				end)
+			end
+			if lead then
+				kit.pill(br, "Veto", "ghost", function()
+					kit.act("more", CB.KEY, "veto", b.id)
+				end)
+			end
+		elseif b.st == "passed" and (b.k == "war" or b.k == "arms" or b.k == "wto") then
+			local cost = CB.Cost(s, b)
+			if b.done then
+				kit.text(r, "Carried out", 12, T.muted, kit.SANS, 4)
+			elseif lead then
+				kit.pill(br, "Carry out (" .. money(cost) .. ")", "solid", function()
+					kit.act("more", CB.KEY, "run", b.id)
+				end)
+			else
+				kit.text(r, "Waiting for the Leader · needs " .. money(cost), 12, T.muted, kit.SANS, 4)
+			end
+		end
+	end
+	-- embargoes (web embHtml)
+	kit.section(body, "🚫 Trade embargoes", nx())
+	local mine = {}
+	for x in pairs(emb) do
+		table.insert(mine, x)
+	end
+	table.sort(mine)
+	txt("We block imports from: " .. (#mine > 0 and table.concat(mine, ", ") or "Nobody"), T.ink, 13)
+	txt("Table a \"Trade embargo\" bill to block every import from a country. Our businesses earn a little less per embargo we hold, and each embargo against a country cuts its business revenue.")
+	-- funds (web cabMove)
+	kit.section(body, "💰 Funds", nx())
+	txt(("War fund (resolves wars at %d%%): %s · Arms fund: %s · World take-over fund: %s"):format(math.floor(CB.C.warWin * 100 + 0.5), money(v.f.war or 0), money(v.f.arms or 0), money(v.f.wto or 0)), T.ink, 13)
+	txt(("Your deposits: wars %s · arms %s · take-over %s. %s"):format(money(v.d.war or 0), money(v.d.arms or 0), money(v.d.wto or 0), lead and "As Leader you can withdraw anything in the funds." or "You can withdraw what you deposited while the fund still holds it."))
+	if type(s.cabq) == "table" and next(s.cabq) then
+		txt("⏳ A cabinet payment is going through…", T.ink)
+	end
+	local ab = kit.buttons(body, nx())
+	for _, a in ipairs(CB.AMTS) do
+		kit.pill(ab, money(a), ui.amt == a and "solid" or "ghost", function()
+			ui.amt = a
+			kit.repaint()
+		end)
+	end
+	local fb = kit.buttons(body, nx())
+	for _, k in ipairs(CB.FUNDS) do
+		kit.pill(fb, "Fund " .. CB.FN[k], (s.cash or 0) >= ui.amt and "solid" or "ghost", function()
+			kit.act("more", CB.KEY, "fund", k, ui.amt)
+		end)
+	end
+	local wb = kit.buttons(body, nx())
+	for _, k in ipairs(CB.FUNDS) do
+		local have = lead and (v.f[k] or 0) or math.min(v.d[k] or 0, v.f[k] or 0)
+		if have >= CB.C.min then
+			kit.pill(wb, "Withdraw " .. CB.FN[k], "ghost", function()
+				kit.act("more", CB.KEY, "wd", k, math.min(ui.amt, have))
+			end)
+		end
+	end
+	-- world take-over (web cabDash card)
+	local ctl, goal, need = 0, #req("War").COUNTRIES - 1, 0
+	local m = p.mil or {}
+	for _ in pairs(p.ctrl or {}) do
+		ctl += 1
+	end
+	for _ in pairs(m.occ or {}) do
+		ctl += 1
+	end
+	for _, x in ipairs(req("War").COUNTRIES) do
+		if x ~= c and not (p.ctrl or {})[x] and not (m.occ or {})[x] then
+			need += A.AnnexCost(s, x)
+		end
+	end
+	kit.section(body, "🌍 World take-over", nx())
+	txt(("Countries under our control: %d / %d (%d%%) · influence cost for the rest %s · the take-over fund covers %d%%"):format(ctl, goal, math.floor(100 * ctl / math.max(1, goal) + 0.5), money(need), math.min(100, math.floor(100 * (v.f.wto or 0) / math.max(1, need) + 0.5))), T.ink, 13)
+	txt("Table \"World take-over step\" bills to spend the fund on influence campaigns, one country at a time.")
+end
+return CB
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="21">
+        <Properties>
           <string name="Name">CityWorld</string>
           <string name="Source"><![CDATA[-- Walkable 3D cities. Each city gets its own district far from the planet, generated from a
 -- seed (the city index), so it is the same for everyone. Bigger cities get more blocks and
@@ -8310,7 +9385,7 @@ return CityWorld
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Civil</string>
           <string name="Source"><![CDATA[-- Population, pandemics, city damage, uninhabitable cities, reconstruction and the courts.
@@ -9700,7 +10775,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">Colony</string>
           <string name="Source"><![CDATA[-- Moon colonies and asteroid mining (web COLCFG, COLT, UPK, COLP.moon, colAi, colRate, colSup, colDefFull, colCost, colWhy, colSend,
@@ -10602,7 +11677,7 @@ return CO
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">Commons</string>
           <string name="Source"><![CDATA[-- Shared online world across every Roblox server (wave 7 part 2). Web systems (index.html):
@@ -10713,7 +11788,9 @@ function CM.DirEntry(s, uid, name, now)
 		end
 	end
 	local mb = type(s.mb) == "table" and s.mb.crew and type(s.mb.b) == "table" and #s.mb.b > 0 and 1 or nil
-	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, t = now }
+	-- w = net worth in $K and s = time in office for the cabinet seat rules (Shared/Cabinet.lua, web players/{uid} nw / govS)
+	local w = CM.nwOf and math.floor((tonumber(CM.nwOf(s)) or 0) / 1000) or nil
+	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, w = w, s = tonumber(s.pol.since) or 0, t = now }
 end
 function CM.DirValid(e, now)
 	return type(e) == "table" and type(e.u) == "number" and isC(e.c) and type(e.r) == "number" and type(e.t) == "number" and now - e.t < CM.DIR.ttl
@@ -11426,11 +12503,23 @@ function CM.TkWhy(s, n)
 	if not isC(n) or n == p.c or CM.TkOwn(s)[n] then
 		return "Pick a country"
 	end
+	if CM.CsbOn(s, n) then
+		return ("Your purchase of %s from a player is still going through"):format(n)
+	end
 	local m = type(p.mil) == "table" and p.mil or {}
 	if (type(m.wars) == "table" and m.wars[n]) or (type(m.occ) == "table" and m.occ[n]) then
 		return ("You are at war with %s: no takeover deals"):format(n)
 	end
 	return nil
+end
+-- a held player purchase (s.csb) of country n: no AI buy or second purchase while it settles (one country, paid once)
+function CM.CsbOn(s, n)
+	for _, h in pairs(type(s.csb) == "table" and s.csb or {}) do
+		if type(h) == "table" and h.c == n then
+			return true
+		end
+	end
+	return false
 end
 function CM.TkBuy(s, n, now, log)
 	local why = CM.TkWhy(s, n)
@@ -11460,7 +12549,7 @@ function CM.TkSellAi(s, n, log)
 	if o.hold then
 		return false, "Cancel the player offer first"
 	end
-	local v = math.floor(CM.TkPrice(s, n) * CM.TK.ai + 0.5)
+	local v = math.floor(math.min(CM.TkPrice(s, n), tonumber(o.buy) or math.huge) * CM.TK.ai + 0.5) -- capped at the price paid: no buy-big-then-stack profit loop
 	s.cash += v
 	CM.TkOwn(s)[n] = nil
 	table.insert(log, ("Politics: You sold %s to the AI for %s"):format(n, money(v)))
@@ -11673,7 +12762,7 @@ function CM._act(s, ctx, srv, uid, a, x, y, z)
 		-- web tkAccept: hold and save the price first, then accept atomically; an unclear answer is settled by the next round
 		local ie = CM.TkFind(CM.inbox[uid], tostring(x))
 		local n, price = ie.c, whole(ie.p)
-		if not isC(n) or n == (s.pol and s.pol.c) or CM.TkOwn(s)[n] then
+		if not isC(n) or n == (s.pol and s.pol.c) or CM.TkOwn(s)[n] or CM.CsbOn(s, n) then
 			return false, "You can't buy " .. tostring(n)
 		end
 		if (s.cash or 0) < price then
@@ -12502,6 +13591,20 @@ function CM.Install(deps)
 	CM.srv = (st.deals and srv) or nil
 	CM.report = deps.report
 	CM.cache = cache
+	CM.nwOf = deps.nw
+	-- wave 9: cabinet + bills, shared wars / World War (own modules, same deps, the directory read here)
+	local cdeps = setmetatable({ devUid = function(u) return deps.dev({ UserId = u }) end, dir = function() return CM.dir end, uidOf = CM.uidOf }, { __index = deps })
+	local okC, errC = pcall(function() req("Cabinet").Install(cdeps) end)
+	if not okC then warn("Cabinet install:", errC) end
+	local okW, errW = pcall(function() req("WWar").Install(cdeps) end)
+	if not okW then warn("WWar install:", errW) end
+	req("Office").SeatHook = function(s, n, r, isDev)
+		local uid = uidOf[s]
+		if not uid then
+			return nil
+		end
+		return req("Cabinet").Seat(CM.dir, n, r, uid, cdeps.devUid, isDev)
+	end
 end
 
 -- ===== Client =====
@@ -12831,7 +13934,7 @@ return CM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">Companies</string>
           <string name="Source"><![CDATA[-- Multiple named companies (index.html COCFG / coSt / coHr / coAcc / coNew / coWithdraw / coMove / coClose).
@@ -12921,7 +14024,7 @@ return Companies
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
@@ -12958,7 +14061,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="26">
+      <Item class="ModuleScript" referent="27">
         <Properties>
           <string name="Name">Council</string>
           <string name="Source"><![CDATA[-- World Council (web WCR, wcS, wcW, wcAI, wcTally, wcPass, wcActive, wcBiz, wcUp, wcArms, wcVote, WCLCFG, wclBuy, wclSet, wcCut).
@@ -13135,7 +14238,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="27">
+      <Item class="ModuleScript" referent="28">
         <Properties>
           <string name="Name">Dash</string>
           <string name="Source"><![CDATA[-- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
@@ -14532,7 +15635,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">DashX</string>
           <string name="Source"><![CDATA[-- More dashboards, lazily required by Shared/Dash.lua (client only):
@@ -14976,7 +16079,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">Death</string>
           <string name="Source"><![CDATA[-- Death / GAME OVER and the dev Revive (web BUNKCFG.fatal/cashLoss 7764, bunkPlayer 7791, S.dead, showGameOver 7722,
@@ -14996,7 +16099,7 @@ D.FATAL = { msl = false, clu = false, gas = false, emp = false, nuke = true, hbo
 -- kept by Start a new game: money already in flight between players and shared-world ownership the other servers still know about
 -- pmk/pauc (wave 6): player-market and business-auction lots, escrow, unsettled buys, payouts owed and paid-sale ids live in the
 -- shared DataStores too (web: the Firestore listings outlive startNewGame); wiping them could pay a sale twice or lose a refund
-D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf", "pmk", "pauc" }
+D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf", "pmk", "pauc", "dout", "dpaid", "csb" }
 -- actions allowed while dead
 D.ALLOW = { death = true }
 
@@ -15193,7 +16296,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">Deep</string>
           <string name="Source"><![CDATA[-- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
@@ -16694,7 +17797,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">Deliv</string>
           <string name="Source"><![CDATA[-- Deliveries engine (web index.html 13449-13556): custom deliveries and repeating lines (S.dvl, dvStep, dvLines, dvCreate, dvEst),
@@ -17258,7 +18361,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -17273,7 +18376,7 @@ return D
 -- prog, rcd, fort, sd, atk, def}; a 3-day warning, then a daily front 0-100 (you lose the country at 100). A collapse of your own side
 -- in a living war (War.WlDay) starts it too. Rally once a day (GovApps Red Phone via Pres.Act "rally"); orders and budget fortify it.
 -- Not ported: the occupation income cut (web dipMult) and the bunker hint toast,
--- the shared online world wars and wjoin players, cabinet votes (embargoes pass at once here), troop march animations and map drawing.
+-- shared online world wars, wjoin and the World War are in Shared/WWar.lua, cabinets in Shared/Cabinet.lua; troop march animations are not ported.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -18091,7 +19194,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -18468,7 +19571,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">ExDash</string>
           <string name="Source"><![CDATA[-- Stock exchange dashboard data (web parts/exchange.js exDraw, exIndex / exIndexOpen, exAct, exAiVol, exGross, exIncome, exCap,
@@ -18955,7 +20058,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="35">
+      <Item class="ModuleScript" referent="36">
         <Properties>
           <string name="Name">ExStock</string>
           <string name="Source"><![CDATA[-- Exchange stock: players trading shares through the stock exchange owner's stock (web index.html "Exchange stock" 6867-6968:
@@ -20589,7 +21692,7 @@ return E
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="36">
+      <Item class="ModuleScript" referent="37">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -20807,7 +21910,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="37">
+      <Item class="ModuleScript" referent="38">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -20854,7 +21957,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="38">
+      <Item class="ModuleScript" referent="39">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
@@ -21158,7 +22261,11 @@ end
 function Fleet.FuelM(t)
 	local ok, B = pcall(require, Shared:WaitForChild("Bazaar"))
 	local f = ok and type(B) == "table" and B.FuelF and B.FuelF(t) or 1
-	return Fleet.FuelWalk(Fleet.GameDay(t)).fuel * ((type(f) == "number" and f >= 0.75 and f <= 1.3) and f or 1)
+	local fu = Fleet.FuelWalk(Fleet.GameDay(t)).fuel
+	if Fleet.WW then -- web wwarDay: fuel x1.4 (max 2) when the World War starts and never under 1.3 while it lasts (Shared/WWar.lua)
+		fu = math.max(1.3, math.min(2, fu * 1.4))
+	end
+	return fu * ((type(f) == "number" and f >= 0.75 and f <= 1.3) and f or 1)
 end
 -- web FX(): defaults every field (old saves have none)
 function Fleet.FX(s)
@@ -21609,7 +22716,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="39">
+      <Item class="ModuleScript" referent="40">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -21924,7 +23031,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="40">
+      <Item class="ModuleScript" referent="41">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -21970,7 +23077,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="41">
+      <Item class="ModuleScript" referent="42">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -21993,7 +23100,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="42">
+      <Item class="ModuleScript" referent="43">
         <Properties>
           <string name="Name">GameOver</string>
           <string name="Source"><![CDATA[-- Client: the GAME OVER card (web showGameOver 7722). Shown while s.dead is set; covers every screen. "Start a new game" asks
@@ -22080,7 +23187,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="43">
+      <Item class="ModuleScript" referent="44">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -22515,7 +23622,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="44">
+      <Item class="ModuleScript" referent="45">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
@@ -22788,6 +23895,9 @@ local function worldMap(p, s, h, focus)
 			end
 		end
 	end
+	if not focus then
+		pcall(require(Shared:WaitForChild("WWar")).MapFx, box, s, pos, mk) -- web wlDraw marks + wwarBan
+	end
 	return box
 end
 
@@ -22840,6 +23950,17 @@ function W.bud(body, ctx)
 	for i, a in ipairs(all) do
 		if a[1] == c then
 			rk = i
+		end
+	end
+	-- web pcd-cty (presSwitch): govern another country you own from this desk
+	local own = type(s.pol) == "table" and type(s.pol.own) == "table" and s.pol.own or {}
+	if next(own) and lead(s) then
+		local gi = B.it(body)
+		B.txt(gi, "👑 Country this office governs: " .. tostring(c), 13, C.ink, BOLD)
+		for n in pairs(own) do
+			B.b(gi, "Govern " .. n, function()
+				ctx.act("office", "govern", n)
+			end, nil, false, true)
 		end
 	end
 	local it = B.it(body)
@@ -22980,6 +24101,7 @@ end
 -- web wlHtml: living wars (level 3+) with troops, the front, the battle under way and captured cities
 local WLCOL = { a = "4aa3ff", b = "ff7a59" }
 local function wlCards(body, s)
+	pcall(require(Shared:WaitForChild("WWar")).Pull)
 	local K = War.WlK
 	local any = false
 	for _, w in ipairs(s.wars or {}) do
@@ -23032,6 +24154,9 @@ local function wlCards(body, s)
 					if o == sd then
 						table.insert(j, ("%s%s %s"):format(n, n == myC(s) and " (you)" or "", K((w.at or {})[n])))
 					end
+				end
+				for _, x in ipairs(require(Shared:WaitForChild("WWar")).Joined(w, sd)) do -- web wlRemote: online players
+					table.insert(j, ("%s (%s) %s"):format(tostring(x.name), tostring(x.c), K(x.n)))
 				end
 				table.sort(j)
 				if #j > 0 then
@@ -23484,9 +24609,8 @@ function W.mbaMini(body, ctx)
 end
 
 -- Calendar (web PCW.cal 10292): your country's election, the next season, the World Council voting week, executive orders and
--- trade deals running out, an invasion warning. Read-only and built from your own state only. Not ported: Cabinet bill votes
--- (no online cabinet bills on Roblox).
-function G.CalEvents(s, now)
+-- trade deals running out, an invasion warning, open cabinet bills closing (cab = the Shared/Cabinet.lua view). Read-only.
+function G.CalEvents(s, now, cab)
 	now = now or os.time()
 	local ev = {}
 	local function add(t, ic, n)
@@ -23519,6 +24643,11 @@ function G.CalEvents(s, now)
 			add(t, "🤝", "Trade deal with " .. tostring(n) .. " ends")
 		end
 	end
+	for _, b in ipairs(type(cab) == "table" and type(cab.b) == "table" and cab.b or {}) do
+		if type(b) == "table" and b.st == "open" and (tonumber(b.exp) or 0) > now then
+			add(b.exp, "📜", "Cabinet vote closes: " .. require(Shared:WaitForChild("Cabinet")).Title(b))
+		end
+	end
 	local d = type(s.dip) == "table" and s.dip or {}
 	local inv = type(d.inv) == "table" and d.inv or nil
 	if inv and inv.stage == 1 then
@@ -23534,7 +24663,7 @@ function G.CalEvents(s, now)
 end
 function W.cal(body, ctx)
 	local now = os.time()
-	local ev = G.CalEvents(ctx.state, now)
+	local ev = G.CalEvents(ctx.state, now, require(Shared:WaitForChild("Cabinet")).Mine())
 	if #ev == 0 then
 		B.m(body, "Nothing scheduled.")
 		return
@@ -24454,7 +25583,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="45">
+      <Item class="ModuleScript" referent="46">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -24822,7 +25951,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="46">
+      <Item class="ModuleScript" referent="47">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -25543,7 +26672,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="47">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -26966,7 +28095,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -27786,7 +28915,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -28128,11 +29257,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="50">
+      <Item class="Folder" referent="51">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="51">
+        <Item class="ModuleScript" referent="52">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -28392,7 +29521,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="52">
+        <Item class="ModuleScript" referent="53">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -28404,7 +29533,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="53">
+        <Item class="ModuleScript" referent="54">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -28760,7 +29889,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="54">
+        <Item class="ModuleScript" referent="55">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -28775,7 +29904,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="55">
+        <Item class="ModuleScript" referent="56">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -29254,7 +30383,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="56">
+        <Item class="ModuleScript" referent="57">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -29283,7 +30412,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="57">
+        <Item class="ModuleScript" referent="58">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -29313,7 +30442,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="58">
+        <Item class="ModuleScript" referent="59">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -29336,7 +30465,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="59">
+        <Item class="ModuleScript" referent="60">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -29599,7 +30728,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="60">
+        <Item class="ModuleScript" referent="61">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -29615,7 +30744,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">LcOps</string>
           <string name="Source"><![CDATA[-- Logistics center operations (web index.html 15495-15700): the activity log (lcLog), staff (LCW, lcHire/lcFire/lcPromote/lcTrain/
@@ -30631,7 +31760,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">LcUI</string>
           <string name="Source"><![CDATA[-- Client-only extra sections of the logistics center (Depot → Center tab): Activity log (web lcLog), Staff (lcHire/lcFire/
@@ -30859,7 +31988,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -31073,7 +32202,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -31709,7 +32838,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -32041,7 +33170,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -32518,7 +33647,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -34064,7 +35193,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -34315,6 +35444,35 @@ function Market.WevStep(MK, now, want)
 	end
 end
 
+-- web wwarStocks (WWCFG crash .15, safe .1, bounce .08): when the shared World War (Shared/WWar.lua sets Market.WW = {d0}) starts,
+-- stocks fall 15% and defence / energy rise 10%, once per war (MK.wwx = its d0, kept in the shared record); at the armistice the other
+-- stocks bounce 8%. The Roblox pull to p0 (Market.REV) then fades both, like any other shock.
+Market.WWCFG = { crash = 0.15, safe = 0.1, bounce = 0.08 }
+function Market.WwStep(MK, ww)
+	local id = type(ww) == "table" and tonumber(ww.d0) or nil
+	local C = Market.WWCFG
+	local function ap(f, safe)
+		for _, a in ipairs(Market.ASSETS) do
+			if a.t == "s" then
+				local k = (a.sec == "defense" or a.sec == "energy") and safe or f
+				MK.px[a.s] = math.max(a.p0 * 0.05, (MK.px[a.s] or a.p0) * k)
+			end
+		end
+	end
+	if id and MK.wwx ~= id then
+		if MK.wwx == nil then
+			ap(1 - C.crash, 1 + C.safe)
+		end
+		MK.wwx = id
+		return true
+	elseif not id and MK.wwx ~= nil then
+		ap(1 + C.bounce, 1)
+		MK.wwx = nil
+		return true
+	end
+	return false
+end
+
 -- ===== RPL rally (web XRPB) =====
 Market.XRPB = { dur = 300, peak = 999, sym = "RPL" }
 -- web xrpBoomF: the price multiplier at now (1 outside the 5 minutes)
@@ -34458,7 +35616,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -34745,7 +35903,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -35153,7 +36311,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -35279,7 +36437,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -35287,7 +36445,7 @@ return X
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
 local M = { mods = {}, list = {}, wxAt = setmetatable({}, { __mode = "k" }) }
-M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine", "Report", "Commons" }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine", "Report", "Commons", "Cabinet" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -35366,7 +36524,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -35380,7 +36538,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -36491,7 +37649,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">ObUI</string>
           <string name="Source"><![CDATA[-- Client-only bank sheets (web obTabs2 "an" Analytics with obChart, and "cu" Customers with the obCust detail sheet), shown under the
@@ -36687,11 +37845,11 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
--- polIncome salary part; MBACFG, mbase, mbaCost, mbaTime, buildings). Roblox has no cabinet of other players, so seats are never full.
+-- polIncome salary + influence share, polAnnex/bid*, polLoyal, polRelease, presSwitch; MBACFG, mbase, mbaCost, mbaTime, buildings). Seats of other players (cabCheck/cabWeak) come from Shared/Cabinet.lua through Off.SeatHook.
 -- Election campaigns for the next office (web ELCFG, elCamp, elCost, elBonus, elDebateChance, elAct): ads, rallies and debates build
 -- support 0-100 in that country, worth up to +35% win chance in Off.Chance; support is spent when the race is run.
 -- s.pol = {r (-1 none, 1..3), c, appr, since, cd, tax, taxCd, camp = {c, r, sup, ad, ra, db, rcd, dcd}};
@@ -36708,7 +37866,9 @@ Off.O = {
 	{ n = "Minister", nw = 15e6, cost = 250e3, win = 0.45, pay = 1200 },
 	{ n = "👑 Leader", nw = 75e6, cost = 1.5e6, win = 0.35, pay = 6000 },
 }
-Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3, loyDrift = -0.4, loyLowAppr = -1.5, loyLose = 12 }
+Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3, loyDrift = -0.4, loyLowAppr = -1.5, loyLose = 12,
+	-- web GOVCFG takeover elections (polAnnex / bid*), aid (polLoyal), influence income (share); day cooldowns in real hours
+	annexCd = 2 * 3600, annexWin = 0.5, annexStepWin = -0.04, annexFailAppr = -8, annexAppr = 4, bidAppr = 95, bidFund = 10, share = 3000, loyStart = 60, loyCost = 0.015, loyGain = 15 }
 -- web ELCFG.land / landWin (7186): 80+ campaign support is a landslide
 Off.LAND, Off.LANDWIN = 80, 0.85
 local function jailed(s)
@@ -36891,6 +38051,10 @@ function Off.Pay(s)
 	for n in pairs(type(p.own) == "table" and p.own or {}) do
 		v += Off.O[#Off.O].pay * (G().SCALE[n] or 0)
 	end
+	-- web polIncome: GOVCFG.share per unit of size of every country in your sphere of influence
+	for n in pairs(type(p.ctrl) == "table" and p.ctrl or {}) do
+		v += Off.C.share * (G().SCALE[n] or 0)
+	end
 	return v
 end
 -- web polPRq: gain ×(1 + presFx pr) and cost ×(1 − presFx cost) with presidential office tools (pass s)
@@ -36972,6 +38136,182 @@ function Off.Hour(s, log)
 		end
 		if p.tax ~= nil then
 			g.laws.tax = p.tax
+		end
+	end
+end
+
+-- Takeover elections (web bidLaw, bidStage, bidCost, bidChance, bidFree, bidWhy, polAnnex) --------------------------------------
+local function nCtrl(p)
+	local k = 0
+	for _ in pairs(type(p.ctrl) == "table" and p.ctrl or {}) do
+		k += 1
+	end
+	return k
+end
+function Off.BidLaw(s, n)
+	for _, x in ipairs(s.shops or {}) do
+		local c = Data.Cities[x.city]
+		if x.k == "lawfirm" and c and c.country == n then
+			return true
+		end
+	end
+	return false
+end
+function Off.BidStage(s, n)
+	local b = s.pol and s.pol.bid
+	return type(b) == "table" and b.c == n and math.clamp(tonumber(b.r) or 0, 0, #Off.O - 1) or 0
+end
+function Off.BidCost(s, n, dev)
+	if dev or s.devp then
+		return 0
+	end
+	return math.floor(Off.Cost(Off.BidStage(s, n) + 1, n) * Off.C.bidFund * (1 - fx(s, "cost")) + 0.5)
+end
+function Off.BidChance(s, n, dev)
+	if dev or s.devp then
+		return 1
+	end
+	local p = Off.P(s)
+	local O = Off.O[Off.BidStage(s, n) + 1]
+	return math.clamp(O.win + 0.2 + Off.C.annexStepWin * nCtrl(p) + (p.appr - 50) / 200, 0.1, 0.85)
+end
+function Off.BidWhy(s, n, dev)
+	if dev or s.devp then
+		return nil
+	end
+	local p = Off.P(s)
+	if p.appr < Off.C.bidAppr then
+		return ("Needs %d%% approval (you have %d%%)"):format(Off.C.bidAppr, math.floor(p.appr + 0.5))
+	end
+	local St = require(Shared:WaitForChild("Staff"))
+	if not (St.Has(s, "camp") and St.Has(s, "mkt")) then
+		return "Hire Campaign and Marketing heads in your HQ office"
+	end
+	if not Off.BidLaw(s, n) then
+		return "Own a law firm in " .. n
+	end
+	local c = Off.BidCost(s, n, dev)
+	if s.cash < c then
+		return "Campaign funding is " .. money(c)
+	end
+	return nil
+end
+-- web polAnnex: run that country's elections in order; winning the Leader race puts it in your sphere of influence
+function Off.Annex(s, n, now, dev)
+	local p = Off.P(s)
+	p.ctrl = type(p.ctrl) == "table" and p.ctrl or {}
+	if not Off.Leader(s) then
+		return false, "Only a Leader can take over other countries"
+	end
+	if type(n) ~= "string" or not G().SCALE[n] or n == p.c or p.ctrl[n] then
+		return false, "Pick another country"
+	end
+	if not (dev or s.devp) and now < (tonumber(p.acd) or 0) then
+		return false, ("Campaign cooldown: %d min"):format(math.ceil((p.acd - now) / 60))
+	end
+	local why = Off.BidWhy(s, n, dev)
+	if why then
+		return false, why
+	end
+	if type(p.bid) ~= "table" or p.bid.c ~= n then
+		p.bid = { c = n, r = 0 }
+	end
+	local r = Off.BidStage(s, n)
+	local O, cost, ch = Off.O[r + 1], Off.BidCost(s, n, dev), Off.BidChance(s, n, dev)
+	s.cash -= cost
+	if math.random() < ch then
+		if r < #Off.O - 1 then
+			p.bid.r = r + 1
+			return true, ("You won the %s race in %s. Next: %s"):format(O.n, n, Off.O[r + 2].n)
+		end
+		p.bid = nil
+		p.ctrl[n] = { since = now, loy = Off.C.loyStart }
+		p.appr = math.min(95, p.appr + Off.C.annexAppr)
+		return true, ("You won the Leader election in %s: it joined your sphere of influence"):format(n)
+	end
+	p.acd = (dev or s.devp) and 0 or now + Off.C.annexCd * (1 - fx(s, "cd"))
+	if not s.devp then
+		p.appr = math.max(0, p.appr + Off.C.annexFailAppr)
+	end
+	return false, ("You lost the %s race in %s (%d%% chance)"):format(O.n, n, math.floor(ch * 100 + 0.5))
+end
+-- web presSwitch (pcd-cty): govern an owned country from the presidential desk; the old one stays yours, each keeps its own army
+function Off.Govern(s, n, now)
+	local p = Off.P(s)
+	local own = type(p.own) == "table" and p.own or {}
+	if not Off.Leader(s) or not p.c or n == p.c or type(own[n]) ~= "table" then
+		return false, "Pick a country you own"
+	end
+	if own[n].hold then
+		return false, ("Cancel the sale offer for %s first"):format(n)
+	end
+	local old, o = p.c, own[n]
+	own[n] = nil
+	own[old] = { since = now, buy = 0, mil = p.mil or {} }
+	p.mil = type(o.mil) == "table" and o.mil or nil
+	p.c = n
+	p.own = own
+	return true, ("👑 Now governing %s from the presidential office. %s stays yours"):format(n, old)
+end
+-- Leader panel (Cabinet app): sphere of influence, takeover elections, owned countries
+function Off.UI(body, kit, nx)
+	local s, T = kit.state, kit.T
+	local p = s.pol or {}
+	local A = require(Shared:WaitForChild("Army"))
+	kit.section(body, "🌐 Sphere of influence", nx())
+	local any = false
+	for n, c in pairs(type(p.ctrl) == "table" and p.ctrl or {}) do
+		any = true
+		local r = kit.row(body, nx())
+		kit.text(r, ("%s · loyalty %d%% · +%s/h"):format(n, math.floor((tonumber(c.loy) or 0) + 0.5), money(Off.C.share * (G().SCALE[n] or 0))), 13, T.ink, kit.BOLD, 1)
+		local b = kit.buttons(r, 2)
+		kit.pill(b, "Aid package " .. money(math.floor(A.AnnexCost(s, n) * Off.C.loyCost + 0.5)), "solid", function()
+			kit.act("office", "aid", n)
+		end)
+		kit.pill(b, "Release", "ghost", function()
+			kit.act("office", "release", n)
+		end)
+	end
+	if not any then
+		kit.text(body, "No countries in your sphere yet.", 12, T.muted, kit.SANS, nx())
+	end
+	local now = os.time()
+	local cd = (tonumber(p.acd) or 0) > now and not kit.dev
+	kit.text(body, ("Take over a country by winning its Councillor, Minister and Leader races in order. Each race needs %d%% approval, Campaign and Marketing heads in your HQ office, a law firm you own there and campaign funding.%s"):format(Off.C.bidAppr, cd and (" Cooldown %d min."):format(math.ceil((p.acd - now) / 60)) or ""), 12, T.muted, kit.SANS, nx())
+	local b = type(p.bid) == "table" and p.bid or nil
+	local list = {}
+	for _, n in ipairs(require(Shared:WaitForChild("War")).COUNTRIES) do
+		if n ~= p.c and not (p.ctrl or {})[n] and (not b or b.c == n or Off.BidLaw(s, n) or kit.dev) then
+			table.insert(list, n)
+		end
+	end
+	table.sort(list, function(x, y)
+		return (b and x == b.c and 0 or 1) .. x < (b and y == b.c and 0 or 1) .. y
+	end)
+	for i, n in ipairs(list) do
+		if i > 12 then
+			break
+		end
+		local st = Off.BidStage(s, n)
+		local r = kit.row(body, nx())
+		kit.text(r, ("%s · next race: %s · %d%% · %s"):format(n, Off.O[st + 1].n, math.floor(Off.BidChance(s, n, kit.dev) * 100 + 0.5), money(Off.BidCost(s, n, kit.dev))), 13, T.ink, kit.SANS, 1)
+		local why = Off.BidWhy(s, n, kit.dev)
+		if why then
+			kit.text(r, why, 12, T.muted, kit.SANS, 2)
+		end
+		kit.pill(kit.buttons(r, 3), "Run", why and "ghost" or "solid", function()
+			kit.act("office", "annex", n)
+		end)
+	end
+	local own = type(p.own) == "table" and p.own or {}
+	if next(own) then
+		kit.section(body, "👑 Govern from the presidential desk", nx())
+		kit.text(body, "You govern " .. tostring(p.c) .. ". Switch to another country you own; each keeps its own army.", 12, T.muted, kit.SANS, nx())
+		local gb = kit.buttons(body, nx())
+		for n in pairs(own) do
+			kit.pill(gb, n, "ghost", function()
+				kit.act("office", "govern", n)
+			end)
 		end
 	end
 end
@@ -37169,6 +38509,11 @@ function Off.Act(s, a, x, nw, isDev)
 		if s.cash < cost then
 			return false, "Campaign costs " .. money(cost)
 		end
+		-- web cabFull / cabWeak: a full office (other players' seats, Shared/Cabinet.lua) means challenging its weakest holder
+		local foe = Off.SeatHook and Off.SeatHook(s, n, r, isDev)
+		if type(foe) == "string" then
+			return false, foe
+		end
 		-- web polRun 7229: campaign support is spent on the race (cleared on a win, zeroed on a loss);
 		-- a landslide (support >= ELCFG.land) wins at least landWin and a loss keeps half the support with no cooldown
 		local camp = type(p.camp) == "table" and p.camp.c == n and p.camp.r == r and p.camp or nil
@@ -37180,7 +38525,7 @@ function Off.Act(s, a, x, nw, isDev)
 			p.r, p.c, p.since = r, n, now
 			p.appr = math.max(r > 1 and p.appr or 0, Off.C.apprStart)
 			pcall(function() require(Shared:WaitForChild("Pulse")).Ann(s, n, r == #Off.O and "elect" or "office", r < #Off.O and O.n or nil, now) end) -- web govAnn
-			return true, ("You won! You are now %s of %s"):format(O.n, n)
+			return true, (type(foe) == "table" and ("You beat %s for a %s seat. "):format(tostring(foe.n), O.n) or "") .. ("You won! You are now %s of %s"):format(O.n, n)
 		end
 		if land then
 			camp.sup = math.floor(camp.sup / 2 + 0.5)
@@ -37196,6 +38541,31 @@ function Off.Act(s, a, x, nw, isDev)
 		return false, ("You lost the race for %s of %s (%d%% chance)"):format(O.n, n, math.floor(ch * 100 + 0.5))
 	elseif a == "camp" then
 		return Off.Campaign(s, x, nw, now)
+	elseif a == "annex" then
+		return Off.Annex(s, x, now, isDev)
+	elseif a == "aid" or a == "release" then
+		local c = type(p.ctrl) == "table" and p.ctrl[x]
+		if not c then
+			return false, "Not in your sphere of influence"
+		end
+		if a == "release" then
+			p.ctrl[x] = nil
+			return true, "You released " .. x
+		end
+		-- web polLoyal
+		local v = math.floor(require(Shared:WaitForChild("Army")).AnnexCost(s, x) * Off.C.loyCost + 0.5)
+		if math.floor((tonumber(c.loy) or 0) + 0.5) >= 100 then
+			c.loy = 100
+			return false, "Loyalty is maxed"
+		end
+		if s.cash < v then
+			return false, "Aid package costs " .. money(v)
+		end
+		s.cash -= v
+		c.loy = math.min(100, (tonumber(c.loy) or 0) + Off.C.loyGain)
+		return true, ("%s loyalty +%d"):format(x, Off.C.loyGain)
+	elseif a == "govern" then
+		return Off.Govern(s, x, now)
 	elseif a == "pr" then
 		if p.r < 1 then
 			return false, "You hold no office"
@@ -37300,7 +38670,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -37691,7 +39061,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -37858,7 +39228,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -38564,7 +39934,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -39525,7 +40895,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -41288,7 +42658,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -41646,7 +43016,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -42093,7 +43463,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -42780,7 +44150,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">Pulse</string>
           <string name="Source"><![CDATA[-- Shared world pulse across every Roblox server (wave 7): the live strike feed and government announcements.
@@ -43114,7 +44484,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -43458,7 +44828,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">Report</string>
           <string name="Source"><![CDATA[-- Weekly empire report (web wrS, wrSeg, wrDay, wrHtml 12368-12392). Rules only; the card is the "📊 Report" tab of the Head
@@ -43721,7 +45091,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -43922,7 +45292,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -44470,7 +45840,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -45146,7 +46516,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -45368,7 +46738,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -45651,7 +47021,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -45766,7 +47136,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -45873,6 +47243,9 @@ function S.Clean(raw, now)
 	if type(e) == "table" and type(e.sec) == "string" and fin(e.lf) and e.lf >= 1 and e.lf <= 1.25 then
 		r.evx = { sec = e.sec, lf = e.lf }
 	end
+	if fin(raw.wwx) then
+		r.wwx = raw.wwx
+	end
 	local b = raw.xb2
 	if type(b) == "table" and fin(b.t0) and b.t0 <= now + 30 and fin(b.lf) and b.lf >= 1 and b.lf <= Market.XRPB.peak + 1 then
 		r.xb2 = { t0 = b.t0, lf = b.lf, ["end"] = b.e == true or nil }
@@ -45902,6 +47275,7 @@ function S.Pack(MK, lease, seq, now, news)
 	if type(MK.evx) == "table" then
 		rec.evx = { sec = MK.evx.sec, lf = MK.evx.lf }
 	end
+	rec.wwx = tonumber(MK.wwx) -- World War crash applied (Shared/WWar.lua, Market.WwStep)
 	if type(MK.xb2) == "table" then
 		rec.xb2 = { t0 = MK.xb2.t0, lf = MK.xb2.lf or 1, e = MK.xb2["end"] == true }
 	end
@@ -46019,6 +47393,7 @@ function SM:adopt(rec, now, force)
 		MK.day = rec.day
 	end
 	MK.evx = rec.evx and { sec = rec.evx.sec, lf = rec.evx.lf } or nil
+	MK.wwx = rec.wwx
 	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl"),
 	-- also when the record still holds an older, ended rally; for a minute at most, and never against a rally running there
 	local mine, rb = MK.xb2, rec.xb2
@@ -46300,6 +47675,7 @@ function SM:Run(now, wev)
 	if self:Steps() then
 		news = Market.Step(MK.px, MK.hist, MK) -- MK: the pull to p0 leaves the event / rally factor out
 		Market.WevStep(MK, now, wev and wev(now)) -- web wevMk, before the RPL step like web mktStep
+		Market.WwStep(MK, Market.WW) -- web wwarStocks: the shared World War crash / armistice bounce, once each
 		local cool = Market.RplStep(MK, now)
 		local h = MK.hist[Market.XRPB.sym]
 		if h and #h > 0 then
@@ -46352,7 +47728,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -47063,7 +48439,7 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="96">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -47365,7 +48741,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="97">
+      <Item class="ModuleScript" referent="98">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -47377,7 +48753,7 @@ return SP
 --   Warehouse S.WhK (LogiCenter.Day spoilage and theft odds), Depot (S.Tick services parked vehicles at the normal Fleet.Fee),
 --   Space S.SpFee (Colony.lua), CFO S.CfoCut (Bank.Hour loan interest, floored at Bank.MINRATE) and S.CredK (on-time credit).
 -- The Exchange head is the exchange manager in Shared/Exchange.lua (hired there, only by the exchange owner; perk grows with level).
--- Not ported: the Campaign head (Roblox has no runs in other countries' elections, web bidWhy), the Warehouse morale and
+-- Campaign head (web OFROLES camp): needed with Marketing for takeover elections (Office.BidWhy). Not ported: the Warehouse morale and
 -- keep-stock targets (Roblox logistics centers have no crew or Stock app), desks and people in the 3D office, poaching.
 -- Wave 4: raise asks (ofTick/ofAsk, h.sm) and head deals (OFEV, ofEvTick, ofEv, h.deal: the perk counts double) via S.AskTick.
 local Shared = script.Parent
@@ -47386,6 +48762,7 @@ local S = { KEY = "staff" }
 local DAY = 3600
 S.OFD = {
 	{ "log", "📦", "Logistics", 1000, "Auto-restock costs +5% instead of +10%." },
+	{ "camp", "🗳️", "Campaign", 5000, "Needed (with Marketing) to run in another country's elections." },
 	{ "mkt", "📣", "Marketing", 3000, "All businesses earn 6% more, and can run 3-day ad campaigns for +10%." },
 	{ "hr", "🧑‍💼", "HR", 2500, "Other heads cost 15% less in salary and their signing bonuses are 25% lower." },
 	{ "cfo", "💼", "Finance (CFO)", 6000, "Loan interest 20% lower, business taxes 10% lower, credit builds twice as fast, plus a daily brief, stock tip and profit sweep." },
@@ -47995,7 +49372,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="98">
+      <Item class="ModuleScript" referent="99">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -48748,7 +50125,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="99">
+      <Item class="ModuleScript" referent="100">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -49308,7 +50685,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="100">
+      <Item class="ModuleScript" referent="101">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -49659,7 +51036,604 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="101">
+      <Item class="ModuleScript" referent="102">
+        <Properties>
+          <string name="Name">WWar</string>
+          <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
+--   wwPubData / wwPublish (the master world, the developer's save, publishes world/wars {list, ruler, gp}), wwMirror / wwGovMirror (every
+--   other save mirrors that list: ids +100000, w.gid = master id, keeps its own invasion war and its own troops in w.al/w.at), wjPub /
+--   wjoin / wlRemote (players who join a shared war add their troops to that side), WWCFG / wwarCount / wwarDay / wwarStocks / wwStory /
+--   wwarBan (the World War: 6+ full wars with 2+ allied starts it, under 1 ends it), tensHtml(null) on the phone Government summary
+--   (govSummary), living-war map marks (wlDraw: fronts, captured cities, battles).
+-- Roblox:
+--   DataStore "meridia_world_v1" key "wars" {list, ruler, gp, ww, t}: written only by the server of the dev account (s.devp, the master
+--   save, like web WRM) at most every 120 s when it changed (every 300 s otherwise); read by every server every 120 s. Each player's own
+--   server mirrors it into that player's save (s.wars, s.dip.ruler, party / next election of governments the player doesn't run).
+--   MemoryStore sorted map "meridia_wjoin_v1": one entry per player who sends troops to a shared war {u, w, s, n, name, c, t} (TTL 3 days,
+--   web's 3-day window), written at most once a minute per player when it changed (every 10 min refresh); read every 60 s. The master's
+--   living-war battles (War.WlDay through War.WlSide) count those troops, so they move the shared front for everyone.
+--   The World War runs per save (s.wwar, web S.wwar) on the mirrored list; the shared market crash and the fuel jump follow the master's
+--   World War (doc.ww): Market.WW for Market.WwStep on the lease server, Fleet.WW for the fuel index (attribute "WWAR" on clients).
+--   No other player's save is ever changed here. Studio without API access: every save keeps its own wars (solo rules), the World War
+--   still runs per save.
+local Shared = script.Parent
+local function req(n)
+	return require(Shared:WaitForChild(n))
+end
+local Data = req("GameData")
+
+local WW = {}
+WW.CFG = { on = 6, ally = 2, off = 1, crash = 0.15, safe = 0.1, fuel = 1.4, fuelMin = 1.3, bounce = 0.08, maxWars = 12 } -- web WWCFG
+WW.PUB = { gap = 120, keep = 300, max = 30 }
+WW.WJ = { ttl = 3 * 86400, pub = 60, keep = 600, max = 200, nMax = 1e9 }
+WW.KEEP = { "id", "a", "b", "l", "att", "d0", "tr", "t0", "fp", "pu", "bt", "cc", "ev", "al", "at", "inv", "ls" }
+WW.list = {} -- wjoin entries {u, w, s, n, name, c, t} (server: read from the map; client: attribute "WJ")
+
+local function clean(x, n)
+	x = tostring(x or ""):gsub("[%c<>&\"]", "")
+	return x:sub(1, n or 40)
+end
+local function isC(n)
+	return type(n) == "string" and req("War").SCALE[n] ~= nil
+end
+local function copy(v)
+	if type(v) ~= "table" then
+		return v
+	end
+	local o = {}
+	for k, x in pairs(v) do
+		o[k] = copy(x)
+	end
+	return o
+end
+WW.copy = copy
+local function day(s)
+	local d = type(s.dip) == "table" and tonumber(s.dip.day)
+	return d or os.time() // 3600
+end
+
+-- ===== Master publish (web wwPubData) =====
+function WW.PubData(s, now)
+	local list = {}
+	for _, w in ipairs(type(s.wars) == "table" and s.wars or {}) do
+		if type(w) == "table" and (w.l or 0) > 0 and not w.gid and #list < WW.PUB.max then
+			local o = {}
+			for _, k in ipairs(WW.KEEP) do
+				if w[k] ~= nil then
+					o[k] = copy(w[k])
+				end
+			end
+			table.insert(list, o)
+		end
+	end
+	local ruler = {}
+	for n, r in pairs(type(s.dip) == "table" and type(s.dip.ruler) == "table" and s.dip.ruler or {}) do
+		if isC(n) and isC(r) then
+			ruler[n] = r
+		end
+	end
+	local gp = {}
+	for n, g in pairs(type(s.gov) == "table" and s.gov or {}) do
+		if isC(n) and type(g) == "table" and type(g.party) == "string" then
+			gp[n] = { g.party, math.floor(tonumber(g.next) or 0) }
+		end
+	end
+	local w = type(s.wwar) == "table" and s.wwar or nil
+	return { list = list, ruler = ruler, gp = gp, ww = w and { d0 = w.d0, n = w.n, peak = w.peak, t0 = w.t0 } or nil, t = now }
+end
+
+-- ===== Mirror (web wwMirror + wwGovMirror) =====
+function WW.Mirror(s, doc, quiet, log)
+	if type(doc) ~= "table" or type(doc.list) ~= "table" then
+		return false
+	end
+	local War = req("War")
+	local pc = War.PlayerC(s)
+	local old = type(s.wars) == "table" and s.wars or {}
+	local byId = {}
+	for _, w in ipairs(old) do
+		if type(w) == "table" and w.id then
+			byId[w.id] = w
+		end
+	end
+	local list = {}
+	for _, x in ipairs(doc.list) do
+		if type(x) == "table" and isC(x.a) and isC(x.b) and x.a ~= pc and x.b ~= pc and tonumber(x.id) and #list < WW.PUB.max then
+			local gid = math.floor(tonumber(x.id))
+			local id = 100000 + gid
+			local o = byId[id]
+			local w = copy(x)
+			w.id, w.gid, w.inv = id, gid, nil
+			w.l = math.clamp(math.floor(tonumber(w.l) or 1), 1, 4)
+			if pc and o and type(o.al) == "table" and o.al[pc] then
+				w.al = type(w.al) == "table" and w.al or {}
+				w.al[pc] = o.al[pc]
+				w.at = type(w.at) == "table" and w.at or {}
+				w.at[pc] = War.WlPT(s)
+			elseif pc and type(w.al) == "table" and w.al[pc] then
+				w.al[pc] = nil
+				if type(w.at) == "table" then
+					w.at[pc] = nil
+				end
+			end
+			if o and o.pin then
+				w.pin = o.pin
+			end
+			if not quiet and o then
+				for cid, sd in pairs(type(w.cc) == "table" and w.cc or {}) do
+					local c = Data.Cities[tonumber(cid) or 0]
+					if c and (type(o.cc) == "table" and o.cc[cid] or nil) ~= sd and w[sd] then
+						table.insert(log, ("⚔ %s captured %s"):format(w[sd], c.name))
+					end
+				end
+			end
+			table.insert(list, w)
+		end
+	end
+	local keep = {}
+	for _, w in ipairs(old) do
+		if type(w) == "table" and not w.gid and (w.inv or (pc and (w.a == pc or w.b == pc))) then
+			table.insert(keep, w)
+		end
+	end
+	for _, w in ipairs(list) do
+		table.insert(keep, w)
+	end
+	s.wars = keep
+	-- rulers (conquests) follow the master, except your own country
+	if type(doc.ruler) == "table" then
+		local d = req("Diplomacy").S(s)
+		d.ruler = type(d.ruler) == "table" and d.ruler or {}
+		d.rsince = type(d.rsince) == "table" and d.rsince or {}
+		for n in pairs(d.ruler) do
+			if n ~= pc and not doc.ruler[n] then
+				d.ruler[n] = nil
+			end
+		end
+		for n, r in pairs(doc.ruler) do
+			if n ~= pc and isC(n) and isC(r) then
+				if not d.ruler[n] then
+					d.rsince[n] = d.day
+				end
+				d.ruler[n] = r
+			end
+		end
+	end
+	-- governments follow the master (party, next election); a government you run yourself keeps its own laws
+	if type(doc.gp) == "table" then
+		local Gov = req("Gov")
+		for n, x in pairs(doc.gp) do
+			if isC(n) and type(x) == "table" and Gov.PARTIES[x[1]] then
+				local g = Gov.G(s, n)
+				if (tonumber(x[2]) or 0) > 0 then
+					g.next = math.floor(x[2])
+				end
+				if g.party ~= x[1] and not g.ctrl then
+					g.party = x[1]
+					g.appr = math.max(g.appr or 0, 55)
+					for k, v in pairs(Gov.PARTIES[x[1]].pl) do
+						g.laws[k] = v
+					end
+					if not quiet and Gov.OwnsIn(s, n) then
+						table.insert(log, ("Politics: %s now governs %s"):format(Gov.PARTIES[x[1]].n, n))
+					end
+				end
+			end
+		end
+	end
+	-- start, update or end the World War as soon as the shared list changes (web wwMirror tail)
+	local c, w = War.WwCount(s), s.wwar
+	if (type(w) == "table" and (c.n ~= w.n or c.n < WW.CFG.off)) or (type(w) ~= "table" and c.n >= WW.CFG.on and c.al >= WW.CFG.ally) then
+		WW.Day(s, log, quiet)
+	end
+	return true
+end
+
+-- ===== World War (web wwarDay + wwStory) =====
+local function wwWars(s)
+	local ruler = type(s.dip) == "table" and type(s.dip.ruler) == "table" and s.dip.ruler or {}
+	local o = {}
+	for _, x in ipairs(type(s.wars) == "table" and s.wars or {}) do
+		if type(x) == "table" and (x.l or 0) >= 4 and not ruler[x.a] and not ruler[x.b] then
+			table.insert(o, x)
+		end
+	end
+	return o
+end
+local function story(s, k, c, log, quiet)
+	local WF = req("WarFund")
+	local w = s.wwar or c.w
+	if type(w) ~= "table" then
+		return
+	end
+	if k == 0 then
+		w.seen = {}
+		for _, x in ipairs(wwWars(s)) do
+			table.insert(w.seen, WF.Pair(x.a, x.b))
+		end
+		table.insert(log, "📰 Talia Okonjo, Busan: Six wars, one map. Every capital I call says the same thing: they did not start it. Tonight the Long Calm is over. — MW")
+	elseif k == 1 then
+		w.seen = type(w.seen) == "table" and w.seen or {}
+		local n = 0
+		for _, x in ipairs(wwWars(s)) do
+			local p = WF.Pair(x.a, x.b)
+			if not table.find(w.seen, p) then
+				table.insert(w.seen, p)
+				if not quiet and n < 2 then
+					n += 1
+					local al = {}
+					for a in pairs(type(x.al) == "table" and x.al or {}) do
+						if #al < 3 then
+							table.insert(al, a)
+						end
+					end
+					table.sort(al)
+					table.insert(log, ("📰 ⚔ %s and %s join the world war%s"):format(x.a, x.b, #al > 0 and (" (with " .. table.concat(al, ", ") .. ")") or ""))
+				end
+			end
+		end
+		local dd = day(s) - (w.d0 or day(s))
+		if dd > 0 and dd % 7 == 0 and w.rep ~= dd then
+			w.rep = dd
+			local cnt, top, tn = {}, nil, 0
+			for _, x in ipairs(wwWars(s)) do
+				cnt[x.a] = (cnt[x.a] or 0) + 1
+				cnt[x.b] = (cnt[x.b] or 0) + 1
+			end
+			for a, v in pairs(cnt) do
+				if top == nil or v > tn or (v == tn and a < top) then
+					top, tn = a, v
+				end
+			end
+			table.insert(log, ("📰 Talia Okonjo, Busan: Week %d of the world war: %d fronts open%s. — MW"):format(dd // 7, c.n, top and (", %s fighting on %d"):format(top, tn) or ""))
+		end
+	else
+		local pc = req("War").PlayerC(s)
+		local seen = type(w.seen) == "table" and w.seen or {}
+		local cnt, top, tn, mine = {}, nil, 0, 0
+		for _, p in ipairs(seen) do
+			local a, b = WF.Split(p)
+			for _, n in ipairs({ a, b }) do
+				if n then
+					cnt[n] = (cnt[n] or 0) + 1
+					if top == nil or cnt[n] > tn or (cnt[n] == tn and n < top) then
+						top, tn = n, cnt[n]
+					end
+				end
+			end
+			if pc and (a == pc or b == pc) then
+				mine += 1
+			end
+		end
+		local you = pc and (mine > 0 and ("%s fought on %d front%s and came through."):format(pc, mine, mine > 1 and "s" or "") or (pc .. " stayed out of it.")) or "You watched it from the boardroom."
+		table.insert(log, ("📰 Talia Okonjo, Busan: %d days, %d wars, peak %d at once.%s %s — MW"):format(c.days, #seen, w.peak or #seen, top and (" " .. top .. " fought the most.") or "", you))
+		s.wwLast = { days = c.days, wars = #seen, peak = w.peak or 0, top = top or "", you = you }
+	end
+end
+function WW.Day(s, log, quiet)
+	local War = req("War")
+	local C = WW.CFG
+	local c, w = War.WwCount(s), s.wwar
+	if type(w) ~= "table" then
+		s.wwar = nil
+		if c.n >= C.on and c.al >= C.ally then
+			s.wwar = { d0 = day(s), n = c.n, peak = c.n, t0 = os.time() }
+			table.insert(log, ("🔥 WORLD WAR: %d wars raging at once. Stocks crash %d%%, fuel jumps %d%%"):format(c.n, math.floor(C.crash * 100 + 0.5), math.floor((C.fuel - 1) * 100 + 0.5)))
+			s.wwHist = (tonumber(s.wwHist) or 0) + 1
+			story(s, 0, c, log, quiet)
+			return "start"
+		end
+		return nil
+	end
+	w.n = c.n
+	w.peak = math.max(tonumber(w.peak) or 0, c.n)
+	story(s, 1, c, log, quiet)
+	if c.n < C.off then
+		local days = day(s) - (tonumber(w.d0) or day(s))
+		s.wwar = nil
+		table.insert(log, ("🕊 ARMISTICE: the world war ends after %d day%s. Markets recover"):format(days, days == 1 and "" or "s"))
+		story(s, 2, { days = days, w = w }, log, quiet)
+		return "end"
+	end
+	return "on"
+end
+-- web wwarBan text: "🔥 WORLD WAR · n wars raging · day d" (nil when there is none)
+function WW.Banner(s)
+	local w = type(s.wwar) == "table" and s.wwar
+	if not w then
+		return nil
+	end
+	return ("🔥 WORLD WAR · %d wars raging · day %d"):format(w.n or 0, math.max(1, day(s) - (w.d0 or day(s)) + 1))
+end
+
+-- ===== wjoin (web wjPub / wlRemote) =====
+-- the war this save fights in with its army abroad: {w = shared id, s = side, n = troops}; the master save uses its own ids
+function WW.Join(s)
+	local pc = req("War").PlayerC(s)
+	if not pc then
+		return nil
+	end
+	for _, w in ipairs(type(s.wars) == "table" and s.wars or {}) do
+		if type(w) == "table" and type(w.al) == "table" and (w.al[pc] == "a" or w.al[pc] == "b") and (w.gid or s.devp) then
+			return { w = w.gid or w.id, s = w.al[pc], n = req("War").WlPT(s), c = pc }
+		end
+	end
+	return nil
+end
+function WW.Valid(e, now)
+	return type(e) == "table" and type(e.u) == "number" and type(e.w) == "number" and e.w == math.floor(e.w) and (e.s == "a" or e.s == "b") and type(e.t) == "number" and now - e.t < WW.WJ.ttl
+end
+-- War.Remote: troops of other online players on side sd of war w (w.gid, or the master's own war ids on the master save)
+function WW.Remote(s, w, sd, me)
+	local gid = w.gid or (s.devp and w.id) or nil
+	if not gid then
+		return 0
+	end
+	local v = 0
+	for _, j in ipairs(WW.list) do
+		if j.w == gid and j.s == sd and j.u ~= me then
+			v += math.clamp(math.floor(tonumber(j.n) or 0), 0, WW.WJ.nMax)
+		end
+	end
+	return v
+end
+function WW.Joined(w, sd)
+	local o = {}
+	local gid = w.gid or w.id
+	for _, j in ipairs(WW.list) do
+		if j.w == gid and j.s == sd then
+			table.insert(o, j)
+		end
+	end
+	return o
+end
+
+-- ===== Server =====
+function WW.Install(deps)
+	local RS = game:GetService("ReplicatedStorage")
+	local Http = game:GetService("HttpService")
+	local Players = game:GetService("Players")
+	local War = req("War")
+	local st = {}
+	pcall(function()
+		st.ds = game:GetService("DataStoreService"):GetDataStore("meridia_world_v1")
+	end)
+	pcall(function()
+		st.wj = game:GetService("MemoryStoreService"):GetSortedMap("meridia_wjoin_v1")
+	end)
+	local function J(v)
+		local ok, r = pcall(Http.JSONEncode, Http, v)
+		return ok and r or "null"
+	end
+	War.Remote = function(s, w, sd)
+		return WW.Remote(s, w, sd, deps.uidOf and deps.uidOf(s))
+	end
+	local doc, applied, pubAt, pubSig, jAt, jSig = nil, {}, 0, nil, {}, {}
+	local back = {}
+	local function okNow(k)
+		return not back[k] or os.clock() >= back[k]
+	end
+	local function fail(k, n)
+		back[k] = os.clock() + (n or 60)
+	end
+	local function setWW(ww)
+		local v = type(ww) == "table" and tonumber(ww.d0) and { d0 = ww.d0, n = ww.n } or nil
+		req("Market").WW = v
+		req("Fleet").WW = v ~= nil
+		pcall(function()
+			RS:SetAttribute("WWAR", J(v or false))
+		end)
+	end
+	task.spawn(function()
+		local tJ, tD = -1e9, -1e9
+		while true do
+			task.wait(5)
+			local now = os.time()
+			local minute = os.clock() - tJ >= 60
+			if minute then
+				tJ = os.clock()
+				if st.wj and okNow("wjr") then
+					local ok, items = pcall(function()
+						return st.wj:GetRangeAsync(Enum.SortDirection.Ascending, WW.WJ.max)
+					end)
+					if ok then
+						local o, pub = {}, {}
+						for _, it in ipairs(items or {}) do
+							local e = it.value
+							if WW.Valid(e, now) then
+								local x = { u = e.u, w = e.w, s = e.s, n = math.clamp(math.floor(tonumber(e.n) or 0), 0, WW.WJ.nMax), name = clean(e.name, 20), c = isC(e.c) and e.c or "", t = e.t }
+								table.insert(o, x)
+								table.insert(pub, x)
+							end
+						end
+						WW.list = o
+						pcall(function()
+							RS:SetAttribute("WJ", J(pub))
+						end)
+					else
+						fail("wjr")
+					end
+				end
+			end
+			local master
+			for p, s in pairs(deps.states) do
+				if s.devp and deps.dev(p) then
+					master = s
+				end
+			end
+			if os.clock() - tD >= WW.PUB.gap then
+				tD = os.clock()
+				if st.ds and okNow("wr") then
+					local ok, d = pcall(function()
+						return st.ds:GetAsync("wars")
+					end)
+					if ok then
+						doc = type(d) == "table" and d or doc
+					else
+						fail("wr")
+					end
+				end
+				-- master publish (web wwPublish): changed -> at most every 120 s, unchanged -> every 300 s
+				if master and st.ds and okNow("ww") then
+					local d = WW.PubData(master, now)
+					local sig = J({ d.list, d.ruler, d.gp, d.ww })
+					if sig ~= pubSig or now - pubAt >= WW.PUB.keep then
+						local ok = pcall(function()
+							st.ds:SetAsync("wars", d)
+						end)
+						if ok then
+							pubAt, pubSig, doc = now, sig, d
+						else
+							fail("ww")
+						end
+					end
+				end
+			end
+			setWW(master and master.wwar or (doc and doc.ww))
+			for p, s in pairs(deps.states) do
+				if deps.joinOk == nil or deps.joinOk(p) then
+					local okP, err = pcall(function()
+						-- mirror the shared list into this save (not the master's)
+						if doc and not s.devp and applied[p] ~= doc.t then
+							local log = {}
+							WW.Mirror(s, doc, applied[p] == nil, log)
+							applied[p] = doc.t
+							if #log > 0 then
+								deps.report(p, s, log)
+							end
+						end
+						-- wjoin (one MemoryStore entry per player)
+						if minute and st.wj and okNow("wj" .. p.UserId) then
+							local j = WW.Join(s)
+							local sig = j and J({ j.w, j.s, j.n, j.c }) or "none"
+							if sig ~= jSig[p] or (j and now - (jAt[p] or 0) >= WW.WJ.keep) then
+								local ok = pcall(function()
+									if j then
+										st.wj:SetAsync(tostring(p.UserId), { u = p.UserId, w = j.w, s = j.s, n = j.n, name = clean(p.Name, 20), c = j.c, t = now }, WW.WJ.ttl)
+									elseif jSig[p] then
+										st.wj:RemoveAsync(tostring(p.UserId))
+									end
+								end)
+								if ok then
+									jSig[p], jAt[p] = sig, now
+								else
+									fail("wj" .. p.UserId)
+								end
+							end
+						end
+					end)
+					if not okP then
+						warn("WWar:", err)
+					end
+				end
+			end
+		end
+	end)
+	Players.PlayerRemoving:Connect(function(p)
+		applied[p], jAt[p], jSig[p] = nil, nil, nil
+	end)
+end
+
+-- ===== Client =====
+local function attr(a)
+	local ok, v = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(game:GetService("ReplicatedStorage"):GetAttribute(a) or "null")
+	end)
+	return ok and v or nil
+end
+-- client copies of the shared lists (War.WlSide and the fuel index read them)
+function WW.Pull()
+	local j = attr("WJ")
+	WW.list = type(j) == "table" and j or WW.list
+	local w = attr("WWAR")
+	req("Fleet").WW = type(w) == "table"
+	local me = game:GetService("Players").LocalPlayer
+	req("War").Remote = function(s, w2, sd)
+		return WW.Remote(s, w2, sd, me and me.UserId)
+	end
+end
+-- web tensHtml(n) (n = nil on the phone Government summary, web govSummary). kit = {state, act, section, row, text, buttons, pill,
+-- money, T, SANS, BOLD, dev}. Returns the next layout order.
+function WW.TensUI(parent, n, n0, kit)
+	local War, WF = req("War"), req("WarFund")
+	local state = kit.state
+	local ks = War.TensList(state, n, kit.dev)
+	if #ks == 0 then
+		return n0
+	end
+	local TS = state.wf.tens
+	n0 += 1
+	kit.section(parent, "Rising tensions", n0)
+	n0 += 1
+	local xr = kit.buttons(parent, n0)
+	local cur = WF.TensX(state)
+	for _, m in ipairs(WF.C.tensx) do
+		kit.pill(xr, "×" .. m, cur == m and "solid" or "ghost", function()
+			kit.act("more", "wf", "tx", m)
+		end)
+	end
+	for _, k in ipairs(ks) do
+		local a, b = WF.Split(k)
+		local v = tonumber(TS[k].v) or 0
+		local st = WF.Stage(v)
+		local hx = string.sub(st[3], 2)
+		local c = WF.TensAmt(state, a, b)
+		n0 += 1
+		local tr = kit.row(parent, n0)
+		kit.text(tr, ('%s – %s  <font color="#%s">%s %d/100</font>'):format(a, b, #hx == 3 and (string.gsub(hx, ".", "%0%0")) or hx, string.upper(st[2]), math.floor(v + 0.5)), 14, kit.T.ink, kit.BOLD, 1)
+		kit.text(tr, (WF.Allied(state, a, b) and "🛡 Allies: stays at 0 unless players fund it. " or "") .. "Shared with every player. At 100 it turns into a war. Talks lower it; selling arms raises it and pays 60% profit.", 12, kit.T.muted, kit.SANS, 2)
+		local br = kit.buttons(tr, 3)
+		kit.pill(br, "Fund talks " .. kit.money(c), (state.cash or 0) >= c and "solid" or "ghost", function()
+			kit.act("more", "wf", "tens", k, "tpeace")
+		end)
+		kit.pill(br, "Sell arms " .. kit.money(c), "ghost", function()
+			kit.act("more", "wf", "tens", k, "tarms")
+		end)
+	end
+	return n0
+end
+-- web wlDraw (map marks for living wars): front point between the capitals, captured cities, the city under battle. pos(city|{lat,lon})
+-- -> UDim2, mk(class, props, parent). Returns the number of marks.
+function WW.MapFx(box, s, pos, mk)
+	local War = req("War")
+	local COL = { a = Color3.fromHex("4aa3ff"), b = Color3.fromHex("ff7a59") }
+	local k = 0
+	for _, w in ipairs(type(s.wars) == "table" and s.wars or {}) do
+		if type(w) == "table" and (w.l or 0) >= 3 and type(w.tr) == "table" then
+			local f = War.GeoLerp(w.a, w.b, (tonumber(w.fp) or 50) / 100)
+			if f then
+				k += 1
+				local d = mk("TextLabel", { BackgroundTransparency = 1, Text = "⚔", TextSize = 12, TextColor3 = COL[w.pu or "a"] or COL.a, AnchorPoint = Vector2.new(0.5, 0.5), Position = pos(f), Size = UDim2.new(0, 14, 0, 14), ZIndex = 3 }, box)
+				d.Name = "wlFront"
+			end
+			for cid, sd in pairs(type(w.cc) == "table" and w.cc or {}) do
+				local c = Data.Cities[tonumber(cid) or 0]
+				if c and COL[sd] then
+					k += 1
+					local m = mk("Frame", { BackgroundColor3 = COL[sd], BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = pos(c), Size = UDim2.new(0, 6, 0, 6), ZIndex = 3 }, box)
+					mk("UICorner", { CornerRadius = UDim.new(1, 0) }, m)
+				end
+			end
+			local bt = type(w.bt) == "table" and Data.Cities[tonumber(w.bt.c) or 0]
+			if bt then
+				k += 1
+				local r = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = pos(bt), Size = UDim2.new(0, 12, 0, 12), ZIndex = 3 }, box)
+				mk("UICorner", { CornerRadius = UDim.new(1, 0) }, r)
+				mk("UIStroke", { Color = Color3.fromHex("fbbf24"), Thickness = 2 }, r)
+			end
+		end
+	end
+	local b = WW.Banner(s)
+	if b then
+		mk("TextLabel", { BackgroundColor3 = Color3.fromHex("7f1d1d"), BorderSizePixel = 0, Text = b, TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.new(1, 1, 1), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 4), Size = UDim2.new(0, 280, 0, 20), ZIndex = 4 }, box)
+	end
+	return k
+end
+return WW
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="103">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -49669,7 +51643,7 @@ return UG
 -- Conquest and diplomacy live in Shared/Diplomacy.lua.
 -- A collapse of the side you govern starts the invasion of your country (Diplomacy.Invade) instead of handing it over at once.
 -- World-war alert level (web wwScore/wwHour, s.wwL) runs at the end of War.Hour; War.TensList feeds the Gov tab "Rising tensions" list (web tensHtml).
--- Not ported: the shared online tension board, the World War itself (web WWCFG/wwarDay), arrests, the living-war map drawing (wlDraw*, wlMarch).
+-- Shared online wars, wjoin and the World War (web wwPublish/wwMirror/wjPub/WWCFG/wwarDay) are in Shared/WWar.lua.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 -- web lawRisk() (Underground.LawRisk), loaded lazily
@@ -49794,6 +51768,9 @@ function War.Hour(s, log)
 	local glob = War.Tension(s)
 	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, w in ipairs(ws) do
+		if w.gid then
+			continue -- a shared war mirrored from the master world (Shared/WWar.lua) moves only there
+		end
 		-- web: w.pin > day (a war just started by war funding) can't de-escalate
 		local up, dn, r = 0.05 + glob / 800, (w.pin or 0) > os.time() and 0 or w.l >= 4 and 0.05 or 0.07, math.random()
 		if w.inv then
@@ -49851,6 +51828,9 @@ function War.Hour(s, log)
 	require(Shared:WaitForChild("Diplomacy")).Day(s, log)
 	War.SupDay(s, log)
 	War.WwHour(s, log)
+	pcall(function()
+		require(Shared:WaitForChild("WWar")).Day(s, log, false) -- web wwarDay (World War), Shared/WWar.lua
+	end)
 end
 
 -- web wwFullWars: wars at stage 4, minus ruled countries and minus your-country-vs-X wars already counted as a player war
@@ -49886,6 +51866,10 @@ function War.WwCount(s)
 		if type(w.al) == "table" and next(w.al) then
 			al += 1
 		end
+	end
+	-- web wwPlayerWars: player wars count as allied when you have an active player alliance (Commons s.pal)
+	if type(s.pal) == "table" and next(s.pal) then
+		al += pn
 	end
 	return { n = #ws + pn, al = al }
 end
@@ -50087,9 +52071,9 @@ local function wlGov(s, w, sd)
 	return (pc and w[sd] == pc and not (w.al and w.al[pc])) and War.WlPT(s) or 0
 end
 War.WlGov = wlGov
--- web wlSide (no online players joining shared wars on Roblox)
+-- web wlSide; online players who joined this shared war on that side (web wlRemote, Shared/WWar.lua sets War.Remote)
 function War.WlSide(s, w, sd)
-	local v = (type(w.tr) == "table" and w.tr[sd] or 0) + wlGov(s, w, sd)
+	local v = (type(w.tr) == "table" and w.tr[sd] or 0) + wlGov(s, w, sd) + (War.Remote and War.Remote(s, w, sd) or 0)
 	for n, t in pairs(w.at or {}) do
 		if w.al and w.al[n] == sd then
 			v += tonumber(t) or 0
@@ -50361,7 +52345,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="102">
+      <Item class="ModuleScript" referent="104">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -51210,7 +53194,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="103">
+      <Item class="ModuleScript" referent="105">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -51321,7 +53305,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="104">
+      <Item class="ModuleScript" referent="106">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -51986,7 +53970,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="105">
+      <Item class="ModuleScript" referent="107">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -52178,11 +54162,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="106">
+  <Item class="ServerScriptService" referent="108">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="107">
+    <Item class="Script" referent="109">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -54841,7 +56825,7 @@ do
 			push(player)
 		end
 	end
-	require(Shared:WaitForChild("Commons")).Install({ states = states, joinOk = function(p) return not syncing(p) end, dev = Economy.IsDev, report = report, -- wave 7 part 2 shared world
+	require(Shared:WaitForChild("Commons")).Install({ states = states, joinOk = function(p) return not syncing(p) end, dev = Economy.IsDev, report = report, nw = netWorth, -- wave 7 part 2 shared world
 		save = function(p, s) return XF.ctx(p, s).save() end, army = function(p, s, ...) return handlers.army(p, s, ...) end })
 	-- retry my unsent transfers, then claim my inbox
 	local function sweep(player)
@@ -55947,7 +57931,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="108">
+    <Item class="ModuleScript" referent="110">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -56492,15 +58476,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="109">
+  <Item class="StarterPlayer" referent="111">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="110">
+    <Item class="StarterPlayerScripts" referent="112">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="111">
+      <Item class="LocalScript" referent="113">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -58470,42 +60454,8 @@ local function govPage(parent, ci)
 	end
 	n0 = officeBox(parent, n0, n)
 	n0 = warList(parent, n, n0)
-	do
-		-- web tensHtml(n): the WarFund tension meters that involve this country
-		local WF = require(Shared:WaitForChild("WarFund"))
-		local ks = War.TensList(state, n, isDev)
-		if #ks > 0 then
-			local TS = state.wf.tens
-			n0 += 1
-			section(parent, "Rising tensions", n0)
-			n0 += 1
-			local xr = buttonRow(parent, n0)
-			local cur = WF.TensX(state)
-			for _, m in ipairs(WF.C.tensx) do
-				pill(xr, "×" .. m, cur == m and "solid" or "ghost", function()
-					act("more", "wf", "tx", m)
-				end)
-			end
-			for _, k in ipairs(ks) do
-				local a, b = WF.Split(k)
-				local v = tonumber(TS[k].v) or 0
-				local st = WF.Stage(v)
-				local hx = string.sub(st[3], 2)
-				local c = WF.TensAmt(state, a, b)
-				n0 += 1
-				local tr = row(parent, n0)
-				text(tr, ('%s – %s  <font color="#%s">%s %d/100</font>'):format(a, b, #hx == 3 and (string.gsub(hx, ".", "%0%0")) or hx, string.upper(st[2]), math.floor(v + 0.5)), 14, T.ink, BOLD, 1)
-				text(tr, (WF.Allied(state, a, b) and "🛡 Allies: stays at 0 unless players fund it. " or "") .. "Shared with every player. At 100 it turns into a war. Talks lower it; selling arms raises it and pays 60% profit.", 12, T.muted, SANS, 2)
-				local br = buttonRow(tr, 3)
-				pill(br, "Fund talks " .. money(c), (state.cash or 0) >= c and "solid" or "ghost", function()
-					act("more", "wf", "tens", k, "tpeace")
-				end)
-				pill(br, "Sell arms " .. money(c), "ghost", function()
-					act("more", "wf", "tens", k, "tarms")
-				end)
-			end
-		end
-	end
+	-- web tensHtml(n): the WarFund tension meters that involve this country (Shared/WWar.lua)
+	n0 = require(Shared:WaitForChild("WWar")).TensUI(parent, n, n0, { state = state, act = act, section = section, row = row, text = text, buttons = buttonRow, pill = pill, money = money, T = T, SANS = SANS, BOLD = BOLD, dev = isDev })
 	n0 += 1
 	section(parent, "Research licence", n0)
 	n0 += 1
@@ -59857,6 +61807,15 @@ local function renderPhone(target, appKey, plain)
 			n = officeBox(body, n, state.pol.c)
 		end
 		n = warList(body, nil, n + 1)
+		do -- web govSummary: World War banner and tensHtml(null) (Shared/WWar.lua)
+			local WWm = require(Shared:WaitForChild("WWar"))
+			WWm.Pull()
+			if WWm.Banner(state) then
+				n += 1
+				text(body, WWm.Banner(state), 14, T.bad, BOLD, n)
+			end
+			n = WWm.TensUI(body, nil, n, { state = state, act = act, section = section, row = row, text = text, buttons = buttonRow, pill = pill, money = money, T = T, SANS = SANS, BOLD = BOLD, dev = isDev })
+		end
 		if not (state.wars and #state.wars > 0) then
 			text(body, "The world is calm: no conflicts right now.", 12, T.muted, SANS, n + 1)
 		end
@@ -63795,12 +65754,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="112">
+  <Item class="Workspace" referent="114">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="113">
+    <Item class="Part" referent="115">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -63827,7 +65786,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="114">
+    <Item class="SpawnLocation" referent="116">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
