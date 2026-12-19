@@ -9,7 +9,7 @@ local Life = require(script.Parent:WaitForChild("Life"))
 local Bank = {}
 local HR = 3600
 local function now()
-	return os.time()
+	return Bank.NOW or os.time() -- Bank.NOW: the simulated hour during the offline catch-up (Shared/Offline.lua)
 end
 local function hrsAgo(t)
 	return (now() - t) / HR

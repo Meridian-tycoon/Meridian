@@ -197,6 +197,31 @@ function UG.HeatTxt(u, now)
 	end
 	return x .. " · the higher it is, the likelier an arrest", h
 end
+-- web every(1000) ugbar/ugheat (6555): the phone's heat line and a heat bar under it tick every second while the screen is open (client)
+function UG.Live(lbl, u, cname, T)
+	if not (lbl and lbl.Parent) then
+		return
+	end
+	local bg = Instance.new("Frame")
+	bg.Size, bg.Position, bg.BackgroundColor3, bg.BorderSizePixel = UDim2.new(1, 0, 0, 3), UDim2.new(0, 0, 1, -3), Color3.fromRGB(31, 41, 55), 0
+	local bar = Instance.new("Frame")
+	bar.BorderSizePixel, bar.Parent = 0, bg
+	local function upd()
+		local x, h = UG.HeatTxt(u, os.time())
+		lbl.Text = ("%s · street rep %d · %s"):format(cname, u.rep or 0, x)
+		lbl.TextColor3 = h > 66 and T.bad or T.ink
+		bar.Size = UDim2.new(math.clamp(h / 100, 0, 1), 0, 1, 0)
+		bar.BackgroundColor3 = h > 66 and Color3.fromRGB(239, 68, 68) or h > 33 and Color3.fromRGB(245, 158, 11) or Color3.fromRGB(34, 197, 94)
+	end
+	upd()
+	bg.Parent = lbl -- a thin bar along the bottom of the heat line
+	task.spawn(function()
+		while lbl.Parent and bg.Parent do
+			task.wait(1)
+			pcall(upd)
+		end
+	end)
+end
 -- jail fees after lawBribe: bail, lawyer (40% of bail)
 function UG.Fees(s)
 	local J, k = s.jail or { bail = 0 }, UG.LawBribe(s)

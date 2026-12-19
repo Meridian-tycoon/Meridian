@@ -125,6 +125,9 @@ local function aucTick(s, log, now)
 	local a = B.Auc(s)
 	local w = B.Wk(now)
 	for id, b in pairs(a.bids) do
+		if type(b) == "table" and b.sh then
+			continue -- shared (real-player) bid: settled by Shared/Weekly.lua from the shared doc
+		end
 		local lw = tonumber(id:match("^(-?%d+)_"))
 		local o
 		for _, x in ipairs(B.Lots(lw)) do
@@ -560,7 +563,7 @@ function B.Score(s, k, v)
 	end
 	local E = B.Evt(s)
 	local key = tostring(c.w)
-	E.s[key] = math.min(B.WEVCAP, (E.s[key] or 0) + v / 1000)
+	E.s[key] = (E.s[key] or 0) + v / 1000 -- web wevAdd: no total cap (WEVCAP limits each shared write, Shared/Weekly.lua)
 end
 -- anti-farm ledger (web wevLed/wevBuy/wevSale): market spend per good this week and last offsets Harvest/Oil sale scores,
 -- so buying goods and selling them straight back scores nothing (the 15% buy markup makes the net negative)
@@ -659,7 +662,15 @@ local function evTick(s, log, ctx)
 	local E = B.Evt(s)
 	for key, sc in pairs(E.s) do
 		local w = tonumber(key)
-		if w and now >= (w * 7 + 10) * RDAY and not E.paid[key] then
+		if w and now >= (w * 7 + 10) * RDAY and not E.paid[key] and B.ShEv and ctx.player then
+			-- shared board (Shared/Weekly.lua): pay from the final board once it has been read; weeks older than 3 are dropped (web wevClaim)
+			local bd = B.ShBoard and B.ShBoard(w)
+			if bd then
+				require(Shared:WaitForChild("Weekly")).PayOut(s, key, bd, ctx.player.UserId, ctx.nw or 0, log)
+			elseif w < B.Wk(now) - 3 then
+				E.paid[key] = true
+			end
+		elseif w and now >= (w * 7 + 10) * RDAY and not E.paid[key] then
 			E.paid[key] = true
 			local _, rank, tot, e = B.EvBoard(w, sc)
 			local pay, title = 0, nil
@@ -1350,6 +1361,12 @@ function B.Tick(s, log, ctx)
 end
 function B.Act(s, ctx, a, x, y, z)
 	local now = ctx.now
+	if a == "bid" and B.ShBid then
+		local r = table.pack(B.ShBid(s, ctx, x, y))
+		if r[1] ~= nil then
+			return r[1], r[2]
+		end
+	end
 	if a == "bid" then
 		local o = B.Lots(B.Wk(now))[tonumber(x) or 0]
 		local amt = math.floor(tonumber(y) or 0)
@@ -1482,16 +1499,31 @@ local function auctionUI(body, kit)
 	local a = type(s.auc) == "table" and s.auc or {}
 	local w = B.Wk(now)
 	txt("🔨 Auction house", T.ink, 15, kit.BOLD)
-	txt(("Three one-of-a-kind lots a week, bid against the rival companies. Your bid is held until you are outbid or the hammer falls in %s."):format(left(B.WkEnd(w) - now)))
+	local Wk = require(Shared:WaitForChild("Weekly"))
+	local sh = Wk.Attr("AUCW")
+	sh = type(sh) == "table" and sh.wk == w and type(sh.lots) == "table" and sh or nil
+	if sh then
+		txt(("Week %d · closes in %s. Three lots, the same in every server: bids are between real players. Your bid is taken from cash and returned if someone outbids you; winners collect when the week ends."):format(w, left(B.WkEnd(w) - now)))
+	else
+		txt(("Three one-of-a-kind lots a week, bid against the rival companies. Your bid is held until you are outbid or the hammer falls in %s."):format(left(B.WkEnd(w) - now)))
+	end
+	local me = game:GetService("Players").LocalPlayer
 	for i, o in ipairs(B.Lots(w)) do
-		local mine = a.bids and a.bids[o.id] and a.bids[o.id].amt
+		local mb = a.bids and a.bids[o.id]
+		local mine = mb and mb.amt
 		local riv = B.Rival(o, now)
-		local min = B.MinBid(s, o, now)
+		local v = sh and Wk.Doc(sh.lots[o.id])
+		local min = sh and Wk.Min(o, v) or B.MinBid(s, o, now)
 		ui.bid[i] = math.max(ui.bid[i] or 0, min)
 		local r = kit.row(body, nx())
 		kit.text(r, ("%s %s"):format(B.AUCT[o.t][1], o.n), 13, T.ink, kit.BOLD, 1)
 		kit.text(r, ("%s · %s"):format(B.AUCT[o.t][2], B.Perk(o)), 12, T.good, kit.SANS, 2)
-		kit.text(r, mine and ("You lead with %s · %s is at %s"):format(kit.money(mine), o.who, kit.money(riv)) or ("%s leads with %s"):format(o.who, kit.money(math.max(riv, o.base * 0.6))), 12, mine and T.accent or T.muted, kit.MONO, 3)
+		if sh then
+			local top = v and me and v.u == me.UserId
+			kit.text(r, (v and ("High bid %s · %s"):format(kit.money(v.hi), top and "You" or v.n) or ("Opening bid %s"):format(kit.money(o.base))) .. (mb and mb.pend and " · your bid is being confirmed" or (mine and not top) and (" · your %s is held in escrow"):format(kit.money(mine)) or "") .. (" · min %s"):format(kit.money(min)), 12, top and T.accent or T.muted, kit.MONO, 3)
+		else
+			kit.text(r, mine and ("You lead with %s · %s is at %s"):format(kit.money(mine), o.who, kit.money(riv)) or ("%s leads with %s"):format(o.who, kit.money(math.max(riv, o.base * 0.6))), 12, mine and T.accent or T.muted, kit.MONO, 3)
+		end
 		local b = kit.buttons(r, 4)
 		kit.pill(b, "+5%", "ghost", function()
 			ui.bid[i] = math.floor(ui.bid[i] * 1.05)
@@ -1502,9 +1534,9 @@ local function auctionUI(body, kit)
 			kit.repaint()
 		end)
 		kit.pill(b, "Bid " .. kit.money(ui.bid[i]), "solid", function()
-			local v = ui.bid[i]
+			local v2 = ui.bid[i]
 			ui.bid[i] = nil
-			kit.act("more", "baz", "bid", i, v)
+			kit.act("more", "baz", "bid", i, v2)
 		end)
 	end
 	if #(a.own or {}) > 0 then
@@ -1595,11 +1627,22 @@ local function eventsUI(body, kit)
 	else
 		local mine = (E.s or {})[tostring(c.w)] or 0
 		local rows, rank, tot = B.EvBoard(c.w, mine)
+		local sb = require(Shared:WaitForChild("Weekly")).Attr("EVTB")
+		if type(sb) == "table" and sb.w == c.w and type(sb.top) == "table" then
+			-- shared board (web wevBoard): real players, the top 10 and the world total; my rank as the server last read it
+			local me = game:GetService("Players").LocalPlayer
+			local rk = tostring(me and me:GetAttribute("EVRK") or "0:0")
+			rows, rank, tot = {}, tonumber(rk:match("^(%d+)")) or 0, (tonumber(sb.tot) or 0)
+			for _, x in ipairs(sb.top) do
+				table.insert(rows, { n = tostring(x.n), s = tonumber(x.s) or 0, me = me and x.u == me.UserId })
+			end
+			txt(("Your score %s · %d players on the board"):format(kit.money(math.floor(mine) * 1000), tonumber(sb.n) or 0), T.muted, 12, kit.MONO)
+		end
 		txt(("%s %s"):format(c.e.i, c.e.n), T.ink, 15, kit.BOLD)
 		txt(c.e.how)
 		txt("This week: " .. c.e.fx, T.good)
 		txt(("Ends in %s · world goal %d%% (%s of %s)"):format(left(c.t1 - now), math.min(100, tot / c.e.goal * 100), kit.money(tot * 1000), kit.money(c.e.goal * 1000)), T.accent, 12, kit.MONO)
-		kit.section(body, ("Standings · you are #%d"):format(rank), nx())
+		kit.section(body, rank > 0 and ("Standings · you are #%d"):format(rank) or "Standings · you are not on the board yet", nx())
 		for i, x in ipairs(rows) do
 			txt(("%d. %s · %s"):format(i, x.n, kit.money(x.s * 1000)), x.me and T.accent or T.ink, 12, x.me and kit.BOLD or kit.SANS)
 		end

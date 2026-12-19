@@ -107,7 +107,20 @@ function O.Run(s, d, ctx)
 		end
 		-- the bank runs once per whole hour crossed (web bankHour in accrue's hourly loop)
 		if h >= 1 - 1e-9 and ctx.hour then
-			for _, line in ipairs(ctx.hour(s) or {}) do
+			local okB, Bk = pcall(function()
+				return require(script.Parent:WaitForChild("Bank"))
+			end)
+			if okB and type(Bk) == "table" and ctx.t0 then
+				Bk.NOW = math.floor(ctx.t0 + (done + h) * 3600)
+			end
+			local okH, lines = pcall(ctx.hour, s)
+			if okB and type(Bk) == "table" then
+				Bk.NOW = nil
+			end
+			if not okH then
+				error(lines)
+			end
+			for _, line in ipairs(lines or {}) do
 				table.insert(r.log, line)
 			end
 		end

@@ -10,7 +10,11 @@
 -- from spaceport depots at the broker price, stocks crew/supply cargo at the market price +10% (+25% space freight from the nearest
 -- depot city; +5% / +15% with a Space head, Staff.SpFee), never below the cash reserve, and sends at most 6 crew/supply runs a tick.
 -- Settings come through the colony remote as action "send" with mission "mgr" (CO.MgrAct), so Main.server.lua needs no change.
--- Not ported: player-vs-player assaults, the God's Scythe switch (dev-only web scyDev), the Office "saved" tally (ofSav).
+-- Moon PvP (wave 10, web colonies/{p}_{s} + cmission, colWhy assault rules, colArrive assault branch, colAlerts): Shared/SpaceNet.lua keeps
+-- one shared Moon registry for every server (CO.Reg, CO.Live). With it live, founding and assault landings wait (m.res == nil) until
+-- SpaceNet has claimed or attacked the site in one UpdateAsync and written the outcome into m.res; arrive() then follows m.res.
+-- Another player's site (CO.Held) can be assaulted only at war with its country (web intAtWar) and never a dev account's (colImm).
+-- Not ported: the God's Scythe switch (dev-only web scyDev), the Office "saved" tally (ofSav).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -61,7 +65,8 @@ local function h32(str)
 	local h = 2166136261
 	for i = 1, #str do
 		h = bit32.bxor(h, string.byte(str, i))
-		h = (h * 16777619) % 4294967296
+		-- web Math.imul(h, 16777619) (spH): split so no product passes 2^53 (same as Space.lua)
+		h = (h * 403 + ((h * 256) % 65536) * 65536) % 4294967296
 	end
 	return h
 end
@@ -104,9 +109,76 @@ function CO.AiAt(i)
 	local r = CO.C.ai.r
 	return { a = CO.AGENCIES[h32("colaia:" .. (i - 1) .. ":moon") % #CO.AGENCIES + 1], at = CO.AI0 + (r[1] + (bit32.rshift(h, 7) % (r[2] - r[1] + 1))) * H }
 end
+-- the shared Moon registry: CO.Reg = {["<site>"] = {c, u, n, lv, def, d, ...}} on the server, attribute MOONR on the client
+CO.Live = false
+CO.Net = false -- set by Shared/SpaceNet.lua when the shared registry is expected (DataStore available)
+function CO.RegOf()
+	if CO.Reg then
+		return CO.Reg
+	end
+	if game and game:GetService("RunService"):IsClient() then
+		local ok, v = pcall(function()
+			return game:GetService("HttpService"):JSONDecode(game:GetService("ReplicatedStorage"):GetAttribute("MOONR") or "null")
+		end)
+		return ok and type(v) == "table" and v or nil
+	end
+	return nil
+end
+function CO.MyUid(s)
+	if CO.UidOf then
+		return CO.UidOf(s)
+	end
+	local p = game and game:GetService("Players").LocalPlayer
+	return p and p.UserId or nil
+end
+-- another player's colony on site i (web colGet on the shared list), or nil
+function CO.Held(s, i)
+	local R = CO.RegOf()
+	local e = R and R[tostring(i)]
+	if type(e) ~= "table" or not e.u or e.u == CO.MyUid(s) then
+		return nil
+	end
+	return { a = ("%s (%s)"):format(tostring(e.c), tostring(e.n or "player")), c = e.c, u = e.u, lv = tonumber(e.lv) or 1, def = math.floor(tonumber(e.def) or 0), d = e.d, pvp = true }
+end
+-- web intAtWar: my government is at war with country n
+function CO.AtWar(s, n)
+	if s.pol and s.pol.mil and s.pol.mil.wars and s.pol.mil.wars[n] then
+		return true
+	end
+	for _, w in ipairs(s.wars or {}) do
+		if type(w) == "table" and (w.a == n or w.b == n) and ((w.l or 0) >= 3) then
+			return true
+		end
+	end
+	return false
+end
+-- the countries my government is at war with (CO.AtWar's sources), carried on an assault mission (m.wl) so the shared registry
+-- can re-check the war at landing (Shared/SpaceNet.lua N.Settle). Server-computed in CO.Send, never from the client.
+function CO.WarList(s)
+	local t = {}
+	local function add(n)
+		if type(n) == "string" and n ~= CO.Gov(s) and not table.find(t, n) and #t < 40 then
+			table.insert(t, n)
+		end
+	end
+	if s.pol and s.pol.mil and type(s.pol.mil.wars) == "table" then
+		for n, v in pairs(s.pol.mil.wars) do
+			if v then
+				add(n)
+			end
+		end
+	end
+	for _, w in ipairs(s.wars or {}) do
+		if type(w) == "table" and (w.l or 0) >= 3 then
+			add(w.a)
+			add(w.b)
+		end
+	end
+	return t
+end
 function CO.Ai(s, i, now)
 	now = now or os.time()
-	if CO.Get(s, i) then
+	if CO.Get(s, i) or CO.Held(s, i) then
 		return nil
 	end
 	local c = CO.AiAt(i)
@@ -151,9 +223,13 @@ function CO.Why(s, i, t, inv, hasLunar, u, b)
 	end
 	local x, st = CO.Get(s, i), inFlight(s, i)
 	local ai = if x then nil else CO.Ai(s, i)
+	local hd = if x then nil else CO.Held(s, i)
 	if t == "found" then
 		if x then
 			return site[1] .. " is already held by " .. x.c
+		end
+		if hd then
+			return site[1] .. " is already held by " .. hd.a
 		end
 		if ai then
 			return ("%s is held by %s (level %d): take it with an assault"):format(site[1], ai.a, ai.lv)
@@ -167,7 +243,17 @@ function CO.Why(s, i, t, inv, hasLunar, u, b)
 		if x then
 			return "That's your own colony"
 		end
-		if not ai then
+		if hd then
+			if hd.c == g then
+				return "That colony belongs to your own country"
+			end
+			if hd.d then
+				return "That colony is protected"
+			end
+			if not CO.AtWar(s, hd.c) then
+				return ("Declare war on %s first"):format(tostring(hd.c))
+			end
+		elseif not ai then
 			return "Nobody holds this site: found a colony instead"
 		end
 	else
@@ -239,7 +325,7 @@ function CO.Send(s, i, t, from, inv, hasLunar, u, b)
 	local uk = u == "drones" and "drones" or "armored"
 	local n = CO.C.unit[t] and cargo[uk] or 0
 	c0.seq += 1
-	table.insert(c0.ms, { id = c0.seq, site = i, t = t, at = now, eta = now + CO.C.days * H, from = from, c = CO.Gov(s), u = uk, n = n, atk = t == "assault" and CO.C.str[uk] * n or 0, b = t == "build" and b or nil })
+	table.insert(c0.ms, { id = c0.seq, site = i, t = t, at = now, eta = now + CO.C.days * H, from = from, c = CO.Gov(s), u = uk, n = n, atk = t == "assault" and CO.C.str[uk] * n or 0, b = t == "build" and b or nil, wl = t == "assault" and CO.WarList(s) or nil })
 	return true, ("%s %s to %s (Moon) launched: arrives in %d h"):format(CO.T[t][2], CO.T[t][1], CO.SITES[i][1], CO.C.days)
 end
 function CO.Prod(x, now)
@@ -262,7 +348,34 @@ local function arrive(s, m, now, log)
 	local site = CO.SITES[m.site]
 	local x = CO.Get(s, m.site)
 	local msg, x2 = "", nil
-	if m.t == "found" then
+	local res = type(m.res) == "table" and m.res or nil
+	if res and (m.t == "found" or m.t == "assault") and not x then
+		-- shared outcome from Shared/SpaceNet.lua (claimed / attacked in the Moon registry)
+		if res.k == "ok" then
+			x2 = newCol(m.site, m.c, math.max(1, tonumber(res.lv) or 1), m.t == "found" and m.eta or now, m.t == "assault" and { armored = m.u == "armored" and m.n or 0, drones = m.u == "drones" and m.n or 0 } or nil)
+			if type(res.up) == "table" then
+				for k in pairs(x2.up) do
+					x2.up[k] = math.clamp(math.floor(tonumber(res.up[k]) or 0), 0, CO.C.upMax)
+				end
+			end
+			x2.hv = 0
+			table.insert(c0.list, x2)
+			if m.t == "found" then
+				s.cash += CO.C.grant
+				msg = ("🌙 %s founded a colony at %s! Government grant %s"):format(m.c, site[1], money(CO.C.grant))
+			else
+				msg = ("⚔ Victory! %s taken from %s (%d vs %d): a level %d colony"):format(site[1], tostring(res.was), m.atk, math.floor(tonumber(res.d) or 0), x2.lv)
+			end
+		elseif res.k == "held" and m.t == "assault" then
+			msg = ("🕊 %s at %s %s. The assault force heads home"):format(tostring(res.by), site[1], res.why == "dev" and "is protected" or res.why == "own" and "is your own country's base" or "is no longer a country you are at war with")
+		elseif res.k == "held" then
+			msg = ("🏚 %s was claimed by %s before your ship landed. The crew heads home"):format(site[1], tostring(res.by))
+		elseif res.k == "empty" then
+			msg = "⚔ " .. site[1] .. " was empty when your assault force landed"
+		else
+			msg = ("💥 %s repelled your assault on %s (%d vs %d)%s"):format(tostring(res.by), site[1], m.atk, math.floor(tonumber(res.d) or 0), res.pvp and ". Their garrison was halved" or "")
+		end
+	elseif m.t == "found" then
 		local ai = if x then nil else CO.Ai(s, m.site, m.eta)
 		if x or ai then
 			msg = ("🏚 %s was claimed by %s before your ship landed. The crew heads home"):format(site[1], x and x.c or ai.a)
@@ -393,7 +506,9 @@ function CO.Tick(s, log, invOf)
 		for _ = 1, 10 do
 			local j
 			for k, m in ipairs(c0.ms) do
-				if m.eta <= now then
+				-- with the shared registry live, founding and assault landings wait for SpaceNet's outcome (m.res)
+				-- (CO.Net: the registry is expected but not read yet: hold too, so no founding grant is paid before CO.Live)
+				if m.eta <= now and not ((CO.Live or CO.Net) and not m.ret and (m.t == "found" or m.t == "assault") and m.res == nil) then
 					j = k
 					break
 				end

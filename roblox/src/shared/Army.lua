@@ -172,9 +172,10 @@ function A.AgTot(s)
 end
 -- web milGar: occupation garrisons plus garrisons abroad (both stay out of your own battles)
 function A.Gar(s)
-	local m = A.M(s)
+	-- read-only (the client calls it on its state copy): no s.pol / mil is created here
+	local m = s.pol and s.pol.mil
 	local g = 0
-	for _, o in pairs(m.occ) do
+	for _, o in pairs(type(m) == "table" and type(m.occ) == "table" and m.occ or {}) do
 		g += o.gar or 0
 	end
 	return g + A.AgTot(s)

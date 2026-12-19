@@ -67,7 +67,8 @@ function S.Pay(s, k)
 	if not (d and S.Has(s, k)) then
 		return 0
 	end
-	return d[4] * (1 + 0.1 * (S.Lv(s.off.d[k]) - 1)) * (tonumber(s.off.d[k].sm) or 1) * ((k ~= "hr" and S.Has(s, "hr")) and 0.85 or 1)
+	-- web ofPay: WAGECUT 0.95 on every head's wage, rounded
+	return math.floor(0.95 * d[4] * (1 + 0.1 * (S.Lv(s.off.d[k]) - 1)) * (tonumber(s.off.d[k].sm) or 1) * ((k ~= "hr" and S.Has(s, "hr")) and 0.85 or 1) + 0.5)
 end
 -- web OFEV / OFEVD / OFEVX / ofEvCost: head deals (the perk counts double for 7 game days); raise asks (ofTick / ofAsk)
 S.OFEV = { log = "found a bulk supplier: restocking at cost", space = "can book cheap cargo slots on the next launches", truck = "wants to run a driver bonus week to land premium contracts",
@@ -324,7 +325,7 @@ function S.Tick(s, log, ctx)
 	end
 	o.rp = s.rp or 0
 	-- Trucking: 8% on top of delivered contracts
-	local le = s.lg and s.lg.earned or 0
+	local le = type(s.logi) == "table" and tonumber(s.logi.earned) or 0 -- the logistics state is s.logi
 	if S.Has(s, "truck") and o.le and le > o.le then
 		s.cash += (le - o.le) * 0.08 * S.P(s, "truck")
 	end
