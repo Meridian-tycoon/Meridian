@@ -17,9 +17,14 @@
 --                 deferred: PlayerAdded's exit path releases with loader = true, after its own save. Released once per session.
 --   Loaded(uid, tok) PlayerAdded is done loading; false = the player already left (do the exit path instead).
 --   Beat()        every BEAT s rewrites t for every held uid (a transform that cancels unless that session still holds it);
---                 finding another server's live lock marks the uid lost and calls onLost(uid) (Main kicks the player).
---                 A session still loading (or closing) after STUCK s is released and onLost(uid) called, so a loader or a
---                 PlayerRemoving that errored or hangs never holds the lock forever.
+--                 finding another server's live lock marks the uid lost and calls onLost(uid, tok) (Main kicks the player).
+--                 A session still loading (or closing) after STUCK s is released and onLost(uid, tok) called, so a loader or a
+--                 PlayerRemoving that errored or hangs never holds the lock forever. Releasing a stuck closing session can't stop a
+--                 save (SetAsync) it already has in flight: that write may still land after the release.
+--   Mine(p, tok)  Main's onLost check: kick p only when its session is tok (p:GetAttribute("SLk")), never a rejoiner still in Acquire
+--                 (no SLk yet) or one that already holds a newer session.
+--   Read(store, key) Main's load(): the saved table, or nil for a new player / no store; a GetAsync error raises (never a fresh save).
+--   Two Acquires of one uid on one server (a duplicate PlayerAdded): the second waits like a rejoin; only one gets a session.
 -- Fail open: no DataStore (Studio without API access) or a request that errors = the lock counts as held (warned at most every
 -- WARNGAP s), so the game
 -- keeps working exactly as before this module; a heartbeat error never marks a lock lost.
@@ -60,12 +65,32 @@ function L.Take(old, me, now)
 	return { j = me, t = now }
 end
 
--- o = { ds (DataStore or nil), id (server id), now (function -> s), wait (function(s)), warn (function), onLost (function(uid)) }
+function L.Mine(p, tok)
+	return p ~= nil and tok ~= nil and p:GetAttribute("SLk") == tok
+end
+
+-- Main load(): GetAsync errors raise so PlayerAdded releases the lock and kicks, instead of playing (and autosaving) a fresh save over
+-- the real one; a missing or non-table value is nil (new player); no store (Studio without API access) is nil too.
+function L.Read(store, key)
+	if not store then
+		return nil
+	end
+	local ok, res = pcall(function()
+		return store:GetAsync(key)
+	end)
+	if not ok then
+		error("save read failed: " .. tostring(res), 0)
+	end
+	return type(res) == "table" and res or nil
+end
+
+-- o = { ds (DataStore or nil), id (server id), now (function -> s), wait (function(s)), warn (function), onLost (function(uid, tok)) }
 function L.new(o)
 	-- sess[uid] = current session token, held[uid] = true / false (lost) / nil, want[uid] = Acquires in progress,
 	-- pending[uid] = token being closed, loading[uid] = token still in PlayerAdded, deferred[uid] = token whose Release waits for it,
-	-- at[uid] = when the current session started loading or closing (STUCK check)
-	local self = { held = {}, want = {}, sess = {}, pending = {}, loading = {}, deferred = {}, at = {}, failOpen = o.ds == nil, onLost = o.onLost }
+	-- at[uid] = when the current session started loading or closing (STUCK check), acq[uid] = an Acquire's try is in flight
+	local self = { held = {}, want = {}, sess = {}, pending = {}, loading = {}, deferred = {}, at = {}, acq = {}, failOpen = o.ds == nil,
+		onLost = o.onLost, Mine = L.Mine, Read = L.Read }
 	local ds, me, now, wait = o.ds, o.id, o.now, o.wait
 	local wrn, lastW, n = o.warn or function() end, -math.huge, 0
 	local function note(err)
@@ -108,8 +133,14 @@ function L.new(o)
 			end
 			local r = "locked"
 			-- an older session of this uid still open on this server (closing, or its PlayerRemoving not fired yet): wait for its Release
-			if not self.pending[uid] and self.held[uid] == nil then
+			-- (or another Acquire of this uid is mid-try: it yields, so re-check after ours too)
+			if not self.pending[uid] and self.held[uid] == nil and not self.acq[uid] then
+				self.acq[uid] = true
 				r = self.failOpen and "ok" or try(uid)
+				self.acq[uid] = nil
+				if self.pending[uid] or self.held[uid] ~= nil then
+					r = "locked"
+				end
 			end
 			if r ~= "locked" then -- "ok", or "err" = fail open
 				n += 1
@@ -196,7 +227,7 @@ function L.new(o)
 			wrn("Meridia: save session stuck loading or closing for", e[1], "- releasing its lock")
 			self.Release(e[1], e[2], true)
 			if self.onLost then
-				pcall(self.onLost, e[1])
+				pcall(self.onLost, e[1], e[2])
 			end
 		end
 		if self.failOpen then
@@ -214,7 +245,7 @@ function L.new(o)
 				self.held[uid] = false -- lost: another server took it; this server must not save this player again
 				wrn("Meridia: save lock lost for", uid, "- another server has this save open; not saving here")
 				if self.onLost then
-					pcall(self.onLost, uid)
+					pcall(self.onLost, uid, tok)
 				end
 			end
 		end

@@ -557,6 +557,139 @@ do
 	check("warns again after WARNGAP", #warns == 2)
 end
 
+-- ---------- R4-1: onLost gets the session token; Main kicks only the player whose SLk is that token (L.Mine) ----------
+do
+	-- a fake Players: players[uid] = { a = attributes }, Main's onLost as in Main.server.lua (SL.Mine then Kick)
+	local function fakeP(tok)
+		return {
+			a = { SLk = tok },
+			GetAttribute = function(self, k)
+				return self.a[k]
+			end,
+		}
+	end
+	local players, kicked, got = {}, {}, {}
+	local function onLost(uid, tok)
+		table.insert(got, { uid, tok })
+		local p = players[uid]
+		if L.Mine(p, tok) then
+			table.insert(kicked, p)
+		end
+	end
+	check("Mine: nil player / nil tok", not L.Mine(nil, 1) and not L.Mine(fakeP(nil), nil))
+
+	-- lost lock: tok passed; the player of that session is kicked, a player holding another session is not
+	reset()
+	local ds = newStore()
+	local A, B = mk(ds, "A", nil, onLost), mk(ds, "B")
+	local t1, t2 = A.Acquire(1), A.Acquire(2)
+	players[1], players[2] = fakeP(t1), fakeP(t2 + 100)
+	clock.t += L.TTL
+	B.Acquire(1)
+	B.Acquire(2)
+	A.Beat()
+	check("lost: onLost gets uid and tok", #got == 2 and ((got[1][1] == 1 and got[1][2] == t1) or (got[2][1] == 1 and got[2][2] == t1)))
+	check("lost: only the matching session's player kicked", #kicked == 1 and kicked[1] == players[1])
+
+	-- stuck loader whose player is still in game (SLk == tok): kicked
+	reset()
+	table.clear(kicked)
+	table.clear(got)
+	local ds2 = newStore()
+	local C = mk(ds2, "C", nil, onLost)
+	local u1 = C.Acquire(1, nil, true)
+	players[1] = fakeP(u1)
+	clock.t += L.STUCK
+	C.Beat()
+	check("stuck loader still in game kicked", #kicked == 1 and kicked[1] == players[1] and got[1][2] == u1)
+
+	-- a stuck closing whose player rejoined and is still waiting in Acquire (new Player, no SLk yet): not kicked, rejoin goes on
+	reset()
+	table.clear(kicked)
+	table.clear(got)
+	local ds3 = newStore()
+	local D = mk(ds3, "D", nil, onLost)
+	local o1 = D.Acquire(5, nil, true)
+	D.Loaded(5, o1)
+	D.Closing(5, o1) -- PlayerRemoving hangs in its save
+	clock.t += L.STUCK - 10
+	players[5] = fakeP(nil) -- the rejoiner, PlayerAdded waiting in Acquire
+	local t0 = clock.t
+	clock.hook = function()
+		D.Beat()
+	end
+	local n1 = D.Acquire(5, nil, true)
+	clock.hook = nil
+	check("stuck closing: onLost(uid, old tok) called", #got == 1 and got[1][1] == 5 and got[1][2] == o1)
+	check("rejoiner waiting in Acquire not kicked", #kicked == 0)
+	check("rejoiner gets the lock after the stuck release", n1 and n1 ~= o1 and D.Held(5, n1) and ds3.vals["l5"].j == "D"
+		and clock.t - t0 <= L.WAIT)
+end
+
+-- ---------- R4-5: Read (Main load): store error raises, new player / no store is nil ----------
+do
+	local st = { vals = { u1 = { cash = 5 }, u3 = "junk" }, fail = false }
+	st.GetAsync = function(self, k)
+		if self.fail then
+			error("DataStore request was rejected (stub outage)")
+		end
+		return self.vals[k]
+	end
+	check("Read: saved table", L.Read(st, "u1").cash == 5)
+	check("Read: new player is nil", L.Read(st, "u2") == nil)
+	check("Read: non-table is nil", L.Read(st, "u3") == nil)
+	check("Read: no store is nil (Studio, no kick)", L.Read(nil, "u1") == nil)
+	st.fail = true
+	local ok, err = pcall(L.Read, st, "u1")
+	check("Read: GetAsync error raises", not ok and tostring(err):find("save read failed", 1, true) ~= nil, err)
+	-- Main's PlayerAdded path: the raise is caught, the lock released (loader), the player kicked, nothing saved
+	reset()
+	local ds = newStore()
+	local A = mk(ds, "A")
+	local saves = {}
+	local tok = A.Acquire(1, nil, true)
+	local okP = pcall(function()
+		local s = A.Read(st, "u1") or { fresh = true }
+		save(A, saves, 1, s, tok)
+	end)
+	if not okP then
+		A.Release(1, tok, true)
+	end
+	check("load error: no save written, lock released", not okP and saves[1] == nil and not A.Held(1) and ds.vals["l1"].j == nil)
+end
+
+-- ---------- R4-2: two Acquires of one uid at once on one server: only one session ----------
+do
+	reset()
+	local ds = newStore()
+	local A = mk(ds, "A")
+	local inner
+	local orig = ds.UpdateAsync
+	ds.UpdateAsync = function(self, key, fn)
+		ds.UpdateAsync = orig
+		inner = A.Acquire(1, nil, true) -- a second PlayerAdded runs while the first one's request yields
+		return orig(self, key, fn)
+	end
+	local outer = A.Acquire(1, nil, true)
+	check("concurrent Acquire: the second waits and gives up", inner == false)
+	check("concurrent Acquire: the first holds", outer and A.Held(1, outer) and A.sess[1] == outer and ds.vals["l1"].j == "A")
+	check("concurrent Acquire: no try flag left", A.acq[1] == nil and A.want[1] == 0)
+	-- the same with the second Acquire finishing its try first (both requests in flight): re-check after try
+	reset()
+	local ds2 = newStore()
+	local B = mk(ds2, "B")
+	local second
+	local o2 = ds2.UpdateAsync
+	ds2.UpdateAsync = function(self, key, fn)
+		ds2.UpdateAsync = o2
+		B.acq[1] = nil -- as if the flag were bypassed: the post-try re-check must still stop a double session
+		second = B.Acquire(1, nil, true)
+		return o2(self, key, fn)
+	end
+	local first = B.Acquire(1, nil, true)
+	check("re-check: only one session", (first == false) ~= (second == false) and B.Held(1) and (B.sess[1] == first or B.sess[1] == second))
+end
+
 print(("savelock: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("savelock tests failed")

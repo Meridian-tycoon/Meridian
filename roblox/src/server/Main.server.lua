@@ -100,9 +100,9 @@ if not okStore then
 	warn("Meridia: DataStores unavailable (turn on Studio API access in Game Settings > Security). Progress won't save.")
 end
 local SL = require(Shared:WaitForChild("SaveLock")).Roblox() -- one server per save (Shared/SaveLock.lua)
-SL.onLost = function(uid)
+SL.onLost = function(uid, tok)
 	local p = Players:GetPlayerByUserId(uid)
-	if p then
+	if SL.Mine(p, tok) then
 		p:Kick("Your save was opened on another server. Rejoin to continue.")
 	end
 end
@@ -249,18 +249,7 @@ local function newState()
 end
 
 local function load(player)
-	local s
-	if store then
-		local ok, res = pcall(function()
-			return store:GetAsync("u" .. player.UserId)
-		end)
-		if ok and type(res) == "table" then
-			s = res
-		elseif not ok then
-			warn("Meridia: load failed for", player.Name, res)
-		end
-	end
-	s = s or newState()
+	local s = SL.Read(store, "u" .. player.UserId) or newState() -- a read error raises: PlayerAdded releases and kicks
 	s.stock = s.stock or {}
 	s.biz = s.biz or {}
 	s.autoSell = s.autoSell or {}
