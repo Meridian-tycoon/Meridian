@@ -18,8 +18,9 @@
 -- lines), s.alMiss (one message per problem, at most 60 kept). Vehicle state: v.al = {home, to, g} (push) or
 -- {home, to, g, fx = 1, src, q, st = "go"|"del"|"back"} (fetch). Roblox: one game day = one real hour, so web hours are real hours.
 -- Standing lines (alPlan, s.dvl au lines), custom deliveries (dvStep, dvLines, recall v.hm) and the offline catch-up (alRun) live in
--- Shared/Deliv.lua and run from AL.Run / Offline. Not ported: buying at another city's market on a fetch trip (Roblox market buy prices are the same in
--- every city, so the web rule always picks the local buy instead), land plots and factories drawing inputs from the depot (sites),
+-- Shared/Deliv.lua and run from AL.Run / Offline. Fetch-trip market buys (web alFetch step 2, alLoad a.buy): not needed, because
+-- web forces S.alNoBuy = true at every load (index.html 680, Mark 2026-10-30), so alMkt is always false and that branch never runs;
+-- the Deliveries handler albuy (parts/dispatch.js 191) has no button that sends it. AL.NOBUY matches (checked wave 19). Not ported: land plots and factories drawing inputs from the depot (sites),
 -- the Properties-card miss text.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))

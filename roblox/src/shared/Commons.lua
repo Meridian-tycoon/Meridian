@@ -771,7 +771,13 @@ function CM.RivPub(s)
 	local R = req("Retail")
 	local o = {}
 	for i, r in ipairs(R.Rivals(s)) do
-		table.insert(o, { i = i, nw = math.floor(math.max(-1e15, math.min(1e15, tonumber(r.nw) or 0))), c = math.min(#(r.cities or {}), R.RIVAL_MAXC or 40) })
+		local cs = {}
+		for _, id in ipairs(r.cities or {}) do
+			if #cs < (R.RIVAL_MAXC or 40) and tonumber(id) then
+				table.insert(cs, tonumber(id))
+			end
+		end
+		table.insert(o, { i = i, nw = math.floor(math.max(-1e15, math.min(1e15, tonumber(r.nw) or 0))), c = #cs, cs = cs })
 	end
 	return o
 end
@@ -1759,12 +1765,26 @@ function CM.Install(deps)
 		if type(rv) == "table" and type(rv.list) == "table" then
 			cache.wriv = rv.list
 			set("WRIV", rv.list)
+			-- web wrMirror: every save but the master world's copies the world rivals (cities + net worth)
+			for _, p in ipairs(Players:GetPlayers()) do
+				local s = deps.states[p]
+				if s and not deps.dev(p) then
+					local first = not req("Retail").Shared[s]
+					local okM, lines = pcall(req("Retail").Mirror, s, rv.list, first)
+					if okM and #lines > 0 then
+						pcall(deps.report, p, s, lines)
+					end
+				end
+			end
 		end
 	end
 	local pubAt, pubSig, tfAt = {}, {}, setmetatable({}, { __mode = "k" })
 	local function perPlayer(p, s, now, minute)
 		uidOf[s] = p.UserId
 		S(s)
+		if cache.wriv and not req("Retail").Shared[s] and not deps.dev(p) then
+			pcall(req("Retail").Mirror, s, cache.wriv, true) -- web wrMirror(true) at sign-in
+		end
 		-- launches due (web lnTick)
 		for _, x in ipairs(CM.LnDue(s, now)) do
 			Army.go = true

@@ -1444,7 +1444,14 @@ local function appUI(body, kit)
 	if shown == 0 then
 		note("No player has listed a company yet.")
 	end
-	-- web ipoPortHtml
+	if not kit.noPort then
+		T.PortUI(body, kit, n)
+	end
+end
+-- web ipoPortHtml: the Player companies block of the Stocks › Portfolio tab (also shown under the Player Stocks list)
+function T.PortUI(body, kit, n)
+	local K = kit.T
+	local hh = type(kit.state.iph) == "table" and kit.state.iph or {}
 	local v, c, ks = 0, 0, {}
 	for k, x in pairs(hh) do
 		if type(x) == "table" and (x.q or 0) > 0 then
@@ -1465,6 +1472,7 @@ local function appUI(body, kit)
 			kit.text(r, ("%s (%s)"):format(kit.money(x.q * (x.px or 0)), kit.money(((x.px or 0) - (x.avg or 0)) * x.q)), 13, (x.px or 0) >= (x.avg or 0) and K.good or K.bad, kit.MONO, 2)
 		end
 	end
+	return n
 end
 T.APPS = { pstk = { { "pstk", "Player Stocks", "1d4ed8", "📈" }, appUI } }
 return T

@@ -249,6 +249,10 @@ local function base()
 	baseMod = baseMod or require(script.Parent:WaitForChild("BaseView"))
 	return baseMod
 end
+-- the open room's model (LcRacks draws the rack stock beside it)
+function I.Model()
+	return cur and cur.model or nil
+end
 function I.InRoom()
 	return cur ~= nil
 end
