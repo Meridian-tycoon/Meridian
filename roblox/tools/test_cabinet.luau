@@ -273,8 +273,9 @@ end
 -- leader withdrawal re-checked at apply time on the server's own save
 do
 	local Lx = { pol = { r = #CB.SEATS, c = "Canada" } }
-	local wl = { id = "l1", t = "wd", k = "war", want = 1e9, lead = true }
+	local wl = { id = "l1", t = "wd", c = "Canada", k = "war", want = 1e9, lead = true }
 	check("leader keeps lead", CB.Recheck(Lx, wl).lead == true)
+	check("leader of another country loses lead", CB.Recheck(Lx, { id = "l9", t = "wd", c = "Brazil", k = "war", want = 1e9, lead = true }).lead == false)
 	Lx.pol.r = 1
 	check("demoted loses lead", CB.Recheck(Lx, wl).lead == false)
 	store.v.f.war = 1e9
