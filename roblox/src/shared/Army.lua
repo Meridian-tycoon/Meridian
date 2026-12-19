@@ -5,8 +5,9 @@
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
 -- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick); the parked God's Scythe (Deep.ScyGuard, web scyGuard) is checked
--- in A.Intercept and fire (wave 15). Not ported: city scorch marks, missile flight animations, other players' batteries (adPeer), peacetime barrage (wave 11: barrage uses web wmdPeaceOk too), (shared strike feed: Pulse.lua), the ICBM fallout zone,
--- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
+-- in A.Intercept and fire (wave 15). Other players' batteries (adPeer) and the launch countdown for fire and barrage (lnStart) come from
+-- Commons through A.PreFire; garrisons go to AI allies and player-pact allies (allies(), web allySet + paAllyC); scorch marks, fallout zones
+-- and flight arcs are client visuals in GlobeFx.lua.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
 -- A.Kill is web milKill for War.WlDay when the side you govern takes losses. AI missiles (Intel) and test misfires don't call it yet.
@@ -229,7 +230,7 @@ function A.Gar(s)
 	end
 	return g + A.AgTot(s)
 end
--- web allySet: your AI allies (Pres.lua); never your own country
+-- web allySet: your AI allies (Pres.lua) and player-pact allies (paAllyC); never your own country
 local function allies(s)
 	local o = {}
 	local p = s.pol
@@ -240,6 +241,13 @@ local function allies(s)
 	for n in pairs(type(s.pres) == "table" and type(s.pres.ally) == "table" and s.pres.ally or {}) do
 		if n ~= me then
 			o[n] = true
+		end
+	end
+	-- web paAllyC: countries of the player governments you have a pact with (Commons player alliances, s.pal[id].c)
+	for _, a in pairs(type(s.pal) == "table" and s.pal or {}) do
+		local c = type(a) == "table" and a.c
+		if type(c) == "string" and c ~= me and require(Shared:WaitForChild("War")).SCALE[c] ~= nil then
+			o[c] = true
 		end
 	end
 	return o
@@ -538,7 +546,31 @@ function A.IronDome(s, ci, dev)
 end
 -- web bunkIntercept: Iron Dome, then your batteries (adRoll), then the bunker's own air defence (BUNKCFG.ad, Level 2+, regular missiles only).
 -- Returns "dome" | "ad" | "bunk" when the strike is shot down, nil when it lands.
+-- web wpnLand / aimLand m.icpt: every interception is remembered for the globe ring (GlobeFx.NewIcpt); kept 60 s, at most 8
+local function icpt(s, ci)
+	local m = type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	if not m then
+		return
+	end
+	local now = os.time()
+	local l = {}
+	for _, x in ipairs(type(m.icpt) == "table" and m.icpt or {}) do
+		if type(x) == "table" and now - (tonumber(x.t) or 0) < 60 and #l < 7 then
+			table.insert(l, x)
+		end
+	end
+	A.icN = (A.icN or 0) + 1
+	table.insert(l, { city = tonumber(ci), t = now, n = A.icN % 1000 })
+	m.icpt = l
+end
 function A.Intercept(s, k, ci, dev, rnd)
+	local by = A.Intercept0(s, k, ci, dev, rnd)
+	if by then
+		pcall(icpt, s, ci)
+	end
+	return by
+end
+function A.Intercept0(s, k, ci, dev, rnd)
 	if A.IronDome(s, ci, dev) then
 		return "dome"
 	end

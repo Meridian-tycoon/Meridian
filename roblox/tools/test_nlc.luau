@@ -93,7 +93,7 @@ do
 	local stock = {}
 	local made, up = E.RunDay(b, stock, 1, nil, s)
 	check("no licence: uramine makes nothing", (stock.uranium or 0) == 0 and next(made) == nil, stock.uranium)
-	check("no licence: why text", b.why == "Needs a nuclear licence", b.why)
+	check("no licence: why text", b.why == "Permit revoked", b.why) -- web 1661 uranPermit
 	check("no licence: upkeep still due", up > 0, up)
 	check("no licence: build refused", E.NlcWhy(um, s, false) ~= nil)
 	local p = { op = "nuclear", city = ci, level = 1 }

@@ -842,6 +842,7 @@ function handlers.mars(player, s, a, x, from)
 	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
 end
 function handlers.rig(player, s, a, x, y)
+	Rigs.nwOf = netWorth -- web bigMove threshold: 3% of net worth
 	return Rigs.Act(s, a, x, y, Economy.IsDev(player))
 end
 function handlers.colony(player, s, a, i, t, from, u, b)
@@ -3439,7 +3440,7 @@ do
 	}
 	local xfer = handlers.xfer
 	function handlers.xfer(player, s, a, x, y, z)
-		if a ~= "grant" and a ~= "revive" then
+		if a ~= "grant" and a ~= "revive" and a ~= "setcash" then
 			return xfer(player, s, a, x, y, z)
 		end
 		if not Economy.IsDev(player) then
@@ -3507,7 +3508,7 @@ do
 				return okS
 			end,
 		}
-		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, a == "revive" and "revive" or y, type(z) == "string" and z or "")
+		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, a == "revive" and "revive" or a == "setcash" and { set = y } or y, type(z) == "string" and z or "")
 		if ok and r == "ok" then
 			-- a recipient in this server is swept at once; other servers sweep on this ping (every 60 s anyway)
 			local rp = Players:GetPlayerByUserId(to)

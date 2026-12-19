@@ -3839,6 +3839,7 @@ local function renderPhone(target, appKey, plain)
 						{ "supply", "Supply", ("Flies a supply run to any colony under %d days."):format(Colony.MGR.autoBelow) },
 						{ "stock", "Stock", ("Buys medicine, bread and fuel for the next %d crew and supply runs per colony: market price +%d%%, or +%d%% space freight from the nearest depot city."):format(Colony.MGR.minGoodsMissions, math.floor(fee * 100 + 0.5), math.floor(far * 100 + 0.5)) },
 						{ "sell", "Auto-sell", ("Sells any ore stack over %d units in a spaceport depot to the Space broker."):format(Colony.MGR.sellAt) },
+						isDev and { "scy", "🛰 Scythe", "Developer: launches the God's Scythe while you hold office, refuels it under 2 days left (+7 days, $5B), keeps 2 flares and 4 drones." } or nil,
 					}) do
 						n += 1
 						local r = row(body, n)

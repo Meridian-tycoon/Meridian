@@ -263,7 +263,8 @@ function Economy.RunDay(biz, stock, mult, room, s, dev)
 	end
 	-- web runIndustry: no licence -> k = 0, why "Needs a nuclear licence"; nothing used or made, upkeep still due
 	if Economy.NlcWhy(op, s, dev) then
-		biz.why = Economy.NLC_WHY
+		-- web 1661: the uranium mine itself shows "Permit revoked" (uranPermit = nlcOk), plants that burn uranium the licence text
+		biz.why = op.gate == "uranium" and "Permit revoked" or Economy.NLC_WHY
 		return {}, upkeep
 	end
 	-- web runIndustry: crewF 0 (paused, or no crew while you're away) -> k = 0: nothing used or made, upkeep still due

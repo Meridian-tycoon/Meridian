@@ -737,6 +737,31 @@ do -- migration is all-or-nothing; in-flight trips keep their remaining fraction
 	D.Migrate(past, past.deep, clock)
 	check("arrived probe due kept", past.deep.pr[1].due == clock - 5)
 end
+-- wave 15: Space manager Scythe switch (web SCYM / scyAutoMgr): dev only, needs an office to launch, keeps the reserve
+do
+	local logs = {}
+	Stubs.Colony = { MgrLog = function(_, txt) table.insert(logs, txt) end }
+	local s = { cash = 1e12, col = { mgr = { on = 1, scy = 1, keep = 0 } }, pol = { r = -1 } }
+	D.ScyMgr(s, { now = clock, dev = false })
+	check("scymgr: non-dev does nothing", s.scy == nil and s.cash == 1e12)
+	D.ScyMgr(s, { now = clock, dev = true })
+	check("scymgr: no office, no launch", not D.ScyOn(s, clock) and s.cash == 1e12)
+	s.pol.r = 1
+	s.scy.mt = nil
+	D.ScyMgr(s, { now = clock, dev = true })
+	local spent = D.SCY.cost + D.SCYG.flare + D.SCYG.drone -- web: one flare and one drone a tick
+	check("scymgr: launched and stocked", D.ScyOn(s, clock) and s.scy.flare == 1 and s.scy.drones == 1 and s.cash == 1e12 - spent, s.cash)
+	local c0 = s.cash
+	D.ScyMgr(s, { now = clock + 10, dev = true })
+	check("scymgr: throttled to 60 s", s.cash == c0)
+	s.scy.till = clock + 100
+	D.ScyMgr(s, { now = clock + 61, dev = true })
+	check("scymgr: refuel under 2 days", s.scy.till == clock + 100 + 7 * DAY and s.cash == c0 - D.SCYM.fuel - D.SCYG.flare - D.SCYG.drone, s.scy.till)
+	s.scy.till, s.col.mgr.keep, s.scy.mt = clock + 100, s.cash, nil
+	D.ScyMgr(s, { now = clock + 200, dev = true })
+	check("scymgr: reserve respected", s.scy.till == clock + 100)
+	check("scymgr: log lines", #logs >= 3, #logs)
+end
 print(("deep: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

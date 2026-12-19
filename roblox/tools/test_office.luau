@@ -270,6 +270,26 @@ do
 	end
 end
 
+-- wave 15: bigMove (web 7152): office holders' big purchases become public notes + story journal lines
+do
+	local j = {}
+	Stubs.Bazaar = { StNews = function(_, _, t) table.insert(j, t) end }
+	local s = { pol = { r = -1 } }
+	check("bigmove: no office, no note", Off.BigMove(s, "builds an offshore oil rig ($1B)", 1e9) == false)
+	s.pol = { r = 2, c = "France" }
+	check("bigmove: small buy skipped", Off.BigMove(s, "buys a pen", 1000) == false)
+	check("bigmove: under 3% of net worth skipped", Off.BigMove(s, "x", 1e6, false, 1e9) == false)
+	check("bigmove: note", Off.BigMove(s, "builds an offshore oil rig ($1B)", 1e9) == true and s.pol.notes[1].t == "Minister of France: builds an offshore oil rig ($1B)", s.pol.notes and s.pol.notes[1] and s.pol.notes[1].t)
+	check("bigmove: same note not repeated", Off.BigMove(s, "builds an offshore oil rig ($1B)", 1e9) == false and #s.pol.notes == 1)
+	for i = 1, 15 do
+		Off.BigMove(s, "move " .. i, 1, true)
+	end
+	check("bigmove: 12 kept, journal written", #s.pol.notes == 12 and #j == 16, #j)
+	s.pol.r = 3
+	Off.BigMove(s, "z", 1, true)
+	check("bigmove: Leader name without the crown", s.pol.notes[1].t == "Leader of France: z", s.pol.notes[1].t)
+	Stubs.Bazaar = nil
+end
 print(("office: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("office tests failed")

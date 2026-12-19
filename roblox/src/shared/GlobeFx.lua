@@ -5,12 +5,13 @@
 -- landmark night look (landmark(.., night)). Wave 15: strike scorch marks and ICBM fallout zones (G.Scorches), street snow (G.WxKind), rig helicopter shuttles (G.RigHub/G.Shuttle). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
 -- Heartbeat that is disconnected by G.Stop(). Markers live under workspace.Planet, so they hide in street view.
 local G = {}
-G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8, heli = 4 }
+G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8, heli = 4, icpt = 4 }
 -- wave 15: strike scorch radius (web WPNCFG r, px at zoom 1) and its size on the globe (degrees per px, approximate)
 G.SCR = { r = { msl = 6, clu = 14, gas = 12, nuke = 22, hbomb = 30, emp = 40, icbm = 34 }, deg = 0.12 }
 G.MARCH = 3 -- seconds a troop march (web troopFly / wlMarch) takes
 G.TRAIL = 5 -- seconds a launch trail (web space launch animation) climbs
 G.FLY = 4 -- seconds a strike flight takes on screen
+G.ICPT = 3.2 -- seconds an interception ring shows (web WPNCFG.animMs 3200)
 G.LIFT = 1.2 -- arc height over the globe (studs per unit of arc)
 
 -- low graphics (Roblox quality 1-3, not Automatic) turns all of this off, like web "low gfx"
@@ -189,6 +190,67 @@ function G.NewLaunches(s, since, seen, cap)
 	end
 	return out
 end
+-- wave 15: interception rings (web drawStrikes m.icpt: a blue ring growing over the city for animMs with "🛡 INTERCEPTED").
+-- Army.Intercept writes s.pol.mil.icpt {city, t}; rows younger than `since` seconds ago and not seen yet are new. {ci}
+function G.NewIcpt(s, now, seen, cap, since)
+	local out = {}
+	local m = type(s) == "table" and type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	for _, x in ipairs(m and type(m.icpt) == "table" and m.icpt or {}) do
+		local ci, t = type(x) == "table" and tonumber(x.city), type(x) == "table" and tonumber(x.t)
+		local id = tostring(ci) .. "/" .. tostring(t) .. "/" .. tostring(x.n or "")
+		if ci and t and now - t <= (since or 30) and t <= now + 5 and not seen[id] and #out < (cap or G.CAP.icpt) then
+			seen[id] = true
+			table.insert(out, { ci = ci })
+		end
+	end
+	return out
+end
+-- wave 15: the God's Scythe orbit view (web scyLayer / scyWhere / scyPos / scyCtr): the dev's Scythe circles the globe once every
+-- SCY.per seconds (lon sweeps -180..180, lat 51.6 x sin), or hovers over the parked country's size-weighted centre. Your own Scythe
+-- (dev save s.scy) or the one in the player directory (PDIR rows sy = in orbit until, pk/pt = parked). Returns {lat, lon} or nil.
+G.SCY = { per = 180, lat = 51.6, alt = 1.25 }
+local ctrC = {}
+function G.Ctr(Data, n)
+	if ctrC[n] then
+		return ctrC[n]
+	end
+	local w, x, y = 0, 0, 0
+	for _, c in ipairs(Data.Cities) do
+		if c.country == n then
+			local k = math.max(1, tonumber(c.size) or 1)
+			w, x, y = w + k, x + c.lon * k, y + c.lat * k
+		end
+	end
+	if w == 0 then
+		return nil
+	end
+	ctrC[n] = { lat = y / w, lon = x / w }
+	return ctrC[n]
+end
+function G.ScyPos(t)
+	local ph = (t % G.SCY.per) / G.SCY.per
+	return { lon = ph * 360 - 180, lat = G.SCY.lat * math.sin(ph * 2 * math.pi) }
+end
+function G.ScyAt(Data, s, pdir, t)
+	local z = type(s) == "table" and type(s.scy) == "table" and s.scy
+	local on, pk = false, nil
+	if z and z.on == true and (tonumber(z.till) or 0) > t then
+		on, pk = true, type(z.pk) == "string" and z.pk or nil
+	else
+		for _, e in ipairs(type(pdir) == "table" and pdir or {}) do
+			if type(e) == "table" and (tonumber(e.sy) or 0) > t then
+				on = true
+				pk = type(e.pk) == "string" and (tonumber(e.pt) or 0) > t and e.pk or nil
+				break
+			end
+		end
+	end
+	if not on then
+		return nil
+	end
+	local c = pk and G.Ctr(Data, pk)
+	return c or G.ScyPos(t), c ~= nil
+end
 -- landmark night look (web landmark(n, x, z, night)): darker day colours, warm ring lights on the CN Tower and Space Needle decks
 G.NIGHT = { ["6e5b49"] = "4a3d30", c3c6ca = "7d8186", ["9aa0a6"] = "555a5f", eef0f2 = "8a8e92", cdb677 = "6a6350", ["9fb4c7"] = "56606b" }
 G.RING = { cn = { y = 342.6 / 555, r = 15.2 / 555, h = 3.2 / 555 }, needle = { y = 148.5 / 184, r = 21.7 / 184, h = 2 / 184 } }
@@ -356,6 +418,20 @@ function G.Client(ctx)
 		end
 		trails[i] = tr
 	end
+	-- the God's Scythe (wave 15 orbit view): a dark body with a spinning cyan ring, hidden until G.ScyAt says it is up
+	local scyM = { b = part(Color3.fromRGB(30, 41, 59), Vector3.new(0.9, 0.5, 0.5), Enum.PartType.Block), r = part(Color3.fromRGB(103, 232, 249), Vector3.new(0.08, 1.6, 1.6), Enum.PartType.Cylinder), at = nil }
+	scyM.b.Material = Enum.Material.Metal
+	-- interception rings (wave 15): pooled flat blue rings with a pooled "🛡 INTERCEPTED" label
+	local ix = { pool = {}, seen = {} }
+	for i = 1, G.CAP.icpt do
+		local rp = part(Color3.fromRGB(56, 189, 248), Vector3.new(0.1, 1, 1), Enum.PartType.Cylinder)
+		local bb = Instance.new("BillboardGui")
+		bb.Size, bb.AlwaysOnTop, bb.StudsOffsetWorldSpace, bb.Enabled = UDim2.fromOffset(120, 18), true, Vector3.new(0, 0, 0), false
+		local tl = Instance.new("TextLabel")
+		tl.Size, tl.BackgroundTransparency, tl.Text, tl.TextColor3, tl.Font, tl.TextScaled = UDim2.fromScale(1, 1), 1, "🛡 INTERCEPTED", Color3.fromRGB(56, 189, 248), Enum.Font.GothamBold, true
+		tl.Parent, bb.Adornee, bb.Parent = bb, rp, rp
+		ix.pool[i] = { p = rp, bb = bb, tl = tl }
+	end
 	local marches, links, joinT, lseen, tmemo, frontT = {}, nil, os.time(), {}, {}, 0
 	local function march(a, b, n, col)
 		local fa, fb = G.CountryCity(Data, a), type(b) == "number" and Data.Cities[b] or G.CountryCity(Data, b)
@@ -492,6 +568,33 @@ function G.Client(ctx)
 					table.remove(marches, i)
 				elseif t >= 0 then
 					mm.p.Position, mm.p.Transparency = C + G.Arc(mm.a, mm.b, t, R) * (1 - 0.03 * math.sin(math.pi * t)), 0.1
+				end
+			end
+			-- God's Scythe: placed every frame from the last G.ScyAt answer (orbit moves smoothly with the clock)
+			if scyM.on and not low then
+				local now2 = workspace:GetServerTimeNow()
+				local q = scyM.pk or G.ScyPos(now2)
+				local u = G.Unit(q.lat, q.lon)
+				local P = C + u * (R * G.SCY.alt)
+				scyM.b.CFrame = CFrame.lookAt(P, P + u) * CFrame.Angles(0, 0, now2 % (2 * math.pi))
+				scyM.r.CFrame = CFrame.lookAt(P, P + u) * CFrame.Angles(0, math.rad(90), 0) * CFrame.Angles(now2 * 2 % (2 * math.pi), 0, 0)
+				scyM.b.Transparency, scyM.r.Transparency = 0, 0.2
+			elseif scyM.b.Transparency < 1 then
+				scyM.b.Transparency, scyM.r.Transparency = 1, 1
+			end
+			-- interception rings: grow from 0.3R to 1.7R and fade over G.ICPT (web drawStrikes m.icpt)
+			for _, r in ipairs(ix.pool) do
+				if r.busy then
+					local k = (os.clock() - r.t0) / G.ICPT
+					if low or k >= 1 then
+						r.busy, r.p.Transparency, r.bb.Enabled = false, 1, false
+					else
+						local d = R * 0.06 * (0.3 + 1.4 * k)
+						r.p.Size = Vector3.new(0.1, d, d)
+						r.p.CFrame = CFrame.lookAt(C + r.u * (R + 0.8), C + r.u * (R + 3)) * CFrame.Angles(0, math.rad(90), 0)
+						r.p.Transparency = 0.3 + 0.7 * k
+						r.bb.Enabled, r.tl.TextTransparency = true, k
+					end
 				end
 			end
 			-- launch trails: rocket climbing from the spaceport with a fading exhaust trail
@@ -638,6 +741,30 @@ function G.Client(ctx)
 							tr.side = (math.abs(u:Dot(e)) > 0.95 and Vector3.new(1, 0, 0) or e:Cross(u).Unit)
 							break
 						end
+					end
+				end
+			end
+			-- God's Scythe orbit view: your own (dev) or the directory's, parked = hover over that country
+			do
+				local okP, pd = pcall(function()
+					return require(script.Parent:WaitForChild("Commons")).Attr("PDIR")
+				end)
+				local t2 = workspace:GetServerTimeNow()
+				local at, parked = nil, false
+				if not low then
+					at, parked = G.ScyAt(Data, s, okP and pd or nil, t2)
+				end
+				scyM.on = at ~= nil
+				scyM.pk = parked and at or nil
+			end
+			-- interception rings for your own interceptions (Army.Intercept writes s.pol.mil.icpt)
+			for _, x in ipairs(low and {} or G.NewIcpt(s, now, ix.seen, G.CAP.icpt, 30)) do
+				local c = Data.Cities[x.ci]
+				for _, r in ipairs(ix.pool) do
+					if c and not r.busy then
+						r.busy, r.t0, r.u = true, os.clock(), G.Unit(c.lat, c.lon)
+						r.bb.StudsOffsetWorldSpace = r.u * 2.5
+						break
 					end
 				end
 			end
