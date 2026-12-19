@@ -57,7 +57,34 @@ local Stubs = {
 			bought += v
 		end,
 	},
+	Travel = {
+		Loc = function(s)
+			return s.loc and s.loc.city or (s.home and s.home.city) or 1
+		end,
+	},
+	War = {
+		L = { [0] = "Calm", "Tension", "Sanctions", "Border clashes", "War" },
+		Lvl = function(s, n)
+			local m = 0
+			for _, w in ipairs(s.wars or {}) do
+				if w.a == n or w.b == n then
+					m = math.max(m, w.l)
+				end
+			end
+			return m
+		end,
+	},
 	Economy = {
+		OpByKey = {
+			steel = { inputs = { ore = 10, coal = 5 }, outputs = { steel = 6 } },
+			ironmine = { inputs = {}, outputs = { ore = 10 } },
+		},
+		OutMul = function(b)
+			return b.om or 2
+		end,
+		SiteMult = function(b)
+			return b.paused and 0 or 1
+		end,
 		PRICE = PRICE,
 		BuyPrice = function(g)
 			local G = Data.Goods[g]
@@ -114,7 +141,7 @@ local AL = load(alSrc, "AutoLine")
 -- Montréal (1), Toronto (2), New York (4) share a landmass; Vancouver (3) too.
 local MTL, TOR, VAN, NYC = 1, 2, 3, 4
 local function S(t)
-	local s = { cash = t.cash or 1e6, fleet = t.fleet or {}, shops = t.shops or {}, wh = {}, inv = {}, nextId = 100 }
+	local s = { cash = t.cash or 1e6, fleet = t.fleet or {}, shops = t.shops or {}, wh = {}, inv = {}, nextId = 100, biz = t.biz }
 	for _, ci in ipairs(t.wh or {}) do
 		s.wh[tostring(ci)] = 2
 		s.inv[tostring(ci)] = {}
@@ -225,7 +252,19 @@ do
 	check("no cash: never negative", s.cash == 0)
 end
 
--- local buy: no depot can supply it -> buy in the city, charged, capped by cash and AL_FILL hours
+-- web rule (alNoBuy forced on): Auto-line never buys at the market
+do
+	check("NOBUY on by default (web S.alNoBuy)", AL.NOBUY == true)
+	local s = S({ wh = { MTL }, shops = { { k = "shop", city = MTL, level = 2 } } })
+	AL.Tick(s, {}, { now = os.time() })
+	check("no market buy, no cash spent", (s.inv["1"].bread or 0) == 0 and s.cash == 1e6, s.cash)
+	local s5 = S({ shops = { { k = "gasstation", city = TOR, level = 1, stock = 0 } } })
+	AL.Tick(s5, {}, { now = os.time() })
+	check("no fuel buy for gas stations", s5.shops[1].stock == 0 and s5.cash == 1e6)
+end
+
+-- local buy (kept behind AL.NOBUY = false): no depot can supply it -> buy in the city, charged, capped by cash and AL_FILL hours
+AL.NOBUY = false
 do
 	bought = 0
 	local s = S({ wh = { MTL }, shops = { { k = "shop", city = MTL, level = 2 } } })
@@ -257,6 +296,7 @@ do
 	AL.Tick(s5, {}, { now = os.time() })
 	check("full: no second buy", s5.shops[1].stock == 240)
 end
+AL.NOBUY = true
 
 -- pause: no trips, no buys on that line; validation
 do
@@ -333,6 +373,38 @@ do
 		check("truck never crosses an ocean", s2.fleet[1].arr == nil)
 	end
 end
+-- wave 2: sites draw inputs (netted by same-city output), uninhabitable cities and lxBlock, redirected fetch not inbound
+do
+	local s = S({ wh = { MTL }, biz = { { op = "steel", city = MTL, size = "s", om = 2 } } })
+	local R = AL.Rates(s)
+	check("site inputs are needs", R[MTL] and R[MTL].ore == 20 and R[MTL].coal == 10, R[MTL] and R[MTL].ore)
+	table.insert(s.biz, { op = "ironmine", city = MTL, size = "s", om = 1.5 })
+	R = AL.Rates(s)
+	check("same-city output nets the need", R[MTL].ore == 5, R[MTL].ore)
+	s.biz[1].paused = true
+	R = AL.Rates(s)
+	check("paused site: no need", not (R[MTL] and (R[MTL].coal or 0) > 0))
+	local u = S({ wh = { MTL }, shops = { { k = "shop", city = MTL, level = 2 } } })
+	u.unhT = { [MTL] = true }
+	check("uninhabitable city: no needs", AL.Rates(u)[MTL] == nil)
+	check("block: uninhabitable end", AL.Block(u, TOR, MTL):find("uninhabitable") ~= nil)
+	local cMTL, cNY = Data.Cities[MTL].country, Data.Cities[4].country
+	local w = S({})
+	w.wars = { { a = cMTL, b = cNY, l = 2 } }
+	check("block: sanctions between the countries", AL.Block(w, MTL, 4):find("no trade") ~= nil)
+	check("no block inside a country", AL.Block(w, MTL, TOR) == "")
+	w.wars = { { a = cNY, b = "Atlantis", l = 4 } }
+	check("block: freight into a country at war", AL.Block(w, MTL, 4):find("suspended") ~= nil)
+	-- a fetch vehicle sent elsewhere by hand no longer counts as inbound
+	local f = S({ wh = { MTL, TOR }, fleet = { truck(1, MTL) } })
+	local v = f.fleet[1]
+	v.city, v.arr, v.dest, v.dep = nil, os.time() + 100, TOR, os.time()
+	v.al = { home = MTL, to = MTL, g = "bread", fx = 1, src = TOR, q = 30, st = "go" }
+	check("fetch on its way counts", AL.Inbound(f, MTL, "bread") == 30)
+	v.dest = 4
+	check("redirected fetch not inbound", AL.Inbound(f, MTL, "bread") == 0)
+end
+
 check("AutoLine exposes no Worth(s): More.Worth calls m.Worth(s) on every module", AL.Worth == nil)
 check("trip worth helper exists", type(AL.TripWorth) == "function")
 

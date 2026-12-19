@@ -288,6 +288,7 @@ local function load(player)
 	end
 	s.fleet = s.fleet or {}
 	Fleet.Mig(s) -- web fupMig: old fleet-wide upgrade levels move onto each vehicle once
+	s.aline = nil -- web: Auto-line is off after every load (S.aline = false); switch it on again in the app
 	-- drop anything no longer on Roblox (alcohol and drug items were removed 2026-12-16)
 	do
 		local keep = {}

@@ -286,6 +286,7 @@ if type(serverSrc) == "string" then
 	check("server vupmax", serverSrc:find("function handlers.vupmax%(") ~= nil and serverSrc:find("Fleet.UpMax%(s, id, k%)") ~= nil)
 	check("server runs fupMig on load", serverSrc:find("Fleet.Mig%(s%)") ~= nil)
 	check("ships sell in every city (web)", serverSrc:find("Ships need a size 3+", 1, true) == nil)
+	check("auto-line off after every load (web S.aline = false)", serverSrc:find("s.aline = nil -- web: Auto-line is off after every load", 1, true) ~= nil)
 	check("server vupall", serverSrc:find("Fleet.MaxAll(s)", 1, true) ~= nil)
 	check("old sale price gone", serverSrc:find("%(v.paid or Fleet.ByKey%[v.type%].cost%) %* 0.6") == nil)
 end

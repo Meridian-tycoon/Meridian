@@ -9,9 +9,10 @@
 -- load (at most AL_FILL hours of need), then the vehicle drives home empty. FETCH: an idle vehicle elsewhere (one parked in the needy
 -- city first, else up to 8 nearest the source) drives empty to the nearest depot with spare stock, loads, delivers and drives home.
 -- A trip is only sent when its fuel (every leg) is worth no more than the load and costs less per unit than buying in the city.
--- LOCAL BUY (no vehicle): when buying in the needy city itself is cheaper than any trip, or no depot can supply it, or nothing arrives
--- before the stock runs under AL_CRIT hours: goods at the market Buy price (+15%, depot room and the HQ bulk rule as the Buy button),
--- gas-station fuel as a manager restock (+10%, straight into the stations). Only with the cash for it; never more than AL_FILL hours.
+-- LOCAL BUY is off, as on the web: S.alNoBuy is forced on at every load (index.html:680-681), so alMkt is false and alBuyLocal never
+-- spends cash (AL.NOBUY). The code stays for a future switch. Auto-line itself is off after every load (web S.aline = false).
+-- Land plots and factories draw their inputs from the city depot too (web alRates), netted against same-city output; uninhabitable
+-- cities have no needs, and every trip checks lxBlock (uninhabitable ends, war level 2+ between the countries, level 4+ at the far end).
 -- Everything is charged on the server: fuel through Fleet.Depart, purchases here; trips only move your own stock, nothing is made.
 -- s.aline (bool, off by default), s.alPause["ci:g"] = true pauses one line (no new trips; capped at 200 lines), s.alLog (last 30
 -- lines), s.alMiss (one message per problem, at most 60 kept). Vehicle state: v.al = {home, to, g} (push) or
@@ -19,13 +20,14 @@
 -- Not ported: standing lines (alPlan, S.dvl) and the Deliveries dashboard with custom deliveries (dvStep, dvLines, recall v.hm), the
 -- offline catch-up (alRun, plan task 22), buying at another city's market on a fetch trip (Roblox market buy prices are the same in
 -- every city, so the web rule always picks the local buy instead), land plots and factories drawing inputs from the depot (sites),
--- uninhabitable cities (unhOn), the alNoBuy switch and the Properties-card miss text.
+-- the Properties-card miss text.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
 
 local AL = { KEY = "aline", APP = { "aline", "Auto-line", "0ea5e9", "🚚" } }
 AL.LOW, AL.FILL, AL.PAR, AL.CRIT, AL.MINH = 6, 12, 6, 2, 1
+AL.NOBUY = true -- web S.alNoBuy (forced on): Auto-line never buys at the market
 AL.LOGN, AL.MISSN, AL.PAUSEN, AL.SENDN = 30, 60, 200, 24 -- caps: log lines, miss messages, paused lines, trips sent per tick
 local HOUR = 3600
 
@@ -91,16 +93,40 @@ function AL.GasRate(s, x)
 	end
 	local op = 1
 	if x.nostaff and not R.TENANT[x.k] then
-		op = (s.home and s.home.city == x.city) and R.SELF_RATE or 0
+		op = (not s.trip and mod("Travel").Loc(s) == x.city) and R.SELF_RATE or 0 -- web present(c)
 	end
 	return op > 0 and R.UseRate(x, Data.Cities[x.city]) * op or 0
 end
--- web alRates: units per hour each city's businesses use ({[ci] = {[g] = rate}})
+local function unh(s, ci)
+	return mod("Civil").Unh(s, ci)
+end
+-- web lxBlock: why freight from c to d can't run ("" = it can)
+function AL.Block(s, c, d)
+	for _, ci in ipairs({ c, d }) do
+		if unh(s, ci) then
+			return cname(ci) .. " is uninhabitable"
+		end
+	end
+	local A, B = Data.Cities[c], Data.Cities[d]
+	if A and B and A.country ~= B.country then
+		for _, w in ipairs(s.wars or {}) do
+			if (w.l or 0) >= 2 and ((w.a == A.country and w.b == B.country) or (w.a == B.country and w.b == A.country)) then
+				return ("%s between %s and %s: no trade"):format(mod("War").L[w.l] or "Conflict", A.country, B.country)
+			end
+		end
+		if mod("War").Lvl(s, B.country) >= 4 then
+			return B.country .. " is at war: freight there is suspended"
+		end
+	end
+	return ""
+end
+-- web alRates: units per hour each city's businesses use ({[ci] = {[g] = rate}}); land plots and factories draw their inputs from the
+-- depot too, and output made in the same city nets the need. Uninhabitable cities have none.
 function AL.Rates(s)
 	local R, r = mod("Retail"), {}
 	for _, x in ipairs(s.shops or {}) do
 		local ci = x.city
-		if Data.Cities[ci] then
+		if Data.Cities[ci] and not unh(s, ci) then
 			local need
 			local U = R.USE[x.k]
 			if U and Fleet.HasWh(s, ci) then
@@ -116,6 +142,34 @@ function AL.Rates(s)
 			end
 			if need then
 				r[ci] = need
+			end
+		end
+	end
+	local E = mod("Economy")
+	local function ha(b)
+		return E.OutMul(b) * E.SiteMult(b, s)
+	end
+	for _, b in ipairs(s.biz or {}) do
+		local op = b.size and E.OpByKey[b.op]
+		if op and next(op.inputs) and Data.Cities[b.city] and not unh(s, b.city) then
+			local h = ha(b)
+			if h > 0 then
+				local need = r[b.city] or {}
+				r[b.city] = need
+				for g, q in pairs(op.inputs) do
+					need[g] = (need[g] or 0) + q * h
+				end
+			end
+		end
+	end
+	for _, b in ipairs(s.biz or {}) do
+		local op = b.size and E.OpByKey[b.op]
+		if op and r[b.city] and not unh(s, b.city) then
+			local h = ha(b)
+			for g, q in pairs(op.outputs) do
+				if (r[b.city][g] or 0) > 0 then
+					r[b.city][g] = math.max(0, r[b.city][g] - q * h)
+				end
 			end
 		end
 	end
@@ -141,7 +195,8 @@ function AL.Inbound(s, ci, g)
 			t += v.cargo.q or 0
 		end
 		local a = v.al
-		if type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g then
+		-- a fetch still on its way to the source (not one redirected by hand)
+		if type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g and (v.arr and v.dest == a.src or (not v.arr and v.city == a.src)) then
 			t += a.q or 0
 		end
 	end
@@ -178,7 +233,7 @@ function AL.NextH(s, ci, g, now)
 		if v.arr then
 			if v.cargo and v.dest == ci and v.cargo.g == g then
 				t = math.min(t, v.arr)
-			elseif type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g and Data.Cities[a.src] then
+			elseif type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g and Data.Cities[a.src] and v.dest == a.src then
 				t = math.min(t, v.arr + Fleet.LegSec(v, a.src, ci, s))
 			end
 		end
@@ -342,13 +397,13 @@ local function km(a, b)
 end
 
 -- PUSH: nearest other depot with spare goods and an idle vehicle parked there (web alTick push loop)
-local function push(s, n, spare, lu)
+local function push(s, n, spare, lu, idle)
 	local best
 	for _, w in ipairs(depots(s)) do
-		if w ~= n.ci and spare(w, n.g) >= 1 then
+		if w ~= n.ci and spare(w, n.g) >= 1 and idle.at[w] and AL.Block(s, w, n.ci) == "" then
 			local d = km(w, n.ci)
-			for _, v in ipairs(s.fleet or {}) do
-				if v.city == w and Fleet.Idle(v) and Fleet.CanGo(v, w, n.ci) then
+			for _, v in ipairs(idle.at[w]) do
+				if Fleet.Idle(v) and Fleet.CanGo(v, w, n.ci) then
 					local q = math.max(1, math.floor(math.min(Fleet.CapU(v, n.g, s), spare(w, n.g), n.want)))
 					local f = Fleet.Fuel(v, d, q * Fleet.Tpu(n.g)) + Fleet.Fuel(v, d, 0)
 					if AL.TripWorth(f, q, n.ci, n.g) and f / q < lu then
@@ -375,11 +430,11 @@ local function push(s, n, spare, lu)
 end
 
 -- FETCH from your own stock in another city (web alFetch, own-stock sources)
-local function fetch(s, n, spare, lu)
+local function fetch(s, n, spare, lu, IL)
 	local N, g = n.ci, n.g
 	local src = {}
 	for _, w in ipairs(depots(s)) do
-		if w ~= N and spare(w, g) >= 1 then
+		if w ~= N and spare(w, g) >= 1 and AL.Block(s, w, N) == "" then
 			table.insert(src, { w = w, km = km(w, N) })
 		end
 	end
@@ -387,7 +442,7 @@ local function fetch(s, n, spare, lu)
 		return "src"
 	end
 	local idle = {}
-	for _, v in ipairs(s.fleet or {}) do
+	for _, v in ipairs(IL.all) do
 		if Fleet.Idle(v) then
 			table.insert(idle, v)
 		end
@@ -522,16 +577,25 @@ function AL.Run(s, now)
 		return
 	end
 	local sends = 0
+	-- idle vehicles, built once per tick (by city for push, all for fetch); each entry is re-checked with Fleet.Idle when used
+	local idle = { all = {}, at = {} }
+	for _, v in ipairs(s.fleet or {}) do
+		if Fleet.Idle(v) and v.city then
+			table.insert(idle.all, v)
+			idle.at[v.city] = idle.at[v.city] or {}
+			table.insert(idle.at[v.city], v)
+		end
+	end
 	for _, n in ipairs(AL.Needs(s, R)) do
 		local mk = ck(n.ci) .. ":" .. n.g
-		local mkt = AL.Mkt(n.g)
+		local mkt = not AL.NOBUY and AL.Mkt(n.g)
 		local lu = mkt and AL.Local(s, n.ci, n.g) or math.huge
 		local min = math.max(1, n.rate * AL.MINH)
 		local sent, r = 0, ""
 		while n.trips < AL.PAR and sends < AL.SENDN and n.want >= ((sent > 0 or not n.low) and min or 1) do
-			local why, q = push(s, n, spare, lu)
+			local why, q = push(s, n, spare, lu, idle)
 			if why == nil then
-				why, q = fetch(s, n, spare, lu)
+				why, q = fetch(s, n, spare, lu, idle)
 			end
 			if why ~= "" then
 				r = why
@@ -635,7 +699,7 @@ function AL.UI(body, kit)
 	end
 	local r = kit.row(body, nx())
 	kit.text(r, "Auto-line " .. (s.aline and "<font color=\"#4ade80\">ON</font>" or "<font color=\"#94a3b8\">OFF</font>"), 14, T.ink, kit.BOLD, 1)
-	kit.text(r, ((s.aline or run + fx + back > 0) and ("%d deliver%s running · %d fetch trip%s%s. "):format(run, run == 1 and "y" or "ies", fx, fx == 1 and "" or "s", back > 0 and (" · %d returning"):format(back) or "") or "") .. ("Keeps depot-supplied businesses and gas stations above %d h of supply. A depot with spare goods and a free vehicle sends a load; otherwise a free vehicle (one in the city first) fetches them from your nearest stock. Several trips run at once (up to %d per city and good) until %d h is covered; when buying in the city itself is cheaper than any trip, or nothing arrives in time, it buys there instead. Normal fuel costs apply."):format(AL.LOW, AL.PAR, AL.FILL), 12, T.muted, kit.SANS, 2)
+	kit.text(r, ((s.aline or run + fx + back > 0) and ("%d deliver%s running · %d fetch trip%s%s. "):format(run, run == 1 and "y" or "ies", fx, fx == 1 and "" or "s", back > 0 and (" · %d returning"):format(back) or "") or "") .. ("Keeps depot-supplied businesses and gas stations above %d h of supply. A depot with spare goods and a free vehicle sends a load; otherwise a free vehicle (one in the city first) fetches them from your nearest stock. Several trips run at once (up to %d per city and good) until %d h is covered. It never buys at the market. Land plots and factories draw their inputs too. It switches off when you leave the game. Normal fuel costs apply."):format(AL.LOW, AL.PAR, AL.FILL), 12, T.muted, kit.SANS, 2)
 	kit.pill(kit.buttons(r, 3), s.aline and "Turn off" or "Turn on", s.aline and "ghost" or "solid", function()
 		kit.act("more", AL.KEY, "toggle")
 	end)
