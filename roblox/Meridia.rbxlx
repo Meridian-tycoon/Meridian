@@ -24,17 +24,25 @@
 -- Record: DataStore "meridia_atc_v1", one key per country "c:<country>" (web: one Firestore doc per country; here several cases
 -- per country, keyed by case id, so one player's case never overwrites another's):
 --   { v = 1, ld = {{u, nm, t}} (players who lead this country, newest heartbeat first, at most LMAX),
---     cs = {[id] = {id, u, nm, c, city, share, inc, fine, by, st, at, byName?, bribe?}} (at most CMAX) }
+--     cs = {[id] = {id, u, nm, c, city, share, inc, fine, by, st, at, byName?, bribe?, rt?}} (at most CMAX) }
 --   id = "<accused UserId>:<city>:<time the case opened>" (idempotent: a resent case is the same case).
 --   st: p = waiting for the Leader, o = probe opened, w = waved through, d = deal offered, paid / bribed = the accused settled
---   (the Leader's server credits the money once, then drops the case).
+--   (the Leader's server credits the money once, then drops the case). rt = when the Leader's ruling (o / w / d) was written:
+--   the accused applies a ruling only C.HOLD s after rt, and a Leader who left mid-ruling takes it back only within C.UNDO s,
+--   so the undo can never race the accused's sweep (a wave-through without the approval hit, a bribe nobody is credited).
 -- Every write is an UpdateAsync with a pure transform over a validated copy (S.Clean: bad entries are dropped, numbers NaN-safe
 -- and bounded, a record from a newer build is never overwritten). Reads are cached 10 s per server.
 -- Accused side (s.ml.cs / s.ml.ob, see Antitrust.lua): the state is charged first and the player's save written (ctx.save), and
 -- only then is the record marked paid / bribed, so a lost write or a crash can only lose the Leader's credit, never charge twice
--- or credit money nobody paid. Every sweep and ruling stops after each DataStore yield if the player left (ctx.alive). Leader side: s.ml.ib (open cases for the
+-- or credit money nobody paid. Every sweep and ruling stops after each DataStore yield if the player left (ctx.alive: the state is
+-- still states[p] and p is still in the game). A stale save loaded on another server (no session lock) that still has the case
+-- sent, or the probe opened from it, while the record says paid / bribed was never charged: its sweep charges it from the
+-- record. A save that paid less than the record says (cash-limited, or it answered the probe its own way) writes what it paid
+-- once it is saved, and a settled record is only ever lowered by it, so the Leader is credited no more. Leader side: s.ml.ib (open cases for the
 -- Government app card), s.ml.rl (what this Leader ruled, by case id), s.ml.cr (case ids already credited), s.ml.lc / hb (the
 -- country this save is listed as Leader of, last heartbeat). The credit is min(what the Leader ruled, what the accused paid).
+-- A ruling saves the Leader at once at most every C.SVGAP s (C.Flush); a skipped save is owed and made within C.SVGAP s, by the
+-- next sweep before any credit, or by the leave save, all before the accused applies the ruling (C.HOLD).
 -- Store down: Antitrust.lua hands every new case to the AI government at once (AT.Live false), and a case already sent goes to
 -- the AI an hour after its 24 h (web mlHour). Dev accounts never get a case (Antitrust open) and pay no fines (AT.Fine).
 -- Pure Luau apart from C.Roblox: the store is injected, so roblox/tools/test_atcase.luau runs it headless.
@@ -54,12 +62,19 @@ C.BEAT = 600 -- a Leader's heartbeat is rewritten this often
 C.KEEP = 7 * 86400 -- any case older than this is dropped (the accused's sweep then hands it to the AI)
 C.GONE = 120 -- web mlSweep: a sent case missing from the record for 2 min goes to the AI
 C.SKEW = 600 -- times up to this far ahead of our clock are held (clamped), further is junk
-C.KMAX = 40 -- web mlLeadSweep: credited / ruled ids kept
+C.KMAX = 120 -- credited / ruled ids kept (web mlLeadSweep keeps 40): 120 so >40 unpaid rulings never drop a credit; worst
+-- case ~9 KB (m.rl) + ~5 KB (m.cr) of the Leader's save, and entries older than a case can live (KEEP) are dropped first
 C.ST = { p = true, o = true, w = true, d = true, paid = true, bribed = true }
 C.UMAXID = 2 ^ 53 - 1
 C.RCD = 2 -- seconds between one Leader's rulings
 C.RES = 0.3 -- rulings leave this share of the UpdateAsync request budget to saves and sweeps
 C.RT = {} -- UserId -> time of the last ruling that reached the store
+C.SVGAP = 10 -- a ruling saves the Leader at once at most once per this many seconds (a save key takes ~1 write per 6 s)
+C.SV = {} -- UserId -> clk of the last full save this module made
+C.PS = {} -- UserId -> true: a ruling's consequences are not saved yet (rate limit or a failed save)
+C.UNDO = 5 -- a Leader who left takes a ruling back only within this many seconds of writing it (the Leader server's os.time)
+C.HOLD = 30 -- the accused applies a ruling only this long after its time (rt): past the undo window, the 10 s read cache and
+-- clock skew between servers, so an undo never races the accused's sweep
 
 local function fin(x)
 	return type(x) == "number" and x == x and x > -math.huge and x < math.huge
@@ -111,6 +126,9 @@ function C.Case(id, x, now, n, D)
 	}
 	if type(x.byName) == "string" then
 		c.byName = string.sub(x.byName, 1, 20)
+	end
+	if fin(x.rt) and x.rt <= now + C.SKEW then
+		c.rt = r0(x.rt)
 	end
 	if x.bribe ~= nil then
 		if not (fin(x.bribe) and x.bribe >= 0) then
@@ -256,9 +274,69 @@ local function saved(ctx)
 	end
 	return live(ctx)
 end
+-- saved() that also records the save for the ruling rate limit and settles a ruling's owed save
+local function put(ctx)
+	local me = ctx.uid
+	if saved(ctx) then
+		C.SV[me], C.PS[me] = fin(ctx.clk) and ctx.clk or ctx.now, nil
+		return true
+	end
+	return false
+end
+-- a ruling's save, at most once per C.SVGAP s per Leader; a skipped or failed one stays owed (C.PS) and is paid by
+-- ctx.later (Roblox: within C.SVGAP s, well before the accused applies the ruling at C.HOLD s), the Leader's next sweep (before
+-- it credits or drops anything), the autosave or the leave save
+function C.Flush(ctx)
+	local me = ctx.uid
+	local t = fin(ctx.clk) and ctx.clk or ctx.now
+	local last = C.SV[me]
+	if last and t >= last and t - last < C.SVGAP then
+		C.PS[me] = true
+		return false
+	end
+	if put(ctx) then
+		return true
+	end
+	C.PS[me] = true
+	return false
+end
+-- an answer for this case is already queued: it was charged on this save
+local function queued(m, id)
+	for _, e in ipairs(m.ob) do
+		if type(e) == "table" and e.id == id then
+			return true
+		end
+	end
+	return false
+end
 local function cityName(ci)
 	local c = req("GameData").Cities[ci]
 	return c and c.name or "a city"
+end
+
+-- a stale save settles a case the record says another save paid (m.cs sent, or m.pr opened from it): charged what the
+-- record says (capped as on the normal path: the fine at this save's own fine, a bribe at 40% of it; auto, so cash never goes
+-- below 0; dev pays nothing) and closed, all in s with no yield. An answer already queued for the case means this save was
+-- charged: never twice. Charged less than the record (not enough cash, dev, the cap): an answer with what was paid is queued,
+-- and step 3 lowers the record to it once this save is written, so the Leader is credited no more than this save paid.
+local function settle(s, m, d, fine, n, ci, id, ctx, log)
+	local AT = req("Antitrust")
+	local D = AT.D
+	local had = queued(m, id)
+	AT.Done(s, ci)
+	if had then
+		return
+	end
+	local br = d.st == "bribed"
+	local amt = br and math.min(math.max(0, d.bribe or 0), r0(math.max(0, fine) * D.bribe)) or math.min(math.max(0, d.fine), math.max(0, fine))
+	local v = AT.Fine(s, amt, not br and n or nil, true, ctx.dev, log)
+	note(log, (br and "You paid %s to make the %s case go away" or "Antitrust fine of %s for your dominance of %s"):format(req("Gov").Money(v), cityName(ci)))
+	if v < (br and (d.bribe or 0) or d.fine) then
+		table.insert(m.ob, { id = id, n = n, st = d.st, v = v, t = ctx.now })
+		while #m.ob > 5 do
+			table.remove(m.ob, 1)
+		end
+	end
 end
 
 -- ---------- one player's sweep (every 30 s while they have a case, an answer to write, or lead a country) ----------
@@ -329,7 +407,11 @@ function C.Sweep(s, ctx, st)
 				d = nil
 			end
 			local by = string.sub(d and d.byName or cs.name or "the Leader", 1, 20)
-			if not d then
+			-- ruled moments ago: the Leader's server may still take it back (Rule's undo), so it is applied on a later sweep
+			local held = d and d.rt and (d.st == "o" or d.st == "w" or d.st == "d") and now - d.rt < C.HOLD
+			if held then
+				ch = false -- nothing to apply yet
+			elseif not d then
 				if now - cs.at > C.GONE then
 					ch = true
 					m.cs = nil
@@ -347,10 +429,7 @@ function C.Sweep(s, ctx, st)
 				ch = true
 				-- the charge, the closed case and the answer to write change s together (no yield in between), so a save has all
 				-- or none of them; an answer already queued for this case means it was charged: never charge it again
-				local had = false
-				for _, e in ipairs(m.ob) do
-					had = had or (type(e) == "table" and e.id == cs.id)
-				end
+				local had = queued(m, cs.id)
 				AT.Done(s, ci)
 				if not had then
 					local v = AT.Fine(s, math.min(math.max(0, d.bribe or 0), r0(math.max(0, cs.fine) * D.bribe)), nil, true, ctx.dev, log)
@@ -361,23 +440,43 @@ function C.Sweep(s, ctx, st)
 					end
 				end
 			elseif (d.st == "paid" or d.st == "bribed") and now - cs.at > C.GONE then
-				-- a stale save (from before this case was answered) against a finished record: settled, nothing applied, so it
-				-- doesn't hold up new antitrust rolls until the record drops the case; the Leader credits it as usual
+				-- a stale save against a settled record: another server charged this case and wrote paid / bribed, then this
+				-- older save was loaded (no session lock) and will overwrite the charged one. A save that holds the charge has
+				-- m.cs == nil (the charge and Done change s together), so this save was never charged: charge it here from the
+				-- record (what the Leader is credited from). A second sweep finds m.cs == nil: never charged twice.
 				ch = true
-				m.cs = nil
+				settle(s, m, d, cs.fine, n, ci, cs.id, ctx, log)
 			elseif d.st == "p" and now - d.at > D.wait then
 				ch = true
 				m.cs = nil
-				drop(st, n, now, D, cs.id, "u", me, { p = true })
+				-- the AI ruling lands in s before drop() yields (as the "w" branch closes before its drop), so a save taken
+				-- while the drop is in flight has both the closed case and the ruling
 				AT.Ai(s, ci, cs.fine, log, ("No ruling from the Leader in 24 h: the %s government"):format(n))
+				drop(st, n, now, D, cs.id, "u", me, { p = true })
 			end
+		end
+	elseif not cs and type(m.pr) == "table" and str(m.pr.cid, 64) and not queued(m, m.pr.cid) then
+		-- 2b. an open probe from a Leader's case (web mlProbe's cid) on a stale save: another server answered this probe, charged
+		-- it, saved and wrote paid to the record, then this older save was loaded (no session lock). An answer closes the probe
+		-- in the same step that queues it (AT.Owe + Done), so a save that still has the probe open never paid it: charge it here
+		-- from the record, before this save's own answer could pay less (sell, a lobby that works) than the Leader is credited
+		local pr = m.pr
+		local n, ci = AT.Country(pr), tonumber(pr.city)
+		local rec = n and read(st, n, now, D)
+		if not live(ctx) then
+			return log, ch
+		end
+		local d = rec and rec.cs[pr.cid]
+		if d and d.u == me and (d.st == "paid" or d.st == "bribed") and m.pr == pr and not queued(m, pr.cid) then
+			ch = true
+			settle(s, m, d, fin(pr.fine) and pr.fine or 0, n, ci, pr.cid, ctx, log)
 		end
 	end
 
 	-- 3. write my answers back to the cases (web mlAct "paid" / mlSweep "bribed"). The Leader is credited from the record, so
 	-- "paid" / "bribed" is written only once the save holding the charge was written: a failed save or a crash leaves the
 	-- charge and the answer (m.ob) unsaved together, never a credit for money nobody paid. A rewrite finds the case already
-	-- answered and changes nothing.
+	-- answered and changes nothing, unless it paid less than the record says (another save of mine settled it): then it is lowered.
 	if not live(ctx) then
 		return log, ch
 	end
@@ -388,7 +487,7 @@ function C.Sweep(s, ctx, st)
 			ch = true
 		end
 	end
-	if #m.ob > 0 and not saved(ctx) then
+	if #m.ob > 0 and not put(ctx) then
 		return log, ch -- not saved (store error, or I left): the answers stay for the next sweep
 	end
 	for _, e in ipairs(table.clone(m.ob)) do
@@ -403,6 +502,14 @@ function C.Sweep(s, ctx, st)
 					x.bribe = math.min(r0(e.v), r0(x.fine * D.bribe))
 				end
 				return true
+			elseif x and x.u == me and x.st == e.st then
+				-- already settled by another save of mine (no session lock): this save paid only e.v, and whichever save survives,
+				-- the Leader's credit (min of the ruling and this amount) must not be more than it paid. Only ever lowered.
+				local k = e.st == "paid" and "fine" or "bribe"
+				if (x[k] or 0) > r0(e.v) then
+					x[k] = r0(e.v)
+					return true
+				end
 			end
 		end)
 		if not live(ctx) then
@@ -459,6 +566,12 @@ function C.Sweep(s, ctx, st)
 			return true
 		end) and live(ctx) then
 			m.lc, m.hb = L, now
+		end
+	end
+	if C.PS[me] then
+		C.Flush(ctx) -- a ruling's owed save goes before any credit (the drop below saves again in any case)
+		if not live(ctx) then
+			return log, ch
 		end
 	end
 	local rec = read(st, L, now, D)
@@ -518,10 +631,10 @@ function C.Sweep(s, ctx, st)
 	end
 	m.ib = ib
 	for _, o in ipairs({ m.cr, m.rl }) do
-		C.Prune(o)
+		C.Prune(o, now)
 	end
 	-- the settled cases leave the record only once the credit (and m.cr) is saved; until then m.cr stops a second credit here
-	if #done > 0 and saved(ctx) then
+	if #done > 0 and put(ctx) then
 		local set = {}
 		for _, id in ipairs(done) do
 			set[id] = true
@@ -541,11 +654,17 @@ function C.Sweep(s, ctx, st)
 	return log, ch
 end
 
--- keep the KMAX newest entries of an id -> (time | {t}) map
-function C.Prune(o)
+-- keep the KMAX newest entries of an id -> (time | {t}) map, none older than a case can stay in the record (C.KEEP from its
+-- opening, which is before any ruling or credit, plus clock skew): such a case can never be credited or show up again
+function C.Prune(o, now)
 	local ks = {}
 	for k, v in pairs(o) do
-		table.insert(ks, { k = k, t = tonumber(type(v) == "table" and v.t or v) or 0 })
+		local t = tonumber(type(v) == "table" and v.t or v) or 0
+		if fin(now) and now - t > C.KEEP + C.SKEW then
+			o[k] = nil
+		else
+			table.insert(ks, { k = k, t = t })
+		end
 	end
 	if #ks <= C.KMAX then
 		return
@@ -583,7 +702,11 @@ function C.Rule(s, ctx, st, id, v, log)
 		return false, "Wait a moment before ruling again"
 	end
 	C.RT[me] = t
-	local got, why
+	-- rt: when the ruling was written (this server's os.time, read inside the transform); the accused holds it C.HOLD s
+	local function tm()
+		return fin(ctx.tm and ctx.tm()) and ctx.tm() or now
+	end
+	local got, why, rt
 	local ok = upd(st, L, now, D, function(rec)
 		got, why = nil, nil
 		local x = rec.cs[id]
@@ -597,6 +720,8 @@ function C.Rule(s, ctx, st, id, v, log)
 		end
 		x.st = v
 		x.byName = string.sub(tostring(ctx.name or "Leader"), 1, 20)
+		rt = tm()
+		x.rt = rt
 		if v == "d" then
 			x.bribe = r0(math.max(0, x.fine) * D.bribe)
 		end
@@ -612,11 +737,13 @@ function C.Rule(s, ctx, st, id, v, log)
 	end
 	if not live(ctx) then
 		-- left while the ruling was written: its consequences (approval, scandal, m.rl) would land on a dropped save, so take
-		-- the ruling back while the case still shows it (if this write fails the ruling stands with no cost to the Leader)
+		-- the ruling back while the case still shows it. If this write fails or comes later than C.UNDO s, the ruling stands
+		-- with no cost to the Leader (a wave-through without the approval hit; a deal the accused pays that nobody is credited)
 		upd(st, L, now, D, function(rec)
 			local x = rec.cs[id]
-			if x and x.by == me and x.st == v then
-				x.st, x.byName, x.bribe = "p", nil, nil
+			-- only my own write and only within C.UNDO s of it: past that the accused may already have applied it (C.HOLD)
+			if x and x.by == me and x.st == v and x.rt == rt and tm() - rt < C.UNDO then
+				x.st, x.byName, x.bribe, x.rt = "p", nil, nil, nil
 				return true
 			end
 		end)
@@ -626,7 +753,7 @@ function C.Rule(s, ctx, st, id, v, log)
 	local m = AT.S(s)
 	m.rl = type(m.rl) == "table" and m.rl or {}
 	m.rl[id] = { fine = got.fine, bribe = got.bribe or 0, t = now }
-	C.Prune(m.rl)
+	C.Prune(m.rl, now)
 	for i, x in ipairs(type(m.ib) == "table" and m.ib or {}) do
 		if x.id == id then
 			table.remove(m.ib, i)
@@ -655,15 +782,17 @@ function C.Rule(s, ctx, st, id, v, log)
 		end
 	end
 	-- the consequences are in s now (no yield since the alive check), so a leave from here on saves them; saving at once also
-	-- keeps them through a crash before the next autosave
-	saved(ctx)
+	-- keeps them through a crash before the next autosave. At most once per C.SVGAP s: a skipped save is owed (C.Flush)
+	if not C.Flush(ctx) and ctx.later then
+		ctx.later()
+	end
 	return true, "Ruling recorded"
 end
 
--- does this save need a sweep? (a case, an answer to write, a Leader listing, or it leads a country)
+-- does this save need a sweep? (a case, a probe from a Leader's case, an answer to write, a Leader listing, or it leads a country)
 function C.Needs(s, lead)
 	local m = type(s.ml) == "table" and s.ml or nil
-	return lead ~= nil or (m ~= nil and (m.cs ~= nil or (type(m.ob) == "table" and #m.ob > 0) or m.lc ~= nil or m.ib ~= nil))
+	return lead ~= nil or (m ~= nil and (m.cs ~= nil or (type(m.pr) == "table" and m.pr.cid ~= nil) or (type(m.ob) == "table" and #m.ob > 0) or m.lc ~= nil or m.ib ~= nil))
 end
 
 -- ---------- live server wiring (one line in Main.server.lua) ----------
@@ -679,7 +808,7 @@ function C.Roblox(E)
 	end)
 	local Players = game:GetService("Players")
 	Players.PlayerRemoving:Connect(function(p)
-		C.RT[p.UserId] = nil
+		C.RT[p.UserId], C.SV[p.UserId], C.PS[p.UserId] = nil, nil, nil -- the leave save covers an owed ruling save
 	end)
 	-- keep: share of the full budget (60 + 10 per player a minute) to leave unspent
 	local function budget(kind, keep)
@@ -731,11 +860,24 @@ function C.Roblox(E)
 	-- saves states[p] and returns true only on a successful SetAsync)
 	local function ctx(p, s)
 		local function alive()
-			return E.st[p] == s
+			return E.st[p] == s and p.Parent ~= nil -- p.Parent: a player who left (PlayerRemoving's save still yielding) is gone
 		end
-		return { uid = p.UserId, name = p.Name, now = os.time(), clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
+		local c = { uid = p.UserId, name = p.Name, now = os.time(), tm = os.time, clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
 			return alive() and E.sv ~= nil and E.sv(p) == true and alive() -- alive again: E.sv yields
 		end }
+		-- an owed ruling save: retried every C.SVGAP s while owed and the player is here (a few tries; the sweep and the leave
+		-- save cover the rest)
+		c.later = function()
+			task.spawn(function()
+				for _ = 1, 3 do
+					task.wait(C.SVGAP)
+					if not (C.PS[p.UserId] and alive()) or C.Flush(ctx(p, s)) then
+						return
+					end
+				end
+			end)
+		end
+		return c
 	end
 	local function report(p, s, log)
 		for _, l in ipairs(log) do
