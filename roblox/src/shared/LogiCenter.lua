@@ -286,7 +286,7 @@ function LC.Day(s, log, day)
 			R.sp += lost
 			if lost >= 1 then
 				table.insert(log, ("Food spoiled in your %s logistics center: $%d lost. Cold storage stops this"):format(c.name, math.floor(lost)))
-				lg(L, ("Food spoiled: $%d lost%s. Cold storage stops this"):format(math.floor(lost), L.staff > 0 and (" (staff saved %d%%)"):format(math.floor((1 - sm) * 100 + 0.5)) or ""))
+				lg(L, ("Food spoiled: $%d lost%s. Cold storage stops this"):format(math.floor(lost), (L.staff or 0) > 0 and (" (staff saved %d%%)"):format(math.floor((1 - sm) * 100 + 0.5)) or ""))
 			end
 		end
 		local sec = L.upg.sec or 0

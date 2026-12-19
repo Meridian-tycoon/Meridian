@@ -89,6 +89,8 @@ local LC = load(lcSrc, "LogiCenter", {
 	Sites = { GovWhy = function(s, g) return (g == "launches" or not s.govok) and "no government buyer" or nil end },
 	Gov = { SiteLaw = function() return 1 end },
 	Supermarket = SMstub,
+	LcOps = { Log = function() end, Day = function() return 1, 0 end, Install = function() end, Drop = function() end, Tick = function() end }, -- wave 6: staff / contracts (tested in test_lcops.luau)
+	Civil = { Unh = function() return false end },
 })
 
 for _, n in ipairs({ "HubPol", "Pick", "SetPol" }) do

@@ -25,6 +25,7 @@ local function one()
 end
 local HQOK, GOVLIC, SITELAW = true, false, 1
 local Mods = {
+	LcOps = { Log = function() end, Day = function() return 1, 0 end, Install = function() end, Drop = function() end, Tick = function() end }, -- wave 6 (test_lcops.luau)
 	GameData = Data,
 	Config = { DaySeconds = 3600, SellSpread = 1, BuyMarkup = 1.15, MaxBusinessesPerPlayer = 60 },
 	Council = { Up = one },
