@@ -37678,8 +37678,9 @@ return R
 -- Record: DataStore "meridia_lock_v1", key "l<UserId>", value { j = server id, t = os.time of last write }.
 -- Every write is an UpdateAsync, so two servers can never both win the lock.
 --   Acquire(uid, cancel, loading) -> token or false. Takes the lock unless another server holds a live one (t less than TTL s ago) or this
---                 server is still closing the same player's last session (Closing .. Release: its last save lands first, so the
---                 rejoin never loads stale data); while blocked it retries every RETRY s for up to WAIT s, then returns false
+--                 server still has an older session of the same player open (not yet released: Closing .. Release, or a rejoin
+--                 whose PlayerAdded fires before the old PlayerRemoving; its last save lands first, so the rejoin never loads
+--                 stale data); while blocked it retries every RETRY s for up to WAIT s, then returns false
 --                 (Main kicks). cancel() true (player gone) stops it: false, no lock left. Each Acquire starts a new session (token);
 --                 loading = true: PlayerAdded's session, loading until Loaded.
 --   Held(uid [, tok]) true while the current session holds it (tok given: only that session); false once lost or released.
@@ -37690,6 +37691,8 @@ return R
 --   Loaded(uid, tok) PlayerAdded is done loading; false = the player already left (do the exit path instead).
 --   Beat()        every BEAT s rewrites t for every held uid (a transform that cancels unless that session still holds it);
 --                 finding another server's live lock marks the uid lost and calls onLost(uid) (Main kicks the player).
+--                 A session still loading (or closing) after STUCK s is released and onLost(uid) called, so a loader or a
+--                 PlayerRemoving that errored or hangs never holds the lock forever.
 -- Fail open: no DataStore (Studio without API access) or a request that errors = the lock counts as held (warned at most every
 -- WARNGAP s), so the game
 -- keeps working exactly as before this module; a heartbeat error never marks a lock lost.
@@ -37705,6 +37708,7 @@ L.RETRY = 2 -- s between tries while another server holds it
 L.WAIT = 25 -- s to wait for the other server to release before giving up
 L.SKEW = 600 -- a stamp up to this far ahead of our clock is live; further ahead is junk (free)
 L.WARNGAP = 30 -- s between fail-open warnings
+L.STUCK = 120 -- s a session may stay loading (Acquire .. Loaded) or closing (Closing .. Release) before the heartbeat frees it
 
 -- server id: the JobId; in Studio (empty JobId) "studio-" plus a per-session random suffix, so two Studio sessions exclude each other
 function L.Id(job, rnd)
@@ -37732,8 +37736,9 @@ end
 -- o = { ds (DataStore or nil), id (server id), now (function -> s), wait (function(s)), warn (function), onLost (function(uid)) }
 function L.new(o)
 	-- sess[uid] = current session token, held[uid] = true / false (lost) / nil, want[uid] = Acquires in progress,
-	-- pending[uid] = token being closed, loading[uid] = token still in PlayerAdded, deferred[uid] = token whose Release waits for it
-	local self = { held = {}, want = {}, sess = {}, pending = {}, loading = {}, deferred = {}, failOpen = o.ds == nil, onLost = o.onLost }
+	-- pending[uid] = token being closed, loading[uid] = token still in PlayerAdded, deferred[uid] = token whose Release waits for it,
+	-- at[uid] = when the current session started loading or closing (STUCK check)
+	local self = { held = {}, want = {}, sess = {}, pending = {}, loading = {}, deferred = {}, at = {}, failOpen = o.ds == nil, onLost = o.onLost }
 	local ds, me, now, wait = o.ds, o.id, o.now, o.wait
 	local wrn, lastW, n = o.warn or function() end, -math.huge, 0
 	local function note(err)
@@ -37775,13 +37780,14 @@ function L.new(o)
 				return false
 			end
 			local r = "locked"
-			if not self.pending[uid] then
+			-- an older session of this uid still open on this server (closing, or its PlayerRemoving not fired yet): wait for its Release
+			if not self.pending[uid] and self.held[uid] == nil then
 				r = self.failOpen and "ok" or try(uid)
 			end
 			if r ~= "locked" then -- "ok", or "err" = fail open
 				n += 1
 				local tok = n
-				self.sess[uid], self.held[uid], self.loading[uid], self.deferred[uid] = tok, true, loading and tok or nil, nil
+				self.sess[uid], self.held[uid], self.loading[uid], self.deferred[uid], self.at[uid] = tok, true, loading and tok or nil, nil, now()
 				self.want[uid] -= 1
 				if cancel and cancel() then -- left while the request ran: give it back
 					self.Release(uid, tok, true)
@@ -37801,12 +37807,12 @@ function L.new(o)
 	end
 	function self.Closing(uid, tok)
 		if tok and self.sess[uid] == tok and self.held[uid] ~= nil then
-			self.pending[uid] = tok
+			self.pending[uid], self.at[uid] = tok, now()
 		end
 	end
 	function self.Loaded(uid, tok)
-		if self.deferred[uid] == tok then
-			return false
+		if self.deferred[uid] == tok or self.sess[uid] ~= tok or self.held[uid] == nil then
+			return false -- left meanwhile, or released as stuck (no lock: never play unsaved)
 		end
 		if self.loading[uid] == tok then
 			self.loading[uid] = nil
@@ -37853,6 +37859,19 @@ function L.new(o)
 		end
 	end
 	function self.Beat()
+		local st = {}
+		for uid, tok in pairs(self.sess) do
+			if self.held[uid] ~= nil and (self.loading[uid] == tok or self.pending[uid] == tok) and now() - (self.at[uid] or now()) >= L.STUCK then
+				table.insert(st, { uid, tok })
+			end
+		end
+		for _, e in ipairs(st) do
+			wrn("Meridia: save session stuck loading or closing for", e[1], "- releasing its lock")
+			self.Release(e[1], e[2], true)
+			if self.onLost then
+				pcall(self.onLost, e[1])
+			end
+		end
 		if self.failOpen then
 			return
 		end
@@ -45567,90 +45586,98 @@ Players.PlayerAdded:Connect(function(player)
 			return not player.Parent
 		end, true)
 		if not tok then
-			return player.Parent and player:Kick("Your save is open on another server. Wait a minute and rejoin.")
+			return player.Parent and player:Kick("Your save is still closing on another server. Wait a few seconds and rejoin.")
 		end
 		player:SetAttribute("SLk", tok)
-		local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
-		local prev, okL = nil, false
-		if store then
-			okL = pcall(function()
-				DataStoreService:GetDataStore("meridia_off_v1"):UpdateAsync("o" .. player.UserId, function(old)
-					prev = old
-					return O.Led(old, now)
+		local okP, e = pcall(function()
+			local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
+			local prev, okL = nil, false
+			if store then
+				okL = pcall(function()
+					DataStoreService:GetDataStore("meridia_off_v1"):UpdateAsync("o" .. player.UserId, function(old)
+						prev = old
+						return O.Led(old, now)
+					end)
 				end)
-			end)
-		end
-		if not player.Parent then
-			return SL.Release(player.UserId, tok, true)
-		end
-		local d, capped = 0, false
-		if okL then
-			d, capped = O.Span(s, now, prev)
-		end
-		if d > 0 then
-			-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
-			local function copy(v)
-				if type(v) ~= "table" then
-					return v
-				end
-				local o = {}
-				for k, x in pairs(v) do
-					o[copy(k)] = copy(x)
-				end
-				return o
 			end
-			local before = copy(s)
-			local okR, r = pcall(O.Run, s, d, {
-				inc = function(x)
-					return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
-				end,
-				shops = function(x, h)
-					Retail.Step(x, h)
-					Companies.Acc(x, h)
-				end,
-				bal = function(x)
-					local b = 0
-					for _, co in ipairs(Companies.State(x).l) do
-						b += co.bal or 0
-					end
-					return b
-				end,
-				space = Space.Acc,
-				upk = HQ.TotalUpkeep,
-				tax = function(x, h)
-					local reg, un = HQ.Taxable(x, true)
-					local t = HQ.State(x).tax
-					t.reg += reg * h
-					t.unreg += un * h
-				end,
-				hour = Bank.Hour,
-				yield = task.wait, -- every O.YIELD simulated hours
-			})
-			if okR then
-				local okC, err = pcall(function()
-					Bank.CardCover(s)
-					local line = O.Line(d, r, capped)
-					if line then
-						logLine(s, line)
-					end
-				end)
-				if not okC then
-					warn("Meridia: offline catch-up summary failed for", player.Name, err)
-				end
-			else
-				warn("Meridia: offline catch-up failed for", player.Name, "- no pay for the time away:", r)
-				s = before
+			if not player.Parent then
+				return SL.Release(player.UserId, tok, true)
 			end
-		end
-		s.offT = now
-		if not player.Parent or not SL.Loaded(player.UserId, tok) then
-			-- left during the catch-up (it yields): PlayerRemoving found no state and left the lock to us; save here and drop it
+			local d, capped = 0, false
+			if okL then
+				d, capped = O.Span(s, now, prev)
+			end
+			if d > 0 then
+				-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
+				local function copy(v)
+					if type(v) ~= "table" then
+						return v
+					end
+					local o = {}
+					for k, x in pairs(v) do
+						o[copy(k)] = copy(x)
+					end
+					return o
+				end
+				local before = copy(s)
+				local okR, r = pcall(O.Run, s, d, {
+					inc = function(x)
+						return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
+					end,
+					shops = function(x, h)
+						Retail.Step(x, h)
+						Companies.Acc(x, h)
+					end,
+					bal = function(x)
+						local b = 0
+						for _, co in ipairs(Companies.State(x).l) do
+							b += co.bal or 0
+						end
+						return b
+					end,
+					space = Space.Acc,
+					upk = HQ.TotalUpkeep,
+					tax = function(x, h)
+						local reg, un = HQ.Taxable(x, true)
+						local t = HQ.State(x).tax
+						t.reg += reg * h
+						t.unreg += un * h
+					end,
+					hour = Bank.Hour,
+					yield = task.wait, -- every O.YIELD simulated hours
+				})
+				if okR then
+					local okC, err = pcall(function()
+						Bank.CardCover(s)
+						local line = O.Line(d, r, capped)
+						if line then
+							logLine(s, line)
+						end
+					end)
+					if not okC then
+						warn("Meridia: offline catch-up summary failed for", player.Name, err)
+					end
+				else
+					warn("Meridia: offline catch-up failed for", player.Name, "- no pay for the time away:", r)
+					s = before
+				end
+			end
+			s.offT = now
+			if not player.Parent or not SL.Loaded(player.UserId, tok) then
+				-- left during the catch-up (it yields): PlayerRemoving found no state and left the lock to us; save here and drop it
+				states[player] = s
+				save(player)
+				states[player] = nil
+				return SL.Release(player.UserId, tok, true)
+			end
 			states[player] = s
-			save(player)
+		end)
+		if not okP then
+			warn("Meridia: load failed for", player.Name, e)
+			SL.Release(player.UserId, tok, true)
 			states[player] = nil
-			return SL.Release(player.UserId, tok, true)
+			return player.Parent and player:Kick("Something went wrong loading your save. Please rejoin.")
 		end
-		states[player] = s
 	end
 	push(player)
 end)
@@ -45762,7 +45789,7 @@ do
 			now = os.time(),
 			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s or not SL.Held(player.UserId) then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -45897,7 +45924,8 @@ end
 
 local civLeave -- (player, s): writes the player's queued shared fallout / rebuild-job ops; set by the shared fallout loop below
 Players.PlayerRemoving:Connect(function(player)
-	local s0, tk = states[player], player:GetAttribute("SLk") or 0
+	local s0 = states[player]
+	local tk = player:GetAttribute("SLk") or 0
 	SL.Closing(player.UserId, tk) -- a rejoin here waits for this save
 	if civLeave and s0 then
 		pcall(civLeave, player, s0)
@@ -46242,7 +46270,7 @@ do
 			devPending = Economy.DevPending,
 			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s or not SL.Held(player.UserId) then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -46413,16 +46441,10 @@ do
 	end)
 end
 
--- Player markets (Shared/PMarket.lua): goods (web gxList / gxBuy / gxCancel / gxClaim, Firestore gdask / gdsale), ore (oxList /
--- oxBuy / oxCancel / oxClaim, oreask / oresale) and fuel (foEnsure / foOrder, fuelsell / fuelord). Lots live in the MemoryStore
--- sorted map "meridia_pmkt_v1" keyed "<kind>:<TMAX - listed at>-<uid>-<GUID>" (kind gd, ore or fu; key order = newest first), so
--- UpdateAsync makes a buy atomic (no double sale); seller payouts go to a per-seller inbox in DataStore "meridia_pmkt_v1" (key
--- "p<UserId>", same format and Deliver as Send Money). Each kind's board (PM.KB: gd newest 200 in at most 5 range reads of 100
--- every 60 s; ore newest 80 / fuel newest 30 in one read of 100 every 120 s; see PM.KB for the request-unit budget) is mirrored to
--- ReplicatedStorage.PMKT / PMKT_ore / PMKT_fu (JSON), or sooner after an action on that kind (never more than once per PM.KB.soon
--- s per kind); no board reads while
--- the server has no players; availability to PMktOk. Every player with lots, purchases or payouts is swept every
--- 30 s (their inbox every 5 min otherwise). Like Send Money, nothing runs in a player's first Online.JOIN seconds (joinSyncing).
+-- Player markets (Shared/PMarket.lua): goods (web gxList / gxBuy / gxCancel / gxClaim), ore (oxList / oxBuy / oxCancel / oxClaim)
+-- and fuel (foEnsure / foOrder). Lots live in the MemoryStore sorted map "meridia_pmkt_v1" (UpdateAsync makes a buy atomic); payouts
+-- go to a per-seller DataStore inbox (key "p<UserId>", as Send Money). Boards (PM.KB budget) are mirrored to ReplicatedStorage.PMKT /
+-- PMKT_ore / PMKT_fu (JSON); none read while the server is empty. Nothing runs in a player's first Online.JOIN s (joinSyncing).
 -- Studio without API services: every call is pcall'd and the app says the market is unavailable here.
 do
 	local PM = More.mods.pmkt
@@ -46494,7 +46516,7 @@ do
 			end,
 			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s or not SL.Held(player.UserId) then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -46777,7 +46799,7 @@ do
 				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 			end,
 			save = function()
-				if not store or states[player] ~= s or not SL.Held(player.UserId) then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -47103,7 +47125,7 @@ do
 			end,
 			devPending = Economy.DevPending,
 			save = function()
-				if not store or states[player] ~= s or not SL.Held(player.UserId) then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					warn("Meridia: grant save skipped for", player.Name, "(no DataStore or the save is no longer loaded)")
 					return false
 				end
@@ -47196,7 +47218,7 @@ do
 			end,
 			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s or not SL.Held(player.UserId) then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
