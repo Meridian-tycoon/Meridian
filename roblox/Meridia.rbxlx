@@ -11126,7 +11126,7 @@ function D.props(body, ctx)
 		local cty = Data.Cities[pj.city]
 		local stg = RE.Stages(pj)
 		local why = RE.Why and RE.Why(s, pj)
-		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Rent(pj, s)), money(RE.Val(pj, s))) or ("Stage %d/%d · %d%% · %s"):format(pj.s, stg, math.floor((pj.p or 0) * 100), why or "building")
+		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Paid(pj, s)), money(RE.Val(pj, s))) or ("Stage %d/%d · %d%% · %s"):format(pj.s, stg, math.floor((pj.p or 0) * 100), why or "building")
 		if pj.done then
 			item(c, ("%s %s · %s"):format(T.i or "🏢", T.n or pj.k, cty and cty.name or "?"), sub, "Upgrade · " .. money(RE.UpCost(pj)), function()
 				ctx.act("sky", "upg", pj.id)
@@ -25157,15 +25157,38 @@ function Life.JobsIn(cityIndex)
 	end
 	return out
 end
--- web lifeIncome (1921): wages only while you are in the job's city and not on a trip (or in prison)
-function Life.AtWork(s)
-	local here = s.loc and s.loc.city or (s.home and s.home.city) or (s.shops and s.shops[1] and s.shops[1].city) or (s.biz and s.biz[1] and s.biz[1].city) or 1
-	return s.job ~= nil and not (s.jail and s.jail["until"] > os.time()) and not s.trip and here == s.job.city
+-- web lifeIncome (1921): wages only while you are in the job's city and not on a trip (or in prison). at = the time being
+-- simulated (offline catch-up; default now): a trip whose arrival is <= at counts as landed in trip.to (web accrue runs runTrip first).
+function Life.Here(s, at)
+	local t = s.trip
+	if t and (t.arr or math.huge) <= (at or os.time()) then
+		return t.to, nil
+	end
+	return s.loc and s.loc.city or (s.home and s.home.city) or (s.shops and s.shops[1] and s.shops[1].city) or (s.biz and s.biz[1] and s.biz[1].city) or 1, t
 end
--- Money per real hour from your job minus rent (like lifeIncome()).
-function Life.Income(s)
+function Life.AtWork(s, at)
+	local here, trip = Life.Here(s, at)
+	return s.job ~= nil and not (s.jail and s.jail["until"] > (at or os.time())) and not trip and here == s.job.city
+end
+-- Phone line when you have a job but earn nothing because you are elsewhere (nil when at work or no job)
+function Life.AwayLine(s)
+	if not s.job or Life.AtWork(s) then
+		return nil
+	end
+	local here, trip = Life.Here(s)
+	local jc = Data.Cities[s.job.city] and Data.Cities[s.job.city].name or "?"
+	if s.jail and s.jail["until"] > os.time() then
+		return "You're not at work: you're in prison. No wages until you're out."
+	end
+	if trip then
+		return ("You're not at work: you're travelling to %s, your job is in %s. No wages until you're back."):format(Data.Cities[trip.to] and Data.Cities[trip.to].name or "?", jc)
+	end
+	return ("You're not at work: you're in %s, your job is in %s. Travel back to earn wages."):format(Data.Cities[here] and Data.Cities[here].name or "?", jc)
+end
+-- Money per real hour from your job minus rent (like lifeIncome()). at: see AtWork.
+function Life.Income(s, at)
 	local v = 0
-	if Life.AtWork(s) then
+	if Life.AtWork(s, at) then
 		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * Life.RankMult(s) * require(script.Parent:WaitForChild("Personal")).HappyMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then
@@ -31154,7 +31177,8 @@ O.Fmt = fmtMoney
 
 -- d seconds away (from O.Span). ctx: inc(s) personal cash per hour (may be negative); shops(s, h); bal(s) company balances;
 -- space(s, h); upk(s) HQ upkeep per hour; tax(s, h); hour(s) -> log lines (Bank.Hour); yield() called every O.YIELD simulated
--- hours (task.wait on the server; tests leave it out). Missing callbacks are skipped.
+-- hours (task.wait on the server; tests leave it out); t0 = start of the window (os.time() - d): inc then gets the simulated
+-- time of each hour so a trip that lands while away starts paying wages from its arrival. Missing callbacks are skipped.
 -- Returns { got, cost, hrs, stopped, log }: got = income (cash + company accounts), cost = upkeep and bank charges.
 function O.Run(s, d, ctx)
 	ctx = ctx or {}
@@ -31174,7 +31198,7 @@ function O.Run(s, d, ctx)
 		local c0, b0 = s.cash, bal(s)
 		-- income first (web saleTick), then upkeep and tax
 		if ctx.inc then
-			local v = tonumber(ctx.inc(s)) or 0
+			local v = tonumber(ctx.inc(s, ctx.t0 and ctx.t0 + done * 3600)) or 0
 			if v == v then
 				s.cash += v * h
 			end
@@ -36107,11 +36131,14 @@ function RE.Rent(pj, s)
 	end
 	return T.rent * P(c) * RE.DEMAND[c.size or 3] * RE.U.r ^ math.min(RE.U.max, pj.u or 0) * RE.OCC * m
 end
+-- web skyRent (2326): the rent one building pays you per hour, rent law included (what RE.Income adds up and the UI shows)
+function RE.Paid(pj, s)
+	return RE.Rent(pj, s) * require(Shared:WaitForChild("Gov")).RentLaw(s, city(pj))
+end
 function RE.Income(s)
 	local t = 0
-	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, pj in ipairs((s.sky or {}).l or {}) do
-		t += RE.Rent(pj, s) * Gov.RentLaw(s, city(pj))
+		t += RE.Paid(pj, s)
 	end
 	return t
 end
@@ -40947,7 +40974,7 @@ function UG.Act(s, a, x, isDev)
 			J.bail = math.floor(J.bail * 0.5 + 0.5)
 			return true, "Your lawyer got the sentence cut"
 		end
-		return false, "Appeal denied"
+		return true, "Appeal denied: the sentence stands (the lawyer is paid)"
 	end
 	if UG.Jailed(s) and not isDev then
 		return false, "Not from prison"
@@ -40974,7 +41001,7 @@ function UG.Act(s, a, x, isDev)
 			local got, h = UG.Arrest(s, j.reason, j.sev, c, nil, isDev)
 			if got then
 				u.rep = math.max(0, u.rep - 3)
-				return false, ("Arrested for %s: %d h in prison (bail %s)"):format(j.reason, math.floor(h + 0.5), money(s.jail.bail))
+				return false, ("Arrested for %s: %d h in prison (bail %s)"):format(j.reason, math.floor(h + 0.5), money((UG.Fees(s))))
 			end
 			return false, "It went wrong. You got away, barely."
 		end
@@ -45269,6 +45296,13 @@ task.spawn(function()
 			do
 				local tl = {}
 				Travel.Tick(s, tl)
+				local aw = Life.AwayLine(s)
+				if aw and s.job and not s.awayN and not s.trip then
+					s.awayN = true
+					table.insert(tl, aw)
+				elseif not aw then
+					s.awayN = nil
+				end
 				for _, line in ipairs(tl) do
 					logLine(s, line)
 					notice(player, line)
@@ -45867,8 +45901,9 @@ Players.PlayerAdded:Connect(function(player)
 				end
 				local before = copy(s)
 				local okR, r = pcall(O.Run, s, d, {
-					inc = function(x)
-						return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
+					t0 = now - math.min(d, O.CAP),
+					inc = function(x, t)
+						return Life.Income(x, t) - Economy.LandRent(x) + RealEstate.Income(x)
 					end,
 					shops = function(x, h)
 						Retail.Step(x, h)
@@ -49326,7 +49361,7 @@ local function shopPage(parent, ci)
 				local r = row(parent, n)
 				local why = RE.Why(state, pj)
 				if pj.done then
-					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Rent(pj, state))), 14, T.own, BOLD, 1)
+					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state))), 14, T.own, BOLD, 1)
 				else
 					local st = RE.Stages(pj)[pj.s]
 					local extra = ""
@@ -50751,6 +50786,9 @@ local function lifePage(parent, ci)
 		local r = row(parent, 201)
 		text(r, ("%s · %s"):format(j.name, jc.name), 14, T.ink, BOLD, 1)
 		text(r, ("Earning %s/hr"):format(money(Life.Wage(j, jc) * Life.WageMult(s))), 12, T.good, SANS, 2)
+		if Life.AwayLine(s) then
+			text(parent, Life.AwayLine(s), 13, T.bad or T.muted, SANS, 201)
+		end
 		pill(buttonRow(r, 3), "Quit", "chip", function()
 			act("quit")
 		end)
