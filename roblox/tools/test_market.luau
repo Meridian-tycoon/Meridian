@@ -54,6 +54,7 @@ do
 	check("after 5 min: can start again", M.RplGo(m, T0 + 301) and m.xb2.t0 == T0 + 301)
 	local m2 = MK()
 	check("adopt a rally still running elsewhere", M.RplGo(m2, T0 + 40, T0) and m2.xb2.t0 == T0)
+	check("adopt: lf = factor at adoption (web mkwAdopt, no jump)", math.abs(m2.xb2.lf - M.RplF({ t0 = T0 }, T0 + 40)) < 1e-9 and m2.xb2.lf > 1)
 	local m3 = MK()
 	check("adopt: a finished rally is ignored", not M.RplGo(m3, T0 + 400, T0) and m3.xb2 == nil)
 	check("adopt: far-future start refused", not M.RplGo(m3, T0, T0 + 3600) and m3.xb2 == nil)

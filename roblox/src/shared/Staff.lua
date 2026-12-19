@@ -99,9 +99,30 @@ S.OFEV = { log = "found a bulk supplier: restocking at cost", space = "can book 
 	air = "found a fuel deal with a refinery", mkt = "pitches a viral campaign", hr = "wants to run a training week so every desk runs smoother", exch = "can sign a market-maker deal to pull in more volume",
 	cfo = "can refinance your loans at a better rate", rnd = "wants to run a lab sprint", sec = "can hire extra guards for your sites", re = "found tenants willing to pay a premium", nrg = "can run the rigs on overtime", law = "wants to retain a top law firm" }
 S.OFEVD, S.OFEVX = 7, 12
--- web ofEvCost: max(1000, round(max(pay x 5, gain x 3) / 1000) x 1000); Roblox has no per-head gain figure, so pay x 5
-function S.EvCost(s, k)
-	return math.max(1000, math.floor(S.Pay(s, k) * 5 / 1000 + 0.5) * 1000)
+-- web ofGain: HR = 15% of every other head's base wage; the rest = what the head saved today (ofSav tally, S.SavT). The web's
+-- live figures for Marketing / Exchange / Real Estate / Energy (shop profit, exchange boost, rent, rigs) are not worked out here: 0.
+function S.Gain(s, k, now)
+	if not S.Has(s, k) then
+		return 0
+	end
+	if k == "hr" then
+		local v = 0
+		for x in pairs(s.off.d) do
+			if x ~= "hr" and S.Has(s, x) then
+				v += S.Pay(s, x) / 0.85 * 0.15
+			end
+		end
+		return v
+	end
+	if k == "mkt" or k == "exch" or k == "re" or k == "nrg" then
+		return 0
+	end
+	return (S.SavT(s, k, now))
+end
+-- web ofEvCost: max(1000, round(max(pay x 5, gain x 3) / 1000) x 1000)
+function S.EvCost(s, k, now)
+	local g = math.max(0, tonumber(S.Gain(s, k, now)) or 0)
+	return math.max(1000, math.floor(math.max(S.Pay(s, k) * 5, g * 3) / 1000 + 0.5) * 1000)
 end
 local function gap(s, base)
 	return base * DAY * (0.75 + math.random() * 0.5)
@@ -125,7 +146,7 @@ function S.AskTick(s, o, log, now, dev)
 			end
 			if #free > 0 then
 				local k = free[math.random(#free)]
-				o.ev = { k = k, at = now, c = S.EvCost(s, k) }
+				o.ev = { k = k, at = now, c = S.EvCost(s, k, now) }
 				table.insert(log, ("💼 %s %s. Answer in the Office."):format(o.d[k].nm, S.OFEV[k]))
 			end
 		end

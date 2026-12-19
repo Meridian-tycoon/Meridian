@@ -167,6 +167,10 @@ do
 	local log = {}
 	RE.Tick(s, 5, log, clock)
 	check("rad: no progress", pj.p == 0)
+	local pjs = site(0)
+	pjs.sk = 3
+	RE.Tick(state(pjs), 2, {}, clock)
+	check("rad: strike clock still runs out (web pj.sk end time)", pjs.sk == 1 and pjs.p == 0, pjs.sk)
 	W.unh[ci] = nil
 	W.storm[c.name] = true
 	check("storm on foundations -> storm", RE.Why(s, pj, clock) == "storm")

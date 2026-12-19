@@ -420,7 +420,33 @@ do
 	sh.loc = a
 	local before = s.cash
 	D.Tick(s, {}, ctx())
+	check("home with no cargo: docks, repeat kept, no new leg (web shpRep only after a sale)", sh.rp == true and sh.to == nil and sh.loc == 0 and s.cash <= before)
+	sh.to, sh.eta, sh.loc = 0, clock - 1, a
+	sh.cg = { q = 1, g = "Spice", v = 0, c = 0 }
+	D.Tick(s, {}, ctx())
 	check("no fuel: run stops, nothing charged at Sol", not sh.rp and sh.to == nil and s.cash <= before)
+	-- web shpRep: a route into another galaxy stops at Sol
+	do
+		local far
+		for id, sy in pairs(D.BY) do
+			if sy.gi == 2 and sy.sp then
+				far = id
+				break
+			end
+		end
+		if far then
+			s.cash = 1e15
+			sh.rp, sh.rt = true, far
+			sh.to, sh.eta, sh.loc = 0, clock - 1, a
+			sh.cg = { q = 1, g = "Spice", v = 0, c = 0 }
+			local lg = {}
+			D.Tick(s, lg, ctx())
+			check("route into another galaxy: repeat stops", not sh.rp and sh.to == nil and (lg[#lg] or ""):find("another galaxy", 1, true) ~= nil, lg[#lg])
+			sh.rt = a
+		else
+			check("galaxy 2 system with a species", false)
+		end
+	end
 	-- toggle off
 	sh.rp = true
 	local okOff, mOff = D.Act(s, ctx(), "rep", 1)

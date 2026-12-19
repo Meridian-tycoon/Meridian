@@ -245,10 +245,7 @@ function C.CityMult(s, ci)
 		m *= math.clamp(1 + 2 * (C.PopRatio(s, c.country) - 1), 0.8, 1.1)
 	end
 	if s.dmg and s.dmg[tostring(ci)] then
-		local l = C.DmgLvl(s, ci)
-		if l > 0 then
-			m *= require(Shared:WaitForChild("Staff")).SecK(s, math.max(0.05, 1 - C.DMG.out * l * (s.dmg[tostring(ci)].own and C.DMG.ownHit or 1)))
-		end
+		m *= C.DmgMult(s, ci) -- web dmgMult: the Security head cuts the damage level (max(.1, 1 - .3 x level))
 	end
 	return m
 end

@@ -1641,6 +1641,9 @@ local function depotList(parent, cityIndex)
 			Interior.lcCity = cityIndex
 			enterBtn(r, 6, "📦 Enter logistics center", "lc", "📦 Logistics center · " .. Data.Cities[cityIndex].name)
 			local br = buttonRow(r, 2)
+			pill(br, "📍 Move", "ghost", function() -- web lcmove: pick a new spot in the city's streets
+				require(Shared:WaitForChild("ShopPos")).Start({ id = "lc:" .. cityIndex, city = cityIndex, lc = true }, act, showToast)
+			end)
 			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()
 				act("lcup", cityIndex)
 			end)
@@ -3785,7 +3788,7 @@ local function renderPhone(target, appKey, plain)
 				for dir = 1, -1, -2 do
 					n += 1
 					section(body, dir > 0 and "Upcoming launches" or "Recent launches", n)
-					for _, e in ipairs(Space.Feed(now, 8, dir)) do
+					for _, e in ipairs(Space.Feed(now, 10, dir)) do
 						n += 1
 						text(body, ("%s · %s · %s · %s"):format(os.date("%H:%M", e.t), dir > 0 and Space.In(e.t, now) or Space.Ago(e.t, now), e.a, spy and (Space.T[e.ty][2] .. " " .. Space.T[e.ty][1] .. (dir > 0 and " · scheduled" or e.ok and " · success" or " · failed")) or (dir > 0 and "classified · scheduled" or "classified · launched")), 12, T.muted, SANS, n)
 					end

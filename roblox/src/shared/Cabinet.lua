@@ -26,7 +26,7 @@ local Data = req("GameData")
 
 local CB = { KEY = "cab", APP = { "cabinet", "Cabinet", "7f1d1d", "🏛️" } }
 CB.SEATS = { 6, 3, 1 } -- web CAB (index 0..2 there, office 1..3 here)
-CB.C = { billHrs = 24 * 3600, warWin = 0.42, warCost = 0.5, maxFund = 1e12, open = 8, keep = 20, min = 1000, opKeep = 400 * 86400, opMax = 300 * 86400, cabA = 60 }
+CB.C = { billHrs = 24 * 3600, warWin = 0.42, warCost = 0.5, maxFund = 1e12, open = 8, keep = 20, min = 1000, opKeep = 400 * 86400, opMax = 300 * 86400, cabA = 60, opCap = 20000 }
 CB.W = { max = 2, win = 60 } -- writes per player per rolling minute
 CB.Back = { 5, 15, 60, 300 }
 CB.FUNDS = { "war", "arms", "wto" }
@@ -319,6 +319,15 @@ function CB.TOp(old, op, uid, now)
 	local had = doc.ops[op.id]
 	if had then
 		return nil, had
+	end
+	-- Roblox only: the doc is one DataStore key (4 MB). An op result is ~80-110 bytes of JSON (GUID key + {a, t[, why]}), so 20,000
+	-- kept results are ~2 MB; past that new money ops are refused (nothing stored, the save refunds / cancels) until old ones age out.
+	local n = 0
+	for _ in pairs(doc.ops) do
+		n += 1
+	end
+	if n >= CB.C.opCap then
+		return nil, { a = 0, why = "the treasury is busy: try again later" }
 	end
 	-- stale op rule: results are kept opKeep (400 d) and an op older than opMax (300 d) with no stored result is refused, never applied
 	-- (a deposit is refunded, a withdrawal or bill run cancelled). opMax < opKeep, so an op that WAS applied still finds its result above

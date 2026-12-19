@@ -9869,7 +9869,7 @@ local Data = req("GameData")
 
 local CB = { KEY = "cab", APP = { "cabinet", "Cabinet", "7f1d1d", "🏛️" } }
 CB.SEATS = { 6, 3, 1 } -- web CAB (index 0..2 there, office 1..3 here)
-CB.C = { billHrs = 24 * 3600, warWin = 0.42, warCost = 0.5, maxFund = 1e12, open = 8, keep = 20, min = 1000, opKeep = 400 * 86400, opMax = 300 * 86400, cabA = 60 }
+CB.C = { billHrs = 24 * 3600, warWin = 0.42, warCost = 0.5, maxFund = 1e12, open = 8, keep = 20, min = 1000, opKeep = 400 * 86400, opMax = 300 * 86400, cabA = 60, opCap = 20000 }
 CB.W = { max = 2, win = 60 } -- writes per player per rolling minute
 CB.Back = { 5, 15, 60, 300 }
 CB.FUNDS = { "war", "arms", "wto" }
@@ -10162,6 +10162,15 @@ function CB.TOp(old, op, uid, now)
 	local had = doc.ops[op.id]
 	if had then
 		return nil, had
+	end
+	-- Roblox only: the doc is one DataStore key (4 MB). An op result is ~80-110 bytes of JSON (GUID key + {a, t[, why]}), so 20,000
+	-- kept results are ~2 MB; past that new money ops are refused (nothing stored, the save refunds / cancels) until old ones age out.
+	local n = 0
+	for _ in pairs(doc.ops) do
+		n += 1
+	end
+	if n >= CB.C.opCap then
+		return nil, { a = 0, why = "the treasury is busy: try again later" }
 	end
 	-- stale op rule: results are kept opKeep (400 d) and an op older than opMax (300 d) with no stored result is refused, never applied
 	-- (a deposit is refunded, a withdrawal or bill run cancelled). opMax < opKeep, so an op that WAS applied still finds its result above
@@ -11328,10 +11337,7 @@ function C.CityMult(s, ci)
 		m *= math.clamp(1 + 2 * (C.PopRatio(s, c.country) - 1), 0.8, 1.1)
 	end
 	if s.dmg and s.dmg[tostring(ci)] then
-		local l = C.DmgLvl(s, ci)
-		if l > 0 then
-			m *= require(Shared:WaitForChild("Staff")).SecK(s, math.max(0.05, 1 - C.DMG.out * l * (s.dmg[tostring(ci)].own and C.DMG.ownHit or 1)))
-		end
+		m *= C.DmgMult(s, ci) -- web dmgMult: the Security head cuts the damage level (max(.1, 1 - .3 x level))
 	end
 	return m
 end
@@ -15238,6 +15244,9 @@ function CM.Install(deps)
 		for _, it in ipairs(items or {}) do
 			local e = it.value
 			if CM.DirValid(e, now) then
+				if (e.pk or e.sy) and not deps.dev({ UserId = tonumber(e.u) }) then
+					e.pk, e.pt, e.sy = nil, nil, nil -- only a dev's Scythe counts (pre-fix entries from other players are ignored)
+				end
 				d[e.u] = e
 				-- pk/pt/sy: the dev's God's Scythe (parked country / in orbit until), drawn on every globe (GlobeFx.ScyAt, web scyPub)
 				table.insert(pub, { u = e.u, n = e.n, c = e.c, r = e.r, mb = e.mb, sa = tonumber(e.sa), pk = type(e.pk) == "string" and e.pk or nil, pt = tonumber(e.pt), sy = tonumber(e.sy), nad = CM.AdN(e.ad) })
@@ -17052,6 +17061,7 @@ function D.exch(body, ctx)
 		end
 		for _, y in ipairs(ipos) do
 			item(c, ("<b>%s</b>  %s"):format(esc(y.tk), esc(y.name)), ("%s · market cap %s"):format(fmtPx(y.px), money(y.cap)), "Trade", function()
+				pcall(require(Shared:WaitForChild("IPOTrade")).Pick, y.id)
 				go(ctx, "app:pstk")
 			end)
 		end
@@ -18928,7 +18938,9 @@ end
 
 -- repeat trade runs (web shpRep): at the trade target sell and fly home, at Sol fly back out; anything that stops the run turns repeat off.
 -- dep is when the new leg leaves (the arrival time, no older than the away cap, like the web's max(now, Date.now() - away)).
-repLeg = function(s, g, sh, dep, now, log)
+-- sold: the ship just sold cargo at Sol (web shpArrive calls shpRep only after a sale at the home port, so a ship sent home by
+-- hand with no cargo just docks and keeps the flag).
+repLeg = function(s, g, sh, dep, now, log, sold)
 	local K, rt = D.SHP[sh.k], tonumber(sh.rt)
 	local sy = rt and BY[rt]
 	local function stop(w)
@@ -18942,14 +18954,17 @@ repLeg = function(s, g, sh, dep, now, log)
 		return -- no trade run yet: repeat stays on until the first sale sets the target (web keeps rp too)
 	end
 	if sh.loc ~= rt and sh.loc ~= 0 then
-		return -- sent somewhere else by hand: carry on once it is back at Sol
+		return -- sent somewhere else by hand: carries on after its next sale at Sol
+	end
+	if sh.loc == 0 and not sold then
+		return
+	end
+	if sy.gi ~= gxOf(0) then -- web shpRep: gxOf(rt) !== gxOf(loc) (home port Sol is in the first galaxy)
+		return stop("the route is in another galaxy")
 	end
 	local st = D.St(s, sy.sp)
 	if not st or st < -20 or hostile(s, sy.gi, now) == sy.sp then
 		return stop(("the %s won't trade"):format(D.SP[sy.sp].n))
-	end
-	if sy.gi > (g.gx or 1) then
-		return stop("the route is in a galaxy you can't reach")
 	end
 	if sh.loc == rt then
 		local ok, m = D.Buy(s, sh)
@@ -19269,11 +19284,12 @@ function D.Tick(s, log, ctx)
 				table.insert(log, ("🚀 %s docked at %s"):format(sh.n, D.SysName(sh.loc)))
 			end
 			D.RtAdd(s, from, sh.loc) -- web shpArrive: rtAdd(sh.from, s.id)
+			local sold = not lost and sh.loc == 0 and type(sh.cg) == "table"
 			if not lost then
 				sell(s, g, sh, log)
 			end
 			if not lost and sh.rp then
-				repLeg(s, g, sh, math.max(arr, now - D.ICS.away * DAY), now, log)
+				repLeg(s, g, sh, math.max(arr, now - D.ICS.away * DAY), now, log, sold)
 			end
 		end
 	end
@@ -22398,15 +22414,15 @@ function D.Stats(s, c)
 		end
 	end
 	table.insert(hist, t.fee + t.com)
-	local ai = X.AiVol(s, act)
+	local ai = X.AiVol(s, act, c.now)
 	return {
 		own = own,
 		name = own and tostring(x.name) or "",
 		vol = t.vol, -- Volume today
 		n = t.n, -- player trades today
 		fee = t.fee + t.com, -- Fee income today
-		hr = X.Hr(s, act), -- $/hr now (web exIncome)
-		gross = X.Gross(s, act),
+		hr = X.Hr(s, act, c.now), -- $/hr now (web exIncome)
+		gross = X.Gross(s, act, c.now),
 		tot = num(x.tot), -- all time
 		ix = ix,
 		io = io,
@@ -22606,7 +22622,7 @@ function D.Feed(s, c)
 	if act <= 0 then
 		act = X.Act(Market.ASSETS, c.px or {}, c.open or {})
 	end
-	local slotV = X.AiVol(s, act) * D.SLOT / X.DAY
+	local slotV = X.AiVol(s, act, now) * D.SLOT / X.DAY
 	if not (slotV > 0) then
 		return res
 	end
@@ -24485,18 +24501,32 @@ function X.MgrSal(s)
 	end
 	return math.floor(0.95 * X.C.mgrSal * (1 + 0.1 * (lv - 1)) * (staff().Has(s, "hr") and 0.85 or 1) + 0.5)
 end
--- web exAiVol: AI funds' volume an hour through your exchange (the web's hourly x0.85-1.15 wobble is not ported: Gross stays as before)
-function X.AiVol(s, act)
-	if not X.Own(s) then
-		return 0
+-- web ipoHash (FNV-1a, 0..1), as ExDash.Hash
+local function fnv(str)
+	local h = 2166136261
+	for i = 1, #str do
+		h = bit32.bxor(h, string.byte(str, i))
+		local lo, hi = h % 65536, h // 65536
+		h = (lo * 16777619 + ((hi * 16777619) % 65536) * 65536) % 4294967296
 	end
-	return X.C.ai * act * X.Boost(s)
+	return (h % 100000) / 100000
 end
-function X.Gross(s, act)
+-- web exAiVol: wobble x0.85-1.15 that changes every real hour (ipoHash("exai:" + hour)); the same for every server
+function X.Wob(now)
+	return 0.85 + 0.3 * fnv("exai:" .. math.floor((tonumber(now) or os.time()) / 3600))
+end
+-- web exAiVol: AI funds' volume an hour through your exchange (now optional: os.time())
+function X.AiVol(s, act, now)
 	if not X.Own(s) then
 		return 0
 	end
-	return X.C.base * act * X.Boost(s) + X.AiVol(s, act) * X.C.com
+	return X.C.ai * act * X.Boost(s) * X.Wob(now)
+end
+function X.Gross(s, act, now)
+	if not X.Own(s) then
+		return 0
+	end
+	return X.C.base * act * X.Boost(s) + X.AiVol(s, act, now) * X.C.com
 end
 -- web exDay: today's stats; a new day moves yesterday into the 14-day history. Old saves get the fields here.
 function X.Day(s, now)
@@ -24529,11 +24559,11 @@ function X.Day(s, now)
 	x.d = d
 	return x
 end
-function X.Hr(s, act)
+function X.Hr(s, act, now)
 	if not X.Own(s) then
 		return 0
 	end
-	return X.Gross(s, act) - X.MgrSal(s)
+	return X.Gross(s, act, now) - X.MgrSal(s)
 end
 function X.Tick(s, hours, act, now)
 	if not X.Own(s) then
@@ -24542,13 +24572,13 @@ function X.Tick(s, hours, act, now)
 	if s.exch.mgr == 1 and not tonumber(s.exch.mat) then
 		s.exch.mat = os.time() -- old saves: the manager's levels count from now
 	end
-	local v = X.Hr(s, act) * hours
+	local v = X.Hr(s, act, now) * hours
 	s.exch.cap = num(s.exch.cap) + v
 	s.exch.tot = num(s.exch.tot) + math.max(0, v)
 	-- web exTick: fee income, volume (base fees / EXC.take + AI volume) and AI volume of the period go to today's stats
 	local x = X.Day(s, now)
 	local hr = math.max(0, num(hours))
-	local g, ai = X.Gross(s, act) * hr, X.AiVol(s, act) * hr
+	local g, ai = X.Gross(s, act, now) * hr, X.AiVol(s, act, now) * hr
 	x.d.fee += g
 	x.d.vol += (g - ai * X.C.com) / X.C.take + ai
 	x.d.ai += ai
@@ -35029,6 +35059,10 @@ end
 local HIST = {}
 -- phone app: Player Stocks (web Stocks › Players tab + the portfolio's "Player companies" block)
 local ui = { sel = nil, tk = "" }
+-- open the Player Stocks app on one listing (the exchange dashboard's Listed player companies Trade button)
+function T.Pick(id)
+	ui.sel = type(id) == "string" and id or nil
+end
 local function board()
 	local ok, list = pcall(function()
 		return game:GetService("HttpService"):JSONDecode(game:GetService("ReplicatedStorage"):GetAttribute(T.ATTR) or "[]")
@@ -43389,7 +43423,9 @@ function Market.RplGo(MK, now, t0)
 	if t0 ~= t0 or t0 > now + 30 or now - t0 >= Market.XRPB.dur or Market.RplOn(MK, now) then
 		return false
 	end
-	MK.xb2 = { t0 = math.min(t0, now), lf = 1 }
+	t0 = math.min(t0, now)
+	-- web mkwAdopt: lf = the factor at adoption, so an adopted rally carries on from here instead of jumping the price to f at once
+	MK.xb2 = { t0 = t0, lf = Market.RplF({ t0 = t0 }, now) }
 	return true
 end
 -- web xrpBoomStep: the RPL price carries f / (last f); returns a news line when the rally ends
@@ -49016,6 +49052,7 @@ function O._sweep(s, ctx, st, log)
 				if e.sc and e.g and dv and tonumber(e.to) == ctx.uid and finite(amt) and amt >= 0 and amt <= O.GCAP then
 					-- web gcTick st: the developer set your cash (applied once, like a grant)
 					s.cash = amt
+					hist(s, { from = "Developer", u = f, v = amt, t = ctx.now, note = "Set cash" })
 					table.insert(log, ("💰 The developer set your cash to %s"):format(money(amt)))
 				elseif e.sc and pend then
 					continue
@@ -54553,6 +54590,9 @@ local function step(s, pj, log, t)
 		d.w += 1
 		return
 	end
+	if w == "rad" and (pj.sk or 0) > 0 then
+		pj.sk -= 1 -- web pj.sk is an end time: a strike runs out even while the city is uninhabitable
+	end
 	if w ~= "" then
 		return
 	end
@@ -58294,7 +58334,21 @@ function SP.Auto(key, c)
 	return c.lat + math.sin(a) * r / 111, c.lon + math.cos(a) * r / 111 / math.cos(math.rad(c.lat))
 end
 function SP.Key(x)
-	return "shop:" .. tostring(x.id)
+	return x.lc and tostring(x.id) or "shop:" .. tostring(x.id)
+end
+-- your shops plus your logistics centers (web entities: key lc:<city>, r [2, 5] km; lcmove moves it), as pin items
+function SP.Items(s)
+	local out = {}
+	for _, x in ipairs(s.shops or {}) do
+		table.insert(out, x)
+	end
+	for k, L in pairs(type(s.lc) == "table" and s.lc or {}) do
+		local ci = tonumber(k)
+		if ci and Data.Cities[ci] and type(L) == "table" then
+			table.insert(out, { id = "lc:" .. ci, city = ci, lc = true, level = tonumber(L.lv) or 1 })
+		end
+	end
+	return out
 end
 -- where shop x sits: {lat, lon, placed}
 function SP.Get(s, x)
@@ -58306,21 +58360,29 @@ function SP.Get(s, x)
 	if not c then
 		return nil
 	end
-	local la, lo = SP.Auto(SP.Key(x), c)
+	local la, lo
+	if x.lc then
+		local a, r = hash01(SP.Key(x) .. "a") * math.pi * 2, 2 + hash01(SP.Key(x) .. "r") * 3
+		la, lo = c.lat + math.sin(a) * r / 111, c.lon + math.cos(a) * r / 111 / math.cos(math.rad(c.lat))
+	else
+		la, lo = SP.Auto(SP.Key(x), c)
+	end
 	return la, lo, false
 end
 function SP.Km(c, lat, lon)
 	return math.sqrt(((lat - c.lat) * 111) ^ 2 + ((lon - c.lon) * 111 * math.cos(math.rad(c.lat))) ^ 2)
 end
 
--- server: action shoppos (id, lat, lon). Never trusts the client: own shop, finite numbers, within 40 km of its city.
+-- server: action shoppos (id, lat, lon). Never trusts the client: own shop (or "lc:<city>" for your logistics center there),
+-- finite numbers, within 40 km of its city.
 function SP.Set(s, id, lat, lon)
-	id, lat, lon = tonumber(id), tonumber(lat), tonumber(lon)
+	local lcId = type(id) == "string" and #id < 12 and id:match("^lc:(%d+)$")
+	id, lat, lon = lcId and id or tonumber(id), tonumber(lat), tonumber(lon)
 	if not (id and lat and lon) or lat ~= lat or lon ~= lon or math.abs(lat) > 90 or math.abs(lon) > 180 then
 		return false, "Pick a spot on the map"
 	end
 	local x
-	for _, y in ipairs(s.shops or {}) do
+	for _, y in ipairs(SP.Items(s)) do
 		if y.id == id then
 			x = y
 		end
@@ -58334,6 +58396,9 @@ function SP.Set(s, id, lat, lon)
 	end
 	s.spos = type(s.spos) == "table" and s.spos or {}
 	s.spos[tostring(id)] = { lat = math.floor(lat * 1e6 + 0.5) / 1e6, lon = math.floor(lon * 1e6 + 0.5) / 1e6 }
+	if x.lc then
+		return true, ("Logistics center moved in %s"):format(c.name) -- web lcmove
+	end
 	return true, ("%s placed"):format(Retail().ByKey[x.k] and (x.cn or Retail().ByKey[x.k].name) or "Shop")
 end
 -- drop positions of shops you no longer own (called with the action)
@@ -58342,7 +58407,7 @@ function SP.Tidy(s)
 		return
 	end
 	local own = {}
-	for _, y in ipairs(s.shops or {}) do
+	for _, y in ipairs(SP.Items(s)) do
 		own[tostring(y.id)] = true
 	end
 	for k in pairs(s.spos) do
@@ -58448,7 +58513,7 @@ function SP.Sync(s)
 	end
 	local parts = {}
 	if ci then
-		for _, x in ipairs(s.shops or {}) do
+		for _, x in ipairs(SP.Items(s)) do
 			if x.city == ci then
 				local la, lo = SP.Get(s, x)
 				table.insert(parts, ("%s:%s:%s:%s:%s"):format(x.id, x.k, x.level or 1, la, lo))
@@ -58477,7 +58542,7 @@ function SP.Sync(s)
 		folder.Parent = workspace
 	end
 	local c = Data.Cities[ci]
-	for _, x in ipairs(s.shops or {}) do
+	for _, x in ipairs(SP.Items(s)) do
 		if x.city == ci and #pins < 60 then -- web XMAP: extra buildings beyond 50 a city stay list-only
 			local la, lo, placed = SP.Get(s, x)
 			local dx, dz = SP.XZ(c, la, lo)
@@ -58502,7 +58567,7 @@ function SP.Sync(s)
 			l.TextSize = 12
 			l.TextTruncate = Enum.TextTruncate.AtEnd
 			local b = Retail().ByKey[x.k]
-			l.Text = ("🏪 %s · Lv %d · %s"):format(x.cn or (b and b.name) or x.k, x.level or 1, SP.Addr(c, la, lo))
+			l.Text = ("%s %s · Lv %d · %s"):format(x.lc and "📦" or "🏪", x.lc and "Logistics center" or x.cn or (b and b.name) or x.k, x.level or 1, SP.Addr(c, la, lo))
 			bb.Size = UDim2.fromOffset(230, 24)
 			l.Parent = bb
 			local cr = Instance.new("UICorner")
@@ -61108,9 +61173,30 @@ S.OFEV = { log = "found a bulk supplier: restocking at cost", space = "can book 
 	air = "found a fuel deal with a refinery", mkt = "pitches a viral campaign", hr = "wants to run a training week so every desk runs smoother", exch = "can sign a market-maker deal to pull in more volume",
 	cfo = "can refinance your loans at a better rate", rnd = "wants to run a lab sprint", sec = "can hire extra guards for your sites", re = "found tenants willing to pay a premium", nrg = "can run the rigs on overtime", law = "wants to retain a top law firm" }
 S.OFEVD, S.OFEVX = 7, 12
--- web ofEvCost: max(1000, round(max(pay x 5, gain x 3) / 1000) x 1000); Roblox has no per-head gain figure, so pay x 5
-function S.EvCost(s, k)
-	return math.max(1000, math.floor(S.Pay(s, k) * 5 / 1000 + 0.5) * 1000)
+-- web ofGain: HR = 15% of every other head's base wage; the rest = what the head saved today (ofSav tally, S.SavT). The web's
+-- live figures for Marketing / Exchange / Real Estate / Energy (shop profit, exchange boost, rent, rigs) are not worked out here: 0.
+function S.Gain(s, k, now)
+	if not S.Has(s, k) then
+		return 0
+	end
+	if k == "hr" then
+		local v = 0
+		for x in pairs(s.off.d) do
+			if x ~= "hr" and S.Has(s, x) then
+				v += S.Pay(s, x) / 0.85 * 0.15
+			end
+		end
+		return v
+	end
+	if k == "mkt" or k == "exch" or k == "re" or k == "nrg" then
+		return 0
+	end
+	return (S.SavT(s, k, now))
+end
+-- web ofEvCost: max(1000, round(max(pay x 5, gain x 3) / 1000) x 1000)
+function S.EvCost(s, k, now)
+	local g = math.max(0, tonumber(S.Gain(s, k, now)) or 0)
+	return math.max(1000, math.floor(math.max(S.Pay(s, k) * 5, g * 3) / 1000 + 0.5) * 1000)
 end
 local function gap(s, base)
 	return base * DAY * (0.75 + math.random() * 0.5)
@@ -61134,7 +61220,7 @@ function S.AskTick(s, o, log, now, dev)
 			end
 			if #free > 0 then
 				local k = free[math.random(#free)]
-				o.ev = { k = k, at = now, c = S.EvCost(s, k) }
+				o.ev = { k = k, at = now, c = S.EvCost(s, k, now) }
 				table.insert(log, ("💼 %s %s. Answer in the Office."):format(o.d[k].nm, S.OFEV[k]))
 			end
 		end
@@ -68474,15 +68560,14 @@ function handlers.mktdev(player, s, kind, ...)
 	if not Economy.IsDev(player) then
 		return false, "Dev only"
 	end
-	if kind == "crash" then
-		MKT.crash = os.clock()
-		for _, st in pairs(states) do
-			logLine(st, "Markets: a crash wipes out most of the value of stocks and crypto")
-		end
-		return true, "Dev: market crash started (recovers over 10 min)"
-	elseif kind == "end" then
-		MKT.crash = nil
-		return true, "Dev: crash ended"
+	if kind == "crash" or kind == "end" then
+		-- web world/mkt px._mktc: every server runs the same crash (MessagingService meridia_rpl, field mc = start time, 0 = end)
+		local t0 = kind == "crash" and os.time() or 0
+		MKT.mcGo(t0)
+		task.spawn(pcall, function()
+			game:GetService("MessagingService"):PublishAsync("meridia_rpl", { mc = t0 })
+		end)
+		return true, t0 > 0 and "Dev: market crash started (recovers over 10 min)" or "Dev: crash ended"
 	end
 	return require(Shared:WaitForChild("MktDev")).Act(MKT, kind, ...)
 end
@@ -68553,7 +68638,7 @@ function handlers.army(player, s, a, x, y, city)
 end
 function handlers.mars(player, s, a, x, from)
 	local ci = tonumber(from)
-	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
+	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv"), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
 end
 function handlers.rig(player, s, a, x, y)
 	Rigs.nwOf = netWorth -- web bigMove threshold: 3% of net worth
@@ -69945,8 +70030,19 @@ do
 					end
 				end
 				if not okR then
-					okR, items = pcall(function()
-						return PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100)
+					okR, items = pcall(function() -- page past settled sold/back records (kept 45 d) so open ones still show
+						local all, lo = {}, nil
+						for _ = 1, 5 do
+							local pg = PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100, lo)
+							for _, it in ipairs(pg) do
+								table.insert(all, it)
+							end
+							if #pg < 100 then
+								break
+							end
+							lo = { key = pg[#pg].key, sortKey = pg[#pg].sortKey }
+						end
+						return all
 					end)
 					-- the bounded call failed but the plain one works: after 3 such refreshes stop asking for bounds
 					if okR and bound then
@@ -70194,7 +70290,7 @@ if not workspace:FindFirstChild("Baseplate") then
 end
 
 -- Market ticks every 10 s: MKT.sm:Run steps the prices on the lease holder only and syncs the shared record (Shared/SharedMarket.lua).
--- The dev crash (MKT.cf) stays per server: it only scales the shown / traded price here.
+-- The dev crash (MKT.cf, start time MKT.crash) reaches every server over meridia_rpl; it scales the shown / traded price.
 task.spawn(function()
 	mktCandles(MKT.sm:Tick(os.time())) -- first read: follow, take the market, or fall back to a local one
 	while true do
@@ -70216,7 +70312,7 @@ task.spawn(function()
 		-- dev market crash (web mktCrashF, MKTC): prices dip to 14% and recover over 10 minutes
 		local cf = 1
 		if MKT.crash then
-			local t = (os.clock() - MKT.crash) / 600
+			local t = (os.time() - MKT.crash) / 600
 			if t >= 1 then
 				MKT.crash = nil
 			elseif t > 0 then
@@ -70270,6 +70366,17 @@ do
 			end)
 		end
 	end
+	MKT.mcGo = function(t0) -- dev crash start (t0 > 0, os.time) or end (0); a start is logged once per server
+		t0 = math.min(t0, os.time())
+		if t0 > 0 and t0 ~= MKT.crash and os.time() - t0 < 600 then
+			MKT.crash = t0
+			for _, st in pairs(states) do
+				logLine(st, "Markets: a crash wipes out most of the value of stocks and crypto")
+			end
+		elseif t0 == 0 then
+			MKT.crash = nil
+		end
+	end
 	Army.OnWmd = function(by)
 		start(by, nil, false)
 	end
@@ -70279,6 +70386,8 @@ do
 				local d = type(m) == "table" and m.Data
 				if type(d) == "table" and type(d.t0) == "number" then
 					start(d.by, d.t0, true)
+				elseif type(d) == "table" and type(d.mc) == "number" then
+					MKT.mcGo(d.mc)
 				end
 			end)
 		end)
@@ -73744,6 +73853,9 @@ local function depotList(parent, cityIndex)
 			Interior.lcCity = cityIndex
 			enterBtn(r, 6, "📦 Enter logistics center", "lc", "📦 Logistics center · " .. Data.Cities[cityIndex].name)
 			local br = buttonRow(r, 2)
+			pill(br, "📍 Move", "ghost", function() -- web lcmove: pick a new spot in the city's streets
+				require(Shared:WaitForChild("ShopPos")).Start({ id = "lc:" .. cityIndex, city = cityIndex, lc = true }, act, showToast)
+			end)
 			pill(br, "Expand · " .. money(LC.UpCost(cityIndex, L.lv)), "chip", function()
 				act("lcup", cityIndex)
 			end)
@@ -75888,7 +76000,7 @@ local function renderPhone(target, appKey, plain)
 				for dir = 1, -1, -2 do
 					n += 1
 					section(body, dir > 0 and "Upcoming launches" or "Recent launches", n)
-					for _, e in ipairs(Space.Feed(now, 8, dir)) do
+					for _, e in ipairs(Space.Feed(now, 10, dir)) do
 						n += 1
 						text(body, ("%s · %s · %s · %s"):format(os.date("%H:%M", e.t), dir > 0 and Space.In(e.t, now) or Space.Ago(e.t, now), e.a, spy and (Space.T[e.ty][2] .. " " .. Space.T[e.ty][1] .. (dir > 0 and " · scheduled" or e.ok and " · success" or " · failed")) or (dir > 0 and "classified · scheduled" or "classified · launched")), 12, T.muted, SANS, n)
 					end

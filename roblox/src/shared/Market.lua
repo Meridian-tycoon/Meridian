@@ -325,7 +325,9 @@ function Market.RplGo(MK, now, t0)
 	if t0 ~= t0 or t0 > now + 30 or now - t0 >= Market.XRPB.dur or Market.RplOn(MK, now) then
 		return false
 	end
-	MK.xb2 = { t0 = math.min(t0, now), lf = 1 }
+	t0 = math.min(t0, now)
+	-- web mkwAdopt: lf = the factor at adoption, so an adopted rally carries on from here instead of jumping the price to f at once
+	MK.xb2 = { t0 = t0, lf = Market.RplF({ t0 = t0 }, now) }
 	return true
 end
 -- web xrpBoomStep: the RPL price carries f / (last f); returns a news line when the rally ends

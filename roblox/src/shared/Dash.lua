@@ -924,6 +924,7 @@ function D.exch(body, ctx)
 		end
 		for _, y in ipairs(ipos) do
 			item(c, ("<b>%s</b>  %s"):format(esc(y.tk), esc(y.name)), ("%s · market cap %s"):format(fmtPx(y.px), money(y.cap)), "Trade", function()
+				pcall(require(Shared:WaitForChild("IPOTrade")).Pick, y.id)
 				go(ctx, "app:pstk")
 			end)
 		end

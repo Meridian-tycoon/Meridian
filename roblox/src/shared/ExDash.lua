@@ -99,15 +99,15 @@ function D.Stats(s, c)
 		end
 	end
 	table.insert(hist, t.fee + t.com)
-	local ai = X.AiVol(s, act)
+	local ai = X.AiVol(s, act, c.now)
 	return {
 		own = own,
 		name = own and tostring(x.name) or "",
 		vol = t.vol, -- Volume today
 		n = t.n, -- player trades today
 		fee = t.fee + t.com, -- Fee income today
-		hr = X.Hr(s, act), -- $/hr now (web exIncome)
-		gross = X.Gross(s, act),
+		hr = X.Hr(s, act, c.now), -- $/hr now (web exIncome)
+		gross = X.Gross(s, act, c.now),
 		tot = num(x.tot), -- all time
 		ix = ix,
 		io = io,
@@ -307,7 +307,7 @@ function D.Feed(s, c)
 	if act <= 0 then
 		act = X.Act(Market.ASSETS, c.px or {}, c.open or {})
 	end
-	local slotV = X.AiVol(s, act) * D.SLOT / X.DAY
+	local slotV = X.AiVol(s, act, now) * D.SLOT / X.DAY
 	if not (slotV > 0) then
 		return res
 	end

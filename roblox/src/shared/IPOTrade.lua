@@ -1272,6 +1272,10 @@ end
 local HIST = {}
 -- phone app: Player Stocks (web Stocks › Players tab + the portfolio's "Player companies" block)
 local ui = { sel = nil, tk = "" }
+-- open the Player Stocks app on one listing (the exchange dashboard's Listed player companies Trade button)
+function T.Pick(id)
+	ui.sel = type(id) == "string" and id or nil
+end
 local function board()
 	local ok, list = pcall(function()
 		return game:GetService("HttpService"):JSONDecode(game:GetService("ReplicatedStorage"):GetAttribute(T.ATTR) or "[]")
