@@ -772,6 +772,35 @@ do
 	check("Leader rejoin: credited once (saved before the case is dropped)", SL2.s.cash == lc0 + bribe and SL2.disk.cash == lc0 + bribe and cases() == 0)
 end
 
+-- ---------- 11. the Leader leaves while the ruling is written ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	local sa = player(1e7)
+	openCase(sa)
+	local id = sa.ml.cs.id
+	Case.Sweep(Ld, ctxL(), ST)
+	local appr = Ld.pol.appr
+	local SL = session(Ld, ctxL)
+	store.hook = function(k)
+		if k == "upd" then
+			SL.leave()
+		end
+	end
+	local ok = Case.Rule(Ld, SL.ctx(), ST, id, "w", {})
+	store.hook = nil
+	check("left during Rule: not answered as recorded", not ok)
+	check("left during Rule: ruling taken back, case open again", only() and only().st == "p" and only().byName == nil, only() and only().st)
+	check("left during Rule: saved Leader has no ruling", SL.disk.pol.appr == appr and (SL.disk.ml.rl == nil or SL.disk.ml.rl[id] == nil))
+	Case.Sweep(sa, ctxA(), ST)
+	check("left during Rule: accused not cleared", sa.ml.cs and sa.ml.cs.st == "s" and sa.ml.cd[tostring(CI)] == nil)
+	-- back in the game: the wave goes through, approval −6 is saved with it
+	local SL2 = session(copy(SL.disk), ctxL)
+	ok = Case.Rule(SL2.s, SL2.ctx(), ST, id, "w", {})
+	check("rejoined Leader rules: approval −6 saved with the ruling", ok and only().st == "w" and SL2.disk and SL2.disk.pol.appr == appr - D.wave)
+end
+
 print(("atcase: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("atcase tests failed")

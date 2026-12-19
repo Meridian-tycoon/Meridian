@@ -569,6 +569,18 @@ function C.Rule(s, ctx, st, id, v, log)
 	elseif not got then
 		return false, why or "This case is no longer open"
 	end
+	if not live(ctx) then
+		-- left while the ruling was written: its consequences (approval, scandal, m.rl) would land on a dropped save, so take
+		-- the ruling back while the case still shows it (if this write fails the ruling stands with no cost to the Leader)
+		upd(st, L, now, D, function(rec)
+			local x = rec.cs[id]
+			if x and x.by == me and x.st == v then
+				x.st, x.byName, x.bribe = "p", nil, nil
+				return true
+			end
+		end)
+		return false, "You left before the ruling was recorded"
+	end
 	local money = req("Gov").Money
 	local m = AT.S(s)
 	m.rl = type(m.rl) == "table" and m.rl or {}
@@ -601,6 +613,9 @@ function C.Rule(s, ctx, st, id, v, log)
 			table.insert(log, ("Politics: You took a deal from %s: %s once they pay"):format(got.nm, money(got.bribe)))
 		end
 	end
+	-- the consequences are in s now (no yield since the alive check), so a leave from here on saves them; saving at once also
+	-- keeps them through a crash before the next autosave
+	saved(ctx)
 	return true, "Ruling recorded"
 end
 
