@@ -790,6 +790,14 @@ function W.mba(body, ctx)
 			B.m(right, "Only a Leader can site the base.")
 		end
 		B.txt(right, "Country · " .. p.c, 13, C.ink, BOLD)
+		B.b(B.row(B.it(right)), "🗺 Pick the spot on the globe", function() -- web mbaMap pick (wave 15): server checks land, country and distance
+			pcall(function()
+				require(Shared:WaitForChild("GlobeFx")).Pick(require(Shared:WaitForChild("Config")), function(la, lo)
+					ctx.act("office", "mbase", { lat = la, lon = lo })
+				end)
+			end)
+		end, nil, not lead(s) or (s.cash or 0) < Office.MB.fee)
+		B.m(right, "Close the computer, then tap your country on the globe (Esc cancels). Or take one of the surveyed plots:")
 		local sites = Office.Sites(p.c)
 		local byCity, order = {}, {}
 		for _, x in ipairs(sites) do

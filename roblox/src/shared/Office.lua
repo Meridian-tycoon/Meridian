@@ -6,7 +6,8 @@
 -- s.mbase = {cty, lat, lon, km, near, sz, cap, pl, b = {[k] = {lv, to}}, at}. The base is sited from a list of candidate plots around
 -- each city of your country (Off.Sites, instead of the web map pick in mbaPlace): land size and plot cap come from the distance to the
 -- nearest city (web MBACFG.sz, mbaNear), plots are cleared one at a time (web mbaPlot, mbaPlotC). Barracks / Airfield / Patriot effects
--- are read in Army.lua (Off.BLv); Radar stays stored (Roblox strikes have no flight time). Not ported: the map pick and the base map.
+-- are read in Army.lua (Off.BLv); Radar stays stored (Roblox strikes have no flight time). Wave 15: the globe pick (web mbaPlace: x = {lat, lon},
+-- GlobeFx.Pick on the client) next to the candidate list. Not ported: the web's country outline map (mbaMap card).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -762,6 +763,23 @@ function Off.Act(s, a, x, nw, isDev)
 			return false, "You already have a base"
 		end
 		local st = Off.Site(p.c, x)
+		if type(x) == "table" then -- web mbaPlace(lon, lat): a spot picked on the globe {lat, lon}
+			st = nil
+			local lat, lon = tonumber(x.lat), tonumber(x.lon)
+			if not (lat and lon and lat == lat and lon == lon and math.abs(lat) <= 90 and math.abs(lon) <= 180) then
+				return false, "Pick a spot on the map"
+			end
+			if not Off.InLand(p.c, lat, lon) then
+				local okR, Rg = pcall(require, Shared:WaitForChild("Rigs"))
+				return false, (okR and Rg.IsSea(lat, lon)) and "That's open sea: pick a spot on land" or ("That land is not in " .. tostring(p.c))
+			end
+			local near, km = Off.Near(lat, lon)
+			if km < Off.MB.minKm then
+				return false, ("Too close to %s (%d km): bases need %d km of open land"):format(Data.Cities[near].name, math.floor(km + 0.5), Off.MB.minKm)
+			end
+			local z = Off.Sz(km)
+			st = { lat = math.floor(lat * 1000 + 0.5) / 1000, lon = math.floor(lon * 1000 + 0.5) / 1000, km = math.floor(km + 0.5), near = near, sz = z[2], cap = z[3] }
+		end
 		if not st then
 			return false, "Pick a site in " .. tostring(p.c)
 		end
