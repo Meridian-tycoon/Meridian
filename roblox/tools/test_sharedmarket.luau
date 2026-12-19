@@ -410,6 +410,101 @@ do
 	check("follower release: never claims an expired lease while closing", F4.v.gets == g0 and F4.v.sets == 0 and s4.val.lease.id == "R4")
 end
 
+-- ---------- a claim that commits just before Release frees the lease and keeps the stored market ----------
+do
+	local today = Market.DayOf(T0)
+	-- a real shared record: moved prices and three real candles, written by runner R whose lease has expired
+	local function realRecord(st)
+		local MK = newMKT(T0)
+		MK.filled = nil
+		MK.px.LUMN = Market.ByS.LUMN.p0 * 1.7
+		MK.open.LUMN = Market.ByS.LUMN.p0 * 1.6
+		local q = Market.ByS.LUMN.p0
+		MK.dk.LUMN = { { o = q, h = q * 1.2, l = q * 0.9, c = q * 1.1 }, { o = q * 1.1, h = q * 1.3, l = q, c = q * 1.2 }, { o = q * 1.2, h = q * 1.4, l = q * 1.1, c = q * 1.3 } }
+		st.val = copy(SMod.Pack(MK, { id = "R", t = T0 - SMod.LEASE - 10 }, 7, T0 - 30, {}))
+		st.ver += 1
+		return copy(st.val)
+	end
+	-- this server's MKT is its boot state: start prices, no day, no opens, no candles
+	local function bootServer(st, id, day)
+		local MKT = { px = {}, hist = {}, day = day }
+		for _, a in ipairs(Market.ASSETS) do
+			MKT.px[a.s] = a.p0
+		end
+		local v = view(st)
+		return { MKT = MKT, v = v, sm = SMod.new({ MKT = MKT, ds = v, id = id }) }
+	end
+	local function kept(st, rec0, name)
+		check(name .. ": lease freed", st.val.lease == nil, st.val.lease and st.val.lease.id)
+		check(name .. ": prices kept", st.val.px.LUMN == rec0.px.LUMN and st.val.px.LUMN ~= Market.ByS.LUMN.p0 and st.val.open.LUMN == rec0.open.LUMN)
+		check(name .. ": candles kept", st.val.dk.LUMN == rec0.dk.LUMN and #Market.Dec(st.val.dk.LUMN) == 3)
+		check(name .. ": day kept", st.val.day == today, st.val.day)
+	end
+	-- the claim's commit lands, then Release runs before the claim returns
+	local s = newStore()
+	local rec0 = realRecord(s)
+	local G = bootServer(s, "G", nil)
+	s.hook = function()
+		G.sm:Release(T0)
+	end
+	G.sm:Tick(T0)
+	kept(s, rec0, "claim then release")
+	check("claim then release: not a runner", G.sm.mode ~= "run")
+	-- the same with a boot day older than the record's (the old write refused it and the lease stayed held for LEASE s)
+	local s2 = newStore()
+	local rec2 = realRecord(s2)
+	local G2 = bootServer(s2, "G2", today - 1)
+	s2.hook = function()
+		G2.sm:Release(T0)
+	end
+	G2.sm:Tick(T0)
+	kept(s2, rec2, "older day")
+	local F = server(s2, "F", T0 + 1)
+	F.sm:Tick(T0 + 1)
+	check("older day: another server claims at once", F.sm.mode == "run" and s2.val.lease.id == "F")
+	-- free never takes another server's lease (or a record with no lease)
+	local s3 = newStore()
+	realRecord(s3)
+	s3.val.lease = { id = "H", t = T0 }
+	local H = bootServer(s3, "G3", today)
+	local sets0 = s3.sets
+	H.sm:free()
+	check("free: another server's lease is kept", s3.val.lease.id == "H" and s3.sets == sets0)
+	s3.val.lease = nil
+	H.sm:free()
+	check("free: no lease, no write", s3.val.lease == nil and s3.sets == sets0)
+	-- another server's lease lands while our free runs: the re-run cancels
+	s3.val.lease = { id = "G3", t = T0 }
+	s3.hook = function()
+		s3.val.lease = { id = "H", t = T0 + 1 }
+		s3.ver += 1
+	end
+	H.sm:free()
+	check("free: a lease taken during the transform is never freed", s3.val.lease and s3.val.lease.id == "H" and s3.sets == sets0)
+	-- a write lands during our free (same lease): the re-run frees the lease and keeps the newer data
+	s3.val.lease = { id = "G3", t = T0 }
+	s3.hook = function()
+		s3.val.px.LUMN = 99
+		s3.ver += 1
+	end
+	H.sm:free()
+	check("free: re-run keeps the newest stored data", s3.val.lease == nil and s3.val.px.LUMN == 99)
+	-- the transform is pure: it never changes its argument and gives the same answer each run
+	local fn
+	local cap = { UpdateAsync = function(_, _, f)
+		fn = f
+		return nil
+	end }
+	local P = SMod.new({ MKT = { px = {} }, ds = cap, id = "P" })
+	P:free()
+	local arg = { v = 1, day = today, seq = 3, px = { LUMN = 5 }, lease = { id = "P", t = T0 } }
+	local a1 = fn(arg)
+	local a2 = fn(arg)
+	check("free transform: argument untouched", arg.lease and arg.lease.id == "P" and arg.px.LUMN == 5)
+	check("free transform: same result on a re-run", a1 and a2 and a1 ~= a2 and a1.lease == nil and a2.lease == nil and a1.seq == 3 and a2.px.LUMN == 5)
+	check("free transform: other lease cancels", fn({ v = 1, lease = { id = "Q", t = T0 } }) == nil and fn(nil) == nil and fn({ v = 1 }) == nil)
+end
+
 -- ---------- clock skew: a lease renewed "in the future" is held ----------
 do
 	local r = SMod.Clean({ v = 1, day = Market.DayOf(T0), ut = T0, lease = { id = "Z", t = T0 + 600 } }, T0)

@@ -295,9 +295,9 @@ function SM:claim(now)
 		end)
 	end)
 	self.lastW = now
-	if self.closing then -- the claim landed just before Release: free the lease again
+	if self.closing then -- the claim landed just before Release: free the lease again, keeping the stored market (not our MKT)
 		if ok and type(res) == "table" and type(res.lease) == "table" and res.lease.id == self.id then
-			pcall(self.write, self, now, nil)
+			pcall(self.free, self)
 		end
 		self.mode = "follow"
 		return false, {}
@@ -330,6 +330,30 @@ function SM:claim(now)
 	self.wday = self.MKT.day
 	self.news = {}
 	return ch, {}
+end
+
+-- drops this server's lease from the record and keeps everything else as stored (prices, candles, day, seq). Used when a claim
+-- commits after Release: this server's MKT may be its boot state (p0 prices, no day), so it must never be packed over the record.
+-- The transform only reads its argument; another server's lease (or no lease) cancels it.
+function SM:free()
+	if not self:hasBudget("UpdateAsync") then
+		return false
+	end
+	local id = self.id
+	local ok, err = pcall(function()
+		self.ds:UpdateAsync(S.KEY, function(old)
+			if type(old) ~= "table" or type(old.lease) ~= "table" or old.lease.id ~= id then
+				return nil
+			end
+			local rec = table.clone(old)
+			rec.lease = nil
+			return rec
+		end)
+	end)
+	if not ok then
+		self.warn("market lease release failed: " .. tostring(err))
+	end
+	return ok
 end
 
 -- runner: stores MKT (renewing the lease). Gives up the market if someone else holds a fresh lease or the stored day is later.
