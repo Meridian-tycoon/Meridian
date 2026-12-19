@@ -36,7 +36,9 @@ CM.RSQ = 5e6
 CM.TFC = { feed = 12, top = 30, ids = 300 }
 CM.WFB = { ttl = 7 * 86400, list = 60, seen = 300 }
 CM.Back = { 5, 15, 60, 300 }
-CM.KIND = { ml = "Mars licence", rp = "Research licence", wo = "Backer offer", al = "Alliance" }
+CM.KIND = { ml = "Mars licence", rp = "Research licence", wo = "Backer offer", al = "Alliance", cs = "Country sale" }
+-- kinds whose accepted entry is settled by the receiver (credit / ownership) before it can be removed (gp)
+CM.PAID = { ml = true, wo = true, cs = true }
 
 local function clean(x, n)
 	x = tostring(x or ""):gsub("[%c<>&\"]", "")
@@ -316,7 +318,7 @@ function CM.SPass(old, rec, now)
 		if not e then
 			return nil, nil, "drop"
 		end
-		if e.st == "y" and (e.k == "ml" or e.k == "wo") and not e.gp then
+		if e.st == "y" and CM.PAID[e.k] and not e.gp then
 			if e.sd then
 				return nil, e, "wait"
 			end
@@ -388,6 +390,13 @@ function CM.SApply(s, rec, out, e, now, log, dev)
 			table.insert(log, ("Politics: %s of %s approved your research licence"):format(rec.tn, rec.c))
 		elseif rec.k == "wo" then
 			table.insert(log, ("Politics: The government of %s took your %s"):format(rec.c, money(rec.amt)))
+		elseif rec.k == "cs" then
+			-- web tkSweep: the buyer paid; the country leaves my save and I get the price (once: rec.done is set in the same save)
+			local p = CM.TkP(rec)
+			local own = CM.TkOwn(s)
+			own[rec.c] = nil
+			s.cash += p
+			table.insert(log, ("Politics: %s bought %s from you for %s"):format(rec.tn, rec.c, money(p)))
 		end
 		return true
 	elseif out == "n" or out == "gone" then
@@ -415,6 +424,11 @@ function CM.SApply(s, rec, out, e, now, log, dev)
 			if exp then
 				g.rDen = now + req("Gov").CD
 			end
+		elseif rec.k == "cs" then
+			local o = CM.TkOwn(s)[rec.c]
+			if type(o) == "table" and o.hold == rec.id then
+				o.hold = nil
+			end
 		elseif rec.k == "ml" then
 			local m = type(s.mb) == "table" and s.mb
 			if m and type(m.lic) == "table" and m.lic.st == "p" and m.lic.id == rec.id then
@@ -422,13 +436,17 @@ function CM.SApply(s, rec, out, e, now, log, dev)
 			end
 		end
 		s.cash += rec.amt
+		if rec.k == "cs" then
+			table.insert(log, ("Politics: %s %s your offer for %s"):format(rec.tn, exp and "did not answer" or "declined", rec.c))
+			return true
+		end
 		table.insert(log, ("%s %s by %s: %s refunded"):format(CM.KIND[rec.k], exp and "not answered" or "refused", rec.c ~= "" and rec.c or rec.tn, money(rec.amt)))
 		return true
 	end
 	return false
 end
 -- receiver decides (transform on my own box). Returns newBox|nil, entry snapshot, why|nil
-function CM.Decide(old, id, me, yes, now, myC, myName, net)
+function CM.Decide(old, id, me, yes, now, myC, myName, net, price)
 	local box = type(old) == "table" and old or {}
 	local e = find(box, id)
 	if not e or e.to ~= me then
@@ -441,7 +459,10 @@ function CM.Decide(old, id, me, yes, now, myC, myName, net)
 	if yes and due({ k = e.k, at = (tonumber(e.at) or 0) - 3600 }, now) then
 		return nil, e, "This request is too old: the sender has been refunded. They can ask again"
 	end
-	if yes and e.k ~= "al" and myC ~= e.c then
+	if yes and e.k == "cs" and CM.TkP(e) ~= price then
+		return nil, e, "That offer changed"
+	end
+	if yes and e.k ~= "al" and e.k ~= "cs" and myC ~= e.c then
 		return nil, e, "Only the government of " .. tostring(e.c) .. " can answer"
 	end
 	e.st = yes and "y" or "n"
@@ -453,8 +474,24 @@ end
 -- receiver credit for an accepted paid entry (Mars licence fee, backer offer). Idempotent through s.dpaid.
 function CM.Credit(s, e, now, log)
 	S(s)
-	if s.dpaid[e.id] or not (e.k == "ml" or e.k == "wo") or e.st ~= "y" then
+	if s.dpaid[e.id] or not CM.PAID[e.k] or e.st ~= "y" then
 		return false
+	end
+	if e.k == "cs" then
+		-- buyer: the price was taken and saved (s.csb) before the entry was accepted; the country is granted once with the held price
+		s.dpaid[e.id] = now
+		local h = type(s.csb) == "table" and s.csb[e.id]
+		if not h then
+			warn("Commons: accepted country sale with nothing held", e.id)
+			return true
+		end
+		s.csb[e.id] = nil
+		CM.TkOwn(s)[h.c] = { since = now, buy = h.p }
+		table.insert(log, ("Politics: You bought %s from %s for %s"):format(h.c, clean(e.fn, 20), money(h.p)))
+		pcall(function()
+			req("Pulse").Ann(s, h.c, "transfer", nil, now) -- web govAnn(o.c, "transfer")
+		end)
+		return true
 	end
 	local amt = math.max(0, math.min(CM.DL.cap, whole(e.amt)))
 	s.dpaid[e.id] = now
@@ -490,7 +527,7 @@ function CM.RPass(old, me, s, saved, now)
 		elseif e.st == "e" then
 			table.insert(ended, e.id)
 			drop = true
-		elseif e.st == "y" and (e.k == "ml" or e.k == "wo") then
+		elseif e.st == "y" and CM.PAID[e.k] then
 			if not s.dpaid[e.id] then
 				table.insert(credit, e)
 			elseif saved[e.id] and not e.gp then
@@ -742,6 +779,101 @@ function CM.Board(lb, wriv, s)
 	return o
 end
 
+-- ===== Country sales (web TKCFG, tkOwn, tkPrice, tkBuy, tkSellAi, tkOffer, tkAccept, tkDecline, tkSweep) =====
+-- s.pol.own[country] = {since, buy, hold = deal id while a player offer waits}. Owned countries are kept apart from the sphere (s.pol.ctrl).
+-- A player sale is a "cs" deal in the buyer's inbox (amt 0: the seller holds the country, not money). The buyer's price is taken and
+-- SAVED in s.csb[id] before the entry is accepted (UpdateAsync p -> y); the entry's final state alone decides ownership or refund
+-- (only the buyer's server can set y, and an unclear accept is settled by an atomic p -> n before refunding). The seller is paid
+-- once (rec.done in the same save), the buyer gets the country once (s.dpaid), the entry is removed after both.
+CM.TK = { min = 1e12, perBn = 1e10, step = 0.25, ai = 0.6, maxP = 1e15, mul = { 0.5, 1, 2, 4 } }
+function CM.TkOwn(s)
+	s.pol = type(s.pol) == "table" and s.pol or {}
+	s.pol.own = type(s.pol.own) == "table" and s.pol.own or {}
+	return s.pol.own
+end
+-- the agreed price of a cs record / entry (stored by the seller's server, clamped)
+function CM.TkP(r)
+	return math.clamp(whole(type(r.d) == "table" and r.d.p or 0), 0, CM.TK.maxP)
+end
+-- web tkPrice(n): $1T + GDP($bn) x $10B x (0.75 + approval/200), x (1 + 25% per country already owned)
+function CM.TkPrice(s, n)
+	local d = type(s.dip) == "table" and type(s.dip.gdp) == "table" and s.dip.gdp or {}
+	local g = tonumber(d[n]) or 0
+	if g <= 0 then
+		g = req("Diplomacy").Base(n)
+	end
+	local gv = type(s.gov) == "table" and s.gov[n]
+	local a = gv and tonumber(gv.appr) or 50
+	local k = 0
+	for _ in pairs(type(s.pol) == "table" and type(s.pol.own) == "table" and s.pol.own or {}) do
+		k += 1
+	end
+	return math.floor((CM.TK.min + g * CM.TK.perBn * (0.75 + a / 200)) * (1 + CM.TK.step * k) + 0.5)
+end
+-- web tkBuy (Leader only, never a country you are at war with or occupy)
+function CM.TkWhy(s, n)
+	local p = s.pol
+	if not (p and p.r == #req("Office").O) then
+		return "Only a country's Leader can take over another country"
+	end
+	if not isC(n) or n == p.c or CM.TkOwn(s)[n] then
+		return "Pick a country"
+	end
+	local m = type(p.mil) == "table" and p.mil or {}
+	if (type(m.wars) == "table" and m.wars[n]) or (type(m.occ) == "table" and m.occ[n]) then
+		return ("You are at war with %s: no takeover deals"):format(n)
+	end
+	return nil
+end
+function CM.TkBuy(s, n, now, log)
+	local why = CM.TkWhy(s, n)
+	if why then
+		return false, why
+	end
+	local c = CM.TkPrice(s, n)
+	if (s.cash or 0) < c then
+		return false, ("Taking over %s costs %s"):format(n, money(c))
+	end
+	s.cash -= c
+	CM.TkOwn(s)[n] = { since = now, buy = c }
+	if type(s.dip) == "table" and type(s.dip.ruler) == "table" then
+		s.dip.ruler[n] = nil
+	end
+	table.insert(log, ("Politics: You bought %s for %s"):format(n, money(c)))
+	pcall(function()
+		req("Pulse").Ann(s, n, "buy", nil, now) -- web govAnn(n, "buy")
+	end)
+	return true, ("🏛 %s is now yours (%s)"):format(n, money(c))
+end
+function CM.TkSellAi(s, n, log)
+	local o = CM.TkOwn(s)[n]
+	if type(o) ~= "table" then
+		return false, "You don't own " .. tostring(n)
+	end
+	if o.hold then
+		return false, "Cancel the player offer first"
+	end
+	local v = math.floor(math.min(CM.TkPrice(s, n), tonumber(o.buy) or math.huge) * CM.TK.ai + 0.5) -- capped at the price paid: no buy-big-then-stack profit loop
+	s.cash += v
+	CM.TkOwn(s)[n] = nil
+	table.insert(log, ("Politics: You sold %s to the AI for %s"):format(n, money(v)))
+	return true, ("%s sold to the AI for %s"):format(n, money(v))
+end
+-- buyer: settle a held price whose accept is unclear. fin = the entry's final state (after an atomic p -> n): "y" grants, else refund.
+function CM.TkSettle(s, id, fin, now, log)
+	local h = type(s.csb) == "table" and s.csb[id]
+	if not h or s.dpaid[id] then
+		return false
+	end
+	if fin == "y" then
+		return CM.Credit(s, { id = id, k = "cs", st = "y", fn = h.fn }, now, log)
+	end
+	s.csb[id] = nil
+	s.cash += h.p
+	table.insert(log, ("Politics: Purchase of %s not completed: %s refunded"):format(h.c, money(h.p)))
+	return true
+end
+
 -- ===== Player actions (handlers.more key "cmn"). Server functions CM.srv are set by CM.Install; nil in Studio without API access =====
 CM.busy = {}
 local OFF = "The online world is unavailable right now"
@@ -756,6 +888,35 @@ function CM.Act(s, ctx, a, x, y, z)
 			return true, "Launch cancelled"
 		end
 		return false, "Nothing to cancel"
+	end
+	if a == "gaseen" then
+		-- web gaShow Close: S.gaSeen keeps the last 50 closed announcement ids (Shared/Pulse.lua client)
+		local id = type(x) == "string" and #x <= 60 and clean(x, 60) or nil
+		if not id then
+			return false
+		end
+		s.gaSeen = type(s.gaSeen) == "table" and s.gaSeen or {}
+		if not table.find(s.gaSeen, id) then
+			table.insert(s.gaSeen, id)
+			while #s.gaSeen > 50 do
+				table.remove(s.gaSeen, 1)
+			end
+		end
+		return true
+	end
+	if a == "tkbuy" or a == "tkai" then
+		-- buying from / selling to the AI needs nothing shared (works in Studio too)
+		local log = {}
+		local ok, msg
+		if a == "tkbuy" then
+			ok, msg = CM.TkBuy(s, tostring(x), ctx.now, log)
+		else
+			ok, msg = CM.TkSellAi(s, tostring(x), log)
+		end
+		if #log > 0 and CM.report and ctx.player then
+			CM.report(ctx.player, s, log)
+		end
+		return ok, msg
 	end
 	if not srv then
 		return false, OFF
@@ -779,8 +940,15 @@ local function send(s, ctx, srv, uid, k, to, tn, amt, c, d, okMsg)
 	if not rec then
 		return false, why
 	end
+	local own = k == "cs" and CM.TkOwn(s)[c]
+	if own then
+		own.hold = rec.id -- saved with the offer: no AI sale or second offer while it waits
+	end
 	if not srv.save(ctx.player, s) then
 		CM.Undo(s, rec)
+		if own then
+			own.hold = nil
+		end
 		return false, "Couldn't send, nothing was taken (your game couldn't be saved). Try again in a moment"
 	end
 	if k == "ml" then
@@ -863,6 +1031,97 @@ function CM._act(s, ctx, srv, uid, a, x, y, z)
 		end
 		local fee = CM.MbLicFee(s, x)
 		return send(s, ctx, srv, uid, "ml", e.u, e.n, fee, x, nil, ("📜 Mars licence request sent to %s"):format(x))
+	elseif a == "tkoff" then
+		-- web tkOffer: offer an owned country to another player at a multiple of today's price
+		local n = tostring(x)
+		local o = CM.TkOwn(s)[n]
+		if type(o) ~= "table" then
+			return false, "You don't own " .. n
+		end
+		if o.hold then
+			return false, "You already have an offer out for " .. n
+		end
+		local m = CM.TK.mul[tonumber(z) or 0]
+		local to = tonumber(y)
+		if not m or not to then
+			return false, "Pick a buyer"
+		end
+		local tn
+		local e = CM.dir[to]
+		if e then
+			tn = e.n
+		else
+			for _, pl in ipairs(game:GetService("Players"):GetPlayers()) do
+				if pl.UserId == to then
+					tn = pl.Name
+				end
+			end
+		end
+		if not tn then
+			return false, "Pick a buyer"
+		end
+		local price = math.min(CM.TK.maxP, math.floor(CM.TkPrice(s, n) * m + 0.5))
+		return send(s, ctx, srv, uid, "cs", to, tn, 0, n, { p = price }, ("Offer sent: %s to %s for %s"):format(n, tn, money(price)))
+	elseif a == "decide" and y == true and type(CM.inbox[uid]) == "table" and CM.TkFind(CM.inbox[uid], tostring(x)) then
+		-- web tkAccept: hold and save the price first, then accept atomically; an unclear answer is settled by the next round
+		local ie = CM.TkFind(CM.inbox[uid], tostring(x))
+		local n, price = ie.c, whole(ie.p)
+		if not isC(n) or n == (s.pol and s.pol.c) or CM.TkOwn(s)[n] then
+			return false, "You can't buy " .. tostring(n)
+		end
+		if (s.cash or 0) < price then
+			return false, "Needs " .. money(price)
+		end
+		s.csb = type(s.csb) == "table" and s.csb or {}
+		if s.csb[ie.id] then
+			return false, "Already being bought"
+		end
+		s.csb[ie.id] = { c = n, p = price, at = ctx.now, fn = clean(ie.fn, 20) }
+		s.cash -= price
+		if not srv.save(ctx.player, s) then
+			s.csb[ie.id] = nil
+			s.cash += price
+			return false, "Couldn't buy, nothing was taken (your game couldn't be saved). Try again in a moment"
+		end
+		local snap, why
+		local ok = srv.dupd(uid, function(old)
+			local nb
+			nb, snap, why = CM.Decide(old, ie.id, uid, true, ctx.now, me, ctx.player.Name, nil, price)
+			return nb
+		end)
+		if not ok then
+			return false, "Waiting for the online world: the purchase completes or is refunded within a few minutes"
+		end
+		local log = {}
+		if why then
+			-- nothing was accepted by this call: settle on the entry's final state (an earlier lost accept may have set y)
+			local fin = snap and snap.st
+			if fin == "p" then
+				local ok2 = srv.dupd(uid, function(old)
+					local e2 = find(old, ie.id)
+					fin = e2 and e2.st or "gone"
+					if e2 and e2.st == "p" then
+						e2.st, fin = "n", "n"
+						return old
+					end
+					return nil
+				end)
+				if not ok2 then
+					return false, why
+				end
+			end
+			CM.TkSettle(s, ie.id, fin or "gone", ctx.now, log)
+		else
+			CM.Credit(s, snap, ctx.now, log)
+		end
+		if srv.save(ctx.player, s) then
+			srv.saved[ie.id] = true
+		end
+		srv.ping(ie.f)
+		if CM.report and #log > 0 then
+			CM.report(ctx.player, s, log)
+		end
+		return why == nil, why or ("🏛 %s is now yours"):format(n)
 	elseif a == "decide" then
 		local yes = y == true
 		local snap, why
@@ -938,9 +1197,15 @@ function CM._act(s, ctx, srv, uid, a, x, y, z)
 		if rec.k == "ml" and type(s.mb) == "table" then
 			s.mb.lic = nil
 		end
+		if rec.k == "cs" then
+			local o = CM.TkOwn(s)[rec.c]
+			if type(o) == "table" and o.hold == rec.id then
+				o.hold = nil
+			end
+		end
 		s.cash += rec.amt
 		srv.save(ctx.player, s)
-		return true, "Withdrawn, " .. money(rec.amt) .. " refunded"
+		return true, rec.k == "cs" and ("Offer for %s withdrawn"):format(rec.c) or ("Withdrawn, " .. money(rec.amt) .. " refunded")
 	end
 	return false, "Unknown action"
 end
@@ -963,10 +1228,17 @@ function CM.Permit(s, n, uid, name, now)
 	return nil
 end
 
+function CM.TkFind(list, id)
+	for _, e in ipairs(list) do
+		if e.id == id and e.k == "cs" then
+			return e
+		end
+	end
+end
 -- ===== DataStore budget per player per minute (Roblox: 60 + 10/player per server per minute for each request type) =====
 --   sender passes: at most CM.SCAP UpdateAsync, rotating; accepted/live alliances polled every CM.ALPOLL s
 --   inbox: 1 GetAsync, UpdateAsync only when the read shows a change; terraforming drain: 1 UpdateAsync per CM.TFGAP s
-CM.SCAP, CM.ALPOLL, CM.TFGAP = 2, 15 * 60, 20
+CM.SCAP, CM.ALPOLL, CM.TFGAP, CM.CSWAIT = 2, 15 * 60, 20, 120
 CM.alAt = {} -- [rec id] = last poll of a settled-in alliance (os.time)
 CM.rot = {} -- [uid] = rotation offset
 -- one minute's sender passes for one player; skipped while an action of theirs holds CM.busy. Returns the passes made.
@@ -1032,6 +1304,7 @@ function CM.RRound(player, s, srv, uid, now)
 	if not okG then
 		return false
 	end
+	local raw = dcopy(box)
 	box = dcopy(box)
 	local log = {}
 	S(s)
@@ -1040,6 +1313,41 @@ function CM.RRound(player, s, srv, uid, now)
 	local _, credit = CM.RPass(view, uid, s, srv.saved, now)
 	for _, e in ipairs(credit) do
 		CM.Credit(s, e, now, log)
+	end
+	-- country purchases whose accept was unclear (lost answer): settle on the entry's final state, once
+	if type(s.csb) == "table" and next(s.csb) and not CM.busy[uid] then
+		CM.busy[uid] = true
+		local okS, errS = pcall(function()
+			for id, h in pairs(s.csb) do
+				if type(h) ~= "table" then
+					s.csb[id] = nil
+				elseif now - (tonumber(h.at) or 0) > CM.CSWAIT then
+					local e = find(view, id)
+					local fin = e and e.st or "gone"
+					if fin == "p" then
+						local okU = srv.dupd(uid, function(old)
+							local e2 = find(old, id)
+							fin = e2 and e2.st or "gone"
+							if e2 and e2.st == "p" then
+								e2.st, fin = "n", "n"
+								return old
+							end
+							return nil
+						end)
+						if not okU then
+							fin = nil
+						end
+					end
+					if fin then
+						CM.TkSettle(s, id, fin, now, log)
+					end
+				end
+			end
+		end)
+		CM.busy[uid] = nil
+		if not okS then
+			warn("Commons:", errS)
+		end
 	end
 	local need = false
 	for id in pairs(s.dpaid) do
@@ -1069,7 +1377,7 @@ function CM.RRound(player, s, srv, uid, now)
 			s.pal[id] = nil
 		end
 	end
-	return true, view, log
+	return true, view, log, raw
 end
 
 -- ===== Server =====
@@ -1192,15 +1500,15 @@ function CM.Install(deps)
 		if not okNow("r" .. uid) then
 			return
 		end
-		local okG, box, log = CM.RRound(player, s, srv, uid, os.time())
+		local okG, box, log, raw = CM.RRound(player, s, srv, uid, os.time())
 		if not okG then
 			fail("r" .. uid)
 			return
 		end
 		good("r" .. uid)
-		-- forget paid ids a month old that are no longer in the box
+		-- forget paid ids a month old that are no longer in the box (the stored box as read, not the pass's view)
 		local inb = {}
-		for _, e in ipairs(type(box) == "table" and type(box.q) == "table" and box.q or {}) do
+		for _, e in ipairs(type(raw) == "table" and type(raw.q) == "table" and raw.q or {}) do
 			if type(e) == "table" then
 				inb[e.id] = true
 			end
@@ -1213,7 +1521,7 @@ function CM.Install(deps)
 		CM.inbox[uid] = {}
 		for _, e in ipairs(type(box) == "table" and type(box.q) == "table" and box.q or {}) do
 			if type(e) == "table" and e.st == "p" and e.to == uid then
-				table.insert(CM.inbox[uid], { id = e.id, k = e.k, fn = clean(e.fn, 20), amt = whole(e.amt), c = e.c, vs = type(e.d) == "table" and e.d.vs or nil, at = e.at })
+				table.insert(CM.inbox[uid], { id = e.id, k = e.k, f = e.f, fn = clean(e.fn, 20), amt = whole(e.amt), c = e.c, vs = type(e.d) == "table" and e.d.vs or nil, p = e.k == "cs" and CM.TkP(e) or nil, at = e.at })
 			end
 		end
 		player:SetAttribute("CMIN", J(CM.inbox[uid]))
@@ -1585,6 +1893,7 @@ function CM.Install(deps)
 		CM.inbox[p.UserId] = nil
 	end)
 	CM.srv = (st.deals and srv) or nil
+	CM.report = deps.report
 	CM.cache = cache
 end
 
@@ -1625,6 +1934,107 @@ function CM.Client(ctx)
 	onLn()
 	onTf()
 end
+-- web Government panel "Take over a country" / "Countries you own" / "Countries offered to you" (tkBuy, tkSellAi, tkOffer, tkAccept)
+function CM.TkUI(body, kit, s, nx, txt, dir, inbox, me)
+	local T = kit.T
+	for _, e in ipairs(inbox) do
+		if e.k == "cs" then
+			local r = kit.row(body, nx())
+			kit.text(r, ("🏛 %s offers you %s · %s"):format(e.fn, tostring(e.c), kit.money(e.p or 0)), 13, T.ink, kit.SANS, 1)
+			local b = kit.buttons(r, 2)
+			kit.pill(b, "Buy", "solid", function()
+				kit.act("more", CM.KEY, "decide", e.id, true)
+			end)
+			kit.pill(b, "Decline", "ghost", function()
+				kit.act("more", CM.KEY, "decide", e.id, false)
+			end)
+		end
+	end
+	local own = type(s.pol) == "table" and type(s.pol.own) == "table" and s.pol.own or {}
+	local names = {}
+	for n in pairs(own) do
+		table.insert(names, n)
+	end
+	table.sort(names)
+	if #names > 0 then
+		kit.section(body, "🏛 Countries you own", nx())
+		local buyers, seen = {}, { [me] = true }
+		for _, e in ipairs(dir) do
+			if not seen[e.u] and #buyers < 8 then
+				seen[e.u] = true
+				table.insert(buyers, { u = e.u, n = e.n })
+			end
+		end
+		for _, pl in ipairs(game:GetService("Players"):GetPlayers()) do
+			if not seen[pl.UserId] and #buyers < 8 then
+				seen[pl.UserId] = true
+				table.insert(buyers, { u = pl.UserId, n = pl.Name })
+			end
+		end
+		CM.tkSel = CM.tkSel or {}
+		for _, n in ipairs(names) do
+			local o = own[n]
+			local r = kit.row(body, nx())
+			local held
+			for _, rec in pairs(type(s.dout) == "table" and s.dout or {}) do
+				if rec.k == "cs" and rec.c == n and not rec.done then
+					held = rec
+				end
+			end
+			kit.text(r, ("Leader of %s%s"):format(n, held and (" · offered to %s for %s"):format(held.tn, kit.money(CM.TkP(held))) or ""), 13, T.ink, kit.BOLD, 1)
+			local b = kit.buttons(r, 2)
+			if held then
+				kit.pill(b, "Cancel", "ghost", function()
+					kit.act("more", CM.KEY, "cancel", held.id)
+				end)
+			elseif type(o) == "table" and not o.hold then
+				kit.pill(b, "Sell to AI " .. kit.money(math.floor(CM.TkPrice(s, n) * CM.TK.ai + 0.5)), "ghost", function()
+					kit.act("more", CM.KEY, "tkai", n)
+				end)
+				if #buyers > 0 then
+					local sel = CM.tkSel[n] or { b = 1, m = 2 }
+					CM.tkSel[n] = sel
+					local by = buyers[math.min(sel.b, #buyers)]
+					local r2 = kit.row(body, nx())
+					local b2 = kit.buttons(r2, 1)
+					kit.pill(b2, "To: " .. by.n, "ghost", function()
+						sel.b = sel.b % #buyers + 1
+						kit.repaint()
+					end)
+					kit.pill(b2, ("Price: %s"):format(kit.money(math.floor(CM.TkPrice(s, n) * CM.TK.mul[sel.m] + 0.5))), "ghost", function()
+						sel.m = sel.m % #CM.TK.mul + 1
+						kit.repaint()
+					end)
+					kit.pill(b2, "Offer", "solid", function()
+						kit.act("more", CM.KEY, "tkoff", n, by.u, sel.m)
+					end)
+				end
+			end
+		end
+	end
+	local p = s.pol
+	if p and p.r == #req("Office").O then
+		kit.section(body, "🏛 Take over a country", nx())
+		txt(("Price = $1T + GDP x $10B x (0.75 + approval/200), +25%% per country you already own. Sell to the AI later for %d%% of today's price."):format(CM.TK.ai * 100))
+		local list = {}
+		local m = type(p.mil) == "table" and p.mil or {}
+		for n in pairs(req("War").SCALE) do
+			if n ~= p.c and not own[n] and not (type(m.wars) == "table" and m.wars[n]) and not (type(m.occ) == "table" and m.occ[n]) then
+				table.insert(list, { n, CM.TkPrice(s, n) })
+			end
+		end
+		table.sort(list, function(a, b)
+			return a[2] < b[2]
+		end)
+		for i = 1, math.min(12, #list) do
+			local r = kit.row(body, nx())
+			kit.text(r, list[i][1], 13, T.ink, kit.SANS, 1)
+			kit.pill(kit.buttons(r, 2), "Buy " .. kit.money(list[i][2]), (s.cash or 0) >= list[i][2] and "solid" or "ghost", function()
+				kit.act("more", CM.KEY, "tkbuy", list[i][1])
+			end)
+		end
+	end
+end
 -- phone app: Online World
 function CM.UI(body, kit)
 	local s, T = kit.state, kit.T
@@ -1661,6 +2071,9 @@ function CM.UI(body, kit)
 		txt("Nothing waiting. Companies ask your government for Mars and research licences; other governments send backer offers and alliance offers.")
 	end
 	for _, e in ipairs(inbox) do
+		if e.k == "cs" then
+			continue -- country offers: own section (CM.TkUI)
+		end
 		local r = kit.row(body, nx())
 		local what = e.k == "ml" and ("asks for a Mars licence · %s"):format(kit.money(e.amt)) or e.k == "rp" and ("asks for a research licence in %s (paid %s)"):format(tostring(e.c), kit.money(e.amt))
 			or e.k == "wo" and ("offers %s against %s"):format(kit.money(e.amt), tostring(e.vs)) or ("offers an alliance (%s)"):format(tostring(e.c))
@@ -1676,7 +2089,7 @@ function CM.UI(body, kit)
 	-- my requests
 	local any = false
 	for id, rec in pairs(type(s.dout) == "table" and s.dout or {}) do
-		if not rec.done and rec.k ~= "al" then
+		if not rec.done and rec.k ~= "al" and rec.k ~= "cs" then
 			if not any then
 				kit.section(body, "📤 Your requests", nx())
 				any = true
@@ -1688,6 +2101,7 @@ function CM.UI(body, kit)
 			end)
 		end
 	end
+	CM.TkUI(body, kit, s, nx, txt, dir, inbox, me)
 	-- alliances (web Alliances panel)
 	kit.section(body, "🛡 Player alliances", nx())
 	txt(("Two player governments ally, share spy networks and defend each other in wars. At most %d alliances and offers."):format(CM.PACFG.max))
