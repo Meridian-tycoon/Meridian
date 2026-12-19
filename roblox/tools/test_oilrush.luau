@@ -12,6 +12,7 @@ assert(type(src) == "string" and #src > 1000, "pass Bazaar.lua source as an argu
 local Data = require("../src/shared/GameData")
 local R = require("../src/shared/Rigs")
 local M = require("../src/shared/PMarket")
+M.FUOLD = true -- old escrow fuel lots (credit rules still apply to sales made on them before the migration)
 
 local pass, fail = 0, 0
 local function check(name, cond, extra)

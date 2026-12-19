@@ -171,6 +171,10 @@ function S.new(o)
 		ds = o.ds,
 		id = o.id,
 		budget = o.budget,
+		http = o.http, -- function(url) -> body (yields; errors when HttpService is off), nil = no live prices
+		decode = o.decode, -- function(body) -> table
+		spawn = o.spawn or function(f) f() end,
+		lastL = -math.huge, -- last live-price fetch
 		warn = o.warn or function() end,
 		mode = "init",
 		lastR = -math.huge, -- last read attempt
@@ -565,6 +569,8 @@ function SM:Run(now, wev)
 		if cool then
 			table.insert(news, cool)
 		end
+		self:Live(now)
+		S.LiveFix(MK, now)
 		Market.DTick(MK)
 		all = Market.DayStep(MK, now)
 		self:Queue(news) -- the runner's news reaches the other servers with its next write
@@ -574,6 +580,86 @@ function SM:Run(now, wev)
 		table.insert(news, line)
 	end
 	return news, all or sa
+end
+
+-- ===== Live crypto prices (web mktLive, Mark 2026-12-19: match the web) =====
+-- The server that moves the prices (lease holder, or a local fallback) fetches CoinGecko simple/price every S.LIVE s (web every(90000,
+-- mktLive)). Each Roblox coin follows the real coin it stands for: same slot, start price and volatility as the web ASSETS coin
+-- (Shared/Market.lua keeps the invented names). A live quote replaces the random walk for S.LFRESH s (web now-m.live<5*60000 &&
+-- liveSet[sym]), then the coin walks on from there. The RPL rally factor and a dev event factor multiply the live quote like web
+-- mktLive. The price goes out in the shared record, so every other server shows the same live price. A failed fetch, a bad body or
+-- HttpService off changes nothing (simulation goes on).
+S.LIVE, S.LFRESH = 90, 300
+S.CG = { MRC = "bitcoin", ETR = "ethereum", SUNC = "solana", BXC = "binancecoin", RPL = "ripple", CRD = "cardano", PUP = "dogecoin", LTE = "litecoin" }
+function S.LiveURL()
+	local ids = {}
+	for _, a in ipairs(Market.ASSETS) do
+		if a.t == "c" and S.CG[a.s] then
+			table.insert(ids, S.CG[a.s])
+		end
+	end
+	return "https://api.coingecko.com/api/v3/simple/price?ids=" .. table.concat(ids, ",") .. "&vs_currencies=usd"
+end
+-- j = decoded CoinGecko body. Stores the raw USD quotes (MK.lraw) and the time (MK.live); returns how many coins were set.
+function S.LiveSet(MK, j, now)
+	if type(j) ~= "table" then
+		return 0
+	end
+	local raw, n = {}, 0
+	for sym, id in pairs(S.CG) do
+		local q = type(j[id]) == "table" and j[id].usd
+		if fin(q) and q > 0 and q < 1e12 then
+			raw[sym] = q
+			n += 1
+		end
+	end
+	if n > 0 then
+		MK.lraw, MK.live = raw, now
+		S.LiveFix(MK, now)
+	end
+	return n
+end
+-- after the random walk: a coin with a fresh live quote takes it (times the rally / dev factors); stale quotes are dropped
+function S.LiveFix(MK, now)
+	if type(MK.lraw) ~= "table" then
+		return
+	end
+	if not fin(MK.live) or now - MK.live >= S.LFRESH or now < MK.live - S.SKEW then
+		MK.lraw, MK.live = nil, nil
+		return
+	end
+	local rb, dv = MK.xb2, MK.dv
+	for sym, q in pairs(MK.lraw) do
+		local p = q
+		if sym == Market.XRPB.sym and type(rb) == "table" and not rb["end"] and fin(rb.lf) and rb.lf > 0 then
+			p *= rb.lf
+		end
+		if type(dv) == "table" and (dv.s == "*" or dv.s == sym) and fin(dv.lf) and dv.lf > 0 then
+			p *= dv.lf
+		end
+		MK.px[sym] = p
+		local h = MK.hist and MK.hist[sym]
+		if h and #h > 0 then
+			h[#h] = p
+		end
+	end
+end
+-- the runner starts a fetch every S.LIVE s (in its own thread on Roblox); errors are swallowed
+function SM:Live(now)
+	if not self.http or now - self.lastL < S.LIVE then
+		return
+	end
+	self.lastL = now
+	self.spawn(function()
+		local ok, body = pcall(self.http, S.LiveURL())
+		if not ok or type(body) ~= "string" then
+			return
+		end
+		local okj, j = pcall(self.decode, body)
+		if okj and self:Steps() and not self.closing then
+			S.LiveSet(self.MKT, j, now)
+		end
+	end)
 end
 
 -- the dev market event (web data-dev dvgo / dvstop). q = Market.DvmReq(...) or { stop = true }, with a unique id. Applied once per id.
@@ -636,6 +722,13 @@ function S.Roblox(MKT)
 			return DSS:GetRequestBudgetForRequestType(Enum.DataStoreRequestType[kind])
 		end,
 		warn = warn,
+		http = function(url)
+			return game:GetService("HttpService"):GetAsync(url)
+		end,
+		decode = function(b)
+			return game:GetService("HttpService"):JSONDecode(b)
+		end,
+		spawn = task.spawn,
 	})
 end
 
