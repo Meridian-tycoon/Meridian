@@ -10,7 +10,7 @@
 -- prog, rcd, fort, sd, atk, def}; a 3-day warning, then a daily front 0-100 (you lose the country at 100). A collapse of your own side
 -- in a living war (War.WlDay) starts it too. Rally once a day (GovApps Red Phone via Pres.Act "rally"); orders and budget fortify it.
 -- Not ported: the occupation income cut (web dipMult) and the bunker hint toast,
--- the shared online world wars and wjoin players, cabinet votes (embargoes pass at once here), troop march animations and map drawing.
+-- shared online world wars, wjoin and the World War are in Shared/WWar.lua, cabinets in Shared/Cabinet.lua; troop march animations are not ported.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 

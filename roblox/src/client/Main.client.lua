@@ -1965,42 +1965,8 @@ local function govPage(parent, ci)
 	end
 	n0 = officeBox(parent, n0, n)
 	n0 = warList(parent, n, n0)
-	do
-		-- web tensHtml(n): the WarFund tension meters that involve this country
-		local WF = require(Shared:WaitForChild("WarFund"))
-		local ks = War.TensList(state, n, isDev)
-		if #ks > 0 then
-			local TS = state.wf.tens
-			n0 += 1
-			section(parent, "Rising tensions", n0)
-			n0 += 1
-			local xr = buttonRow(parent, n0)
-			local cur = WF.TensX(state)
-			for _, m in ipairs(WF.C.tensx) do
-				pill(xr, "×" .. m, cur == m and "solid" or "ghost", function()
-					act("more", "wf", "tx", m)
-				end)
-			end
-			for _, k in ipairs(ks) do
-				local a, b = WF.Split(k)
-				local v = tonumber(TS[k].v) or 0
-				local st = WF.Stage(v)
-				local hx = string.sub(st[3], 2)
-				local c = WF.TensAmt(state, a, b)
-				n0 += 1
-				local tr = row(parent, n0)
-				text(tr, ('%s – %s  <font color="#%s">%s %d/100</font>'):format(a, b, #hx == 3 and (string.gsub(hx, ".", "%0%0")) or hx, string.upper(st[2]), math.floor(v + 0.5)), 14, T.ink, BOLD, 1)
-				text(tr, (WF.Allied(state, a, b) and "🛡 Allies: stays at 0 unless players fund it. " or "") .. "Shared with every player. At 100 it turns into a war. Talks lower it; selling arms raises it and pays 60% profit.", 12, T.muted, SANS, 2)
-				local br = buttonRow(tr, 3)
-				pill(br, "Fund talks " .. money(c), (state.cash or 0) >= c and "solid" or "ghost", function()
-					act("more", "wf", "tens", k, "tpeace")
-				end)
-				pill(br, "Sell arms " .. money(c), "ghost", function()
-					act("more", "wf", "tens", k, "tarms")
-				end)
-			end
-		end
-	end
+	-- web tensHtml(n): the WarFund tension meters that involve this country (Shared/WWar.lua)
+	n0 = require(Shared:WaitForChild("WWar")).TensUI(parent, n, n0, { state = state, act = act, section = section, row = row, text = text, buttons = buttonRow, pill = pill, money = money, T = T, SANS = SANS, BOLD = BOLD, dev = isDev })
 	n0 += 1
 	section(parent, "Research licence", n0)
 	n0 += 1
@@ -3352,6 +3318,15 @@ local function renderPhone(target, appKey, plain)
 			n = officeBox(body, n, state.pol.c)
 		end
 		n = warList(body, nil, n + 1)
+		do -- web govSummary: World War banner and tensHtml(null) (Shared/WWar.lua)
+			local WWm = require(Shared:WaitForChild("WWar"))
+			WWm.Pull()
+			if WWm.Banner(state) then
+				n += 1
+				text(body, WWm.Banner(state), 14, T.bad, BOLD, n)
+			end
+			n = WWm.TensUI(body, nil, n, { state = state, act = act, section = section, row = row, text = text, buttons = buttonRow, pill = pill, money = money, T = T, SANS = SANS, BOLD = BOLD, dev = isDev })
+		end
 		if not (state.wars and #state.wars > 0) then
 			text(body, "The world is calm: no conflicts right now.", 12, T.muted, SANS, n + 1)
 		end

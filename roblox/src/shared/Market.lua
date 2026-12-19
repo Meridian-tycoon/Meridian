@@ -246,6 +246,38 @@ function Market.WevStep(MK, now, want)
 	end
 end
 
+-- web wwarStocks (WWCFG crash .15, safe .1, bounce .08): when the shared World War (Shared/WWar.lua sets Market.WW = {d0}) starts,
+-- stocks fall 15% and defence / energy rise 10%, once per war (MK.wwx = its d0, kept in the shared record); at the armistice the other
+-- stocks bounce 8%. The Roblox pull to p0 (Market.REV) then fades both, like any other shock.
+Market.WWCFG = { crash = 0.15, safe = 0.1, bounce = 0.08 }
+function Market.WwStep(MK, ww)
+	if ww == nil then
+		return false -- unknown (no good read of the shared doc yet): never treat as an armistice
+	end
+	local id = type(ww) == "table" and tonumber(ww.d0) or nil
+	local C = Market.WWCFG
+	local function ap(f, safe)
+		for _, a in ipairs(Market.ASSETS) do
+			if a.t == "s" then
+				local k = (a.sec == "defense" or a.sec == "energy") and safe or f
+				MK.px[a.s] = math.max(a.p0 * 0.05, (MK.px[a.s] or a.p0) * k)
+			end
+		end
+	end
+	if id and MK.wwx ~= id then
+		if MK.wwx == nil then
+			ap(1 - C.crash, 1 + C.safe)
+		end
+		MK.wwx = id
+		return true
+	elseif not id and MK.wwx ~= nil then
+		ap(1 + C.bounce, 1)
+		MK.wwx = nil
+		return true
+	end
+	return false
+end
+
 -- ===== RPL rally (web XRPB) =====
 Market.XRPB = { dur = 300, peak = 999, sym = "RPL" }
 -- web xrpBoomF: the price multiplier at now (1 outside the 5 minutes)

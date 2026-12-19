@@ -7,7 +7,7 @@
 --   Warehouse S.WhK (LogiCenter.Day spoilage and theft odds), Depot (S.Tick services parked vehicles at the normal Fleet.Fee),
 --   Space S.SpFee (Colony.lua), CFO S.CfoCut (Bank.Hour loan interest, floored at Bank.MINRATE) and S.CredK (on-time credit).
 -- The Exchange head is the exchange manager in Shared/Exchange.lua (hired there, only by the exchange owner; perk grows with level).
--- Not ported: the Campaign head (Roblox has no runs in other countries' elections, web bidWhy), the Warehouse morale and
+-- Campaign head (web OFROLES camp): needed with Marketing for takeover elections (Office.BidWhy). Not ported: the Warehouse morale and
 -- keep-stock targets (Roblox logistics centers have no crew or Stock app), desks and people in the 3D office, poaching.
 -- Wave 4: raise asks (ofTick/ofAsk, h.sm) and head deals (OFEV, ofEvTick, ofEv, h.deal: the perk counts double) via S.AskTick.
 local Shared = script.Parent
@@ -16,6 +16,7 @@ local S = { KEY = "staff" }
 local DAY = 3600
 S.OFD = {
 	{ "log", "📦", "Logistics", 1000, "Auto-restock costs +5% instead of +10%." },
+	{ "camp", "🗳️", "Campaign", 5000, "Needed (with Marketing) to run in another country's elections." },
 	{ "mkt", "📣", "Marketing", 3000, "All businesses earn 6% more, and can run 3-day ad campaigns for +10%." },
 	{ "hr", "🧑‍💼", "HR", 2500, "Other heads cost 15% less in salary and their signing bonuses are 25% lower." },
 	{ "cfo", "💼", "Finance (CFO)", 6000, "Loan interest 20% lower, business taxes 10% lower, credit builds twice as fast, plus a daily brief, stock tip and profit sweep." },
