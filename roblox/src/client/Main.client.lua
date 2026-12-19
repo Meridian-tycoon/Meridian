@@ -5246,163 +5246,11 @@ local function bizPage(body, d)
 		lbl(c, "No businesses yet.", 13, D.muted, SANS, { LayoutOrder = 2 })
 	end
 end
--- Business dashboard (web "Business dashboard"): one city or all, KPIs, problems, and every shop with its next upgrade.
-local BD = { sort = "inc" }
-local function bdPage(body)
-	local cities, seen = {}, {}
-	for _, x in ipairs(state.shops or {}) do
-		if not seen[x.city] and Data.Cities[x.city] then
-			seen[x.city] = true
-			table.insert(cities, x.city)
-		end
-	end
-	table.sort(cities, function(a, b)
-		return Data.Cities[a].name < Data.Cities[b].name
-	end)
-	if BD.city and not seen[BD.city] then
-		BD.city = nil
-	end
-	local top = hrow(body, 1, 8)
-	chipBtn(top, "◀", false, 1, function()
-		local i = BD.city and table.find(cities, BD.city) or 1
-		BD.city = (BD.city == nil) and cities[#cities] or (i > 1 and cities[i - 1] or nil)
-		render()
-	end)
-	chipBtn(top, "📍 " .. (BD.city and Data.Cities[BD.city].name or "All cities"), true, 2, function() end)
-	chipBtn(top, "▶", false, 3, function()
-		local i = BD.city and table.find(cities, BD.city) or 0
-		BD.city = cities[i + 1]
-		render()
-	end)
-	for i, o in ipairs({ { "inc", "Sort: income" }, { "lv", "Sort: level" }, { "val", "Sort: value" }, { "name", "Sort: name" } }) do
-		chipBtn(top, o[2], BD.sort == o[1], 3 + i, function()
-			BD.sort = o[1]
-			render()
-		end)
-	end
-	chipBtn(top, "⚠ Problems only", BD.prob == true, 9, function()
-		BD.prob = not BD.prob
-		render()
-	end)
-	local rows, inc, val, probs = {}, 0, 0, {}
-	for _, x in ipairs(state.shops or {}) do
-		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
-		if b and c and (BD.city == nil or x.city == BD.city) then
-			local p = HQ.ShopProfit(state, x)
-			local v = Retail.Value(b, c, x.level, x.ls) * (x.cm or 1)
-			local pr = {}
-			if x.nostaff then
-				table.insert(pr, "No staff")
-			end
-			if Retail.SUP[x.k] then
-				local rate = Retail.UseRate(x, c)
-				if rate > 0 and (x.stock or 0) / rate < 2 then
-					table.insert(pr, "Low supplies")
-				end
-			end
-			if p < 0 then
-				table.insert(pr, "Losing money")
-			end
-			local nx
-			if x.level < Retail.MAXLV then
-				local cost = Retail.UpCost(b, c, x.level) * (x.cm or 1)
-				x.level += 1
-				local p2 = HQ.ShopProfit(state, x)
-				x.level -= 1
-				nx = { cost = cost, gain = p2 - p }
-			end
-			inc += p
-			val += v
-			for _, t in ipairs(pr) do
-				table.insert(probs, b.name .. " (" .. c.name .. "): " .. t)
-			end
-			if not BD.prob or #pr > 0 then
-				table.insert(rows, { x = x, b = b, c = c, p = p, v = v, pr = pr, nx = nx })
-			end
-		end
-	end
-	table.sort(rows, function(a, b)
-		if BD.sort == "lv" then
-			return a.x.level > b.x.level
-		elseif BD.sort == "val" then
-			return a.v > b.v
-		elseif BD.sort == "name" then
-			return a.b.name < b.b.name
-		end
-		return a.p > b.p
-	end)
-	local k = hrow(body, 2, 14)
-	local mgr = BD.city and ((state.mgr or {})[tostring(BD.city)] and "Hired" or "None")
-	if not BD.city then
-		local n = 0
-		for _, ci in ipairs(cities) do
-			if (state.mgr or {})[tostring(ci)] then
-				n += 1
-			end
-		end
-		mgr = n .. " / " .. #cities
-	end
-	kpiCard(k, 1, "🏪", D.blue, "Shops", tostring(#rows), BD.city and Data.Cities[BD.city].name or (#cities .. " cities"))
-	kpiCard(k, 2, "💰", D.green, "Income", money(inc) .. "/hr", "after wages", nil, inc >= 0 and D.green or D.red)
-	kpiCard(k, 3, "🏷", D.amber, "Sale value", money(val), "if you sold everything")
-	kpiCard(k, 4, "👔", D.purple, "City manager", mgr, "+20% sales, incidents −40%")
-	local st = dcard(body, 3)
-	if #probs == 0 then
-		lbl(st, "✓ Everything is registered and staffed", 14, D.green, BOLD)
-	else
-		lbl(st, ("⚠ %d problem%s"):format(#probs, #probs > 1 and "s" or ""), 14, D.amber, BOLD)
-		for i, t in ipairs(probs) do
-			if i > 8 then
-				lbl(st, ("…and %d more"):format(#probs - 8), 12, D.muted, SANS, { LayoutOrder = 99 })
-				break
-			end
-			lbl(st, "• " .. t, 12, D.ink2, SANS, { LayoutOrder = i })
-		end
-	end
-	local c = dcard(body, 4)
-	local cols = { { "Business", 0, 0.22 }, { "Level", 0.22, 0.07 }, { "Income", 0.29, 0.13 }, { "Next upgrade", 0.42, 0.22 }, { "Actions", 0.64, 0.36 } }
-	local th = corner(dk("Frame", { BackgroundColor3 = D.card2, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = 1 }, c), 6)
-	for _, h in ipairs(cols) do
-		lbl(th, h[1], 11, D.muted, BOLD, { Position = UDim2.new(h[2], 8, 0, 0), Size = UDim2.new(h[3], -12, 1, 0), TextXAlignment = h[1] == "Actions" and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left })
-	end
-	for i, r in ipairs(rows) do
-		if i > 150 then
-			break
-		end
-		local row = dk("Frame", { BackgroundColor3 = D.card2, BackgroundTransparency = i % 2 == 0 and 0.4 or 1, Size = UDim2.new(1, 0, 0, 48), LayoutOrder = 1 + i }, c)
-		local sc = #r.pr == 0 and D.green or D.amber
-		lbl(row, r.b.name, 13, D.ink, BOLD, { Position = UDim2.new(0, 8, 0, 4), Size = UDim2.new(0.22, -12, 0, 20), TextTruncate = Enum.TextTruncate.AtEnd })
-		lbl(row, ('<font color="#%s">●</font> %s%s'):format(sc:ToHex(), #r.pr == 0 and "Running" or r.pr[1], BD.city and "" or (" · " .. r.c.name)), 11, D.muted, SANS, { Position = UDim2.new(0, 8, 0, 24), Size = UDim2.new(0.22, -12, 0, 18), TextTruncate = Enum.TextTruncate.AtEnd })
-		lbl(row, "Lv " .. r.x.level, 12, D.ink2, SANS, { Position = UDim2.new(0.22, 8, 0, 0), Size = UDim2.new(0.07, -12, 1, 0) })
-		lbl(row, money(r.p) .. "/hr", 14, r.p >= 0 and D.green or D.red, BOLD, { Position = UDim2.new(0.29, 8, 0, 0), Size = UDim2.new(0.13, -12, 1, 0) })
-		if r.nx then
-			local pb = r.nx.gain > 0 and ("pays back in %d h"):format(math.ceil(r.nx.cost / r.nx.gain)) or "no extra income"
-			lbl(row, ("%s → +%s/hr<br/><font size=\"10\">%s</font>"):format(money(r.nx.cost), money(r.nx.gain), pb), 11, D.ink2, SANS, { Position = UDim2.new(0.42, 8, 0, 0), Size = UDim2.new(0.22, -12, 1, 0), TextWrapped = true })
-		else
-			lbl(row, "Maxed", 12, D.muted, SANS, { Position = UDim2.new(0.42, 8, 0, 0), Size = UDim2.new(0.22, -12, 1, 0) })
-		end
-		local ac = dk("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.64, 0, 0, 0), Size = UDim2.new(0.36, -8, 1, 0) }, row)
-		dk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, ac)
-		local x = r.x
-		if r.nx then
-			chipBtn(ac, "Upgrade", state.cash >= r.nx.cost, 1, function()
-				act("upshop", x.id)
-			end)
-		end
-		chipBtn(ac, x.nostaff and "Hire staff" or "Let staff go", false, 2, function()
-			act("staff", x.id)
-		end)
-		chipBtn(ac, "Sell " .. money(r.v), false, 3, function()
-			act("sellshop", x.id)
-		end)
-	end
-	if #rows == 0 then
-		lbl(c, BD.prob and "No problems. Everything is running." or "No businesses here yet.", 13, D.muted, SANS, { LayoutOrder = 2 })
-	end
-	-- web bzdRow grouping (one row per type, ×units, +1/+5..+25) and Hire staff for all: Shared/DashX.lua
-	require(Shared:WaitForChild("DashX")).Biz(body, { state = state, act = act, Retail = Retail, HQ = HQ, money = money, D = D, BOLD = BOLD, SANS = SANS, lbl = lbl, card = dcard, chip = chipBtn, row = function(p, o)
+-- Business dashboard (web "Business dashboard"): one city or all, KPIs, problems, one row per type with its actions.
+local function bdPage(body) -- web bzdRender: Shared/BizDash.lua
+	require(Shared:WaitForChild("BizDash")).Page(body, { state = state, act = act, render = render, Retail = Retail, HQ = HQ, money = money, D = D, BOLD = BOLD, SANS = SANS, lbl = lbl, card = dcard, chip = chipBtn, kpi = kpiCard, row = function(p, o)
 		return hrow(p, o, 6)
-	end }, BD.city)
+	end })
 end
 -- Presidential computer (web pcDesk): flag wallpaper, lock screen, app icons, info widgets, taskbar and one app window.
 local PC = { lock = true, img = {} }
@@ -5786,7 +5634,7 @@ openBizDash = function(ci)
 			end
 		end
 	else
-		BD.city = ci
+		require(Shared:WaitForChild("BizDash")).city = ci
 		deskGroup, deskPage = 1, "bdash"
 	end
 	if phone then

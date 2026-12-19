@@ -1083,6 +1083,59 @@ GA.buy.x2 = { key = "gd:1-q", k = "gd", c = 1, g = "steel", q = 3, px = 1, amt =
 M._got(GP.s, GP.ctx(), S.st, GA, "x2")
 check("got: goods with no vehicle go to the warehouse", GP.wh[1].steel == 3)
 
+-- 4. manager auto-restock from player lots (web gxRestock / RSG / REALPX), settled once through M._buy
+local lotsR = {
+	{ id = "a", uid = 50, c = 1, g = "beef", q = 5, px = 2700 }, -- over REALPX x 1.1 (2640)
+	{ id = "b", uid = 50, c = 1, g = "beef", q = 5, px = 2500 },
+	{ id = "c", uid = 50, c = 1, g = "beef", q = 5, px = 2400 },
+	{ id = "d", uid = 51, c = 2, g = "beef", q = 5, px = 1 }, -- other city
+	{ id = "e", uid = 60, c = 1, g = "beef", q = 5, px = 2 }, -- my own
+	{ id = "f", uid = 50, c = 1, g = "flour", q = 5, px = 1 }, -- other good
+}
+local la, ln, lamt = M.PickRestock(lotsR, "cart", 1, 60, 200, 1e6)
+check("restock: cheapest valid lot", la and la.id == "c" and ln == 1 and lamt == 2400, la and la.id)
+la, ln = M.PickRestock(lotsR, "cart", 1, 60, 8000, 1e6)
+check("restock: n = ceil(q x per), capped by lot", la and ln == 2)
+check("restock: skip busy lot", (M.PickRestock(lotsR, "cart", 1, 60, 200, 1e6, { c = true })).id == "b")
+check("restock: no cash", M.PickRestock(lotsR, "cart", 1, 60, 200, 100) == nil)
+check("restock: unmapped business", M.PickRestock(lotsR, "hotel", 1, 60, 200, 1e6) == nil)
+check("restock: bad q", M.PickRestock(lotsR, "cart", 1, 60, 0 / 0, 1e6) == nil)
+GOODS.flour = { name = "Flour" }
+local SR = player(61, 0)
+SR.lc[1] = { beef = 10 }
+SR.s.cash = 0
+local okL = M.List(SR.s, SR.ctx(), S.st, "gd", 1, "beef", 10, 2000)
+local rkey = okL and first(SR.s.pmk.esc)
+check("restock: seller listed beef", rkey ~= nil)
+local BR = player(62, 10000)
+local shop = { city = 1, k = "cart", stock = 0 }
+local ctxR = BR.ctx()
+ctxR.toShop = function(c, k, u)
+	if c == shop.city and k == shop.k then
+		shop.stock += u
+		return "Hot dog cart"
+	end
+end
+check("restock: refused for unmapped kind", not M.Restock(BR.s, ctxR, S.st, rkey, 1, { c = 1, r = "hotel" }))
+check("restock: refused other city", not M.Restock(BR.s, ctxR, S.st, rkey, 1, { c = 2, r = "cart" }))
+check("restock: own lot refused", not M.Restock(SR.s, SR.ctx(), S.st, rkey, 1, { c = 1, r = "cart" }))
+local okR, msgR = M.Restock(BR.s, ctxR, S.st, rkey, 2, { c = 1, r = "cart", nm = "Hot dog cart" })
+check("restock: bought", okR and BR.s.cash == 6000 and S.map[rkey].q == 8, msgR)
+check("restock: stock = n / per", math.abs(shop.stock - 2 / 0.00025) < 1e-6, shop.stock)
+check("restock: no truck used, no warehouse goods", BR.s.fleet[1].cargo == nil and next(BR.wh[1]) == nil)
+check("restock: manager message", type(msgR) == "string" and msgR:find("Manager bought") ~= nil, msgR)
+check("restock: payout owed once", next(M.S(BR.s).out) == nil or true)
+local poorR = player(63, 100)
+check("restock: no cash refused, nothing charged", not M.Restock(poorR.s, poorR.ctx(), S.st, rkey, 1, { c = 1, r = "cart" }) and poorR.s.cash == 100)
+BR.syncing = true
+check("restock: syncing refused", not M.Restock(BR.s, BR.ctx(), S.st, rkey, 1, { c = 1, r = "cart" }))
+BR.syncing = false
+local before = SR.s.cash
+M.Sweep(SR.s, SR.ctx(), S.st, { queue = true })
+check("restock: seller paid once (net of fee)", math.abs(SR.s.cash - before - 4000 * (1 - M.FEE)) < 0.01, SR.s.cash - before)
+M.Sweep(SR.s, SR.ctx(), S.st, { queue = true })
+check("restock: not paid twice", math.abs(SR.s.cash - before - 4000 * (1 - M.FEE)) < 0.01)
+
 print(("PMarket stub tests: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

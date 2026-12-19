@@ -3001,6 +3001,14 @@ do
 			fuelPx = function()
 				return Rigs.Px("fuel")
 			end,
+			toShop = function(c, k, u)
+				for _, x in ipairs(s.shops or {}) do
+					if x.city == c and x.k == k then
+						x.stock = (x.stock or 0) + u
+						return x.cn or (Retail.ByKey[k] and Retail.ByKey[k].name) or k
+					end
+				end
+			end,
 		}
 	end
 	local function refresh(kind)
@@ -3020,6 +3028,9 @@ do
 			table.insert(out, { id = a.id, uid = a.uid, name = a.name, c = tonumber(a.c), g = a.g, q = math.floor(a.q), px = a.px, at = a.at })
 		end
 		RS:SetAttribute(PM.Attr(kind), HttpService:JSONEncode(out))
+		if kind == "gd" then
+			PX.lots = out
+		end
 	end
 	local function report(player, s, log)
 		if #log > 0 and states[player] == s then
@@ -3029,6 +3040,43 @@ do
 			end
 			push(player)
 		end
+	end
+	-- web gxRestock: Retail.Step's manager asks here first; the pick reads this server's board mirror (fresh only), the buy runs async
+	PX.rb = {}
+	Retail.GxHook = function(s, x, c, q)
+		local player
+		for p, sp in pairs(states) do
+			if sp == s then
+				player = p
+			end
+		end
+		local L = PX.lots
+		if not (player and PX.ok and store and L and os.clock() - (PX.at.gd or -1e9) < 2 * PM.KB.gd.every) or (joinSyncing and joinSyncing(player)) then
+			return false
+		end
+		local bk = player.UserId .. ":" .. x.city .. ":" .. x.k
+		if PX.rb[bk] then
+			return "busy"
+		end
+		local a, n = PM.PickRestock(L, x.k, x.city, player.UserId, q, s.cash, PX.rb)
+		if not a then
+			return false
+		end
+		PX.rb[bk], PX.rb[a.id] = true, true
+		task.spawn(function()
+			local ok, okB, msg = pcall(PM.Restock, s, PX.ctx(player, s), PX.st, a.id, n, { c = x.city, r = x.k, nm = x.cn })
+			PX.rb[bk], PX.rb[a.id] = nil, nil
+			if ok and okB then
+				PX.dirty.gd = true
+				report(player, s, { msg })
+			else
+				PX.rb[a.id] = os.clock() -- a gone or changed lot is skipped so the next tick tries another lot or the supplier
+				task.delay(PM.KB.gd.every, function()
+					PX.rb[a.id] = nil
+				end)
+			end
+		end)
+		return true
 	end
 	function handlers.pmkt(player, s, a, x, y, z, w)
 		if not (PX.ok and store) then

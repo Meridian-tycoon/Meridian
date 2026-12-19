@@ -364,6 +364,24 @@ local function mgrRestock(s, x, c, rate, now, msgs)
 		end
 	end
 	local buy = q - dep
+	-- web gxRestock: player lots in this city first (live ticks only; the server sets Retail.GxHook). "busy" = a buy for this
+	-- business is still going through; true = one started (its stock lands when it settles)
+	if Retail.live and Retail.GxHook and buy >= 1 then
+		local r = Retail.GxHook(s, x, c, buy)
+		if r == "busy" then
+			return 0
+		elseif r then
+			if dep > 0 then
+				inv.fuel -= dep
+				if inv.fuel < 1e-6 then
+					inv.fuel = nil
+				end
+				x.stock = stk + dep
+			end
+			x.ms = nil
+			return 0
+		end
+	end
 	local cost = buy * Retail.UnitCost(x, c) * fee
 	if s.cash < cost then
 		if not x.ms or now - x.ms > Retail.SHORT_CD then
@@ -410,6 +428,7 @@ function Retail.MigNote(s, msgs)
 end
 -- returns cash spent and a list of log lines (manager short of cash, stock alerts)
 function Retail.Step(s, h, now)
+	Retail.live = now == nil -- web runShops t >= now - 60000: offline catch-up never buys from players
 	now = now or os.time()
 	local spent, msgs = 0, {}
 	Retail.MigNote(s, msgs)
