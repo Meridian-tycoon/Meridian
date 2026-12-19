@@ -6,10 +6,12 @@
 -- Record: DataStore "meridia_atc_v1", one key per country "c:<country>" (web: one Firestore doc per country; here several cases
 -- per country, keyed by case id, so one player's case never overwrites another's):
 --   { v = 1, ld = {{u, nm, t}} (players who lead this country, newest heartbeat first, at most LMAX),
---     cs = {[id] = {id, u, nm, c, city, share, inc, fine, by, st, at, byName?, bribe?}} (at most CMAX) }
+--     cs = {[id] = {id, u, nm, c, city, share, inc, fine, by, st, at, byName?, bribe?, rt?}} (at most CMAX) }
 --   id = "<accused UserId>:<city>:<time the case opened>" (idempotent: a resent case is the same case).
 --   st: p = waiting for the Leader, o = probe opened, w = waved through, d = deal offered, paid / bribed = the accused settled
---   (the Leader's server credits the money once, then drops the case).
+--   (the Leader's server credits the money once, then drops the case). rt = when the Leader's ruling (o / w / d) was written:
+--   the accused applies a ruling only C.HOLD s after rt, and a Leader who left mid-ruling takes it back only within C.UNDO s,
+--   so the undo can never race the accused's sweep (a wave-through without the approval hit, a bribe nobody is credited).
 -- Every write is an UpdateAsync with a pure transform over a validated copy (S.Clean: bad entries are dropped, numbers NaN-safe
 -- and bounded, a record from a newer build is never overwritten). Reads are cached 10 s per server.
 -- Accused side (s.ml.cs / s.ml.ob, see Antitrust.lua): the state is charged first and the player's save written (ctx.save), and
@@ -44,6 +46,9 @@ C.UMAXID = 2 ^ 53 - 1
 C.RCD = 2 -- seconds between one Leader's rulings
 C.RES = 0.3 -- rulings leave this share of the UpdateAsync request budget to saves and sweeps
 C.RT = {} -- UserId -> time of the last ruling that reached the store
+C.UNDO = 5 -- a Leader who left takes a ruling back only within this many seconds of writing it (the Leader server's os.time)
+C.HOLD = 30 -- the accused applies a ruling only this long after its time (rt): past the undo window, the 10 s read cache and
+-- clock skew between servers, so an undo never races the accused's sweep
 
 local function fin(x)
 	return type(x) == "number" and x == x and x > -math.huge and x < math.huge
@@ -95,6 +100,9 @@ function C.Case(id, x, now, n, D)
 	}
 	if type(x.byName) == "string" then
 		c.byName = string.sub(x.byName, 1, 20)
+	end
+	if fin(x.rt) and x.rt <= now + C.SKEW then
+		c.rt = r0(x.rt)
 	end
 	if x.bribe ~= nil then
 		if not (fin(x.bribe) and x.bribe >= 0) then
@@ -322,7 +330,11 @@ function C.Sweep(s, ctx, st)
 				d = nil
 			end
 			local by = string.sub(d and d.byName or cs.name or "the Leader", 1, 20)
-			if not d then
+			-- ruled moments ago: the Leader's server may still take it back (Rule's undo), so it is applied on a later sweep
+			local held = d and d.rt and (d.st == "o" or d.st == "w" or d.st == "d") and now - d.rt < C.HOLD
+			if held then
+				ch = false -- nothing to apply yet
+			elseif not d then
 				if now - cs.at > C.GONE then
 					ch = true
 					m.cs = nil
@@ -585,7 +597,11 @@ function C.Rule(s, ctx, st, id, v, log)
 		return false, "Wait a moment before ruling again"
 	end
 	C.RT[me] = t
-	local got, why
+	-- rt: when the ruling was written (this server's os.time, read inside the transform); the accused holds it C.HOLD s
+	local function tm()
+		return fin(ctx.tm and ctx.tm()) and ctx.tm() or now
+	end
+	local got, why, rt
 	local ok = upd(st, L, now, D, function(rec)
 		got, why = nil, nil
 		local x = rec.cs[id]
@@ -599,6 +615,8 @@ function C.Rule(s, ctx, st, id, v, log)
 		end
 		x.st = v
 		x.byName = string.sub(tostring(ctx.name or "Leader"), 1, 20)
+		rt = tm()
+		x.rt = rt
 		if v == "d" then
 			x.bribe = r0(math.max(0, x.fine) * D.bribe)
 		end
@@ -614,11 +632,13 @@ function C.Rule(s, ctx, st, id, v, log)
 	end
 	if not live(ctx) then
 		-- left while the ruling was written: its consequences (approval, scandal, m.rl) would land on a dropped save, so take
-		-- the ruling back while the case still shows it (if this write fails the ruling stands with no cost to the Leader)
+		-- the ruling back while the case still shows it. If this write fails or comes later than C.UNDO s, the ruling stands
+		-- with no cost to the Leader (a wave-through without the approval hit; a deal the accused pays that nobody is credited)
 		upd(st, L, now, D, function(rec)
 			local x = rec.cs[id]
-			if x and x.by == me and x.st == v then
-				x.st, x.byName, x.bribe = "p", nil, nil
+			-- only my own write and only within C.UNDO s of it: past that the accused may already have applied it (C.HOLD)
+			if x and x.by == me and x.st == v and x.rt == rt and tm() - rt < C.UNDO then
+				x.st, x.byName, x.bribe, x.rt = "p", nil, nil, nil
 				return true
 			end
 		end)
@@ -735,7 +755,7 @@ function C.Roblox(E)
 		local function alive()
 			return E.st[p] == s and p.Parent ~= nil -- p.Parent: a player who left (PlayerRemoving's save still yielding) is gone
 		end
-		return { uid = p.UserId, name = p.Name, now = os.time(), clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
+		return { uid = p.UserId, name = p.Name, now = os.time(), tm = os.time, clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
 			return alive() and E.sv ~= nil and E.sv(p) == true and alive() -- alive again: E.sv yields
 		end }
 	end

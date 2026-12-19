@@ -116,6 +116,16 @@ local AT = Stubs.Antitrust
 local D = AT.D
 local Case = load(acSrc, "ATCase")
 Stubs.ATCase = Case
+-- a ruling is applied by the accused only Case.HOLD s after it was written: the older tests let that time pass after every
+-- ruling that went through (section 16 tests the hold itself with rawRule)
+local rawRule = Case.Rule
+Case.Rule = function(...)
+	local ok, msg = rawRule(...)
+	if ok then
+		clock += Case.HOLD
+	end
+	return ok, msg
+end
 
 -- ---------- stub DataStore (many keys) ----------
 local function copy(v)
@@ -980,6 +990,79 @@ do
 	Case.Sweep(sb, S2.ctx(), ST)
 	store.hook = nil
 	check("15: left during the drop: saved case closed with the AI's wave (cooldown)", S2.disk.ml.cs == nil and S2.disk.ml.pr == nil and S2.disk.ml.cd[tostring(CI)] ~= nil)
+end
+
+-- ---------- 16. a fresh ruling is held, so the Leader's undo never races the accused (reviewer should-fix) ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	local sa = player(1e7)
+	openCase(sa)
+	local id = sa.ml.cs.id
+	Case.Sweep(Ld, ctxL(), ST)
+	-- wave-through: the accused's sweep runs between the ruling's write and the undo
+	local appr = Ld.pol.appr
+	local SL = session(Ld, ctxL)
+	store.hook = function(k)
+		Case.Sweep(sa, ctxA(), ST) -- the accused's server, in the sub-second window
+		SL.leave()
+	end
+	local ok = rawRule(Ld, SL.ctx(), ST, id, "w", {})
+	store.hook = nil
+	check("16w: left during Rule: refused", not ok)
+	check("16w: the accused held the fresh ruling, case still open", sa.ml.cs and sa.ml.cs.st == "s" and sa.ml.cd[tostring(CI)] == nil)
+	check("16w: undo reopened the case", only() and only().st == "p" and only().rt == nil)
+	check("16w: no wave without the approval hit", SL.disk.pol.appr == appr)
+	-- deal: the accused's sweep in the window charges nothing
+	local SL2 = session(copy(SL.disk), ctxL)
+	Ld = SL2.s
+	local cash0 = sa.cash
+	store.hook = function(k)
+		Case.Sweep(sa, ctxA(), ST)
+		SL2.leave()
+	end
+	force(0.99)
+	ok = rawRule(Ld, SL2.ctx(), ST, id, "d", {})
+	store.hook = nil
+	check("16d: the accused charged nothing during the window", sa.cash == cash0 and #sa.ml.ob == 0 and sa.ml.cs and sa.ml.cs.st == "s")
+	check("16d: undo reopened the case", only() and only().st == "p" and only().bribe == nil)
+	-- the ruling stands: held until HOLD s after it was written, then applied
+	local SL3 = session(copy(SL2.disk), ctxL)
+	Ld = SL3.s
+	force(0.99)
+	ok = rawRule(Ld, SL3.ctx(), ST, id, "d", {})
+	check("16: ruling recorded with its time", ok and only().st == "d" and only().rt == clock)
+	clock += Case.HOLD - 1
+	Case.Sweep(sa, ctxA(), ST)
+	check("16: held just under HOLD s", sa.cash == cash0 and sa.ml.cs ~= nil)
+	clock += 1
+	Case.Sweep(sa, ctxA(), ST)
+	local bribe = only() and only().bribe
+	check("16: applied at HOLD s", sa.ml.cs == nil and only().st == "bribed" and sa.cash == cash0 - bribe)
+	local lc = Ld.cash
+	Case.Sweep(Ld, ctxL(), ST)
+	check("16: Leader credited once", Ld.cash == lc + bribe)
+	-- an undo later than UNDO s after the write is not tried: the ruling stands
+	clock += D.cd + 10
+	openCase(sa)
+	id = sa.ml.cs.id
+	Case.Sweep(Ld, ctxL(), ST)
+	local SL4 = session(Ld, ctxL)
+	local c4 = SL4.ctx()
+	local t0 = c4.now
+	local tnow = t0
+	c4.tm = function()
+		return tnow
+	end
+	store.hook = function()
+		tnow = t0 + Case.UNDO -- the undo comes UNDO s after the write
+		SL4.leave()
+	end
+	ok = rawRule(Ld, c4, ST, id, "w", {})
+	store.hook = nil
+	check("16late: late undo not written, ruling stands", not ok and only().st == "w" and only().rt == t0)
+	check("16: HOLD covers the undo window, the cache and skew", Case.HOLD >= Case.UNDO + 10 + 10)
 end
 
 print(("atcase: %d passed, %d failed"):format(pass, fail))
