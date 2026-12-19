@@ -118,6 +118,105 @@ function LC.Sell(s, ci, g, q)
 	return v, ("Sold for $%d"):format(math.floor(v))
 end
 
+-- web LCW.job / lcJobN / lcJobPay: a forklift job pays 1500 × PRICE (×1.5 with a warehouse manager hired in the center, L.mgr),
+-- 3 full-pay jobs per game day, then −30% per job down to 10%
+LC.JOB, LC.BAY = 1500, LC.ROW / 10
+function LC.JobN(L, day)
+	return (type(L.jd) == "table" and L.jd.d == day) and L.jd.n or 0
+end
+function LC.JobPay(s, ci, day)
+	local L = LC.Get(s, ci)
+	local n = L and LC.JobN(L, day) or 0
+	return math.floor(LC.JOB * price(ci) * (L and L.mgr and 1.5 or 1) * (n < 3 and 1 or math.max(0.1, 0.7 ^ (n - 2))) + 0.5)
+end
+-- web lcJobDone: pays the job, and the pallet is real: one pallet (a quarter bay) of good g ships out at the local price
+function LC.JobDone(s, ci, g, day)
+	local L = LC.Get(s, ci)
+	if not L then
+		return 0, "No logistics center here"
+	end
+	day = day or s.days or 0
+	local p = LC.JobPay(s, ci, day)
+	s.cash += p
+	L.jobs = (L.jobs or 0) + 1
+	L.jd = { d = day, n = LC.JobN(L, day) + 1 }
+	local R = LC.Rep(s, L, day)
+	R.job += p
+	R.jn += 1
+	local v = 0
+	if g and (L.inv[g] or 0) > 0 and Data.Goods[g] and not Data.Goods[g].gov then
+		local q = math.min(L.inv[g], LC.BAY * (1 + 0.25 * (L.upg.rack or 0)) / 4 / Fleet.Tpu(g))
+		v = LC.Sell(s, ci, g, q)
+		R.ship += v
+		return p + v, ("Forklift job: shipped %d %s for $%d + $%d pay"):format(math.floor(q), Data.Goods[g].name, math.floor(v), p)
+	end
+	return p, ("Forklift job done: +$%d"):format(p)
+end
+-- web lcSellV: half of the build price, the expansions and what was spent on upgrades (L.spent)
+function LC.SellV(s, ci)
+	local L = LC.Get(s, ci)
+	if not L then
+		return 0
+	end
+	local v = LC.Cost(ci)
+	for l = 1, L.lv - 1 do
+		v += LC.UpCost(ci, l)
+	end
+	return math.floor((v + (L.spent or 0)) * 0.5 + 0.5)
+end
+-- web lcKeepTick (Warehouse Manager head "wh"): refill each keep-at target (L.keep[g]) in the center from the city depot
+function LC.KeepTick(s, log)
+	if not require(Shared:WaitForChild("Staff")).Has(s, "wh") then
+		return
+	end
+	for k, L in pairs(s.lc or {}) do
+		local ci = tonumber(k)
+		local D = (s.inv or {})[k]
+		if ci and Data.Cities[ci] and type(L.keep) == "table" and D then
+			for g, t in pairs(L.keep) do
+				local need = (tonumber(t) or 0) - (L.inv[g] or 0)
+				if Data.Goods[g] and need >= 0.01 and (D[g] or 0) >= 0.01 then
+					local fit = math.min(need, D[g], math.floor(LC.Room(s, ci) / Fleet.Tpu(g) * 100) / 100)
+					if fit >= 0.01 then
+						D[g] -= fit
+						if D[g] < 1e-6 then
+							D[g] = nil
+						end
+						L.inv[g] = (L.inv[g] or 0) + fit
+						table.insert(log, ("Warehouse Manager: refilled %d %s from the %s depot"):format(math.floor(fit), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
+					end
+				end
+			end
+		end
+	end
+end
+-- web lcSmUnload (Warehouse Manager): goods a supermarket here sells move from the center to the depot, only what its shelves can use
+function LC.SmUnload(s, log)
+	if not require(Shared:WaitForChild("Staff")).Has(s, "wh") then
+		return
+	end
+	local SM = require(Shared:WaitForChild("Supermarket"))
+	for k, L in pairs(s.lc or {}) do
+		local ci = tonumber(k)
+		if ci and s.smkt and s.smkt[k] and SM.Lv(s, ci) > 0 and Fleet.HasWh(s, ci) then
+			local t = SM.S(s, ci)
+			local inv = Fleet.Inv(s, ci)
+			for _, g in ipairs(t.ls) do
+				if (L.inv[g] or 0) >= 0.01 and Data.Goods[g] then
+					local want = math.floor(SM.Cap(s, ci, t) - (t.sh[g] or 0) - (inv[g] or 0))
+					local room = math.floor(Fleet.Room(s, ci) / Fleet.Tpu(g) * 100) / 100
+					local q = math.min(L.inv[g], want, room)
+					if want >= 1 and q >= 0.01 then
+						sub(L, g, q)
+						inv[g] = (inv[g] or 0) + q
+						table.insert(log, ("Warehouse Manager: moved %d %s to the %s depot for the supermarket"):format(math.floor(q), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
+					end
+				end
+			end
+		end
+	end
+end
+
 -- web lcMkt 15470: what this center has up on the player market (my escrowed lots listed from it). Roblox has no NPC listings.
 function LC.Mkt(s, ci)
 	local a = {}

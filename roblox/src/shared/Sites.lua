@@ -58,7 +58,61 @@ function Sites.SellGood(s, good, qty, ci)
 	return money
 end
 
+-- every 5 s from Main (web: every shop tick / every second): store managers and the Warehouse Manager head
+function Sites.Tick(s, log)
+	require(Shared:WaitForChild("Supermarket")).MgrPull(s)
+	LC.KeepTick(s, log)
+	LC.SmUnload(s, log)
+end
+Sites.JOB_GAP = 20 -- seconds between forklift jobs (server check: the web job is a hands-on minigame that takes time)
+
 function Sites.Install(handlers)
+	-- web lcJobDone: "Take a forklift job" at the center's job board; ships a pallet of the fullest product
+	function handlers.lcjob(player, s, ci)
+		ci = tonumber(ci)
+		local L = ci and LC.Get(s, ci)
+		if not L then
+			return false, "No logistics center here"
+		end
+		local now = os.time()
+		if (L.jt or 0) + Sites.JOB_GAP > now then
+			return false, "Finish this job first"
+		end
+		L.jt = now
+		local best, bq = nil, 0
+		for g, q in pairs(L.inv) do
+			if Data.Goods[g] and not Data.Goods[g].gov and q > bq then
+				best, bq = g, q
+			end
+		end
+		local _, msg = LC.JobDone(s, ci, best)
+		return true, msg
+	end
+	-- web lcsell: refunds half of what you paid; the center must be empty first
+	function handlers.lcsell(player, s, ci)
+		ci = tonumber(ci)
+		if not (ci and LC.Get(s, ci)) then
+			return false, "No logistics center here"
+		end
+		if LC.Used(s, ci) >= 0.05 then
+			return false, "Empty it first"
+		end
+		local v = LC.SellV(s, ci)
+		s.cash += v
+		s.lc[tostring(ci)] = nil
+		return true, ("Logistics center sold for $%d"):format(v)
+	end
+	-- web Warehouse Manager keep-at target (L.keep[g]); 0 clears it
+	function handlers.lckeep(player, s, ci, g, v)
+		ci, v = tonumber(ci), tonumber(v)
+		local L = ci and LC.Get(s, ci)
+		if not (L and Data.Goods[g] and v and v == v and v >= 0 and v < 1e9) then
+			return false, "Bad target"
+		end
+		L.keep = L.keep or {}
+		L.keep[g] = v > 0 and math.floor(v) or nil
+		return true, v > 0 and ("Keeping %d %s in the center"):format(math.floor(v), Data.Goods[g].name) or "Keep-at target cleared"
+	end
 	-- Retail (buy, upgrade, sell shops; like data-buy / data-up / data-sell on the web Business tab).
 	function handlers.buyshop(player, s, key, ci)
 		do
@@ -470,6 +524,7 @@ function Sites.Install(handlers)
 			return false, "Not enough cash"
 		end
 		s.cash -= p
+		L.spent = (L.spent or 0) + p -- web L.spent (counted in lcSellV)
 		L.upg[k] = t + 1
 		return true, "Installed " .. string.lower(u.n)
 	end

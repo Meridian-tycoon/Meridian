@@ -1125,7 +1125,19 @@ local function shopPage(parent, ci)
 				pill(r5, ("%s%s"):format(Data.Goods[g].name, isOn and (" " .. math.floor(t.sh[g] or 0)) or ""), isOn and "chipOn" or "chip", sm("good", g))
 				if isOn then
 					pill(r5, t.ab[g] and "⟳ on" or "⟳", t.ab[g] and "chipOn" or "ghost", sm("ab", g))
+					-- web keep-at target: tap cycles off -> half shelf -> full shelf
+					pill(r5, "keep " .. (SM.KeepT(state, ci, t, g) > 0 and SM.KeepT(state, ci, t, g) or "off"), SM.KeepT(state, ci, t, g) > 0 and "chipOn" or "ghost", sm("keep", g, SM.KeepT(state, ci, t, g) <= 0 and math.floor(SM.Cap(state, ci, t) / 2) or SM.KeepT(state, ci, t, g) < SM.Cap(state, ci, t) and SM.Cap(state, ci, t) or 0))
 				end
+			end
+		end
+		do -- web kmax, the daily auto-buy limit (t.cap / t.abd) and the empty-shelf alert (smEmpty / smEmptyLoss)
+			local r6 = buttonRow(parent, 169)
+			pill(r6, "Keep all at max", "chip", sm("kmax"))
+			pill(r6, ("Auto-buy limit %s/day (spent %s) ÷2"):format(money(t.cap or 0), money((t.abd or {}).v or 0)), "chip", sm("cap", math.floor((t.cap or 0) / 2)))
+			pill(r6, "×2", "chip", sm("cap", math.max(1000, (t.cap or 0) * 2)))
+			local em = SM.Empty(t)
+			if #em > 0 then
+				text(parent, ("⚠ %d on-sale goods have empty shelves: about %d%% of sales lost. Set keep-at targets or hire a store manager to refill from the depot."):format(#em, SM.EmptyLoss(t)), 12, T.bad, BOLD, 169)
 			end
 		end
 	end
@@ -1576,6 +1588,9 @@ local function depotList(parent, cityIndex)
 			pill(br, L.ax and "Auto-expand on" or "Auto-expand off", L.ax and "chipOn" or "chip", function()
 				act("lcflag", cityIndex, "ax")
 			end)
+			pill(br, used >= 0.05 and "Sell (empty it first)" or ("Sell center · " .. money(LC.SellV(state, cityIndex))), "ghost", function()
+				act("lcsell", cityIndex)
+			end)
 			local ur = buttonRow(parent, 4)
 			for _, u in ipairs(LC.UPG) do
 				local t = L.upg[u.k] or 0
@@ -1595,6 +1610,10 @@ local function depotList(parent, cityIndex)
 				local b2 = buttonRow(rr, 2)
 				pill(b2, "To depot", "chip", function()
 					act("lcmove", cityIndex, g, "out")
+				end)
+				-- web Warehouse Manager keep-at target: tap keeps today's amount, tap again clears it
+				pill(b2, (L.keep or {})[g] and ("Keep " .. qty(L.keep[g]) .. " ✕") or "Keep at this level", (L.keep or {})[g] and "chipOn" or "chip", function()
+					act("lckeep", cityIndex, g, (L.keep or {})[g] and 0 or math.floor(q))
 				end)
 				if Data.Goods[g] and not Data.Goods[g].gov then -- web lcSell: 25% or all, at the live price
 					pill(b2, "Sell 25%", "chip", function()
@@ -5646,6 +5665,10 @@ do
 	Interior.OnUse = function(a, label)
 		if a == "pc" then
 			openPresPC()
+			return
+		end
+		if a == "lcjob" then -- web lcJobDone: the forklift job board pays a job and ships a pallet
+			act("lcjob", Interior.lcCity)
 			return
 		end
 		if a == "exit" then

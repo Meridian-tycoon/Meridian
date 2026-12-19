@@ -126,8 +126,23 @@ function SM.S(s, ci)
 				table.insert(ls, SM.G[i])
 			end
 		end
-		t = { tier = 1, mk = 3, ls = ls, sh = {}, st = { cash = 2, stock = 1, sec = 0, mgr = 0 }, add = {}, ab = {}, loy = false, mem = 0, sb = false, pu = 0, pcd = 0, war = 0, wcd = 0, rv = SM.Rival(ci).base, rep = {} }
+		t = { tier = 1, mk = 3, ls = ls, sh = {}, st = { cash = 2, stock = 1, sec = 0, mgr = 0 }, add = {}, ab = {}, loy = false, mem = 0, sb = false, pu = 0, pcd = 0, war = 0, wcd = 0, rv = SM.Rival(ci).base, rep = {}, keep = {} }
 		s.smkt[k] = t
+	end
+	-- web smS: keep-at targets (t.keep), the daily auto-buy limit (t.cap, SM_CAP0 × PRICE) and today's spend (t.abd)
+	if type(t.keep) ~= "table" then
+		-- old Roblox stores refilled every good to the full shelf: keep that as "keep all at max" (web kmax)
+		t.keep = {}
+		for _, g in ipairs(t.ls or {}) do
+			t.keep[g] = SM.Cap(s, ci, t)
+		end
+	end
+	if not (tonumber(t.cap) and t.cap >= 0) then
+		t.cap = math.floor(SM.CAP0 * P(ci) + 0.5)
+	end
+	local day = s.hrs or 0
+	if type(t.abd) ~= "table" or t.abd.d ~= day then
+		t.abd = { d = day, v = 0 }
 	end
 	t.sl = type(t.sl) == "table" and t.sl or {}
 	for j in pairs(JW) do
@@ -358,8 +373,13 @@ function SM.Wage(s, ci)
 	return w + (t.loy and SM.LOY_FEE * P(ci) or 0)
 end
 -- top good g up to shelf max: depot first (free), then the market at +5% when auto-buy is on
+-- web smKeepT: the keep-at target, never above the shelf cap
+function SM.KeepT(s, ci, t, g)
+	return math.min(SM.Cap(s, ci, t), math.floor(tonumber((t.keep or {})[g]) or 0))
+end
+-- web smFill: top good g up to its keep target, depot first (free), then the market at +5% if auto-buy is on, within today's cap
 local function fill(s, ci, t, g, buy)
-	local need = SM.Cap(s, ci, t) - (t.sh[g] or 0)
+	local need = SM.KeepT(s, ci, t, g) - (t.sh[g] or 0)
 	if need < 0.01 then
 		return 0
 	end
@@ -380,15 +400,82 @@ local function fill(s, ci, t, g, buy)
 	if q < 1 then
 		return 0
 	end
-	local v = Economy.BuyPrice(g) * q * (1 + SM.CT_FEE)
-	if s.cash < v then
+	local day = s.hrs or 0
+	if type(t.abd) ~= "table" or t.abd.d ~= day then
+		t.abd = { d = day, v = 0 }
+	end
+	local left = math.min((tonumber(t.cap) or math.huge) - t.abd.v, s.cash)
+	if left <= 0 then
 		return 0
+	end
+	local unit = Economy.BuyPrice(g) * (1 + SM.CT_FEE)
+	local v = unit * q
+	if v > left then
+		q = math.floor(q * left / v)
+		if q < 1 then
+			return 0
+		end
+		v = unit * q
 	end
 	s.cash -= v
 	t.sh[g] = (t.sh[g] or 0) + q
+	t.abd.v += v
 	return v
 end
 SM.Fill = fill
+-- web smPull / smMgrPull / smMgrAll: a hired store manager keeps on-sale goods with no keep target topped up to the shelf cap from
+-- the depot (free); runs on every shop tick. Returns the units moved.
+function SM.MgrPull(s)
+	local n = 0
+	for k, t in pairs(s.smkt or {}) do
+		local ci = tonumber(k)
+		if ci and SM.Lv(s, ci) > 0 and type(t) == "table" and t.st and (t.st.mgr or 0) > 0 then
+			t = SM.S(s, ci)
+			local inv = (s.inv or {})[tostring(ci)]
+			for _, g in ipairs(t.ls) do
+				if inv and not ((tonumber(t.keep[g]) or 0) > 0) and (inv[g] or 0) > 0 then
+					local q = math.min(inv[g], SM.Cap(s, ci, t) - (t.sh[g] or 0))
+					if q > 0 then
+						inv[g] -= q
+						if inv[g] < 1e-6 then
+							inv[g] = nil
+						end
+						t.sh[g] = (t.sh[g] or 0) + q
+						n += q
+					end
+				end
+			end
+		end
+	end
+	return n
+end
+-- web smEmpty / smEmptyLoss: goods on sale with an empty shelf, and the estimated % of sales lost to them
+function SM.Empty(t)
+	local a = {}
+	for _, g in ipairs(t.ls or {}) do
+		if not (((t.sh or {})[g] or 0) >= 1) then
+			table.insert(a, g)
+		end
+	end
+	return a
+end
+function SM.EmptyLoss(t)
+	local tr, e = SM.TIER[t.tier], #SM.Empty(t)
+	if e == 0 then
+		return 0
+	end
+	local n = #inS(t)
+	local function vf(k)
+		local v = k / tr.slots
+		return 0.35 + 0.85 * v + (v >= 1 and 0.25 or 0)
+	end
+	return math.max(1, math.floor((1 - vf(n) / vf(n + e)) * 100 + 0.5))
+end
+-- web staff caps (smAct staff): cashiers tier.cash × 2 + 2, stockers tier.stock × 2 + 2, security 6, manager 1
+function SM.StaffMax(t, k)
+	local tr = SM.TIER[t.tier]
+	return ({ cash = tr.cash * 2 + 2, stock = tr.stock * 2 + 2, sec = 6, mgr = 1 })[k]
+end
 
 function SM.Hour(s, log)
 	s.hrs = (s.hrs or 0) + 1
@@ -474,12 +561,34 @@ function SM.Act(s, ci, a, x, y)
 		return true, SM.MK[t.mk].n .. " prices"
 	elseif a == "staff" then
 		local d = (y == 1) and 1 or -1
-		local max = ({ cash = 20, stock = 12, sec = 4, mgr = 1 })[x]
+		local max = SM.StaffMax(t, x)
 		if not max then
 			return false, "Unknown job"
 		end
 		t.st[x] = math.clamp((t.st[x] or 0) + d, 0, max)
 		return true, "Staff updated"
+	elseif a == "keep" then -- web smAct keep: 0 clears the target
+		if not table.find(t.ls, x) then
+			return false, "Not on sale here"
+		end
+		local v = math.clamp(math.floor(tonumber(y) or 0), 0, SM.Cap(s, ci, t))
+		t.keep[x] = v > 0 and v or nil
+		fill(s, ci, t, x, false)
+		return true, v > 0 and ("Keeping %s at %d"):format(Data.Goods[x].name, v) or "Keep-at target cleared"
+	elseif a == "kmax" then
+		local cp = SM.Cap(s, ci, t)
+		for _, g in ipairs(t.ls) do
+			t.keep[g] = cp
+			fill(s, ci, t, g, false)
+		end
+		return true, ("Keeping all %d on-sale goods at %d"):format(#t.ls, cp)
+	elseif a == "cap" then
+		local v = tonumber(x)
+		if not v or v ~= v or v < 0 or v > 1e12 then
+			return false, "Bad amount"
+		end
+		t.cap = math.floor(v + 0.5)
+		return true, ("Auto-buy limit set to %s a day"):format(money(t.cap))
 	elseif a == "add" then
 		for _, ad in ipairs(SM.ADD) do
 			if ad.k == x and not t.add[x] then
