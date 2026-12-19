@@ -1329,6 +1329,9 @@ local function landPage(parent, ci)
 		vlist(holder, 8)
 		bizList(holder, ci)
 	end
+	pcall(function() -- web gxHtml: goods other players list in this city (Shared/PMarket.lua CityRows)
+		require(Shared:WaitForChild("PMarket")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, make = make }, 70, state, ci)
+	end)
 end
 
 local itemModels = RS:FindFirstChild("ItemModels")

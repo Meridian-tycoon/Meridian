@@ -907,6 +907,9 @@ local function paySale(s, ctx, A, sid, key, q, amt, who, c, g, log, kind)
 		c, g = e.c, e.g
 	end
 	who = string.sub(tostring(who or "A player"), 1, 20)
+	if e and e.src == "lc" and ctx.lcLog then -- web 2797: the sale shows in the center's activity
+		ctx.lcLog(c, ("%s bought %s %s from your player listing: +%s"):format(who, gq(q), lower(ctx, g), money(net)))
+	end
 	if kind == "ore" then
 		M.OxLog(s, "sold", g, q, net, who, ctx.now)
 	end
@@ -1223,6 +1226,22 @@ local function lotRow(body, kit, n, a, s, me, D, F, E)
 	kit.pill(b2, ("Buy %s · %s"):format(gq(q), money(math.floor(q * a.px * 100 + 0.5) / 100)), (s.cash or 0) >= q * a.px and "solid" or "ghost", function()
 		kit.act("pmkt", "buy", a.id, q, v.id)
 	end)
+end
+-- web gxHtml (city sheet): "From other players in <city>": the open goods lots in this city, with the same buy row as the app
+function M.CityRows(body, kit, n, s, ci)
+	local D, F, E = deps()
+	local me = game:GetService("Players").LocalPlayer.UserId
+	kit.section(body, ("From other players in %s"):format(esc(D.Cities[ci].name)), n)
+	local k = 0
+	for _, a in ipairs(board("gd")) do
+		if type(a) == "table" and a.c == ci and D.Goods[a.g] and (tonumber(a.q) or 0) > 0 then
+			k += 1
+			lotRow(body, kit, n + k, a, s, me, D, F, E)
+		end
+	end
+	if k == 0 then
+		kit.text(body, "Nothing listed here right now. Open the Player Market app to list goods from your logistics center.", 12, kit.T.muted, kit.SANS, n + 1)
+	end
 end
 local function mineUI(body, kit, n, s, D)
 	local A = type(s.pmk) == "table" and s.pmk or {}

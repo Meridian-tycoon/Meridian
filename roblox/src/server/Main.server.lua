@@ -2890,6 +2890,10 @@ do
 			end,
 			lcSub = function(c, g, q)
 				LC.Sub(LC.Get(s, c), g, q)
+				LC.Log(LC.Get(s, c), ("Listed %s %s for other players"):format(PM.gq(q), string.lower(Data.Goods[g].name)))
+			end,
+			lcLog = function(c, m) -- web lcLog on player-market moves of a center's stock
+				LC.Log(LC.Get(s, c), m)
 			end,
 			-- web pmBack: to the logistics center it came from, else the warehouse. Fuel goes back onto the rigs (web keeps it there
 			-- until an order is filled): Rigs.Tick keeps room on them for my escrowed listing, so it fits. Only if that room is gone
@@ -2911,6 +2915,7 @@ do
 				local L = LC.Get(s, c)
 				if src == "lc" and L then
 					L.inv[g] = (L.inv[g] or 0) + q
+					LC.Log(L, ("Player listing cancelled: %s %s back"):format(PM.gq(q), string.lower(Data.Goods[g] and Data.Goods[g].name or g)))
 					return "logistics center"
 				end
 				wh(c, g, q)

@@ -112,6 +112,10 @@ local function player(uid, cash)
 			lcSub = function(c, g, q)
 				P.lc[c][g] -= q
 			end,
+			lcLog = function(c, m)
+				P.lclog = P.lclog or {}
+				table.insert(P.lclog, m)
+			end,
 			back = function(c, g, q, src)
 				if src == "rig" then
 					P.rig += q
@@ -274,6 +278,7 @@ B.s.fleet[1] = { id = 7, type = "truck", city = 1 }
 local log = sweep(A)
 local net = M.Net(55.6)
 check("seller paid net of 2%", A.s.cash == net and net == 54, A.s.cash)
+check("wave6: center activity logs the player sale (web lcLog 2797)", A.lclog and #A.lclog == 1 and A.lclog[1]:find("from your player listing") ~= nil, A.lclog and A.lclog[1])
 check("seller log", #log == 1, #log)
 check("escrow lowered", A.s.pmk.esc[key].q == 90)
 log = sweep(A)
