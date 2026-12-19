@@ -538,9 +538,15 @@ function D.Day(s, log)
 			warn("wl", e)
 		end
 	end
+	-- web dipDay -> wmdDay: AI governments using WMD on each other
+	local okW, eW = pcall(D.WmdDay, s, log)
+	if not okW then
+		warn("wmd", eW)
+	end
 	-- AI peace deals
 	for _, w in ipairs(ws) do
-		if w.l >= 3 and w.a ~= me and w.b ~= me and math.random() <= D.PEACE.ai then
+		-- web peaceAiDay: no AI peace in an invasion, or for a war where either side is ruled by a conqueror (d.ruler)
+		if w.l >= 3 and not w.inv and w.a ~= me and w.b ~= me and not (d.ruler or {})[w.a] and not (d.ruler or {})[w.b] and math.random() <= D.PEACE.ai then
 			local by = math.random() < 0.5 and w.a or w.b
 			local to = by == w.a and w.b or w.a
 			local ch = D.PEACE.lo + math.random() * (D.PEACE.hi - D.PEACE.lo)
@@ -569,6 +575,146 @@ function D.Day(s, log)
 end
 -- web dipMult (4851, DIPCFG.occMult): businesses in a country ruled by an AI conqueror earn 8% less until it is liberated
 D.OCC = 0.92
+-- AI governments using WMD on each other (web WMDCFG 4667, wmdMult 4669, wmdSide 4670, wmdStrike 4671, wmdDay 4680). Runs once per
+-- game day from D.Day. s.wmd = {t = {days}, h = {country = {k, d, u, e, c, by}}}; per war es (days at war), wc, wn, pin (os.time, like
+-- the war-funding pin). The hit country's businesses earn ×0.6 (gas) / ×0.35 (nuke), recovering linearly over eff days (D.WmdMult in War.Mult).
+-- Roblox: no globe marker, banner or strike-feed post.
+D.WMD = { nuke = { USA = true, China = true, UK = true, France = true, India = true }, minDays = 12, ramp = 30, gasP = 0.012, nukeP = 0.008, nukeDays = 30, wcd = 15, gcd = 4, capN = 2, capDays = 30,
+	mult = { gas = 0.6, nuke = 0.35 }, eff = { gas = 10, nuke = 20 }, pin = 6, ceaseP = 0.15, apprHit = 15, apprAtt = 8, react = 2, maxWars = 11 }
+function D.WmdMult(s, c)
+	local W = type(s.wmd) == "table" and type(s.wmd.h) == "table" and s.wmd.h
+	local h = W and c and W[c.country]
+	local day = type(s.dip) == "table" and s.dip.day or 0
+	if type(h) ~= "table" or not ((h.u or 0) > day) then
+		return 1
+	end
+	local f = math.clamp((h.u - day) / math.max(1, h.e or 1), 0, 1)
+	return 1 - (1 - (D.WMD.mult[h.k] or 1)) * f
+end
+local function wmdSide(s, w)
+	local me, p = pc(s), s.pol or {}
+	local m = p.mil or {}
+	local function own(c)
+		return c and (c == me or c == p.c or (p.ctrl and p.ctrl[c]) or (m.occ and m.occ[c]) or (m.wars and m.wars[c]))
+	end
+	return not own(w.a) and not own(w.b)
+end
+function D.WmdStrike(s, w, att, def, k, log)
+	local C, d = D.WMD, D.S(s)
+	local W = s.wmd
+	local cs = {}
+	for i, c in ipairs(Data.Cities) do
+		if c.country == def then
+			table.insert(cs, i)
+		end
+	end
+	table.sort(cs, function(x, y)
+		return (Data.Cities[x].size or 0) > (Data.Cities[y].size or 0)
+	end)
+	local n3 = math.min(3, #cs)
+	local ci = n3 > 0 and cs[math.random(n3)] or nil
+	local ct = ci and Data.Cities[ci]
+	table.insert(W.t, d.day)
+	W.h[def] = { k = k, d = d.day, u = d.day + C.eff[k], e = C.eff[k], c = ci or -1, by = att }
+	pcall(function()
+		require(Shared:WaitForChild("Army")).Wmd(att) -- web xrpBoomGo
+	end)
+	w.wc = d.day + C.wcd
+	w.wn = (w.wn or 0) + 1
+	w.l = 4
+	w.pin = os.time() + C.pin * 3600 -- one game day = one real hour
+	gov(s, def).appr = math.max(5, gov(s, def).appr - C.apprHit)
+	gov(s, att).appr = math.max(5, gov(s, att).appr - C.apprAtt)
+	local where = ct and (" (" .. ct.name .. ")") or ""
+	say(s, k == "nuke" and ("%s launches a nuclear strike on %s%s!"):format(att, def, where) or ("%s uses chemical weapons against %s%s!"):format(att, def, where), log, true)
+	local pool, me = {}, pc(s)
+	for _, x in ipairs(COUNTRIES) do
+		if x ~= att and x ~= def and x ~= me and not (d.ruler or {})[x] and not warOf(s, x, att) then
+			table.insert(pool, x)
+		end
+	end
+	local n = 0
+	while #pool > 0 and n < C.react and #s.wars < C.maxWars do
+		local x = table.remove(pool, math.random(#pool))
+		s.wid = (s.wid or 0) + 1
+		table.insert(s.wars, { id = s.wid, a = x, b = att, l = 2, att = x })
+		n += 1
+	end
+	if n > 0 then
+		say(s, ("%d countr%s impose sanctions on %s"):format(n, n == 1 and "y" or "ies", att), log, false)
+	end
+end
+function D.WmdDay(s, log)
+	local C, d = D.WMD, D.S(s)
+	local ws = s.wars or {}
+	local W = s.wmd
+	if type(W) == "table" then
+		W.t = type(W.t) == "table" and W.t or {}
+		W.h = type(W.h) == "table" and W.h or {}
+		local keep = {}
+		for _, x in ipairs(W.t) do
+			if d.day - x < C.capDays then
+				table.insert(keep, x)
+			end
+		end
+		W.t = keep
+		for n, h in pairs(W.h) do
+			if not ((tonumber(h.u) or 0) > d.day - 30) then
+				W.h[n] = nil
+			end
+		end
+	end
+	local now = os.time()
+	for _, w in ipairs(ws) do
+		if (w.l or 0) < 4 then
+			w.es = nil
+			if w.wn then
+				w.pin = nil -- web: a WMD pin ends when the war drops below war (war-funding pins carry no wn and are kept)
+			end
+		else
+			w.es = math.min(9999, (w.es or 0) + 1)
+			if w.wn and (w.pin or 0) > 0 and w.pin <= now then
+				w.pin = nil
+				if w.wn >= 2 or math.random() < C.ceaseP then
+					w.l, w.es = 2, 0
+					say(s, ("%s and %s agree to a ceasefire after the horror of the strike"):format(w.a, w.b), log, false)
+				end
+			end
+		end
+	end
+	if type(W) == "table" and (#W.t >= C.capN or (#W.t > 0 and d.day - W.t[#W.t] < C.gcd)) then
+		return
+	end
+	local best
+	for _, x in ipairs(ws) do
+		if (x.l or 0) >= 4 and not x.inv and wmdSide(s, x) and not (d.ruler or {})[x.a] and not (d.ruler or {})[x.b] and (x.es or 0) >= C.minDays and d.day >= (x.wc or 0) and not ((x.pin or 0) > now) then
+			if not best or x.es > best.es then
+				best = x
+			end
+		end
+	end
+	if not best then
+		return
+	end
+	local w = best
+	local pa, pb = D.Power(s, w.a), D.Power(s, w.b)
+	local strong = pa >= pb and w.a or w.b
+	local weak = strong == w.a and w.b or w.a
+	local ratio = math.max(pa, pb) / math.max(1, math.min(pa, pb))
+	local f = (1 + math.min(2, (w.es - C.minDays) / C.ramp)) * math.min(1.5, 0.7 + 0.3 * ratio)
+	local att, def, half = strong, weak, 1
+	if not C.nuke[strong] and C.nuke[weak] and w.wn then
+		att, def, half = weak, strong, 0.5
+	end
+	local useNuke = C.nuke[att] and ((w.wn or 0) > 0 or w.es >= C.nukeDays)
+	local p = (useNuke and C.nukeP or C.gasP) * f * half
+	if not (math.random() < p) then
+		return
+	end
+	s.wmd = type(s.wmd) == "table" and s.wmd or { t = {}, h = {} }
+	s.wmd.t, s.wmd.h = s.wmd.t or {}, s.wmd.h or {}
+	D.WmdStrike(s, w, att, def, useNuke and "nuke" or "gas", log)
+end
 function D.OccMult(s, c)
 	local r = c and type(s.dip) == "table" and s.dip.ruler
 	return (r and r[c.country]) and D.OCC or 1

@@ -440,6 +440,12 @@ function I.Tick(s, log, ctx)
 							end
 							table.insert(log, ("🚀 %s's missile hit %s: your businesses there lose %d%% demand for a day"):format(att, Data.Cities[ci].name, math.floor(dm * 100 + 0.5)))
 						end
+						if ci and not by then
+							-- web aimLand -> dmgStrike -> wlStrike: a landed missile thins the troops of the struck country in a living war
+							pcall(function()
+								require(Shared:WaitForChild("War")).WlStrike(s, "msl", ci)
+							end)
+						end
 					end
 				end
 			end

@@ -211,6 +211,86 @@ do
 	check("below border clashes: army stays out", not (s3.wars[1] and s3.wars[1].al and s3.wars[1].al.Canada))
 end
 
+-- ---------- wave 5: AI peace deals skip wars where a side is ruled by a conqueror (web peaceAiDay d.ruler) ----------
+do
+	local function run(ruled)
+		local s = leader()
+		s.wars = { { a = "Germany", b = "France", l = 3, id = 1 } }
+		local d = D.S(s)
+		d.ruler = ruled and { France = "Germany" } or {}
+		DICE = {}
+		for _ = 1, 400 do
+			table.insert(DICE, 0)
+		end
+		D.Day(s, {})
+		DICE = {}
+		for _, l in ipairs(d.news) do
+			if l:find("peace deal", 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	check("AI peace deal rolls on a normal war", run(false))
+	check("no AI peace deal when a side is ruled", not run(true))
+end
+
+-- ---------- wave 5: AI WMD (web WMDCFG, wmdMult, wmdDay, wmdStrike) ----------
+do
+	local s = leader()
+	local d = D.S(s)
+	d.day = 100
+	local fr
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "France" then
+			fr = c
+			break
+		end
+	end
+	check("no s.wmd: mult exactly 1", D.WmdMult(s, fr) == 1)
+	s.wmd = { t = {}, h = { France = { k = "nuke", d = 100, u = 120, e = 20, c = -1, by = "Germany" } } }
+	check("nuke slump ×0.35 on the day", math.abs(D.WmdMult(s, fr) - 0.35) < 1e-9)
+	d.day = 110
+	check("half recovered after 10 of 20 days", math.abs(D.WmdMult(s, fr) - (1 - 0.65 * 0.5)) < 1e-9)
+	d.day = 120
+	check("over after eff days", D.WmdMult(s, fr) == 1)
+	-- a strike: war pinned at 4, approval hits, sanctions by up to 2 countries, cap per 30 days
+	local s2 = leader()
+	local d2 = D.S(s2)
+	d2.day = 50
+	s2.wars = { { id = 1, a = "Germany", b = "France", l = 4, es = 20 } }
+	s2.wmd = { t = {}, h = {} }
+	local log = {}
+	D.WmdStrike(s2, s2.wars[1], "France", "Germany", "nuke", log)
+	local w = s2.wars[1]
+	check("strike pins the war and records the hit", w.l == 4 and w.wn == 1 and w.wc == 65 and (w.pin or 0) > clock and s2.wmd.h.Germany.k == "nuke" and s2.wmd.h.Germany.u == 70)
+	check("up to 2 sanction conflicts on the attacker", #s2.wars == 3 and s2.wars[2].b == "France" and s2.wars[2].l == 2)
+	check("strike line is important (log)", log[1] and log[1]:find("nuclear strike on Germany", 1, true) ~= nil, log[1])
+	-- player's own war is never a WMD candidate; the global cap holds
+	local s3 = leader()
+	local d3 = D.S(s3)
+	d3.day = 200
+	s3.wars = { { id = 1, a = "Canada", b = "France", l = 4, es = 400 } }
+	DICE = { 0, 0, 0, 0, 0, 0 }
+	D.WmdDay(s3, {})
+	DICE = {}
+	check("your country's war: no AI WMD", s3.wmd == nil)
+	local s4 = leader()
+	local d4 = D.S(s4)
+	d4.day = 200
+	s4.wars = { { id = 1, a = "Germany", b = "France", l = 4, es = 400 } }
+	s4.wmd = { t = { 199 }, h = {} }
+	DICE = { 0, 0, 0, 0 }
+	D.WmdDay(s4, {})
+	DICE = {}
+	check("global cooldown gcd 4 days", next(s4.wmd.h) == nil)
+	s4.wmd.t = {}
+	DICE = { 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+	D.WmdDay(s4, {})
+	DICE = {}
+	check("past minDays with a 0 roll: strike happens", next(s4.wmd.h) ~= nil)
+end
+
 -- ---------- batch build (wpnBuildN) ----------
 do
 	local s, m = leader()

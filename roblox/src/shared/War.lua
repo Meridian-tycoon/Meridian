@@ -60,6 +60,7 @@ function War.Lvl(s, n)
 end
 function War.Mult(s, c)
 	return War.MULT[War.Lvl(s, c.country)] * require(Shared:WaitForChild("Army")).CityMult(s, c) * require(Shared:WaitForChild("Diplomacy")).EmbMult(s, c) * require(Shared:WaitForChild("Diplomacy")).OccMult(s, c)
+		* require(Shared:WaitForChild("Diplomacy")).WmdMult(s, c) -- web lawMult × wmdMult (AI WMD slump)
 end
 function War.Site(s, c)
 	return War.SITE[War.Lvl(s, c.country)]
