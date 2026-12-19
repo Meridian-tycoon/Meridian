@@ -3331,11 +3331,49 @@ local function renderPhone(target, appKey, plain)
 			if l then
 				text(body, ("Last month: profit %s (income %s, costs %s, written off %s) · +%d / −%d customers"):format(money(l.p), money(l.inc), money(l.exp), money(l.wo or 0), l.add, l.lose), 12, l.p >= 0 and T.good or T.bad, SANS, 3)
 			end
-			text(body, ("A bank month is 15 minutes. Profit account %s (half of each profitable month)."):format(money(o.pacct or 0)), 12, T.muted, SANS, 4)
+			text(body, ("A bank month is 15 minutes. Profit account %s (%d%% of each profitable month)."):format(money(o.pacct or 0), (o.psweep or 0.5) * 100), 12, T.muted, SANS, 4)
 			local br = buttonRow(body, 5)
 			pill(br, "Withdraw profit", "solid", function()
 				act("ob", "pwd")
 			end)
+			do -- web obHealth, obPWd(v), obPBack, obpsw, obPull / obRepay, obauto, obnf, the default log
+				local hs = OB.Health(state)
+				text(body, ("Health %d/100%s"):format(hs.s, #hs.why > 0 and (" · " .. table.concat(hs.why, " · ")) or ""), 12, hs.s >= 70 and T.good or hs.s >= 40 and T.ink or T.bad, BOLD, 4)
+				local pr = buttonRow(body, 5)
+				pill(pr, "Withdraw half", "chip", function()
+					act("ob", "pwd", (o.pacct or 0) / 2)
+				end)
+				pill(pr, "Profit → reserves", "chip", function()
+					act("ob", "pback")
+				end)
+				for _, v in ipairs({ 0, 0.25, 0.5, 1 }) do
+					pill(pr, (v > 0 and ("Sweep %d%%"):format(v * 100) or "Sweep off"), (o.psweep or 0.5) == v and "chipOn" or "chip", function()
+						act("ob", "psweep", v)
+					end)
+				end
+				local pr2 = buttonRow(body, 5)
+				pill(pr2, "Borrow $1M from reserves", "ghost", function()
+					act("ob", "pull", 1e6)
+				end)
+				if (o.owed or 0) > 0 then
+					pill(pr2, "Repay founder loan " .. money(o.owed), "ghost", function()
+						act("ob", "repay")
+					end)
+				end
+				pill(pr2, o.autoCut == 0 and "Auto-cancel: off" or "Auto-cancel: on", o.autoCut == 0 and "chip" or "chipOn", function()
+					act("ob", "autocut")
+				end)
+				for _, k in ipairs(OB.NF) do
+					pill(pr2, (o.nf and o.nf[k[1]] == 0) and ("🔕 " .. k[2]) or ("🔔 " .. k[2]), (o.nf and o.nf[k[1]] == 0) and "ghost" or "chip", function()
+						act("ob", "nf", k[1])
+					end)
+				end
+				local dl = o.dlog or {}
+				if #dl > 0 then
+					local last = dl[#dl]
+					text(body, ("Defaults so far: %d logged · last: %s, %s %s (month %d)"):format(#dl, last.n, money(last.bal), last.src, last.m or 0), 12, T.muted, SANS, 5)
+				end
+			end
 			pill(br, (o.mg and o.mg.on) and ("Margin desk on · %s lent · %d%%"):format(money(o.mg.book or 0), OB.MG.rates[o.mg.r or 2] * 100) or "Margin desk off", (o.mg and o.mg.on) and "chip" or "ghost", function()
 				act("ob", "mgon")
 			end)
@@ -3496,6 +3534,17 @@ local function renderPhone(target, appKey, plain)
 					table.insert(dots, ('<font color="#%s">▮</font>'):format(v > 0 and "4ade80" or v == 0 and "fbbf24" or "f87171"))
 				end
 				text(body, ("%s · %s left · %.2f%%%s%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or "", #dots > 0 and ("  " .. table.concat(dots)) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
+				if x.st == "late" then -- web obRevoke / obRevokeCust
+					local rv = buttonRow(body, n)
+					pill(rv, "Cancel loan", "ghost", function()
+						act("ob", "rev", "l", x.id)
+					end)
+					if x.cid then
+						pill(rv, "Close customer", "ghost", function()
+							act("ob", "revc", x.cid)
+						end)
+					end
+				end
 			end
 		end
 	elseif app == "ug" then
