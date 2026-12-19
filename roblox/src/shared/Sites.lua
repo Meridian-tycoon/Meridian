@@ -38,29 +38,90 @@ function Sites.GovWhy(s, good, ci, noHq)
 	return nil
 end
 -- web sellGood: sells qty from the city depot; the tariff/war siteLaw applies to the sale price (not to site output)
-function Sites.SellGood(s, good, qty, ci)
+-- web depth / S.px / driftPrices: per-player, per-city market depth. Selling q pushes the city's price factor m down
+-- (m1 = max(0.4, m0 x e^(-q / depth))) and the sale is paid at the average (m0 + m1) / 2; buying pushes it up (cap 1.6).
+-- Once a game day the factor drifts 12% back toward 1 with a ±4% wobble (web simDay -> driftPrices).
+function Sites.Depth(c, good)
+	local t = Data.Goods[good] and Data.Goods[good].tier
+	return (t == "raw" and 3000 or t == "mid" and 800 or 400) * (0.5 + 0.3 * ((c and c.size) or 3))
+end
+function Sites.Px(s, ci)
+	s.px = type(s.px) == "table" and s.px or {}
+	local k = tostring(ci)
+	s.px[k] = type(s.px[k]) == "table" and s.px[k] or {}
+	return s.px[k]
+end
+-- returns the price factor average and the new factor for selling (sign -1) or buying (+1) q units
+function Sites.PxMove(s, ci, good, q, sign)
+	local p = Sites.Px(s, ci)
+	local m0 = tonumber(p[good]) or 1
+	local d = Sites.Depth(Data.Cities[ci], good)
+	local m1 = sign < 0 and math.max(0.4, m0 * math.exp(-q / d)) or math.min(1.6, m0 * math.exp(q / d))
+	return (m0 + m1) / 2, m1, p
+end
+function Sites.Drift(s, now, rnd)
+	if type(s.px) ~= "table" then
+		return
+	end
+	local h = math.floor((now or os.time()) / 3600)
+	if s.pxH == h then
+		return
+	end
+	local n = s.pxH and math.clamp(h - s.pxH, 1, 30) or 1
+	s.pxH = h
+	rnd = rnd or math.random
+	for ck, p in pairs(s.px) do
+		if type(p) == "table" then
+			for g, m in pairs(p) do
+				m = tonumber(m) or 1
+				for _ = 1, n do
+					m += (1 - m) * 0.12
+					m = math.clamp(m * (1 + (rnd() - 0.5) * 0.08), 0.4, 1.6)
+				end
+				p[g] = math.abs(m - 1) < 0.005 and nil or m
+			end
+			if next(p) == nil then
+				s.px[ck] = nil
+			end
+		end
+	end
+end
+-- web sellGood: sells qty from the city depot at the depth-averaged price; the tariff/war siteLaw applies to the sale price.
+-- street = true (web action sell without an HQ in the city): at most 20 units, paid 70%.
+function Sites.SellGood(s, good, qty, ci, street)
 	local g = Data.Goods[good]
 	if not g or (g.gov and Sites.GovWhy(s, good, ci)) then
 		return 0
 	end
 	local inv = Fleet.Inv(s, ci)
-	qty = math.min(qty, inv[good] or 0)
+	qty = math.min(qty, inv[good] or 0, street and 20 or math.huge)
 	if qty <= 0 then
 		return 0
 	end
 	local c = Data.Cities[ci]
-	local money = g.gov and g.price * qty or Economy.SellPrice(good, c) * qty * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+	local money
+	if g.gov then
+		money = g.price * qty
+	else
+		local avg, m1, p = Sites.PxMove(s, ci, good, qty, -1)
+		p[good] = m1
+		money = Economy.SellPrice(good, c) * avg * qty * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+	end
+	if street then
+		money *= 0.7
+	end
 	inv[good] -= qty
 	if inv[good] < 1e-6 then
 		inv[good] = nil
 	end
 	s.cash += money
 	More().mods.baz.Sale(s, good, money)
-	return money
+	return money, qty
 end
 
 -- every 5 s from Main (web: every shop tick / every second): store managers and the Warehouse Manager head
 function Sites.Tick(s, log)
+	Sites.Drift(s)
 	require(Shared:WaitForChild("Supermarket")).MgrPull(s)
 	LC.KeepTick(s, log)
 	LC.SmUnload(s, log)
@@ -256,6 +317,7 @@ function Sites.Install(handlers)
 		x.nostaff = not x.nostaff or nil
 		return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you are in this city." or "Staff hired. Wages start now."
 	end
+	-- web orderStock: a supplier order that arrives after ORDER_MIN (3 min); gas stations take depot fuel first (no wait)
 	function handlers.restock(player, s, id, hours)
 		local x = shopById(s, id)
 		if not (x and Retail.SUP[x.k]) then
@@ -263,13 +325,27 @@ function Sites.Install(handlers)
 		end
 		local c = Data.Cities[x.city]
 		local q = math.ceil(Retail.UseRate(x, c) * math.clamp(tonumber(hours) or 12, 1, 72))
-		local cost = q * Retail.UnitCost(x, c)
+		local dep, inv = 0, nil
+		if x.k == "gasstation" then
+			inv = (s.inv or {})[tostring(x.city)]
+			dep = math.min(q, math.floor(inv and inv.fuel or 0))
+		end
+		local cost = (q - dep) * Retail.UnitCost(x, c)
 		if s.cash < cost then
 			return false, "Not enough cash"
 		end
 		s.cash -= cost
-		x.stock = (x.stock or 0) + q
-		return true, ("Bought %d %s for $%d"):format(q, Retail.SUP[x.k].u, math.floor(cost))
+		if dep > 0 then
+			inv.fuel -= dep
+			if inv.fuel < 1e-6 then
+				inv.fuel = nil
+			end
+			x.stock = (x.stock or 0) + dep
+		end
+		if q - dep > 0 then
+			Retail.Order(x, q - dep, os.time())
+		end
+		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. Carrier delivers in %d min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), Retail.ORDER_S / 60)
 	end
 	function handlers.autostock(player, s, id)
 		local x = shopById(s, id)
@@ -277,7 +353,7 @@ function Sites.Install(handlers)
 			return false, "Business not found"
 		end
 		x.auto = not x.auto or nil
-		return true, x.auto and "Auto-restock on (+10% fee)" or "Auto-restock off"
+		return true, x.auto and (Retail.HasMgr(s, x.city) and "Auto-restock on: the city manager buys 6 h under 2 h left (+10% fee)" or "Auto-restock on: hire a city manager here so it runs") or "Auto-restock off"
 	end
 	function handlers.buyout(player, s, ci, idx)
 		local c = Data.Cities[ci]

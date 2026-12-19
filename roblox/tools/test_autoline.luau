@@ -99,6 +99,7 @@ local Stubs = {
 			return hqOK
 		end,
 		Ship = function()
+			SHIPN = (SHIPN or 0) + 1
 			return 1
 		end,
 	},
@@ -406,6 +407,7 @@ do
 end
 
 check("AutoLine exposes no Worth(s): More.Worth calls m.Worth(s) on every module", AL.Worth == nil)
+check("wave 4: trip fuel estimates go through HQ.Ship (web alPlan vFuel hqShip)", (SHIPN or 0) > 0, SHIPN)
 check("trip worth helper exists", type(AL.TripWorth) == "function")
 
 print(("autoline: %d passed, %d failed"):format(pass, fail))

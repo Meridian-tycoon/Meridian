@@ -393,8 +393,8 @@ local function notice(player, text)
 	NoticeEvent:FireClient(player, text)
 end
 
-local function sellGood(s, good, qty, ci)
-	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci)
+local function sellGood(s, good, qty, ci, st)
+	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci, st)
 end
 
 -- Actions from the phone UI ----------------------------------------------------
@@ -742,7 +742,7 @@ function handlers.sell(player, s, good, qty, ci)
 	if type(qty) ~= "number" or qty ~= qty or not Data.Cities[ci] then
 		return false, "Bad amount"
 	end
-	local money = sellGood(s, good, qty, ci)
+	local money = sellGood(s, good, qty, ci, not HQ.Has(s, Data.Cities[ci])) -- web: street sale without an HQ (20 at 70%)
 	if money <= 0 then
 		return false, require(Shared:WaitForChild("Sites")).GovWhy(s, good, ci) or "Nothing to sell"
 	end
@@ -953,7 +953,12 @@ function handlers.buy(player, s, good, qty, ci)
 			return false, why
 		end
 	end
-	local cost = Economy.BuyPrice(good) * qty
+	if not Data.Cities[ci] then
+		return false, "Pick a city"
+	end
+	local Sites = require(Shared:WaitForChild("Sites"))
+	local avg, m1, px = Sites.PxMove(s, ci, good, qty, 1) -- web buyGood: depth moves the city price up
+	local cost = Economy.BuyPrice(good, ci) * avg * qty
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end
@@ -970,6 +975,7 @@ function handlers.buy(player, s, good, qty, ci)
 		return false, ("Not enough depot space: %d t free"):format(math.floor(Fleet.Room(s, ci)))
 	end
 	s.cash -= cost
+	px[good] = m1
 	More.mods.baz.Bought(s, good, cost)
 	local inv = Fleet.Inv(s, ci)
 	inv[good] = (inv[good] or 0) + qty
@@ -1337,7 +1343,9 @@ task.spawn(function()
 				changed = true
 			end
 			Retail.Rivals(s)
-			Retail.Step(s, hours)
+			for _, m in ipairs(select(2, Retail.Step(s, hours)) or {}) do
+				logLine(s, m)
+			end
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
 			Space.Acc(s, hours)
 			do
@@ -1952,8 +1960,8 @@ Players.PlayerAdded:Connect(function(player)
 					inc = function(x, t)
 						return Life.Income(x, t) - Economy.LandRent(x) + RealEstate.Income(x)
 					end,
-					shops = function(x, h)
-						Retail.Step(x, h)
+					shops = function(x, h, t)
+						Retail.Step(x, h, t)
 						Companies.Acc(x, h)
 					end,
 					bal = function(x)

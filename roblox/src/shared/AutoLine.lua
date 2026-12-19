@@ -290,7 +290,7 @@ function AL.Local(s, ci, g)
 			return R.UnitCost(x, Data.Cities[ci]) * R.AUTO_FEE
 		end
 	end
-	return mod("Economy").BuyPrice(g)
+	return mod("Economy").BuyPrice(g, ci)
 end
 -- the market price of g in the needy city (web px), for alWorth
 local function px(ci, g)
@@ -347,7 +347,7 @@ function AL.BuyLocal(s, n, want, bridge)
 			AL.Once(s, mk .. "$r", ("no depot room in %s to buy %s"):format(cname(ci), gname(g)))
 			return -1
 		end
-		local p = mod("Economy").BuyPrice(g)
+		local p = mod("Economy").BuyPrice(g, ci)
 		if s.cash < q * p then
 			short = true
 			q = math.floor(math.max(0, s.cash) / p)
@@ -405,7 +405,7 @@ local function push(s, n, spare, lu, idle)
 			for _, v in ipairs(idle.at[w]) do
 				if Fleet.Idle(v) and Fleet.CanGo(v, w, n.ci) then
 					local q = math.max(1, math.floor(math.min(Fleet.CapU(v, n.g, s), spare(w, n.g), n.want)))
-					local f = Fleet.Fuel(v, d, q * Fleet.Tpu(n.g)) + Fleet.Fuel(v, d, 0)
+					local f = Fleet.Fuel(v, d, q * Fleet.Tpu(n.g), s, w, n.ci) + Fleet.Fuel(v, d, 0, s, n.ci, w) -- HQ.Ship as Fleet.Depart
 					if AL.TripWorth(f, q, n.ci, n.g) and f / q < lu then
 						if not best or d < best.d or (d == best.d and f / q < best.u) then
 							best = { w = w, v = v, q = q, d = d, u = f / q }
@@ -457,7 +457,7 @@ local function fetch(s, n, spare, lu, IL)
 	local function plan(w, v)
 		local H = v.city
 		local q = math.max(1, math.floor(math.min(Fleet.CapU(v, g, s), n.want, spare(w, g))))
-		local fuel = Fleet.Fuel(v, km(H, w), 0) + Fleet.Fuel(v, km(w, N), q * Fleet.Tpu(g)) + (H ~= N and Fleet.Fuel(v, km(N, H), 0) or 0)
+		local fuel = Fleet.Fuel(v, km(H, w), 0, s, H, w) + Fleet.Fuel(v, km(w, N), q * Fleet.Tpu(g), s, w, N) + (H ~= N and Fleet.Fuel(v, km(N, H), 0, s, N, H) or 0)
 		return { w = w, v = v, H = H, q = q, fuel = fuel, u = fuel / q }
 	end
 	local function pick(w, vs)

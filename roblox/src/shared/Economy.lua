@@ -93,10 +93,20 @@ function Economy.CityF0(good, city)
 	return 0.8 + 0.1 * size
 end
 
--- web buyGood prices through cityF too, so an event moves the buy price with the sell price (no in-event buy/sell gap opens up)
-function Economy.BuyPrice(good)
+-- web buyGood: G[g][1] x cityF(c,g) x depth avg x 1.15. city (table or index) gives the city factor, so a raw good never
+-- costs less to buy than it sells for in the same city (no buy-then-sell loop). Without a city only the event factor applies.
+function Economy.BuyPrice(good, city)
 	local g = Data.Goods[good]
-	return g and g.price * Config.BuyMarkup * (g.gov and 1 or Economy.EvGoodF(good)) or math.huge
+	if not g then
+		return math.huge
+	end
+	if type(city) == "number" then
+		city = Data.Cities[city]
+	end
+	if g.gov then
+		return g.price * Config.BuyMarkup
+	end
+	return g.price * Config.BuyMarkup * (city and Economy.CityF(good, city) or Economy.EvGoodF(good))
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.

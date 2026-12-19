@@ -645,7 +645,7 @@ function CO.MgrBuyAt(s, c, g, now)
 	-- Roblox guard: the unit price never goes below 0.95 x the Buy button (Economy.BuyPrice) or below the best sell price in any
 	-- city, so a manager buy then a sale anywhere can never make a profit (the Space head only trims the fee down to that floor).
 	local E = mod("Economy")
-	local lo = E.BuyPrice(g) * 0.95
+	local lo = E.BuyPrice(g, c) * 0.95
 	for _, city in ipairs(Data.Cities) do
 		lo = math.max(lo, E.SellPrice(g, city))
 	end

@@ -3162,7 +3162,7 @@ function AL.Local(s, ci, g)
 			return R.UnitCost(x, Data.Cities[ci]) * R.AUTO_FEE
 		end
 	end
-	return mod("Economy").BuyPrice(g)
+	return mod("Economy").BuyPrice(g, ci)
 end
 -- the market price of g in the needy city (web px), for alWorth
 local function px(ci, g)
@@ -3219,7 +3219,7 @@ function AL.BuyLocal(s, n, want, bridge)
 			AL.Once(s, mk .. "$r", ("no depot room in %s to buy %s"):format(cname(ci), gname(g)))
 			return -1
 		end
-		local p = mod("Economy").BuyPrice(g)
+		local p = mod("Economy").BuyPrice(g, ci)
 		if s.cash < q * p then
 			short = true
 			q = math.floor(math.max(0, s.cash) / p)
@@ -3277,7 +3277,7 @@ local function push(s, n, spare, lu, idle)
 			for _, v in ipairs(idle.at[w]) do
 				if Fleet.Idle(v) and Fleet.CanGo(v, w, n.ci) then
 					local q = math.max(1, math.floor(math.min(Fleet.CapU(v, n.g, s), spare(w, n.g), n.want)))
-					local f = Fleet.Fuel(v, d, q * Fleet.Tpu(n.g)) + Fleet.Fuel(v, d, 0)
+					local f = Fleet.Fuel(v, d, q * Fleet.Tpu(n.g), s, w, n.ci) + Fleet.Fuel(v, d, 0, s, n.ci, w) -- HQ.Ship as Fleet.Depart
 					if AL.TripWorth(f, q, n.ci, n.g) and f / q < lu then
 						if not best or d < best.d or (d == best.d and f / q < best.u) then
 							best = { w = w, v = v, q = q, d = d, u = f / q }
@@ -3329,7 +3329,7 @@ local function fetch(s, n, spare, lu, IL)
 	local function plan(w, v)
 		local H = v.city
 		local q = math.max(1, math.floor(math.min(Fleet.CapU(v, g, s), n.want, spare(w, g))))
-		local fuel = Fleet.Fuel(v, km(H, w), 0) + Fleet.Fuel(v, km(w, N), q * Fleet.Tpu(g)) + (H ~= N and Fleet.Fuel(v, km(N, H), 0) or 0)
+		local fuel = Fleet.Fuel(v, km(H, w), 0, s, H, w) + Fleet.Fuel(v, km(w, N), q * Fleet.Tpu(g), s, w, N) + (H ~= N and Fleet.Fuel(v, km(N, H), 0, s, N, H) or 0)
 		return { w = w, v = v, H = H, q = q, fuel = fuel, u = fuel / q }
 	end
 	local function pick(w, vs)
@@ -10102,7 +10102,7 @@ function CO.MgrBuyAt(s, c, g, now)
 	-- Roblox guard: the unit price never goes below 0.95 x the Buy button (Economy.BuyPrice) or below the best sell price in any
 	-- city, so a manager buy then a sale anywhere can never make a profit (the Space head only trims the fee down to that floor).
 	local E = mod("Economy")
-	local lo = E.BuyPrice(g) * 0.95
+	local lo = E.BuyPrice(g, c) * 0.95
 	for _, city in ipairs(Data.Cities) do
 		lo = math.max(lo, E.SellPrice(g, city))
 	end
@@ -14258,10 +14258,20 @@ function Economy.CityF0(good, city)
 	return 0.8 + 0.1 * size
 end
 
--- web buyGood prices through cityF too, so an event moves the buy price with the sell price (no in-event buy/sell gap opens up)
-function Economy.BuyPrice(good)
+-- web buyGood: G[g][1] x cityF(c,g) x depth avg x 1.15. city (table or index) gives the city factor, so a raw good never
+-- costs less to buy than it sells for in the same city (no buy-then-sell loop). Without a city only the event factor applies.
+function Economy.BuyPrice(good, city)
 	local g = Data.Goods[good]
-	return g and g.price * Config.BuyMarkup * (g.gov and 1 or Economy.EvGoodF(good)) or math.huge
+	if not g then
+		return math.huge
+	end
+	if type(city) == "number" then
+		city = Data.Cities[city]
+	end
+	if g.gov then
+		return g.price * Config.BuyMarkup
+	end
+	return g.price * Config.BuyMarkup * (city and Economy.CityF(good, city) or Economy.EvGoodF(good))
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.
@@ -32021,7 +32031,7 @@ function O.Run(s, d, ctx)
 			end
 		end
 		if ctx.shops then
-			ctx.shops(s, h)
+			ctx.shops(s, h, ctx.t0 and ctx.t0 + done * 3600)
 		end
 		if ctx.space then
 			ctx.space(s, h)
@@ -37670,8 +37680,152 @@ local function depotUse(s, x, h)
 	x.dsup = f
 end
 
-function Retail.Step(s, h)
-	local spent = 0
+-- web ORDER_MIN / MGR_WAIT / shopStep manager restock / stockAlerts (STAL_T, STAL_R, STAL_CD)
+Retail.ORDER_S, Retail.MGR_WAIT, Retail.SHORT_CD = 180, 3600, 3 * 3600
+Retail.STAL_T, Retail.STAL_R, Retail.STAL_CD = { { 2, "critical" }, { 6, "low" } }, { ok = 0, low = 1, critical = 2, empty = 3 }, 2 * 3600
+function Retail.HasMgr(s, ci)
+	return type(s.mgr) == "table" and s.mgr[tostring(ci)] ~= nil and s.mgr[tostring(ci)] ~= false
+end
+-- web stockTier
+function Retail.Tier(x, c)
+	local have = x.stock or 0
+	if have < 1e-6 then
+		return "empty", 0
+	end
+	local r = Retail.UseRate(x, c)
+	if r <= 0 then
+		return "ok", math.huge
+	end
+	local hrs = have / r
+	for _, t in ipairs(Retail.STAL_T) do
+		if hrs <= t[1] then
+			return t[2], hrs
+		end
+	end
+	return "ok", hrs
+end
+-- web stockAlerts: warn only when a business gets worse; the same tier not again within STAL_CD; covered by an order / manager
+function Retail.Alerts(s, now, out)
+	for _, x in ipairs(s.shops or {}) do
+		local c, b = Data.Cities[x.city], Retail.ByKey[x.k]
+		if c and b and Retail.SUP[x.k] then
+			x.al = type(x.al) == "table" and x.al or { t = "ok", n = {} }
+			local a = x.al
+			a.n = type(a.n) == "table" and a.n or {}
+			if (x.stock or 0) > 0 then
+				a.had = 1
+			end
+			if a.had then
+				local tier, hrs = Retail.Tier(x, c)
+				if tier == "ok" then
+					a.t = "ok"
+				elseif Retail.STAL_R[tier] > (Retail.STAL_R[a.t] or 0) then
+					local mgrOn = Retail.HasMgr(s, x.city) and x.auto and not x.ms
+					local covered = x.ord ~= nil or mgrOn
+					if not ((tier ~= "empty" and covered) or (tier == "empty" and x.k == "gasstation" and mgrOn)) then
+						a.t = tier
+						if tier == "empty" or now - (a.n[tier] or 0) >= Retail.STAL_CD then
+							a.n[tier] = now
+							local nm = x.cn or b.name
+							local dur = hrs < 1 and (math.floor(hrs * 60 + 0.5) .. " min") or ("%.1f h"):format(hrs)
+							table.insert(out, tier == "empty" and ("Out of stock: %s in %s has stopped selling%s"):format(nm, c.name, (x.auto and not Retail.HasMgr(s, x.city)) and " (auto-restock needs a city manager: hire one in the city's Staff tab)" or "") or tier == "critical" and ("Stock critical: %s in %s runs out in ~%s"):format(nm, c.name, dur) or ("Low stock: %s in %s has ~%s left"):format(nm, c.name, dur))
+						end
+					end
+				end
+			end
+		end
+	end
+end
+-- web supplier order: stock arrives after ORDER_MIN real minutes
+function Retail.Order(x, q, now)
+	x.ord = type(x.ord) == "table" and x.ord or {}
+	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S })
+end
+-- web shopStep manager half: a city manager AND the business's auto switch; under 2 h of stock buy 6 h as a supplier order
+-- (+10% fee, Staff.Fee); gas stations take free depot fuel first and buy at the market only after MGR_WAIT empty;
+-- short cash: "Manager couldn't restock ..." at most once per 3 game days
+local function mgrRestock(s, x, c, rate, now, msgs)
+	if not (Retail.HasMgr(s, x.city) and x.auto) or x.ord then
+		x.me = nil
+		return 0
+	end
+	local stk = x.stock or 0
+	if stk > 0.5 then
+		x.me = nil
+	elseif not x.me then
+		x.me = now
+	end
+	if stk >= rate * 2 then
+		x.ms = nil
+		return 0
+	end
+	local q = math.floor(rate * 6 + 0.5)
+	if q <= 0 then
+		return 0
+	end
+	local fee = require(Shared:WaitForChild("Staff")).Fee(s)
+	local dep, inv = 0, nil
+	if x.k == "gasstation" then
+		inv = (s.inv or {})[tostring(x.city)]
+		dep = math.min(q, math.floor(inv and inv.fuel or 0))
+		if not x.me or now - x.me < Retail.MGR_WAIT then
+			if dep > 0 then
+				inv.fuel -= dep
+				if inv.fuel < 1e-6 then
+					inv.fuel = nil
+				end
+				x.stock = stk + dep
+				x.me = nil
+			end
+			return 0
+		end
+	end
+	local buy = q - dep
+	local cost = buy * Retail.UnitCost(x, c) * fee
+	if s.cash < cost then
+		if not x.ms or now - x.ms > Retail.SHORT_CD then
+			x.ms = now
+			local b = Retail.ByKey[x.k]
+			table.insert(msgs, ("Manager couldn't restock %s in %s: needs $%s"):format(x.cn or (b and b.name) or x.k, c.name, cost < 100 and ("%.2f"):format(cost) or tostring(math.floor(cost + 0.5))))
+		end
+		return 0
+	end
+	x.ms = nil
+	s.cash -= cost
+	if dep > 0 then
+		inv.fuel -= dep
+		if inv.fuel < 1e-6 then
+			inv.fuel = nil
+		end
+		x.stock = stk + dep
+	end
+	if buy > 0 then
+		Retail.Order(x, buy, now)
+	end
+	return cost
+end
+
+-- Roblox migration: auto-restock used to run without a city manager (and gas stations always took depot fuel). Tell each
+-- player once per city (s.rsMig[city]) where they have auto on but no manager.
+function Retail.MigNote(s, msgs)
+	s.rsMig = type(s.rsMig) == "table" and s.rsMig or {}
+	local gas = {}
+	for _, x in ipairs(s.shops or {}) do
+		local k = tostring(x.city)
+		if x.auto and Retail.SUP[x.k] and Data.Cities[x.city] and not s.rsMig[k] and not Retail.HasMgr(s, x.city) then
+			gas[k] = math.max(gas[k] or 1, x.k == "gasstation" and 2 or 1)
+		end
+	end
+	for k, v in pairs(gas) do
+		s.rsMig[k] = true
+		table.insert(msgs, ("Auto-restock in %s now needs a city manager (hire one in the city's Staff tab)%s"):format(Data.Cities[tonumber(k)].name, v == 2 and "; gas stations no longer take depot fuel without one" or ""))
+	end
+end
+-- returns cash spent and a list of log lines (manager short of cash, stock alerts)
+function Retail.Step(s, h, now)
+	now = now or os.time()
+	local spent, msgs = 0, {}
+	Retail.MigNote(s, msgs)
 	for _, x in ipairs(s.shops or {}) do
 		local c = Data.Cities[x.city]
 		local op = 1
@@ -37691,29 +37845,19 @@ function Retail.Step(s, h)
 		if Retail.SUP[x.k] then
 			local rate = Retail.UseRate(x, c)
 			x.stock = x.stock or rate * 12
-			-- gas stations top up from your own depot fuel first (free)
-			if x.k == "gasstation" then
-				local inv = (s.inv or {})[tostring(x.city)]
-				local room = rate * 12 - x.stock
-				if inv and (inv.fuel or 0) > 0 and room > 0 then
-					local t = math.min(inv.fuel, room)
-					inv.fuel -= t
-					if inv.fuel < 1e-6 then
-						inv.fuel = nil
+			-- web: supplier deliveries that are due
+			if type(x.ord) == "table" then
+				local keep = {}
+				for _, o in ipairs(x.ord) do
+					if type(o) == "table" and now >= (tonumber(o.arr) or 0) then
+						x.stock += math.max(0, tonumber(o.q) or 0)
+					elseif type(o) == "table" then
+						table.insert(keep, o)
 					end
-					x.stock += t
 				end
+				x.ord = #keep > 0 and keep or nil
 			end
-			if x.auto and x.stock < rate * 2 then
-				local q = math.ceil(rate * 12 - x.stock)
-				-- web ofFee: +10% surcharge, +5% with a Logistics head (Staff.Fee, never below cost)
-				local cost = q * Retail.UnitCost(x, c) * require(Shared:WaitForChild("Staff")).Fee(s)
-				if s.cash >= cost then
-					s.cash -= cost
-					spent += cost
-					x.stock += q
-				end
-			end
+			spent += mgrRestock(s, x, c, rate, now, msgs)
 			local need = rate * op * h
 			local f = need > 0 and math.min(1, x.stock / need) or 0
 			x.stock = math.max(0, x.stock - need * f)
@@ -37724,7 +37868,8 @@ function Retail.Step(s, h)
 		end
 		depotUse(s, x, h)
 	end
-	return spent
+	Retail.Alerts(s, now, msgs)
+	return spent, msgs
 end
 
 Retail.ByKey = {}
@@ -39765,29 +39910,90 @@ function Sites.GovWhy(s, good, ci, noHq)
 	return nil
 end
 -- web sellGood: sells qty from the city depot; the tariff/war siteLaw applies to the sale price (not to site output)
-function Sites.SellGood(s, good, qty, ci)
+-- web depth / S.px / driftPrices: per-player, per-city market depth. Selling q pushes the city's price factor m down
+-- (m1 = max(0.4, m0 x e^(-q / depth))) and the sale is paid at the average (m0 + m1) / 2; buying pushes it up (cap 1.6).
+-- Once a game day the factor drifts 12% back toward 1 with a ±4% wobble (web simDay -> driftPrices).
+function Sites.Depth(c, good)
+	local t = Data.Goods[good] and Data.Goods[good].tier
+	return (t == "raw" and 3000 or t == "mid" and 800 or 400) * (0.5 + 0.3 * ((c and c.size) or 3))
+end
+function Sites.Px(s, ci)
+	s.px = type(s.px) == "table" and s.px or {}
+	local k = tostring(ci)
+	s.px[k] = type(s.px[k]) == "table" and s.px[k] or {}
+	return s.px[k]
+end
+-- returns the price factor average and the new factor for selling (sign -1) or buying (+1) q units
+function Sites.PxMove(s, ci, good, q, sign)
+	local p = Sites.Px(s, ci)
+	local m0 = tonumber(p[good]) or 1
+	local d = Sites.Depth(Data.Cities[ci], good)
+	local m1 = sign < 0 and math.max(0.4, m0 * math.exp(-q / d)) or math.min(1.6, m0 * math.exp(q / d))
+	return (m0 + m1) / 2, m1, p
+end
+function Sites.Drift(s, now, rnd)
+	if type(s.px) ~= "table" then
+		return
+	end
+	local h = math.floor((now or os.time()) / 3600)
+	if s.pxH == h then
+		return
+	end
+	local n = s.pxH and math.clamp(h - s.pxH, 1, 30) or 1
+	s.pxH = h
+	rnd = rnd or math.random
+	for ck, p in pairs(s.px) do
+		if type(p) == "table" then
+			for g, m in pairs(p) do
+				m = tonumber(m) or 1
+				for _ = 1, n do
+					m += (1 - m) * 0.12
+					m = math.clamp(m * (1 + (rnd() - 0.5) * 0.08), 0.4, 1.6)
+				end
+				p[g] = math.abs(m - 1) < 0.005 and nil or m
+			end
+			if next(p) == nil then
+				s.px[ck] = nil
+			end
+		end
+	end
+end
+-- web sellGood: sells qty from the city depot at the depth-averaged price; the tariff/war siteLaw applies to the sale price.
+-- street = true (web action sell without an HQ in the city): at most 20 units, paid 70%.
+function Sites.SellGood(s, good, qty, ci, street)
 	local g = Data.Goods[good]
 	if not g or (g.gov and Sites.GovWhy(s, good, ci)) then
 		return 0
 	end
 	local inv = Fleet.Inv(s, ci)
-	qty = math.min(qty, inv[good] or 0)
+	qty = math.min(qty, inv[good] or 0, street and 20 or math.huge)
 	if qty <= 0 then
 		return 0
 	end
 	local c = Data.Cities[ci]
-	local money = g.gov and g.price * qty or Economy.SellPrice(good, c) * qty * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+	local money
+	if g.gov then
+		money = g.price * qty
+	else
+		local avg, m1, p = Sites.PxMove(s, ci, good, qty, -1)
+		p[good] = m1
+		money = Economy.SellPrice(good, c) * avg * qty * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+	end
+	if street then
+		money *= 0.7
+	end
 	inv[good] -= qty
 	if inv[good] < 1e-6 then
 		inv[good] = nil
 	end
 	s.cash += money
 	More().mods.baz.Sale(s, good, money)
-	return money
+	return money, qty
 end
 
 -- every 5 s from Main (web: every shop tick / every second): store managers and the Warehouse Manager head
 function Sites.Tick(s, log)
+	Sites.Drift(s)
 	require(Shared:WaitForChild("Supermarket")).MgrPull(s)
 	LC.KeepTick(s, log)
 	LC.SmUnload(s, log)
@@ -39983,6 +40189,7 @@ function Sites.Install(handlers)
 		x.nostaff = not x.nostaff or nil
 		return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you are in this city." or "Staff hired. Wages start now."
 	end
+	-- web orderStock: a supplier order that arrives after ORDER_MIN (3 min); gas stations take depot fuel first (no wait)
 	function handlers.restock(player, s, id, hours)
 		local x = shopById(s, id)
 		if not (x and Retail.SUP[x.k]) then
@@ -39990,13 +40197,27 @@ function Sites.Install(handlers)
 		end
 		local c = Data.Cities[x.city]
 		local q = math.ceil(Retail.UseRate(x, c) * math.clamp(tonumber(hours) or 12, 1, 72))
-		local cost = q * Retail.UnitCost(x, c)
+		local dep, inv = 0, nil
+		if x.k == "gasstation" then
+			inv = (s.inv or {})[tostring(x.city)]
+			dep = math.min(q, math.floor(inv and inv.fuel or 0))
+		end
+		local cost = (q - dep) * Retail.UnitCost(x, c)
 		if s.cash < cost then
 			return false, "Not enough cash"
 		end
 		s.cash -= cost
-		x.stock = (x.stock or 0) + q
-		return true, ("Bought %d %s for $%d"):format(q, Retail.SUP[x.k].u, math.floor(cost))
+		if dep > 0 then
+			inv.fuel -= dep
+			if inv.fuel < 1e-6 then
+				inv.fuel = nil
+			end
+			x.stock = (x.stock or 0) + dep
+		end
+		if q - dep > 0 then
+			Retail.Order(x, q - dep, os.time())
+		end
+		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. Carrier delivers in %d min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), Retail.ORDER_S / 60)
 	end
 	function handlers.autostock(player, s, id)
 		local x = shopById(s, id)
@@ -40004,7 +40225,7 @@ function Sites.Install(handlers)
 			return false, "Business not found"
 		end
 		x.auto = not x.auto or nil
-		return true, x.auto and "Auto-restock on (+10% fee)" or "Auto-restock off"
+		return true, x.auto and (Retail.HasMgr(s, x.city) and "Auto-restock on: the city manager buys 6 h under 2 h left (+10% fee)" or "Auto-restock on: hire a city manager here so it runs") or "Auto-restock off"
 	end
 	function handlers.buyout(player, s, ci, idx)
 		local c = Data.Cities[ci]
@@ -40643,8 +40864,8 @@ return SP
 --   Space S.SpFee (Colony.lua), CFO S.CfoCut (Bank.Hour loan interest, floored at Bank.MINRATE) and S.CredK (on-time credit).
 -- The Exchange head is the exchange manager in Shared/Exchange.lua (hired there, only by the exchange owner; perk grows with level).
 -- Not ported: the Campaign head (Roblox has no runs in other countries' elections, web bidWhy), the Warehouse morale and
--- keep-stock targets (Roblox logistics centers have no crew or Stock app), head events and deals (ofEv, h.deal), the Trucking
--- head's servicing of worn trucks, desks and people in the 3D office, raises and poaching.
+-- keep-stock targets (Roblox logistics centers have no crew or Stock app), desks and people in the 3D office, poaching.
+-- Wave 4: raise asks (ofTick/ofAsk, h.sm) and head deals (OFEV, ofEvTick, ofEv, h.deal: the perk counts double) via S.AskTick.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local S = { KEY = "staff" }
@@ -40690,14 +40911,123 @@ function S.Lv(h, now)
 end
 -- perk strength: 1 at level 1, +25% a level
 function S.P(s, k)
-	return S.Has(s, k) and 1 + 0.25 * (S.Lv(s.off.d[k]) - 1) or 0
+	if not S.Has(s, k) then
+		return 0
+	end
+	local h = s.off.d[k]
+	return 1 + 0.25 * (S.Lv(h) - 1) + ((tonumber(h.deal) or 0) > os.time() and 1 or 0) -- web ofP: a running deal adds 1
 end
 function S.Pay(s, k)
 	local d = S.BY[k]
 	if not (d and S.Has(s, k)) then
 		return 0
 	end
-	return d[4] * (1 + 0.1 * (S.Lv(s.off.d[k]) - 1)) * ((k ~= "hr" and S.Has(s, "hr")) and 0.85 or 1)
+	return d[4] * (1 + 0.1 * (S.Lv(s.off.d[k]) - 1)) * (tonumber(s.off.d[k].sm) or 1) * ((k ~= "hr" and S.Has(s, "hr")) and 0.85 or 1)
+end
+-- web OFEV / OFEVD / OFEVX / ofEvCost: head deals (the perk counts double for 7 game days); raise asks (ofTick / ofAsk)
+S.OFEV = { log = "found a bulk supplier: restocking at cost", space = "can book cheap cargo slots on the next launches", truck = "wants to run a driver bonus week to land premium contracts",
+	air = "found a fuel deal with a refinery", mkt = "pitches a viral campaign", hr = "wants to run a training week so every desk runs smoother", exch = "can sign a market-maker deal to pull in more volume",
+	cfo = "can refinance your loans at a better rate", rnd = "wants to run a lab sprint", sec = "can hire extra guards for your sites", re = "found tenants willing to pay a premium", nrg = "can run the rigs on overtime", law = "wants to retain a top law firm" }
+S.OFEVD, S.OFEVX = 7, 12
+-- web ofEvCost: max(1000, round(max(pay x 5, gain x 3) / 1000) x 1000); Roblox has no per-head gain figure, so pay x 5
+function S.EvCost(s, k)
+	return math.max(1000, math.floor(S.Pay(s, k) * 5 / 1000 + 0.5) * 1000)
+end
+local function gap(s, base)
+	return base * DAY * (0.75 + math.random() * 0.5)
+end
+-- web ofEvTick + the raise half of ofTick; o = s.off, needs heads and an HQ (the caller checks)
+function S.AskTick(s, o, log, now, dev)
+	if o.ev and (not o.d[o.ev.k] or now - (o.ev.at or 0) >= S.OFEVX * DAY) then
+		o.ev = nil
+	end
+	if not o.ev then
+		if not o.enx then
+			o.enx = now + gap(s, 72)
+		elseif now >= o.enx then
+			o.enx = now + gap(s, 72)
+			local free = {}
+			for _, D in ipairs(S.OFD) do
+				local h = o.d[D[1]]
+				if h and S.OFEV[D[1]] and not ((tonumber(h.deal) or 0) > now) then
+					table.insert(free, D[1])
+				end
+			end
+			if #free > 0 then
+				local k = free[math.random(#free)]
+				o.ev = { k = k, at = now, c = S.EvCost(s, k) }
+				table.insert(log, ("💼 %s %s. Answer in the Office."):format(o.d[k].nm, S.OFEV[k]))
+			end
+		end
+	end
+	for k, h in pairs(o.d) do
+		if type(h) == "table" and h.ask and now - h.ask >= 24 * DAY then
+			local _, m = S.Ask(s, k, false, true, dev)
+			table.insert(log, m)
+		end
+	end
+	if not o.nx then
+		o.nx = now + gap(s, S.Has(s, "hr") and 96 or 48)
+		return
+	end
+	if now < o.nx then
+		return
+	end
+	o.nx = now + gap(s, S.Has(s, "hr") and 96 or 48)
+	local free = {}
+	for _, D in ipairs(S.OFD) do
+		if o.d[D[1]] and not o.d[D[1]].ask then
+			table.insert(free, D[1])
+		end
+	end
+	if #free > 0 then
+		local k = free[math.random(#free)]
+		o.d[k].ask = now
+		table.insert(log, ("💼 %s (%s) is asking for a 10%% raise. Answer in the Office."):format(o.d[k].nm, S.BY[k][3]))
+	end
+end
+-- web ofAsk: yes = salary x1.1 (h.sm); no / ignored 24 days = 40% chance the head quits (never with an HR head or on the dev account)
+function S.Ask(s, k, yes, late, dev)
+	local h = S.Has(s, k) and s.off.d[k]
+	if not (h and h.ask) then
+		return false, "No raise request"
+	end
+	h.ask = nil
+	if yes then
+		h.sm = math.floor((tonumber(h.sm) or 1) * 1.1 * 1000 + 0.5) / 1000
+		return true, h.nm .. " got a 10% raise."
+	end
+	if not S.Has(s, "hr") and not dev and math.random() < 0.4 then
+		s.off.d[k] = nil
+		return true, ("%s quit after the raise was %s. The %s desk is empty."):format(h.nm, late and "ignored" or "refused", S.BY[k][3])
+	end
+	return true, h.nm .. " accepted the answer and stays."
+end
+-- web ofEv
+function S.Deal(s, yes, now, dev)
+	local o = s.off
+	local e = o and o.ev
+	if not e then
+		return false, "No offer open"
+	end
+	local h = o.d[e.k]
+	if not h then
+		o.ev = nil
+		return false, "That head left"
+	end
+	if not yes then
+		o.ev = nil
+		return true, h.nm .. ' shrugs: "Maybe next time."'
+	end
+	local c = dev and 0 or (tonumber(e.c) or 0)
+	if s.cash < c then
+		return false, "You need " .. money(c) .. " for this deal."
+	end
+	s.cash -= c
+	h.deal = now + S.OFEVD * DAY
+	o.ev = nil
+	o.dl = (o.dl or 0) + 1
+	return true, ("Deal done: the %s perk counts double for %d game days%s."):format(S.BY[e.k][3], S.OFEVD, c > 0 and (" (paid " .. money(c) .. ")") or "")
 end
 function S.Upkeep(s)
 	local u = 0
@@ -40837,6 +41167,11 @@ function S.Tick(s, log, ctx)
 		end
 		return
 	end
+	local okA, eA = pcall(S.AskTick, s, o, log, now, ctx.dev)
+	if not okA and not S.askWarned then
+		S.askWarned = true
+		warn("Staff.AskTick failed: " .. tostring(eA))
+	end
 	-- R&D: 15% on top of the research points earned since the last tick
 	local rp = s.rp or 0
 	if S.Has(s, "rnd") and o.rp and rp > o.rp then
@@ -40961,6 +41296,13 @@ function S.Act(s, ctx, a, x, y)
 		s.cash -= c
 		o.camp = now + 3 * DAY
 		return true, "Ad campaign launched: businesses earn 10% more for 3 game days"
+	elseif a == "raise" then
+		if not S.BY[x] then
+			return false, "Unknown desk"
+		end
+		return S.Ask(s, x, y == true or y == 1, false, ctx.dev)
+	elseif a == "deal" then
+		return S.Deal(s, x == true or x == 1, now, ctx.dev)
 	elseif a == "sweep" then
 		if not S.Has(s, "cfo") then
 			return false, "Hire a CFO first"
@@ -41020,6 +41362,31 @@ local function officeUI(body, kit)
 				kit.pill(b, "Let go", "ghost", function()
 					act("fire", D[1])
 				end)
+				if (tonumber(h.deal) or 0) > now then
+					txt(("🔥 Deal running: perk counts double · %dh left"):format(math.ceil((h.deal - now) / 3600)), T.good)
+				end
+				if o.ev and o.ev.k == D[1] then
+					txt(("💡 %s %s. Pay %s now and this perk counts double for %d game days."):format(h.nm, S.OFEV[D[1]] or "", kit.money(kit.dev and 0 or o.ev.c or 0), S.OFEVD), T.ink)
+					n += 1
+					local eb = kit.buttons(kit.row(body, n), 1)
+					kit.pill(eb, "Yes, do it", "solid", function()
+						act("deal", 1)
+					end)
+					kit.pill(eb, "No thanks", "ghost", function()
+						act("deal", 0)
+					end)
+				end
+				if h.ask then
+					txt(("💼 Asking for a 10%% raise (%s/day more)."):format(kit.money(S.Pay(s, D[1]) * 0.1)), T.ink)
+					n += 1
+					local ab = kit.buttons(kit.row(body, n), 1)
+					kit.pill(ab, "Give raise", "solid", function()
+						act("raise", D[1], 1)
+					end)
+					kit.pill(ab, "Refuse", "ghost", function()
+						act("raise", D[1], 0)
+					end)
+				end
 			else
 				kit.pill(b, ("Hire · bonus %s · %s/day"):format(kit.money(S.Sign(s, D[1], kit.dev)), kit.money(D[4])), "solid", function()
 					act("hire", D[1])
@@ -41521,7 +41888,7 @@ local function fill(s, ci, t, g, buy)
 	if left <= 0 then
 		return 0
 	end
-	local unit = Economy.BuyPrice(g) * (1 + SM.CT_FEE)
+	local unit = Economy.BuyPrice(g, ci) * (1 + SM.CT_FEE)
 	local v = unit * q
 	if v > left then
 		q = math.floor(q * left / v)
@@ -45617,8 +45984,8 @@ local function notice(player, text)
 	NoticeEvent:FireClient(player, text)
 end
 
-local function sellGood(s, good, qty, ci)
-	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci)
+local function sellGood(s, good, qty, ci, st)
+	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci, st)
 end
 
 -- Actions from the phone UI ----------------------------------------------------
@@ -45966,7 +46333,7 @@ function handlers.sell(player, s, good, qty, ci)
 	if type(qty) ~= "number" or qty ~= qty or not Data.Cities[ci] then
 		return false, "Bad amount"
 	end
-	local money = sellGood(s, good, qty, ci)
+	local money = sellGood(s, good, qty, ci, not HQ.Has(s, Data.Cities[ci])) -- web: street sale without an HQ (20 at 70%)
 	if money <= 0 then
 		return false, require(Shared:WaitForChild("Sites")).GovWhy(s, good, ci) or "Nothing to sell"
 	end
@@ -46177,7 +46544,12 @@ function handlers.buy(player, s, good, qty, ci)
 			return false, why
 		end
 	end
-	local cost = Economy.BuyPrice(good) * qty
+	if not Data.Cities[ci] then
+		return false, "Pick a city"
+	end
+	local Sites = require(Shared:WaitForChild("Sites"))
+	local avg, m1, px = Sites.PxMove(s, ci, good, qty, 1) -- web buyGood: depth moves the city price up
+	local cost = Economy.BuyPrice(good, ci) * avg * qty
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end
@@ -46194,6 +46566,7 @@ function handlers.buy(player, s, good, qty, ci)
 		return false, ("Not enough depot space: %d t free"):format(math.floor(Fleet.Room(s, ci)))
 	end
 	s.cash -= cost
+	px[good] = m1
 	More.mods.baz.Bought(s, good, cost)
 	local inv = Fleet.Inv(s, ci)
 	inv[good] = (inv[good] or 0) + qty
@@ -46561,7 +46934,9 @@ task.spawn(function()
 				changed = true
 			end
 			Retail.Rivals(s)
-			Retail.Step(s, hours)
+			for _, m in ipairs(select(2, Retail.Step(s, hours)) or {}) do
+				logLine(s, m)
+			end
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
 			Space.Acc(s, hours)
 			do
@@ -47176,8 +47551,8 @@ Players.PlayerAdded:Connect(function(player)
 					inc = function(x, t)
 						return Life.Income(x, t) - Economy.LandRent(x) + RealEstate.Income(x)
 					end,
-					shops = function(x, h)
-						Retail.Step(x, h)
+					shops = function(x, h, t)
+						Retail.Step(x, h, t)
 						Companies.Acc(x, h)
 					end,
 					bal = function(x)
@@ -50423,13 +50798,13 @@ shopRows = function(parent, filterCity, order)
 			if Retail.SUP[x.k] then
 				local S, rate = Retail.SUP[x.k], Retail.UseRate(x, c)
 				local hrs = rate > 0 and (x.stock or 0) / rate or 0
-				text(r, ("%s: %d %s (%.1f h left)%s"):format(S.n, math.floor(x.stock or 0), S.u, hrs, (x.opf or 1) < 1 and " · running below full speed" or ""), 12, hrs < 2 and T.bad or T.muted, SANS, 7)
+				text(r, ("%s: %d %s (%.1f h left)%s"):format(S.n, math.floor(x.stock or 0), S.u, hrs, ((x.opf or 1) < 1 and " · running below full speed" or "") .. (x.ord and " · order on the way" or "")), 12, hrs < 2 and T.bad or T.muted, SANS, 7)
 				local sr = buttonRow(r, 8)
 				local q = math.ceil(rate * 12)
 				pill(sr, ("Restock 12 h %s"):format(money(q * Retail.UnitCost(x, c))), "chip", function()
 					act("restock", x.id, 12)
 				end)
-				pill(sr, x.auto and "Auto-restock on" or "Auto-restock off", x.auto and "chipOn" or "chip", function()
+				pill(sr, x.auto and (Retail.HasMgr(state, x.city) and "Auto-restock on" or "Auto-restock on (needs a city manager)") or "Auto-restock off", x.auto and "chipOn" or "chip", function()
 					act("autostock", x.id)
 				end)
 			end
@@ -51282,7 +51657,7 @@ local function depotList(parent, cityIndex)
 		end)
 		for i, g in ipairs(keys) do
 			local r = row(parent, 3 + i)
-			text(r, ("%s · %s each"):format(Data.Goods[g].name, money(Economy.BuyPrice(g))), 14, T.ink, BOLD, 1)
+			text(r, ("%s · %s each"):format(Data.Goods[g].name, money(Economy.BuyPrice(g, cityIndex))), 14, T.ink, BOLD, 1)
 			local br = buttonRow(r, 2)
 			for _, n in ipairs({ 1, 10, 100 }) do
 				pill(br, "Buy " .. n, "chip", function()

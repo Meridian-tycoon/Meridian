@@ -86,6 +86,7 @@ local Mods = {
 		EnsureWh = function() end,
 	},
 	LogiCenter = {},
+	Staff = { Fee = function() return 1.1 end, ShopMult = function() return 1 end, WageMult = function() return 1 end },
 	Bazaar = { OutMult = one },
 	More = { mods = { baz = { Sale = function() end, Spend = function() end } } },
 }
@@ -239,7 +240,10 @@ do
 	s.inv = { [tostring(C3)] = { steel = 10 } }
 	SITELAW = 1.09
 	local v = Sites.SellGood(s, "steel", 10, C3)
-	check("siteLaw on the sale price", math.abs(v - E.SellPrice("steel", Data.Cities[C3]) * 10 * 1.09) < 1e-6)
+	local d0 = (0.5 + 0.3 * (Data.Cities[C3].size or 3)) * 800
+	local m1 = math.exp(-10 / d0)
+	check("siteLaw on the sale price (depth average)", math.abs(v - E.SellPrice("steel", Data.Cities[C3]) * 10 * 1.09 * (1 + m1) / 2) < 1e-6, v)
+	check("depth: city price factor drops", math.abs(s.px[tostring(C3)].steel - m1) < 1e-12)
 	SITELAW = 1
 	local g = st(0)
 	g.inv = { [tostring(C3)] = { armored = 2 } }
@@ -261,11 +265,117 @@ do
 	GOVLIC = false
 end
 
+-- 6. wave 4: market depth (web depth / sellGood / buyGood / driftPrices) and the street sale (web action sell without an HQ)
+do
+	local s = st(0)
+	s.inv = { [tostring(C3)] = { wheat = 100000 } }
+	local c = Data.Cities[C3]
+	check("depth by tier and size", Sites.Depth(c, "wheat") == 3000 * (0.5 + 0.3 * c.size) and Sites.Depth(c, "bread") == 400 * (0.5 + 0.3 * c.size))
+	local v1 = Sites.SellGood(s, "wheat", 50000, C3)
+	local f = s.px[tostring(C3)].wheat
+	check("big sale floors at 0.4", f >= 0.4 and f < 0.5, f)
+	local v2 = Sites.SellGood(s, "wheat", 10, C3)
+	check("next sale cheaper", v2 / 10 < v1 / 50000)
+	local avg, m1 = Sites.PxMove(s, C3, "wheat", 1e7, 1)
+	check("buying pushes up, capped 1.6", m1 == 1.6 and avg > f)
+	s.pxH = 0
+	local before = s.px[tostring(C3)].wheat
+	Sites.Drift(s, 3600, function() return 0.5 end)
+	check("drift 12% toward 1 a game day", math.abs(s.px[tostring(C3)].wheat - (before + (1 - before) * 0.12)) < 1e-9)
+	Sites.Drift(s, 3600 + 10, function() return 0.5 end)
+	check("drift once per game hour", math.abs(s.px[tostring(C3)].wheat - (before + (1 - before) * 0.12)) < 1e-9)
+	local t = st(0)
+	t.inv = { [tostring(C3)] = { steel = 100 } }
+	local d0 = (0.5 + 0.3 * c.size) * 800
+	local vs, q = Sites.SellGood(t, "steel", 100, C3, true)
+	check("street sale: 20 units at 70%", q == 20 and t.inv[tostring(C3)].steel == 80 and math.abs(vs - E.SellPrice("steel", c) * 20 * 0.7 * (1 + math.exp(-20 / d0)) / 2) < 1e-6, vs)
+end
+
 -- 6. retail: gas stations pay the market fuel price; self-run only while present
 do
 	local c = Data.Cities[C3]
 	check("gas station unit cost = market fuel price", math.abs(R.UnitCost({ k = "gasstation" }, c) - Data.Goods.fuel.price * E.CityF("fuel", c)) < 1e-6)
 	check("other supplies: SUP c x price", R.UnitCost({ k = "cart" }, c) == R.SUP.cart.c * R.PRICE[c.size or 3])
+end
+
+-- 7. wave 4: manager restock (web shopStep 3891-3906, ORDER_MIN, MGR_WAIT), supplier orders (orderStock) and stock alerts (stockAlerts)
+do
+	local c = Data.Cities[C3]
+	local now = 1e6
+	local s = st(1e9)
+	local x = { id = 1, k = "cart", city = C3, level = 1, stock = 0, auto = true }
+	s.shops = { x }
+	local r = R.UseRate(x, c)
+	R.Step(s, 0, now)
+	check("auto without a city manager buys nothing", x.ord == nil and s.cash == 1e9)
+	s.mgr[tostring(C3)] = true
+	local sp = R.Step(s, 0, now)
+	local q = math.floor(r * 6 + 0.5)
+	check("manager orders 6 h at +10% under 2 h", x.ord and #x.ord == 1 and x.ord[1].q == q and x.ord[1].arr == now + 180 and math.abs(sp - q * R.UnitCost(x, c) * 1.1) < 1e-6, sp)
+	R.Step(s, 0, now + 60)
+	check("one order at a time", #x.ord == 1)
+	R.Step(s, 0, now + 180)
+	check("order delivered after 3 min", x.ord == nil and x.stock == q, x.stock)
+	-- short cash: one log line per 3 game days
+	local p = st(0)
+	p.mgr[tostring(C3)] = true
+	local y = { id = 2, k = "cart", city = C3, level = 1, stock = 0, auto = true }
+	p.shops = { y }
+	local _, m1 = R.Step(p, 0, now)
+	local _, m2 = R.Step(p, 0, now + 60)
+	local _, m3 = R.Step(p, 0, now + 3 * 3600 + 1)
+	local function has(L, pat)
+		for _, l in ipairs(L) do
+			if l:find(pat) then
+				return true
+			end
+		end
+	end
+	check("short cash logged once per 3 days", has(m1, "Manager couldn't restock") and not has(m2, "Manager couldn't") and has(m3, "Manager couldn't restock"))
+	-- gas: depot fuel first, market buy only after 1 h empty
+	local g = st(1e9)
+	g.mgr[tostring(C3)] = true
+	local z = { id = 3, k = "gasstation", city = C3, level = 1, stock = 0, auto = true }
+	g.shops = { z }
+	g.inv = { [tostring(C3)] = { fuel = 5 } }
+	R.Step(g, 0, now)
+	check("gas: free depot fuel in at once", z.stock == 5 and g.inv[tostring(C3)].fuel == nil and z.ord == nil and g.cash == 1e9)
+	z.stock = 0
+	R.Step(g, 0, now + 10)
+	check("gas: no market buy before 1 h empty", z.ord == nil and g.cash == 1e9)
+	R.Step(g, 0, now + 10 + 3600)
+	check("gas: market buy after 1 h empty", z.ord ~= nil and g.cash < 1e9)
+	-- manual restock is a supplier order
+	local mm = st(1e9)
+	local w = { id = 4, k = "cart", city = C3, level = 1, stock = 0 }
+	mm.shops = { w }
+	local ok = H.restock(nil, mm, 4, 12)
+	check("manual restock arrives as an order", ok and w.stock == 0 and w.ord and w.ord[1].q == math.ceil(r * 12))
+	-- stock alerts: only when worse, not when covered
+	local a = st(1e9)
+	local u = { id = 5, k = "cart", city = C3, level = 1, stock = r * 5 }
+	a.shops = { u }
+	local L = {}
+	R.Alerts(a, now, L)
+	check("low stock alert", #L == 1 and L[1]:find("Low stock"), L[1])
+	L = {}
+	R.Alerts(a, now + 10, L)
+	check("same tier not repeated", #L == 0)
+	u.stock = 0
+	R.Alerts(a, now + 20, L)
+	check("out of stock alert", #L == 1 and L[1]:find("Out of stock"), L[1])
+	u.stock = r * 10
+	R.Alerts(a, now + 30, L)
+	u.stock = r
+	u.ord = { { q = 1, arr = now + 999 } }
+	L = {}
+	R.Alerts(a, now + 40, L)
+	check("critical covered by an order: no alert", #L == 0)
+	local nv = { id = 6, k = "cart", city = C3, level = 1, stock = 0 }
+	a.shops = { nv }
+	L = {}
+	R.Alerts(a, now, L)
+	check("never stocked: no alert", #L == 0)
 end
 
 print(("sites: %d passed, %d failed"):format(pass, fail))

@@ -213,6 +213,55 @@ local okA, e0 = pcall(A.Est, { cash = 0 }, k, route, 0)
 local okB, e1 = pcall(A.Est, with("air", 1), k, route, 0)
 check("Airline head: fuel x0.8", okA and okB and math.abs(e1.fuel / e0.fuel - 0.8) < 1e-9, okA and okB and (e1.fuel / e0.fuel) or tostring(e0))
 
+-- Wave 4: raise asks and head deals (web ofTick 12428, ofAsk 12432, OFEV 12394, ofEvTick 12399, ofEv 12403, ofP deal +1, ofPay h.sm)
+do
+	local s = with("log", 1)
+	local p0 = St.Pay(s, "log")
+	local log = {}
+	St.AskTick(s, s.off, log, now, false)
+	check("first tick only schedules", s.off.nx and s.off.enx and #log == 0 and not s.off.d.log.ask and not s.off.ev)
+	check("raise gap 48 days x0.75..1.25", math.abs(s.off.nx - now - 48 * 3600 * 0.7575) < 1)
+	St.AskTick(s, s.off, log, math.max(s.off.nx, s.off.enx) + 1, false)
+	check("raise asked + deal offered", s.off.d.log.ask and s.off.ev and s.off.ev.k == "log" and #log == 2, #log)
+	check("deal cost max(1000, pay x5 rounded)", s.off.ev.c == math.max(1000, math.floor(p0 * 5 / 1000 + 0.5) * 1000), s.off.ev.c)
+	local ok = St.Act(s, { now = now }, "raise", "log", 1)
+	check("give raise: salary x1.1", ok and s.off.d.log.sm == 1.1 and math.abs(St.Pay(s, "log") - p0 * 1.1) < 1e-6)
+	local pBefore = St.P(s, "log")
+	local c0 = s.cash
+	ok = St.Act(s, { now = now }, "deal", 1)
+	check("deal paid, perk +1", ok and s.cash == c0 - math.max(1000, math.floor(p0 * 5 / 1000 + 0.5) * 1000) and St.P(s, "log") == pBefore + 1 and not s.off.ev)
+	check("no second deal answer", not St.Act(s, { now = now }, "deal", 1))
+	-- refused raise: 40% quit (stub roll 0.015), HR head protects, dev protects
+	s.off.d.log.ask = now
+	local _, m = St.Act(s, { now = now }, "raise", "log", 0)
+	check("refused raise can make the head quit", s.off.d.log == nil and m:find("quit"), m)
+	local s2 = with("log", 1)
+	s2.off.d.hr = { nm = "H R", at = now }
+	s2.off.d.log.ask = now
+	St.Act(s2, { now = now }, "raise", "log", 0)
+	check("HR head: nobody quits", s2.off.d.log ~= nil and not s2.off.d.log.ask)
+	local s3 = with("log", 1)
+	s3.off.d.log.ask = now
+	St.Act(s3, { now = now, dev = true }, "raise", "log", 0)
+	check("dev: nobody quits", s3.off.d.log ~= nil)
+	local s4 = with("log", 1)
+	s4.off.nx, s4.off.enx = now + 1e9, now + 1e9
+	s4.off.d.log.ask = now - 24 * 3600
+	local l4 = {}
+	St.AskTick(s4, s4.off, l4, now, false)
+	check("ask ignored 24 days = refused late", s4.off.d.log == nil and l4[1] and l4[1]:find("ignored"), l4[1])
+	local s5 = with("log", 1)
+	s5.off.ev = { k = "log", at = now - 12 * 3600, c = 1000 }
+	s5.off.nx, s5.off.enx = now + 1e9, now + 1e9
+	St.AskTick(s5, s5.off, {}, now, false)
+	check("deal offer lapses after 12 days", s5.off.ev == nil)
+	local s6 = with("log", 1)
+	s6.cash = 10
+	s6.off.ev = { k = "log", at = now, c = 1000 }
+	check("deal refused when short", not St.Act(s6, { now = now }, "deal", 1) and s6.off.ev ~= nil)
+	check("dev deal free", St.Act(s6, { now = now, dev = true }, "deal", 1) and s6.cash == 10)
+end
+
 print(("heads: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

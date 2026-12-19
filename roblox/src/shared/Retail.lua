@@ -238,8 +238,152 @@ local function depotUse(s, x, h)
 	x.dsup = f
 end
 
-function Retail.Step(s, h)
-	local spent = 0
+-- web ORDER_MIN / MGR_WAIT / shopStep manager restock / stockAlerts (STAL_T, STAL_R, STAL_CD)
+Retail.ORDER_S, Retail.MGR_WAIT, Retail.SHORT_CD = 180, 3600, 3 * 3600
+Retail.STAL_T, Retail.STAL_R, Retail.STAL_CD = { { 2, "critical" }, { 6, "low" } }, { ok = 0, low = 1, critical = 2, empty = 3 }, 2 * 3600
+function Retail.HasMgr(s, ci)
+	return type(s.mgr) == "table" and s.mgr[tostring(ci)] ~= nil and s.mgr[tostring(ci)] ~= false
+end
+-- web stockTier
+function Retail.Tier(x, c)
+	local have = x.stock or 0
+	if have < 1e-6 then
+		return "empty", 0
+	end
+	local r = Retail.UseRate(x, c)
+	if r <= 0 then
+		return "ok", math.huge
+	end
+	local hrs = have / r
+	for _, t in ipairs(Retail.STAL_T) do
+		if hrs <= t[1] then
+			return t[2], hrs
+		end
+	end
+	return "ok", hrs
+end
+-- web stockAlerts: warn only when a business gets worse; the same tier not again within STAL_CD; covered by an order / manager
+function Retail.Alerts(s, now, out)
+	for _, x in ipairs(s.shops or {}) do
+		local c, b = Data.Cities[x.city], Retail.ByKey[x.k]
+		if c and b and Retail.SUP[x.k] then
+			x.al = type(x.al) == "table" and x.al or { t = "ok", n = {} }
+			local a = x.al
+			a.n = type(a.n) == "table" and a.n or {}
+			if (x.stock or 0) > 0 then
+				a.had = 1
+			end
+			if a.had then
+				local tier, hrs = Retail.Tier(x, c)
+				if tier == "ok" then
+					a.t = "ok"
+				elseif Retail.STAL_R[tier] > (Retail.STAL_R[a.t] or 0) then
+					local mgrOn = Retail.HasMgr(s, x.city) and x.auto and not x.ms
+					local covered = x.ord ~= nil or mgrOn
+					if not ((tier ~= "empty" and covered) or (tier == "empty" and x.k == "gasstation" and mgrOn)) then
+						a.t = tier
+						if tier == "empty" or now - (a.n[tier] or 0) >= Retail.STAL_CD then
+							a.n[tier] = now
+							local nm = x.cn or b.name
+							local dur = hrs < 1 and (math.floor(hrs * 60 + 0.5) .. " min") or ("%.1f h"):format(hrs)
+							table.insert(out, tier == "empty" and ("Out of stock: %s in %s has stopped selling%s"):format(nm, c.name, (x.auto and not Retail.HasMgr(s, x.city)) and " (auto-restock needs a city manager: hire one in the city's Staff tab)" or "") or tier == "critical" and ("Stock critical: %s in %s runs out in ~%s"):format(nm, c.name, dur) or ("Low stock: %s in %s has ~%s left"):format(nm, c.name, dur))
+						end
+					end
+				end
+			end
+		end
+	end
+end
+-- web supplier order: stock arrives after ORDER_MIN real minutes
+function Retail.Order(x, q, now)
+	x.ord = type(x.ord) == "table" and x.ord or {}
+	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S })
+end
+-- web shopStep manager half: a city manager AND the business's auto switch; under 2 h of stock buy 6 h as a supplier order
+-- (+10% fee, Staff.Fee); gas stations take free depot fuel first and buy at the market only after MGR_WAIT empty;
+-- short cash: "Manager couldn't restock ..." at most once per 3 game days
+local function mgrRestock(s, x, c, rate, now, msgs)
+	if not (Retail.HasMgr(s, x.city) and x.auto) or x.ord then
+		x.me = nil
+		return 0
+	end
+	local stk = x.stock or 0
+	if stk > 0.5 then
+		x.me = nil
+	elseif not x.me then
+		x.me = now
+	end
+	if stk >= rate * 2 then
+		x.ms = nil
+		return 0
+	end
+	local q = math.floor(rate * 6 + 0.5)
+	if q <= 0 then
+		return 0
+	end
+	local fee = require(Shared:WaitForChild("Staff")).Fee(s)
+	local dep, inv = 0, nil
+	if x.k == "gasstation" then
+		inv = (s.inv or {})[tostring(x.city)]
+		dep = math.min(q, math.floor(inv and inv.fuel or 0))
+		if not x.me or now - x.me < Retail.MGR_WAIT then
+			if dep > 0 then
+				inv.fuel -= dep
+				if inv.fuel < 1e-6 then
+					inv.fuel = nil
+				end
+				x.stock = stk + dep
+				x.me = nil
+			end
+			return 0
+		end
+	end
+	local buy = q - dep
+	local cost = buy * Retail.UnitCost(x, c) * fee
+	if s.cash < cost then
+		if not x.ms or now - x.ms > Retail.SHORT_CD then
+			x.ms = now
+			local b = Retail.ByKey[x.k]
+			table.insert(msgs, ("Manager couldn't restock %s in %s: needs $%s"):format(x.cn or (b and b.name) or x.k, c.name, cost < 100 and ("%.2f"):format(cost) or tostring(math.floor(cost + 0.5))))
+		end
+		return 0
+	end
+	x.ms = nil
+	s.cash -= cost
+	if dep > 0 then
+		inv.fuel -= dep
+		if inv.fuel < 1e-6 then
+			inv.fuel = nil
+		end
+		x.stock = stk + dep
+	end
+	if buy > 0 then
+		Retail.Order(x, buy, now)
+	end
+	return cost
+end
+
+-- Roblox migration: auto-restock used to run without a city manager (and gas stations always took depot fuel). Tell each
+-- player once per city (s.rsMig[city]) where they have auto on but no manager.
+function Retail.MigNote(s, msgs)
+	s.rsMig = type(s.rsMig) == "table" and s.rsMig or {}
+	local gas = {}
+	for _, x in ipairs(s.shops or {}) do
+		local k = tostring(x.city)
+		if x.auto and Retail.SUP[x.k] and Data.Cities[x.city] and not s.rsMig[k] and not Retail.HasMgr(s, x.city) then
+			gas[k] = math.max(gas[k] or 1, x.k == "gasstation" and 2 or 1)
+		end
+	end
+	for k, v in pairs(gas) do
+		s.rsMig[k] = true
+		table.insert(msgs, ("Auto-restock in %s now needs a city manager (hire one in the city's Staff tab)%s"):format(Data.Cities[tonumber(k)].name, v == 2 and "; gas stations no longer take depot fuel without one" or ""))
+	end
+end
+-- returns cash spent and a list of log lines (manager short of cash, stock alerts)
+function Retail.Step(s, h, now)
+	now = now or os.time()
+	local spent, msgs = 0, {}
+	Retail.MigNote(s, msgs)
 	for _, x in ipairs(s.shops or {}) do
 		local c = Data.Cities[x.city]
 		local op = 1
@@ -259,29 +403,19 @@ function Retail.Step(s, h)
 		if Retail.SUP[x.k] then
 			local rate = Retail.UseRate(x, c)
 			x.stock = x.stock or rate * 12
-			-- gas stations top up from your own depot fuel first (free)
-			if x.k == "gasstation" then
-				local inv = (s.inv or {})[tostring(x.city)]
-				local room = rate * 12 - x.stock
-				if inv and (inv.fuel or 0) > 0 and room > 0 then
-					local t = math.min(inv.fuel, room)
-					inv.fuel -= t
-					if inv.fuel < 1e-6 then
-						inv.fuel = nil
+			-- web: supplier deliveries that are due
+			if type(x.ord) == "table" then
+				local keep = {}
+				for _, o in ipairs(x.ord) do
+					if type(o) == "table" and now >= (tonumber(o.arr) or 0) then
+						x.stock += math.max(0, tonumber(o.q) or 0)
+					elseif type(o) == "table" then
+						table.insert(keep, o)
 					end
-					x.stock += t
 				end
+				x.ord = #keep > 0 and keep or nil
 			end
-			if x.auto and x.stock < rate * 2 then
-				local q = math.ceil(rate * 12 - x.stock)
-				-- web ofFee: +10% surcharge, +5% with a Logistics head (Staff.Fee, never below cost)
-				local cost = q * Retail.UnitCost(x, c) * require(Shared:WaitForChild("Staff")).Fee(s)
-				if s.cash >= cost then
-					s.cash -= cost
-					spent += cost
-					x.stock += q
-				end
-			end
+			spent += mgrRestock(s, x, c, rate, now, msgs)
 			local need = rate * op * h
 			local f = need > 0 and math.min(1, x.stock / need) or 0
 			x.stock = math.max(0, x.stock - need * f)
@@ -292,7 +426,8 @@ function Retail.Step(s, h)
 		end
 		depotUse(s, x, h)
 	end
-	return spent
+	Retail.Alerts(s, now, msgs)
+	return spent, msgs
 end
 
 Retail.ByKey = {}
