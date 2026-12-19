@@ -3215,11 +3215,12 @@ local function renderPhone(target, appKey, plain)
 		local ib = type(state.ml) == "table" and type(state.ml.ib) == "table" and state.ml.ib or {}
 		if #ib > 0 then
 			local AT = require(Shared:WaitForChild("Antitrust"))
-			text(body, "⚖️ Antitrust cases", 13, Color3.fromHex("fca5a5"), BOLD, 0)
-			for _, x in ipairs(ib) do
+			-- own LayoutOrders before the presidential office buttons (0) and the country list (1+)
+			text(body, "⚖️ Antitrust cases", 13, Color3.fromHex("fca5a5"), BOLD, -20)
+			for i, x in ipairs(ib) do
 				local c = Data.Cities[tonumber(x.city) or 0]
 				local fine = math.max(0, tonumber(x.fine) or 0)
-				local r = row(body, 0)
+				local r = row(body, -20 + i)
 				text(r, ("<b>%s</b> owns %d%% of business types in %s (%s/hr). <font color=\"#fbbf24\">%s to rule</font>, then the AI decides.")
 					:format(string.gsub(tostring(x.nm or "A tycoon"):sub(1, 20), "[<>&\"']", ""), math.clamp(tonumber(x.share) or 0, 0, 100), c and c.name or "?", money(tonumber(x.inc) or 0), AT.Dur(math.max(0, (tonumber(x.at) or 0) + AT.D.wait - os.time()))), 12, T.ink, SANS, 1)
 				local br = buttonRow(r, 2)

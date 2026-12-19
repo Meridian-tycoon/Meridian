@@ -849,6 +849,28 @@ do
 	check("ruled case no longer on the card: refused", not okB and msgB == "No such case for you", msgB)
 end
 
+-- ---------- 13. dev probe while a case waits; a stale save against a finished record ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	local sa = player(1e7)
+	openCase(sa)
+	local ok, msg = AT.Force(sa, CI, {})
+	check("Force refused while a case waits", not ok and sa.ml.pr == nil and sa.ml.cs ~= nil, msg)
+	-- the record says bribed (paid from a newer save) but this save still has the case sent: settled, nothing charged
+	local id = sa.ml.cs.id
+	local x = store.val[KEY].cs[id]
+	x.st, x.bribe = "bribed", 1
+	local cash0 = sa.cash
+	clock += Case.GONE + 1
+	Case.Sweep(sa, ctxA(), ST)
+	check("stale save vs finished record: case settled, nothing applied", sa.ml.cs == nil and sa.ml.pr == nil and sa.cash == cash0 and #sa.ml.ob == 0)
+	force(0)
+	AT.Hour(sa, {}, false)
+	check("stale save: new antitrust rolls go on", sa.ml.cs ~= nil and sa.ml.cs.id == nil)
+end
+
 print(("atcase: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("atcase tests failed")

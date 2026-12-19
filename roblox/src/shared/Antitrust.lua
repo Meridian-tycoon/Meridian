@@ -293,6 +293,9 @@ function AT.Force(s, ci, log)
 	if m.pr then
 		return false, "A probe is already open"
 	end
+	if m.cs then
+		return false, "A case is waiting on a Leader" -- a probe now would be closed again by that case's ruling
+	end
 	m.cd[tostring(ci)] = nil
 	probe(s, ci, AT.FineFor(s, ci), "Dev test: the " .. c.country .. " government", log)
 	return true, "Probe opened"

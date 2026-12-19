@@ -12,8 +12,9 @@
 --   (the Leader's server credits the money once, then drops the case).
 -- Every write is an UpdateAsync with a pure transform over a validated copy (S.Clean: bad entries are dropped, numbers NaN-safe
 -- and bounded, a record from a newer build is never overwritten). Reads are cached 10 s per server.
--- Accused side (s.ml.cs / s.ml.ob, see Antitrust.lua): the save is charged first, then the record is updated, so a lost write can
--- only lose the Leader's credit, never charge twice or credit money nobody paid. Leader side: s.ml.ib (open cases for the
+-- Accused side (s.ml.cs / s.ml.ob, see Antitrust.lua): the state is charged first and the player's save written (ctx.save), and
+-- only then is the record marked paid / bribed, so a lost write or a crash can only lose the Leader's credit, never charge twice
+-- or credit money nobody paid. Every sweep and ruling stops after each DataStore yield if the player left (ctx.alive). Leader side: s.ml.ib (open cases for the
 -- Government app card), s.ml.rl (what this Leader ruled, by case id), s.ml.cr (case ids already credited), s.ml.lc / hb (the
 -- country this save is listed as Leader of, last heartbeat). The credit is min(what the Leader ruled, what the accused paid).
 -- Store down: Antitrust.lua hands every new case to the AI government at once (AT.Live false), and a case already sent goes to
@@ -341,6 +342,11 @@ function C.Sweep(s, ctx, st)
 						table.remove(m.ob, 1)
 					end
 				end
+			elseif (d.st == "paid" or d.st == "bribed") and now - cs.at > C.GONE then
+				-- a stale save (from before this case was answered) against a finished record: settled, nothing applied, so it
+				-- doesn't hold up new antitrust rolls until the record drops the case; the Leader credits it as usual
+				ch = true
+				m.cs = nil
 			elseif d.st == "p" and now - d.at > D.wait then
 				ch = true
 				m.cs = nil
@@ -710,7 +716,7 @@ function C.Roblox(E)
 			return E.st[p] == s
 		end
 		return { uid = p.UserId, name = p.Name, now = os.time(), clk = os.clock(), dev = E.dev(p), lead = lead(s), alive = alive, save = function()
-			return alive() and E.sv ~= nil and E.sv(p) == true and alive()
+			return alive() and E.sv ~= nil and E.sv(p) == true and alive() -- alive again: E.sv yields
 		end }
 	end
 	local function report(p, s, log)
