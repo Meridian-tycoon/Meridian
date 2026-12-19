@@ -1233,6 +1233,67 @@ do
 	check("19l: Leader credited nothing", Ld.cash == lc0 and stale.cash == c2 - cost, Ld.cash - lc0)
 end
 
+-- ---------- 20. a stale save with less cash than the record: charged what it has, the Leader credited exactly that ----------
+do
+	fresh()
+	local Ld = leader()
+	Case.Sweep(Ld, ctxL(), ST)
+	local sa = player(1e7)
+	clock += D.cd + 10
+	openCase(sa)
+	local id = sa.ml.cs.id
+	Case.Sweep(Ld, ctxL(), ST)
+	Case.Rule(Ld, ctxL(), ST, id, "o", {})
+	Case.Sweep(sa, ctxA(), ST)
+	local fine = sa.ml.pr.fine
+	local stale = copy(sa)
+	stale.cash = math.floor(fine / 3) -- B's older save had less cash
+	local cash0, lc0 = stale.cash, Ld.cash
+	AT.Act(sa, "fine", false, {})
+	Case.Sweep(sa, ctxA(), ST)
+	-- B's save fails first: charged in memory, the lowering waits for the save, the record keeps A's amount
+	local SB = session(stale)
+	SB.failSave = true
+	Case.Sweep(stale, SB.ctx(), ST)
+	check("20: charged only the cash it had, never below 0", stale.cash == 0 and stale.ml.pr == nil)
+	check("20: lowering queued, not written before the save", #stale.ml.ob == 1 and stale.ml.ob[1].v == cash0 and only().fine == fine)
+	SB.failSave = false
+	Case.Sweep(stale, SB.ctx(), ST)
+	check("20: saved, then the record lowered to what was paid", SB.disk ~= nil and SB.disk.cash == 0 and only() and only().st == "paid" and only().fine == cash0 and #stale.ml.ob == 0, only() and only().fine)
+	Case.Sweep(stale, SB.ctx(), ST)
+	check("20: a double sweep charges nothing more", stale.cash == 0)
+	Case.Sweep(Ld, ctxL(), ST)
+	check("20: Leader credited exactly what B paid", Ld.cash == lc0 + cash0, Ld.cash - lc0)
+	check("20: nothing created", stale.cash + Ld.cash == cash0 + lc0)
+	-- the same for a stale save with the case still sent against a bribed record
+	clock += D.cd + 10
+	local sc = player(1e7)
+	local bribe
+	openCase(sc)
+	id = sc.ml.cs.id
+	Case.Sweep(Ld, ctxL(), ST)
+	force(0.99)
+	Case.Rule(Ld, ctxL(), ST, id, "d", {})
+	stale = copy(sc)
+	Case.Sweep(sc, ctxA(), ST)
+	bribe = only().bribe
+	check("20b: A paid the deal", only().st == "bribed" and bribe > 0)
+	stale.cash = math.floor(bribe / 2)
+	cash0, lc0 = stale.cash, Ld.cash
+	clock += Case.GONE + 1
+	Case.Sweep(stale, ctxA(), ST)
+	check("20b: charged what it had; record bribe lowered", stale.cash == 0 and stale.ml.cs == nil and only() and only().bribe == cash0, only() and only().bribe)
+	Case.Sweep(Ld, ctxL(), ST)
+	check("20b: Leader credited exactly that, nothing created", Ld.cash == lc0 + cash0 and stale.cash + Ld.cash == cash0 + lc0, Ld.cash - lc0)
+	-- a later answer can only lower a settled record, never raise it
+	local r = { id = "7:7:7", u = A, by = B, c = N, st = "paid", city = CI, fine = 100, at = clock, nm = "Accused" }
+	store.val[KEY].cs["7:7:7"] = r
+	local sx = player(1e7)
+	sx.ml = { cd = {}, ob = { { id = "7:7:7", n = N, st = "paid", v = 500, t = clock } } }
+	Case.Sweep(sx, ctxA(), ST)
+	check("20: a larger answer never raises a settled record", store.val[KEY].cs["7:7:7"].fine == 100 and #sx.ml.ob == 0)
+end
+
 print(("atcase: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("atcase tests failed")

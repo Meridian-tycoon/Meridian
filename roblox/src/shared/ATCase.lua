@@ -19,8 +19,8 @@
 -- or credit money nobody paid. Every sweep and ruling stops after each DataStore yield if the player left (ctx.alive: the state is
 -- still states[p] and p is still in the game). A stale save loaded on another server (no session lock) that still has the case
 -- sent, or the probe opened from it, while the record says paid / bribed was never charged: its sweep charges it from the
--- record. A save that answered the probe its own way and paid less than the record says writes what it paid once it is
--- saved, and a settled record is only ever lowered by it, so the Leader is credited no more. Leader side: s.ml.ib (open cases for the
+-- record. A save that paid less than the record says (cash-limited, or it answered the probe its own way) writes what it paid
+-- once it is saved, and a settled record is only ever lowered by it, so the Leader is credited no more. Leader side: s.ml.ib (open cases for the
 -- Government app card), s.ml.rl (what this Leader ruled, by case id), s.ml.cr (case ids already credited), s.ml.lc / hb (the
 -- country this save is listed as Leader of, last heartbeat). The credit is min(what the Leader ruled, what the accused paid).
 -- A ruling saves the Leader at once at most every C.SVGAP s (C.Flush); a skipped save is owed and made within C.SVGAP s, by the
@@ -299,7 +299,8 @@ end
 -- a stale save settles a case the record says another save paid (m.cs sent, or m.pr opened from it): charged what the
 -- record says (capped as on the normal path: the fine at this save's own fine, a bribe at 40% of it; auto, so cash never goes
 -- below 0; dev pays nothing) and closed, all in s with no yield. An answer already queued for the case means this save was
--- charged: never twice.
+-- charged: never twice. Charged less than the record (not enough cash, dev, the cap): an answer with what was paid is queued,
+-- and step 3 lowers the record to it once this save is written, so the Leader is credited no more than this save paid.
 local function settle(s, m, d, fine, n, ci, id, ctx, log)
 	local AT = req("Antitrust")
 	local D = AT.D
@@ -312,6 +313,12 @@ local function settle(s, m, d, fine, n, ci, id, ctx, log)
 	local amt = br and math.min(math.max(0, d.bribe or 0), r0(math.max(0, fine) * D.bribe)) or math.min(math.max(0, d.fine), math.max(0, fine))
 	local v = AT.Fine(s, amt, not br and n or nil, true, ctx.dev, log)
 	note(log, (br and "You paid %s to make the %s case go away" or "Antitrust fine of %s for your dominance of %s"):format(req("Gov").Money(v), cityName(ci)))
+	if v < (br and (d.bribe or 0) or d.fine) then
+		table.insert(m.ob, { id = id, n = n, st = d.st, v = v, t = ctx.now })
+		while #m.ob > 5 do
+			table.remove(m.ob, 1)
+		end
+	end
 end
 
 -- ---------- one player's sweep (every 30 s while they have a case, an answer to write, or lead a country) ----------
