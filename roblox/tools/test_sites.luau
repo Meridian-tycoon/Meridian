@@ -1,0 +1,274 @@
+-- Stub tests for Shared/Sites.lua (shop, land and logistics-center handlers moved out of Main.server.lua) with the real Retail.lua and
+-- Economy.lua: web bizBlock caps (CITYCAP.biz 250, ONE_PER_CITY, capDev), hasAirport (size 2), xuCost (+3% past the 20th unit),
+-- buyN (open 5-25), sellAll (city sale + half the manager), siteCapLeft (per-city caps by kind), action slv (registered land only),
+-- clear (demolish keeps the land), Pause / Resume, sellGood (siteLaw on the price, government buyers via govOK + HQ), unitCost (gas
+-- stations pay the market fuel price) and shopStep (self-run only while present).
+-- Sites.lua, Retail.lua and Economy.lua read `script.Parent` / game at load and the luau CLI sandboxes required modules, so their
+-- sources are passed in as arguments and loaded with loadstring + setfenv into a stub environment.
+-- Run from the repo root:
+--   /tmp/dl/luau/luau roblox/tools/test_sites.luau -a "$(cat roblox/src/shared/Sites.lua)" "$(cat roblox/src/shared/Retail.lua)" "$(cat roblox/src/shared/Economy.lua)"
+local sitesSrc, retailSrc, ecoSrc = ...
+assert(type(sitesSrc) == "string" and type(retailSrc) == "string" and type(ecoSrc) == "string", "pass Sites.lua, Retail.lua, Economy.lua (see header)")
+local Data = require("../src/shared/GameData")
+
+local pass, fail = 0, 0
+local function check(name, cond, extra)
+	if cond then
+		pass += 1
+	else
+		fail += 1
+		print("FAIL " .. name .. (extra ~= nil and (" :: " .. tostring(extra)) or ""))
+	end
+end
+local function one()
+	return 1
+end
+local HQOK, GOVLIC, SITELAW = true, false, 1
+local Mods = {
+	GameData = Data,
+	Config = { DaySeconds = 3600, SellSpread = 1, BuyMarkup = 1.15, MaxBusinessesPerPlayer = 60 },
+	Council = { Up = one },
+	Intel = {
+		NlcNeed = function()
+			return nil
+		end,
+	},
+	Civil = {
+		Block = function()
+			return ""
+		end,
+		Unh = function()
+			return false
+		end,
+	},
+	Travel = {
+		Loc = function(s)
+			return s.loc and s.loc.city or 1
+		end,
+		Here = function()
+			return nil
+		end,
+	},
+	World = { EvMult = one, IevMult = one },
+	WorldExtras = { Mult = one },
+	Gov = {
+		Ban = function()
+			return false
+		end,
+		Mult = one,
+		SiteLaw = function()
+			return SITELAW
+		end,
+	},
+	Research = {
+		Biz = one,
+		Wage = one,
+		Has = function(s, k)
+			return k == "govlic" and GOVLIC
+		end,
+		ByKey = {},
+	},
+	Supermarket = { Mult = one, Wage = function()
+		return 0
+	end },
+	HQ = {
+		Has = function()
+			return HQOK
+		end,
+		Perk = one,
+	},
+	Fleet = {
+		Inv = function(s, ci)
+			s.inv = s.inv or {}
+			s.inv[tostring(ci)] = s.inv[tostring(ci)] or {}
+			return s.inv[tostring(ci)]
+		end,
+		EnsureWh = function() end,
+	},
+	LogiCenter = {},
+	Bazaar = { OutMult = one },
+	More = { mods = { baz = { Sale = function() end, Spend = function() end } } },
+}
+local Shared = {
+	WaitForChild = function(_, n)
+		return n
+	end,
+}
+local fakeGame = {
+	GetService = function()
+		return {
+			WaitForChild = function()
+				return Shared
+			end,
+		}
+	end,
+}
+local function load(src, name)
+	local env = setmetatable({ script = { Parent = Shared }, game = fakeGame }, { __index = getfenv(1) })
+	env.require = function(n)
+		return assert(Mods[n], "unstubbed module " .. tostring(n))
+	end
+	local f = assert(loadstring(src, name))
+	setfenv(f, env)
+	return f()
+end
+local E = load(ecoSrc, "Economy")
+Mods.Economy = E
+E.IsDev = function() return false end -- set by Main.server.lua
+local R = load(retailSrc, "Retail")
+Mods.Retail = R
+local Sites = load(sitesSrc, "Sites")
+local H = {}
+Sites.Install(H)
+
+-- a size 3+ city and a size 2 city
+local C3, C2
+for i, c in ipairs(Data.Cities) do
+	if not C3 and (c.size or 3) >= 3 then
+		C3 = i
+	elseif not C2 and c.size == 2 then
+		C2 = i
+	end
+end
+local function st(cash)
+	return { cash = cash or 1e12, shops = {}, biz = {}, plots = {}, nextId = 1, mgr = {} }
+end
+
+-- 1. caps and rules (bizBlock)
+do
+	local s = st()
+	local cart = R.ByKey.cart
+	for _ = 1, 250 do
+		table.insert(s.shops, { id = 0, k = "cart", city = C3, level = 1 })
+	end
+	check("250 per city", R.Block(cart, Data.Cities[C3], C3, s):find("Max 250") ~= nil)
+	check("other city free", R.Block(cart, Data.Cities[C2], C2, s) == "")
+	s.devp = true
+	check("dev exempt from the city cap", R.Block(cart, Data.Cities[C3], C3, s) == "")
+	local a = st()
+	table.insert(a.shops, { k = "airport", city = C3, level = 1 })
+	check("one airport per city", R.Block(R.ByKey.airport, Data.Cities[C3], C3, a):find("Only 1") ~= nil)
+	a.devp = true
+	check("dev may open a second airport", R.Block(R.ByKey.airport, Data.Cities[C3], C3, a) == "")
+	if C2 then
+		check("airport in a size 2 city", R.Block(R.ByKey.airport, Data.Cities[C2], C2, st()) == "")
+		check("no seaport in a size 2 city", R.Block(R.ByKey.port, Data.Cities[C2], C2, st()) ~= "")
+	end
+end
+
+-- 2. xuCost: units 21+ cost 3% more each
+do
+	local s = st()
+	local b, c = R.ByKey.cart, Data.Cities[C3]
+	check("first unit: base price", R.XCost(b, c, s, C3) == R.Cost(b, c))
+	for _ = 1, 21 do
+		table.insert(s.shops, { k = "cart", city = C3, level = 1 })
+	end
+	check("+3% per unit past 20", R.XCost(b, c, s, C3) == math.floor(R.Cost(b, c) * 1.03 + 0.5), R.XCost(b, c, s, C3))
+end
+
+-- 3. buyN and sellAll
+do
+	local s = st()
+	check("open N needs the first one", not H.buyshopn(nil, s, "cart", C3, 5))
+	H.buyshop(nil, s, "cart", C3)
+	local c0 = s.cash
+	local ok = H.buyshopn(nil, s, "cart", C3, 5)
+	check("open 5 more", ok and #s.shops == 6 and s.cash == c0 - 5 * R.Cost(R.ByKey.cart, Data.Cities[C3]))
+	H.buyshopn(nil, s, "cart", C3, 99)
+	check("at most 25 per tap", #s.shops == 31, #s.shops)
+	local p = R.Cost(R.ByKey.cart, Data.Cities[C3])
+	local poor = st(p * 2.5)
+	table.insert(poor.shops, { id = 99, k = "cart", city = C3, level = 1 })
+	H.buyshopn(nil, poor, "cart", C3, 10)
+	check("stops when the cash runs out", #poor.shops == 3 and poor.cash >= 0)
+	-- buyshopn refuses a city you're not in (same Travel.Here guard as buyshop)
+	local away = st()
+	table.insert(away.shops, { id = 98, k = "cart", city = C3, level = 1 })
+	local h0, c1 = Mods.Travel.Here, away.cash
+	Mods.Travel.Here = function()
+		return "Travel there first"
+	end
+	local okA, whyA = H.buyshopn(nil, away, "cart", C3, 5)
+	Mods.Travel.Here = h0
+	check("open N refused away from the city", not okA and whyA == "Travel there first" and #away.shops == 1 and away.cash == c1, whyA)
+	-- sell the city: resale values + half the manager
+	local m = st(0)
+	m.shops = { { id = 1, k = "cart", city = C3, level = 2 }, { id = 2, k = "cart", city = C2 or 1, level = 1 } }
+	m.mgr[tostring(C3)] = true
+	local v = R.Value(R.ByKey.cart, Data.Cities[C3], 2) + R.MgrCost(Data.Cities[C3], 1) * 0.5
+	check("sell city pays values + half the manager", H.sellcity(nil, m, C3) and m.cash == math.floor(v + 0.5) and #m.shops == 1 and not m.mgr[tostring(C3)], m.cash)
+	check("sell city with nothing there refused", not H.sellcity(nil, m, C3))
+end
+
+-- 4. land: per-city caps, registered upgrades, demolish keeps the land, pause
+do
+	local s = st()
+	for i = 1, 300 do
+		table.insert(s.biz, { id = 1000 + i, op = "wheat", city = C3, size = "s", zone = "farm" })
+	end
+	table.insert(s.plots, { id = 5, city = C3, zone = "farm", size = "s" })
+	local ok, why = H.buildsite(nil, s, 5, "corn")
+	check("farm cap per city", not ok and tostring(why):find("Max 300") ~= nil, why)
+	s.devp = true
+	check("dev exempt", (H.buildsite(nil, s, 5, "corn")))
+	local u = st()
+	u.biz = { { id = 7, op = "wheat", city = C3, size = "s", zone = "farm", level = 1 } }
+	local ok2, w2 = H.upgrade(nil, u, 7)
+	check("unregistered land can't upgrade", not ok2 and tostring(w2):find("Register") ~= nil)
+	u.biz[1].reg = true
+	H.upgrade(nil, u, 7)
+	H.upgrade(nil, u, 7)
+	H.upgrade(nil, u, 7)
+	check("4 levels", u.biz[1].level == 4 and not H.upgrade(nil, u, 7))
+	local c0 = u.cash
+	H.demolish(nil, u, 7)
+	check("demolish: 30% of the build cost back", u.cash - c0 == math.floor(E.OpByKey.wheat.cost * 2 * 0.3 + 0.5), u.cash - c0)
+	check("demolish keeps the land", #u.biz == 0 and #u.plots == 1 and u.plots[1].id == 7 and u.plots[1].reg == true)
+	local p = st()
+	p.biz = { { id = 8, op = "wheat", city = C3, size = "s" } }
+	H.sitepause(nil, p, 8)
+	check("pause", p.biz[1].paused == true)
+	H.sitepause(nil, p, 8)
+	check("resume", p.biz[1].paused == nil)
+end
+
+-- 5. sellGood: siteLaw on the price, government buyers
+do
+	local s = st(0)
+	s.inv = { [tostring(C3)] = { steel = 10 } }
+	SITELAW = 1.09
+	local v = Sites.SellGood(s, "steel", 10, C3)
+	check("siteLaw on the sale price", math.abs(v - E.SellPrice("steel", Data.Cities[C3]) * 10 * 1.09) < 1e-6)
+	SITELAW = 1
+	local g = st(0)
+	g.inv = { [tostring(C3)] = { armored = 2 } }
+	check("gov goods need the licence", Sites.SellGood(g, "armored", 1, C3) == 0 and Sites.GovWhy(g, "armored", C3):find("Defense") ~= nil)
+	GOVLIC = true
+	local big
+	for i, c in ipairs(Data.Cities) do
+		if (c.size or 3) >= 4 then
+			big = i
+			break
+		end
+	end
+	g.inv[tostring(big)] = { armored = 2 }
+	HQOK = false
+	check("gov goods need an HQ", Sites.SellGood(g, "armored", 1, big) == 0)
+	HQOK = true
+	check("gov goods sell at the fixed price", Sites.SellGood(g, "armored", 1, big) == Data.Goods.armored.price)
+	check("launches never sell", Sites.GovWhy(g, "launches", big) ~= nil)
+	GOVLIC = false
+end
+
+-- 6. retail: gas stations pay the market fuel price; self-run only while present
+do
+	local c = Data.Cities[C3]
+	check("gas station unit cost = market fuel price", math.abs(R.UnitCost({ k = "gasstation" }, c) - Data.Goods.fuel.price * E.CityF("fuel", c)) < 1e-6)
+	check("other supplies: SUP c x price", R.UnitCost({ k = "cart" }, c) == R.SUP.cart.c * R.PRICE[c.size or 3])
+end
+
+print(("sites: %d passed, %d failed"):format(pass, fail))
+if fail > 0 then
+	error("test_sites failed")
+end

@@ -2881,9 +2881,10 @@ return A
 -- load (at most AL_FILL hours of need), then the vehicle drives home empty. FETCH: an idle vehicle elsewhere (one parked in the needy
 -- city first, else up to 8 nearest the source) drives empty to the nearest depot with spare stock, loads, delivers and drives home.
 -- A trip is only sent when its fuel (every leg) is worth no more than the load and costs less per unit than buying in the city.
--- LOCAL BUY (no vehicle): when buying in the needy city itself is cheaper than any trip, or no depot can supply it, or nothing arrives
--- before the stock runs under AL_CRIT hours: goods at the market Buy price (+15%, depot room and the HQ bulk rule as the Buy button),
--- gas-station fuel as a manager restock (+10%, straight into the stations). Only with the cash for it; never more than AL_FILL hours.
+-- LOCAL BUY is off, as on the web: S.alNoBuy is forced on at every load (index.html:680-681), so alMkt is false and alBuyLocal never
+-- spends cash (AL.NOBUY). The code stays for a future switch. Auto-line itself is off after every load (web S.aline = false).
+-- Land plots and factories draw their inputs from the city depot too (web alRates), netted against same-city output; uninhabitable
+-- cities have no needs, and every trip checks lxBlock (uninhabitable ends, war level 2+ between the countries, level 4+ at the far end).
 -- Everything is charged on the server: fuel through Fleet.Depart, purchases here; trips only move your own stock, nothing is made.
 -- s.aline (bool, off by default), s.alPause["ci:g"] = true pauses one line (no new trips; capped at 200 lines), s.alLog (last 30
 -- lines), s.alMiss (one message per problem, at most 60 kept). Vehicle state: v.al = {home, to, g} (push) or
@@ -2891,13 +2892,14 @@ return A
 -- Not ported: standing lines (alPlan, S.dvl) and the Deliveries dashboard with custom deliveries (dvStep, dvLines, recall v.hm), the
 -- offline catch-up (alRun, plan task 22), buying at another city's market on a fetch trip (Roblox market buy prices are the same in
 -- every city, so the web rule always picks the local buy instead), land plots and factories drawing inputs from the depot (sites),
--- uninhabitable cities (unhOn), the alNoBuy switch and the Properties-card miss text.
+-- the Properties-card miss text.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Fleet = require(Shared:WaitForChild("Fleet"))
 
 local AL = { KEY = "aline", APP = { "aline", "Auto-line", "0ea5e9", "🚚" } }
 AL.LOW, AL.FILL, AL.PAR, AL.CRIT, AL.MINH = 6, 12, 6, 2, 1
+AL.NOBUY = true -- web S.alNoBuy (forced on): Auto-line never buys at the market
 AL.LOGN, AL.MISSN, AL.PAUSEN, AL.SENDN = 30, 60, 200, 24 -- caps: log lines, miss messages, paused lines, trips sent per tick
 local HOUR = 3600
 
@@ -2963,16 +2965,40 @@ function AL.GasRate(s, x)
 	end
 	local op = 1
 	if x.nostaff and not R.TENANT[x.k] then
-		op = (s.home and s.home.city == x.city) and R.SELF_RATE or 0
+		op = (not s.trip and mod("Travel").Loc(s) == x.city) and R.SELF_RATE or 0 -- web present(c)
 	end
 	return op > 0 and R.UseRate(x, Data.Cities[x.city]) * op or 0
 end
--- web alRates: units per hour each city's businesses use ({[ci] = {[g] = rate}})
+local function unh(s, ci)
+	return mod("Civil").Unh(s, ci)
+end
+-- web lxBlock: why freight from c to d can't run ("" = it can)
+function AL.Block(s, c, d)
+	for _, ci in ipairs({ c, d }) do
+		if unh(s, ci) then
+			return cname(ci) .. " is uninhabitable"
+		end
+	end
+	local A, B = Data.Cities[c], Data.Cities[d]
+	if A and B and A.country ~= B.country then
+		for _, w in ipairs(s.wars or {}) do
+			if (w.l or 0) >= 2 and ((w.a == A.country and w.b == B.country) or (w.a == B.country and w.b == A.country)) then
+				return ("%s between %s and %s: no trade"):format(mod("War").L[w.l] or "Conflict", A.country, B.country)
+			end
+		end
+		if mod("War").Lvl(s, B.country) >= 4 then
+			return B.country .. " is at war: freight there is suspended"
+		end
+	end
+	return ""
+end
+-- web alRates: units per hour each city's businesses use ({[ci] = {[g] = rate}}); land plots and factories draw their inputs from the
+-- depot too, and output made in the same city nets the need. Uninhabitable cities have none.
 function AL.Rates(s)
 	local R, r = mod("Retail"), {}
 	for _, x in ipairs(s.shops or {}) do
 		local ci = x.city
-		if Data.Cities[ci] then
+		if Data.Cities[ci] and not unh(s, ci) then
 			local need
 			local U = R.USE[x.k]
 			if U and Fleet.HasWh(s, ci) then
@@ -2988,6 +3014,34 @@ function AL.Rates(s)
 			end
 			if need then
 				r[ci] = need
+			end
+		end
+	end
+	local E = mod("Economy")
+	local function ha(b)
+		return E.OutMul(b) * E.SiteMult(b, s)
+	end
+	for _, b in ipairs(s.biz or {}) do
+		local op = b.size and E.OpByKey[b.op]
+		if op and next(op.inputs) and Data.Cities[b.city] and not unh(s, b.city) then
+			local h = ha(b)
+			if h > 0 then
+				local need = r[b.city] or {}
+				r[b.city] = need
+				for g, q in pairs(op.inputs) do
+					need[g] = (need[g] or 0) + q * h
+				end
+			end
+		end
+	end
+	for _, b in ipairs(s.biz or {}) do
+		local op = b.size and E.OpByKey[b.op]
+		if op and r[b.city] and not unh(s, b.city) then
+			local h = ha(b)
+			for g, q in pairs(op.outputs) do
+				if (r[b.city][g] or 0) > 0 then
+					r[b.city][g] = math.max(0, r[b.city][g] - q * h)
+				end
 			end
 		end
 	end
@@ -3013,7 +3067,8 @@ function AL.Inbound(s, ci, g)
 			t += v.cargo.q or 0
 		end
 		local a = v.al
-		if type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g then
+		-- a fetch still on its way to the source (not one redirected by hand)
+		if type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g and (v.arr and v.dest == a.src or (not v.arr and v.city == a.src)) then
 			t += a.q or 0
 		end
 	end
@@ -3050,7 +3105,7 @@ function AL.NextH(s, ci, g, now)
 		if v.arr then
 			if v.cargo and v.dest == ci and v.cargo.g == g then
 				t = math.min(t, v.arr)
-			elseif type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g and Data.Cities[a.src] then
+			elseif type(a) == "table" and a.fx and a.st == "go" and not v.cargo and a.to == ci and a.g == g and Data.Cities[a.src] and v.dest == a.src then
 				t = math.min(t, v.arr + Fleet.LegSec(v, a.src, ci, s))
 			end
 		end
@@ -3214,13 +3269,13 @@ local function km(a, b)
 end
 
 -- PUSH: nearest other depot with spare goods and an idle vehicle parked there (web alTick push loop)
-local function push(s, n, spare, lu)
+local function push(s, n, spare, lu, idle)
 	local best
 	for _, w in ipairs(depots(s)) do
-		if w ~= n.ci and spare(w, n.g) >= 1 then
+		if w ~= n.ci and spare(w, n.g) >= 1 and idle.at[w] and AL.Block(s, w, n.ci) == "" then
 			local d = km(w, n.ci)
-			for _, v in ipairs(s.fleet or {}) do
-				if v.city == w and Fleet.Idle(v) and Fleet.CanGo(v, w, n.ci) then
+			for _, v in ipairs(idle.at[w]) do
+				if Fleet.Idle(v) and Fleet.CanGo(v, w, n.ci) then
 					local q = math.max(1, math.floor(math.min(Fleet.CapU(v, n.g, s), spare(w, n.g), n.want)))
 					local f = Fleet.Fuel(v, d, q * Fleet.Tpu(n.g)) + Fleet.Fuel(v, d, 0)
 					if AL.TripWorth(f, q, n.ci, n.g) and f / q < lu then
@@ -3247,11 +3302,11 @@ local function push(s, n, spare, lu)
 end
 
 -- FETCH from your own stock in another city (web alFetch, own-stock sources)
-local function fetch(s, n, spare, lu)
+local function fetch(s, n, spare, lu, IL)
 	local N, g = n.ci, n.g
 	local src = {}
 	for _, w in ipairs(depots(s)) do
-		if w ~= N and spare(w, g) >= 1 then
+		if w ~= N and spare(w, g) >= 1 and AL.Block(s, w, N) == "" then
 			table.insert(src, { w = w, km = km(w, N) })
 		end
 	end
@@ -3259,7 +3314,7 @@ local function fetch(s, n, spare, lu)
 		return "src"
 	end
 	local idle = {}
-	for _, v in ipairs(s.fleet or {}) do
+	for _, v in ipairs(IL.all) do
 		if Fleet.Idle(v) then
 			table.insert(idle, v)
 		end
@@ -3394,16 +3449,25 @@ function AL.Run(s, now)
 		return
 	end
 	local sends = 0
+	-- idle vehicles, built once per tick (by city for push, all for fetch); each entry is re-checked with Fleet.Idle when used
+	local idle = { all = {}, at = {} }
+	for _, v in ipairs(s.fleet or {}) do
+		if Fleet.Idle(v) and v.city then
+			table.insert(idle.all, v)
+			idle.at[v.city] = idle.at[v.city] or {}
+			table.insert(idle.at[v.city], v)
+		end
+	end
 	for _, n in ipairs(AL.Needs(s, R)) do
 		local mk = ck(n.ci) .. ":" .. n.g
-		local mkt = AL.Mkt(n.g)
+		local mkt = not AL.NOBUY and AL.Mkt(n.g)
 		local lu = mkt and AL.Local(s, n.ci, n.g) or math.huge
 		local min = math.max(1, n.rate * AL.MINH)
 		local sent, r = 0, ""
 		while n.trips < AL.PAR and sends < AL.SENDN and n.want >= ((sent > 0 or not n.low) and min or 1) do
-			local why, q = push(s, n, spare, lu)
+			local why, q = push(s, n, spare, lu, idle)
 			if why == nil then
-				why, q = fetch(s, n, spare, lu)
+				why, q = fetch(s, n, spare, lu, idle)
 			end
 			if why ~= "" then
 				r = why
@@ -3507,7 +3571,7 @@ function AL.UI(body, kit)
 	end
 	local r = kit.row(body, nx())
 	kit.text(r, "Auto-line " .. (s.aline and "<font color=\"#4ade80\">ON</font>" or "<font color=\"#94a3b8\">OFF</font>"), 14, T.ink, kit.BOLD, 1)
-	kit.text(r, ((s.aline or run + fx + back > 0) and ("%d deliver%s running · %d fetch trip%s%s. "):format(run, run == 1 and "y" or "ies", fx, fx == 1 and "" or "s", back > 0 and (" · %d returning"):format(back) or "") or "") .. ("Keeps depot-supplied businesses and gas stations above %d h of supply. A depot with spare goods and a free vehicle sends a load; otherwise a free vehicle (one in the city first) fetches them from your nearest stock. Several trips run at once (up to %d per city and good) until %d h is covered; when buying in the city itself is cheaper than any trip, or nothing arrives in time, it buys there instead. Normal fuel costs apply."):format(AL.LOW, AL.PAR, AL.FILL), 12, T.muted, kit.SANS, 2)
+	kit.text(r, ((s.aline or run + fx + back > 0) and ("%d deliver%s running · %d fetch trip%s%s. "):format(run, run == 1 and "y" or "ies", fx, fx == 1 and "" or "s", back > 0 and (" · %d returning"):format(back) or "") or "") .. ("Keeps depot-supplied businesses and gas stations above %d h of supply. A depot with spare goods and a free vehicle sends a load; otherwise a free vehicle (one in the city first) fetches them from your nearest stock. Several trips run at once (up to %d per city and good) until %d h is covered. It never buys at the market. Land plots and factories draw their inputs too. It switches off when you leave the game. Normal fuel costs apply."):format(AL.LOW, AL.PAR, AL.FILL), 12, T.muted, kit.SANS, 2)
 	kit.pill(kit.buttons(r, 3), s.aline and "Turn off" or "Turn on", s.aline and "ghost" or "solid", function()
 		kit.act("more", AL.KEY, "toggle")
 	end)
@@ -11126,7 +11190,7 @@ function D.props(body, ctx)
 		local cty = Data.Cities[pj.city]
 		local stg = RE.Stages(pj)
 		local why = RE.Why and RE.Why(s, pj)
-		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Paid(pj, s)), money(RE.Val(pj, s))) or ("Stage %d/%d · %d%% · %s"):format(pj.s, stg, math.floor((pj.p or 0) * 100), why or "building")
+		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Paid(pj, s)), money(RE.Val(pj, s))) or ("Stage %d/%d · %d%% · %s%s"):format(pj.s, type(stg) == "table" and #stg or stg, math.floor((pj.p or 0) * 100), (RE.WHY and RE.WHY[why or ""]) or why or "building", (RE.Delays and RE.Delays(pj) ~= "") and (" · delays: " .. RE.Delays(pj)) or "")
 		if pj.done then
 			item(c, ("%s %s · %s"):format(T.i or "🏢", T.n or pj.k, cty and cty.name or "?"), sub, "Upgrade · " .. money(RE.UpCost(pj)), function()
 				ctx.act("sky", "upg", pj.id)
@@ -14185,7 +14249,35 @@ Economy.ZONE = {
 	ind = { n = "Industrial lot", cats = { Factory = true }, pm = 2.2, d = "Zoned for mills, plants and factories." },
 }
 Economy.ZONES = { "farm", "mine", "ind" }
-Economy.SITE_MAXLV = 3
+Economy.SITE_MAXLV = 4 -- web EQ: 4 equipment levels (the slv button shows while slv < 4)
+-- web CITYCAP (index.html:639): built sites per player per city by kind (oil wells their own kind); the dev account is exempt (capDev)
+Economy.SITECAP = { Mine = 300, Ranch = 300, Farm = 300, oil = 300, Factory = 700 }
+Economy.CAPN = { Mine = "mines", Ranch = "ranches", Farm = "farms", oil = "oil wells", Factory = "factories" }
+local function capK(op)
+	return op.key == "oilwell" and "oil" or op.cat
+end
+-- web siteCapLeft / siteCapMsg: nil when another op of this kind may be built in city ci, else the reason
+function Economy.SiteCapWhy(s, ci, op)
+	local k = capK(op)
+	if s.devp or not Economy.SITECAP[k] then
+		return nil
+	end
+	local n = 0
+	for _, b in ipairs(s.biz or {}) do
+		local o = b.size and b.city == ci and Economy.OpByKey[b.op]
+		if o and capK(o) == k then
+			n += 1
+		end
+	end
+	if n >= Economy.SITECAP[k] then
+		return ("Max %d %s per city in %s"):format(Economy.SITECAP[k], Economy.CAPN[k], Data.Cities[ci].name)
+	end
+	return nil
+end
+-- web unhOn: a site in an uninhabitable city stops, earns nothing and pays no upkeep (runIndustry, siteEst, indUpkeep)
+function Economy.Unh(s, ci)
+	return s ~= nil and require(Shared:WaitForChild("Civil")).Unh(s, ci)
+end
 function Economy.HaPrice(c)
 	local p = Economy.PRICE[c.size or 3]
 	return math.floor(900 * p * p + 0.5)
@@ -14222,12 +14314,16 @@ function Economy.UpMul(b)
 	end
 	return lv
 end
--- Crews: a site with no crew works at 40% only while you live in its city, and pays 20% upkeep (crewF).
+-- Crews (web crewF, index.html:3999): a paused site makes nothing; a site with no crew works at 40% only while you are in its
+-- city (present: S.loc, not on a trip) and pays 20% upkeep.
 function Economy.CrewF(b, s)
+	if b.paused then
+		return 0
+	end
 	if not b.nocrew then
 		return 1
 	end
-	return (s and s.home and s.home.city == b.city) and 0.4 or 0
+	return (s and not s.trip and require(Shared:WaitForChild("Travel")).Loc(s) == b.city) and 0.4 or 0
 end
 -- Output factor from crews and industry events (drought, strike...).
 function Economy.SiteMult(b, s)
@@ -14288,9 +14384,19 @@ function Economy.RunDay(biz, stock, mult, room, s, dev)
 	local level = biz.level or 1
 	local f0 = Config.DaySeconds / 3600
 	local upkeep = Economy.Upkeep(op, city) * Economy.UpMul(biz) * (biz.nocrew and 0.2 or 1) * f0 * (s and require(Shared:WaitForChild("Council")).Up(s, biz.op) or 1)
+	-- web runIndustry / indUpkeep: uninhabitable city -> k = 0, why "Uninhabitable", no upkeep
+	if Economy.Unh(s, biz.city) then
+		biz.why = "Uninhabitable"
+		return {}, 0
+	end
 	-- web runIndustry: no licence -> k = 0, why "Needs a nuclear licence"; nothing used or made, upkeep still due
 	if Economy.NlcWhy(op, s, dev) then
 		biz.why = Economy.NLC_WHY
+		return {}, upkeep
+	end
+	-- web runIndustry: crewF 0 (paused, or no crew while you're away) -> k = 0: nothing used or made, upkeep still due
+	if s and Economy.CrewF(biz, s) == 0 then
+		biz.why = biz.paused and "Paused" or "No crew"
 		return {}, upkeep
 	end
 	biz.why = nil
@@ -14309,6 +14415,17 @@ function Economy.RunDay(biz, stock, mult, room, s, dev)
 	end
 	local made = {}
 	local rate = Economy.OutputRate(op, city) * share * Economy.OutMul(biz) * (mult or 1) * f
+	-- web runIndustry: a factory (not a power plant or lab) burns 2 power per worked ha-hour from the depot for +25% output
+	if op.cat == "Factory" and not op.outputs.power and not ((op.rp or 0) > 0) then
+		local need = 2 * Economy.OutMul(biz) * f * share * Economy.CrewF(biz, s or {})
+		if need > 0 and (stock.power or 0) >= need then
+			stock.power -= need
+			rate *= 1.25
+			biz.pw = true
+		else
+			biz.pw = nil
+		end
+	end
 	-- fertilizer in the depot: crop farms +20%, using 0.5 per hectare (web, Mark 2026-11-15)
 	if op.cat == "Farm" then
 		local need = 0.5 * Economy.EffHa(biz) * f
@@ -14346,6 +14463,13 @@ function Economy.Profit(b, s)
 	if not (op and c) then
 		return 0
 	end
+	if Economy.Unh(s, b.city) then
+		return 0 -- web siteEst: 0 in an uninhabitable city
+	end
+	local up = Economy.Upkeep(op, c) * Economy.UpMul(b) * (b.nocrew and 0.2 or 1) * (s and require(Shared:WaitForChild("Council")).Up(s, b.op) or 1)
+	if s and (Economy.NlcWhy(op, s) or b.paused) then
+		return -up -- stopped (no licence / paused): only the upkeep, no positive estimate
+	end
 	local lv = b.level or 1
 	local m = 1
 	if s then
@@ -14365,9 +14489,9 @@ function Economy.UpgradeCost(biz)
 	local op = Economy.OpByKey[biz.op]
 	local city = Data.Cities[biz.city]
 	if biz.size then
-		-- supCost: build × ha × 0.6 × level, 30% off the last step
+		-- supCost: build × ha × 0.6 × level, 30% off the last step (3 -> 4)
 		local lv = biz.level or 1
-		return math.floor(op.cost * Economy.Ha(biz) * 0.6 * lv * (lv == 2 and 0.7 or 1) + 0.5)
+		return math.floor(op.cost * Economy.Ha(biz) * 0.6 * lv * (lv == 3 and 0.7 or 1) + 0.5)
 	end
 	return math.floor(Economy.BuildCost(op, city) * 0.6 * (biz.level or 1))
 end
@@ -16767,8 +16891,8 @@ return {
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
 -- per-vehicle upgrades (FUP, fupLv, fupCostL, fupBuy, fupMax, fupMig) and resale (vSellP, vSellOk), freight systems (FXT, FXW,
--- fuelM, fxTier, fxHire, fxCap, fxCond, fxUp, fxFee, fxWear, fxTon, fxDay, fxService). Not ported: the HQ Depot / Trucking manager
--- auto-service (fxMgr) and the web lx shipment board (fxCap caps Roblox hired carriers instead).
+-- fuelM, fxTier, fxHire, fxCap, fxCond, fxUp, fxFee, fxWear, fxTon, fxDay, fxService, fxMgr). Not ported: the web lx shipment board
+-- (fxCap caps Roblox hired carriers instead).
 -- Auto-line (Shared/AutoLine.lua) uses Fleet.Idle and the qmax load cap of Fleet.Depart.
 -- Goods live in the city depot where they were made or bought; vehicles move them between cities.
 local Shared = script.Parent
@@ -17144,24 +17268,49 @@ function Fleet.Ton(s, g, q, log)
 		table.insert(log, ("Freight reputation: %s. Hire fees -%d%%, +%d shipment slots"):format(b.n, rnd(b.disc * 100), b.jobs))
 	end
 end
--- web fxDay upkeep: once per game day while you play (no back-charging for days offline), never more than the cash on hand
-function Fleet.Day(s, now)
+-- web fxDay upkeep: accrue (index.html ~4374) runs simDay -> fxDay for every game hour crossed, offline too (capped at OFFCAP=720),
+-- so missed days are charged here once each. Shared/Offline.lua does not charge fleet upkeep, so nothing is charged twice; the
+-- persisted f.day marker (set to the current day for new saves) stops a rejoin from paying the same day again.
+-- Each day's pay is capped by the cash on hand, as on the web.
+Fleet.OFFCAP = 720
+function Fleet.Day(s, now, log)
 	local f = Fleet.FX(s)
 	local day = Fleet.GameDay(now)
+	if f.day <= 0 then -- unset marker (blank fx table): start the clock, nothing to back-charge
+		f.day = day
+		return 0
+	end
 	if day <= f.day then
 		return 0
 	end
+	local n = math.min(day - f.day, Fleet.OFFCAP)
 	f.day = day
 	local tot = 0
-	for _, v in ipairs(s.fleet or {}) do
-		tot += Fleet.Upkeep(v)
+	for i = 1, n do
+		for _, v in ipairs(s.fleet or {}) do -- web fxDay: fxMgr on every vehicle once a day
+			Fleet.Mgr(s, v)
+		end
+		local d = day - n + i
+		-- web fxDay: a fuel spike or crash that starts today is logged ("Fuel prices spike: freight is dearer")
+		if i == n and log then -- only the last day is logged, so only walk the fuel price then (cheap rejoin after a long absence)
+			local W0 = Fleet.FuelWalk(d - 1)
+			local W = Fleet.FuelWalk(d)
+			if W.ev and not (W0.ev and W0.ev.up == W.ev.up and W0.ev.left == W.ev.left + 1) then
+				table.insert(log, W.ev.up and "Fuel prices spike: freight is dearer" or "Fuel prices crash: freight is cheaper")
+			end
+		end
+		local up = 0
+		for _, v in ipairs(s.fleet or {}) do
+			up += Fleet.Upkeep(v)
+		end
+		local pay = math.min(up, math.max(0, tonumber(s.cash) or 0))
+		if pay > 0 then
+			s.cash -= pay
+			f.paid += pay
+			tot += pay
+		end
 	end
-	local pay = math.min(tot, math.max(0, tonumber(s.cash) or 0))
-	if pay > 0 then
-		s.cash -= pay
-		f.paid += pay
-	end
-	return pay
+	return tot
 end
 -- web fxService: parked vehicles only; the fee is worked out here from the saved condition, never from the client
 function Fleet.Service(s, id)
@@ -17183,6 +17332,88 @@ function Fleet.Service(s, id)
 	Fleet.FX(s).svc += fee
 	v.cond = 100
 	return true, ("%s serviced for $%d"):format(vname(v), fee)
+end
+-- web FXMGR / fxMgr: the Depot head services any idle vehicle under 99.5% back to 100%; otherwise the Trucking head services idle
+-- trucks under 45%. Normal fee. Runs before each departure and once a day.
+Fleet.FXMGR = 45
+function Fleet.Mgr(s, v, log)
+	if not (v and not v.arr and Fleet.ByKey[v.type]) then
+		return false
+	end
+	local St = require(Shared:WaitForChild("Staff"))
+	local who
+	if St.Has(s, "depot") and Fleet.Cond(v) < 99.5 then
+		who = "Depot"
+	elseif Fleet.ByKey[v.type].cls == "truck" and St.Has(s, "truck") and Fleet.Cond(v) < Fleet.FXMGR then
+		who = "Trucking"
+	else
+		return false
+	end
+	local fee = Fleet.Fee(s, v)
+	if not (fee > 0) or s.cash < fee then
+		return false
+	end
+	s.cash -= fee
+	local f = Fleet.FX(s)
+	f.svc += fee
+	v.cond = 100
+	if log then
+		table.insert(log, ("%s manager serviced %s ($%d)"):format(who, vname(v), fee))
+	end
+	return true
+end
+-- web fupMaxAll: max both upgrades on every truck, cheapest levels first while the cash lasts
+function Fleet.MaxAll(s)
+	local T = {}
+	for _, v in ipairs(s.fleet or {}) do
+		if Fleet.ByKey[v.type] and Fleet.ByKey[v.type].cls == "truck" then
+			table.insert(T, v)
+		end
+	end
+	if #T == 0 then
+		return false, "No trucks to upgrade"
+	end
+	local function left()
+		local t = 0
+		for _, v in ipairs(T) do
+			for _, k in ipairs(Fleet.FUPK) do
+				t += Fleet.UpMaxCost(v, k)
+			end
+		end
+		return t
+	end
+	if left() <= 0 then
+		return false, "Every truck is already maxed"
+	end
+	local n, spent = 0, 0
+	while true do
+		local b
+		for _, v in ipairs(T) do
+			for _, k in ipairs(Fleet.FUPK) do
+				local l = Fleet.Lv(v, k)
+				if l < Fleet.FUP[k].max then
+					local c = Fleet.UpCostL(k, l)
+					if not b or c < b.c then
+						b = { v = v, k = k, c = c }
+					end
+				end
+			end
+		end
+		if not b or s.cash < b.c then
+			break
+		end
+		s.cash -= b.c
+		spent += b.c
+		b.v.up = type(b.v.up) == "table" and b.v.up or {}
+		b.v.up[b.k] = Fleet.Lv(b.v, b.k) + 1
+		addPaid(b.v, b.c)
+		n += 1
+	end
+	if n == 0 then
+		return false, "Not enough cash for even one upgrade level"
+	end
+	local l = left()
+	return true, l > 0 and ("Bought %d upgrade levels for $%d, as far as your cash went ($%d more to max everything)"):format(n, spent, l) or ("All trucks maxed: %d levels for $%d"):format(n, spent)
 end
 -- web vsvcall: every parked vehicle that needs it, while the cash lasts
 function Fleet.ServiceAll(s)
@@ -17252,9 +17483,11 @@ function Fleet.CapU(v, g, s)
 end
 -- Fuel for a leg: full-load cost per km × (40% fixed + 60% by load).
 -- web vFuel: x the fuel price index (fuelM)
-function Fleet.Fuel(v, km, tons)
+-- web vFuel: × hqShip(c, d) (0.75 between two countries whose HQs are linked) when the save and both cities are given
+function Fleet.Fuel(v, km, tons, s, from, to)
 	local V = Fleet.ByKey[v.type]
-	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1)) * Fleet.FuelM()
+	local sh = (s and from and to) and require(Shared:WaitForChild("HQ")).Ship(s, from, to) or 1
+	return km * V.km * (Fleet.FUELFIX + (1 - Fleet.FUELFIX) * math.clamp(tons / V.cap, 0, 1)) * sh * Fleet.FuelM()
 end
 -- Travel time in seconds: speed is km per game day (one real hour).
 function Fleet.LegSec(v, from, to, s)
@@ -17282,6 +17515,7 @@ function Fleet.Depart(s, v, to, g, qmax, emb)
 	if not from or v.arr then
 		return false, "That vehicle is busy"
 	end
+	Fleet.Mgr(s, v) -- web depart -> fxMgr: the Depot / Trucking head services it before it leaves
 	local ew = emb and g and Fleet.EmbWhy(s, from, to) or ""
 	if ew ~= "" then
 		return false, ew
@@ -17295,7 +17529,7 @@ function Fleet.Depart(s, v, to, g, qmax, emb)
 		q = math.max(0, math.min(q, math.floor(qmax)))
 	end
 	local km = Fleet.Km(Data.Cities[from], Data.Cities[to])
-	local fuel = Fleet.Fuel(v, km, q * (g and Fleet.Tpu(g) or 0))
+	local fuel = Fleet.Fuel(v, km, q * (g and Fleet.Tpu(g) or 0), s, from, to)
 	if s.cash < fuel then
 		return false, ("Fuel costs $%d"):format(math.ceil(fuel))
 	end
@@ -17314,9 +17548,25 @@ function Fleet.Depart(s, v, to, g, qmax, emb)
 	return true, ("%s left %s for %s (%.1f h, fuel $%d)%s"):format(Fleet.ByKey[v.type].name, Data.Cities[from].name, Data.Cities[to].name, (v.arr - v.dep) / 3600, math.floor(fuel), bd and (". " .. bd) or "")
 end
 -- Routes: shuttle good g from -> to and back (optional return good).
+local function unh(s, ci)
+	return require(Shared:WaitForChild("Civil")).Unh(s, ci)
+end
+-- web routeStep / Depot row: a route pauses while either end is uninhabitable
+function Fleet.RouteWhy(s, v)
+	local r = v and v.route
+	if not r then
+		return nil
+	end
+	for _, ci in ipairs({ r.from, r.to }) do
+		if unh(s, ci) then
+			return ("Paused: %s is uninhabitable"):format(Data.Cities[ci].name)
+		end
+	end
+	return nil
+end
 local function routeStep(s, v, log)
 	local r = v.route
-	if not r or v.arr then
+	if not r or v.arr or Fleet.RouteWhy(s, v) then
 		return
 	end
 	if v.city == r.from then
@@ -17335,8 +17585,24 @@ local function routeStep(s, v, log)
 end
 function Fleet.Run(s)
 	local log, now = {}, os.time()
-	Fleet.Day(s, now)
+	Fleet.Day(s, now, log)
 	for _, v in ipairs(s.fleet or {}) do
+		-- web runFleet: a parked vehicle still holding cargo unloads once its city is habitable again
+		if not v.arr and v.cargo and v.city and not unh(s, v.city) then
+			local left = Fleet.OnDeliver and Fleet.OnDeliver(s, v.city, v.cargo.g, v.cargo.q) or v.cargo.q
+			if left > 0 then
+				Fleet.EnsureWh(s, v.city)
+				local inv = Fleet.Inv(s, v.city)
+				inv[v.cargo.g] = (inv[v.cargo.g] or 0) + left
+			end
+			table.insert(log, ("%s #%d unloaded %d %s in %s"):format(Fleet.ByKey[v.type].name, v.id, math.floor(v.cargo.q), string.lower(Data.Goods[v.cargo.g] and Data.Goods[v.cargo.g].name or v.cargo.g), Data.Cities[v.city].name))
+			v.cargo = nil
+		end
+		if v.arr and now >= v.arr and v.cargo and unh(s, v.dest) then
+			-- web runFleet: arriving at an uninhabitable city, the vehicle parks and keeps its cargo
+			table.insert(log, ("%s #%d holds %d %s: %s is uninhabitable"):format(Fleet.ByKey[v.type].name, v.id, math.floor(v.cargo.q), string.lower(Data.Goods[v.cargo.g] and Data.Goods[v.cargo.g].name or v.cargo.g), Data.Cities[v.dest].name))
+			v.city, v.dest, v.dep, v.arr, v.from = v.dest, nil, nil, nil, nil
+		end
 		if v.arr and now >= v.arr then
 			local d = v.dest
 			if v.cargo then
@@ -17357,10 +17623,13 @@ function Fleet.Run(s)
 	end
 	return log
 end
+-- web indAssets: vPrice × 0.6 × (0.6 + 0.4 × condition)
 function Fleet.Value(s)
 	local a = 0
 	for _, v in ipairs(s.fleet or {}) do
-		a += (v.paid or Fleet.ByKey[v.type].cost) * 0.6
+		if Fleet.ByKey[v.type] then
+			a += Fleet.Price(v) * 0.6 * (0.6 + 0.4 * Fleet.Cond(v) / 100)
+		end
 	end
 	return a
 end
@@ -19937,8 +20206,8 @@ return G
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
 -- and the HQ network. A Luau copy of index.html (hqCost, hqUpkeep, hqCity, HQNET, regFeeBiz,
--- taxableRates, runTax, taxCap, audits, renderHQ). Tax law isn't ported yet, so every country
--- uses the default 20% registered / 40% unregistered rates.
+-- taxableRates, runTax, taxCap, audits, renderHQ). Registered profit is weighted by the country's tax law (taxRateC / 20%),
+-- unregistered by (taxRateC + 20%) / 40% (web taxableRates).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Config = require(Shared:WaitForChild("Config"))
@@ -19951,7 +20220,7 @@ HQ.PRICE = { 0.6, 0.8, 1, 1.35, 1.8 }
 HQ.TAXDAYS = 7
 HQ.TAXP = HQ.TAXDAYS * 24 * 3600
 HQ.TAX_REG, HQ.TAX_UNREG = 0.2, 0.4
-HQ.NET = { per = 0.03, cap = 0.15, link = 0.5, up = 0.25, perk = 0.75 }
+HQ.NET = { per = 0.03, cap = 0.15, link = 0.5, up = 0.25, ship = 0.75, perk = 0.75 }
 HQ.BONUS = 0.08
 -- Tax evasion (EVADE): hide 0/25/50/75% of taxable profit. Heat rises while hiding; audits claw it back.
 HQ.EVADE = { lv = { 0, 0.25, 0.5, 0.75 }, gain = { 0, 4, 9, 18 }, decay = 3, pen = 1.5, lockD = 3 }
@@ -20093,17 +20362,36 @@ function HQ.AssetName(b)
 	return op and op.name or b.op
 end
 
--- Hourly upkeep of all HQs and links.
+-- web hqShip: freight between two countries whose HQs are linked uses 25% less fuel
+function HQ.Ship(s, from, to)
+	local c, d = Data.Cities[tonumber(from) or 0], Data.Cities[tonumber(to) or 0]
+	if not (c and d) or c.country == d.country or not s.hqlink then
+		return 1
+	end
+	local a, b = c.country, d.country
+	if a > b then
+		a, b = b, a
+	end
+	return (s.hqlink[a .. "|" .. b] and HQ.City(s, a) and HQ.City(s, b)) and HQ.NET.ship or 1
+end
+local function unh(s, ci)
+	return require(Shared:WaitForChild("Civil")).Unh(s, ci)
+end
+-- Hourly upkeep of all HQs and links (web hqTotalUpkeep / hqNetUp: none for an uninhabitable city, or a link touching one).
 function HQ.TotalUpkeep(s)
 	local u = 0
 	for id in pairs(s.hq or {}) do
 		local c = Data.Cities[tonumber(id)]
-		if c then
+		if c and not unh(s, tonumber(id)) then
 			u += HQ.Upkeep(c)
 		end
 	end
 	for _, l in ipairs(HQ.Links(s)) do
-		u += HQ.LinkUp(s, l[1], l[2])
+		local _, ia = HQ.City(s, l[1])
+		local _, ib = HQ.City(s, l[2])
+		if not (unh(s, ia) or unh(s, ib)) then
+			u += HQ.LinkUp(s, l[1], l[2])
+		end
 	end
 	return u
 end
@@ -20140,22 +20428,43 @@ end
 
 -- Taxes ------------------------------------------------------------------------
 -- Positive profit per real hour, split into registered and unregistered. shopsOnly: shops only (offline catch-up, Offline.lua).
+-- web taxableRates: wr = taxRateC / TAX_REG for registered profit, wu = (taxRateC + 0.2) / TAX_UNREG for unregistered;
+-- occupied rental property counts too (askRent × rentLaw × dmgMult), registered when the country has your HQ.
 function HQ.Taxable(s, shopsOnly)
 	local reg, un = 0, 0
+	local function wu(c)
+		return (Gov.TaxRate(s, c) + 0.2) / HQ.TAX_UNREG
+	end
 	for _, b in ipairs(shopsOnly and {} or s.biz or {}) do
+		local c = Data.Cities[b.city]
 		local p = math.max(0, Economy.Profit(b, s)) * 3600 / Config.DaySeconds
-		if b.reg and HQ.Has(s, Data.Cities[b.city]) then
-			reg += p * Gov.TaxRate(s, Data.Cities[b.city]) / HQ.TAX_REG
-		else
-			un += p
+		if b.reg and HQ.Has(s, c) then
+			reg += p * Gov.TaxRate(s, c) / HQ.TAX_REG
+		elseif c then
+			un += p * wu(c)
 		end
 	end
 	for _, x in ipairs(s.shops or {}) do
+		local c = Data.Cities[x.city]
 		local p = math.max(0, HQ.ShopProfit(s, x))
-		if x.reg and HQ.Has(s, Data.Cities[x.city]) then
-			reg += p * Gov.TaxRate(s, Data.Cities[x.city]) / HQ.TAX_REG
-		else
-			un += p
+		if x.reg and HQ.Has(s, c) then
+			reg += p * Gov.TaxRate(s, c) / HQ.TAX_REG
+		elseif c then
+			un += p * wu(c)
+		end
+	end
+	if not shopsOnly and s.props and #s.props > 0 then
+		local Pr, Civil = require(Shared:WaitForChild("Props")), require(Shared:WaitForChild("Civil"))
+		for _, pr in ipairs(s.props) do
+			local c = Data.Cities[pr.city]
+			if c and pr.occ and not Civil.Unh(s, pr.city) then
+				local v = Pr.AskRent(pr) * Gov.RentLaw(s, c) * Civil.DmgMult(s, pr.city)
+				if HQ.Has(s, c) then
+					reg += v * Gov.TaxRate(s, c) / HQ.TAX_REG
+				else
+					un += v * wu(c)
+				end
+			end
 		end
 	end
 	return reg, un
@@ -20200,7 +20509,8 @@ function HQ.Hour(s, incHr, nw)
 		t.lock = os.time() + HQ.EVADE.lockD * 3600
 		table.insert(log, ("Tax audit: evasion found. Paid $%d in back taxes and fines. Evasion locked for %d days"):format(math.floor(due), HQ.EVADE.lockD))
 	end
-	-- audits: each unregistered business adds 0.2%/hr in its city; fine 15% of their value
+	-- web audits: each unregistered asset adds 0.2%/hr in its city (× lawRisk); fine 15% of their value (a site counts its plot price);
+	-- 3+ unregistered assets in the city also mean an arrest for tax evasion (10 h)
 	local per = {}
 	for _, b in ipairs(s.biz or {}) do
 		if not b.reg then
@@ -20208,7 +20518,7 @@ function HQ.Hour(s, incHr, nw)
 			if op and c then
 				local e = per[b.city] or { n = 0, v = 0 }
 				e.n += 1
-				e.v += Economy.Value(b)
+				e.v += b.size and Economy.PlotPrice(c, b.zone or Economy.ZoneOf(op) or "farm", b.size) or Economy.Value(b)
 				per[b.city] = e
 			end
 		end
@@ -20221,12 +20531,22 @@ function HQ.Hour(s, incHr, nw)
 			per[x.city] = e
 		end
 	end
+	local UG = require(Shared:WaitForChild("Underground"))
+	local risk = UG.LawRisk(s)
 	for ci, e in pairs(per) do
-		if math.random() < 0.002 * e.n then
+		if math.random() < 0.002 * e.n * risk then
 			local fine = math.min(math.floor(e.v * 0.15 + 0.5), math.floor(HQ.TaxCap(incHr, nw)))
 			s.cash -= fine
 			table.insert(log, ("Tax audit in %s: fined $%d for %d unregistered asset%s"):format(Data.Cities[ci].name, fine, e.n, e.n > 1 and "s" or ""))
+			if e.n >= 3 and not (s.jail and (s.jail["until"] or 0) > os.time()) then
+				UG.Arrest(s, "tax evasion", 10, Data.Cities[ci], true, s.devp)
+			end
 		end
+	end
+	-- web runTax: one warning once unregistered tax passes max($2k, 24 h of income)
+	if not s.tax.warned and s.tax.unreg > 0 and s.tax.unreg * HQ.TAX_UNREG > math.max(2000, 24 * math.max(1, incHr or 0)) then
+		s.tax.warned = 1
+		table.insert(log, ("Tax warning: $%d unregistered tax building up (40%% rate + audits). Open an HQ in the country to register and pay 20%%"):format(math.floor(s.tax.unreg * HQ.TAX_UNREG)))
 	end
 	local now = os.time()
 	while now >= s.tax.start + HQ.TAXP do
@@ -20235,8 +20555,12 @@ function HQ.Hour(s, incHr, nw)
 		s.cash -= due
 		s.tax.paid += due
 		table.insert(log, ("Tax year closed: paid $%d%s"):format(due, due < full and (" (capped, $" .. (full - due) .. " written off)") or ""))
+		if due < full and full > 0 then -- web: a capped bill scales the saved evasion down too
+			t.ev *= due / full
+			t.saved *= due / full
+		end
 		s.tax.start += HQ.TAXP
-		s.tax.reg, s.tax.unreg = 0, 0
+		s.tax.reg, s.tax.unreg, s.tax.warned = 0, 0, nil
 	end
 	return log
 end
@@ -23311,7 +23635,7 @@ I.SPOTS = {
 		{ 0, 0, 9, "🖥 Use the central computer", "desk:hq:logi" },
 		{ -14.3, 0, 8.5, "🛒 Open the warehouse shop", "desk:hq:depots" },
 		{ 10, 0, 12.5, "👔 Staff office: hire staff", "desk:hq:staff" },
-		{ 16.1, 0, 13.5, "📋 Take a forklift job", "desk:freight" },
+		{ 16.1, 0, 13.5, "📋 Take a forklift job", "lcjob" },
 		{ 0, 0, 23.2, "🚪 Leave the building", "exit" },
 	},
 	bunker = {
@@ -25976,11 +26300,12 @@ function LC.Sell(s, ci, g, q)
 	if type(q) ~= "number" or q ~= q or q <= 0 then
 		return 0, "Bad amount"
 	end
-	if G.gov then
-		return 0, "Can't be sold here"
+	local why = G.gov and require(Shared:WaitForChild("Sites")).GovWhy(s, g, tonumber(ci), true)
+	if why then -- web lcSell: government goods only where govOK (size 4+, Defense contractor licence)
+		return 0, why
 	end
 	q = math.min(q, L.inv[g])
-	local v = Economy.SellPrice(g, c) * q
+	local v = G.gov and G.price * q or Economy.SellPrice(g, c) * q * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
 	if not (v > 0) then
 		return 0, "Nothing to sell"
 	end
@@ -25988,6 +26313,105 @@ function LC.Sell(s, ci, g, q)
 	s.cash = (s.cash or 0) + v
 	LC.Rep(s, L).sold += v
 	return v, ("Sold for $%d"):format(math.floor(v))
+end
+
+-- web LCW.job / lcJobN / lcJobPay: a forklift job pays 1500 × PRICE (×1.5 with a warehouse manager hired in the center, L.mgr),
+-- 3 full-pay jobs per game day, then −30% per job down to 10%
+LC.JOB, LC.BAY = 1500, LC.ROW / 10
+function LC.JobN(L, day)
+	return (type(L.jd) == "table" and L.jd.d == day) and L.jd.n or 0
+end
+function LC.JobPay(s, ci, day)
+	local L = LC.Get(s, ci)
+	local n = L and LC.JobN(L, day) or 0
+	return math.floor(LC.JOB * price(ci) * (L and L.mgr and 1.5 or 1) * (n < 3 and 1 or math.max(0.1, 0.7 ^ (n - 2))) + 0.5)
+end
+-- web lcJobDone: pays the job, and the pallet is real: one pallet (a quarter bay) of good g ships out at the local price
+function LC.JobDone(s, ci, g, day)
+	local L = LC.Get(s, ci)
+	if not L then
+		return 0, "No logistics center here"
+	end
+	day = day or s.days or 0
+	local p = LC.JobPay(s, ci, day)
+	s.cash += p
+	L.jobs = (L.jobs or 0) + 1
+	L.jd = { d = day, n = LC.JobN(L, day) + 1 }
+	local R = LC.Rep(s, L, day)
+	R.job += p
+	R.jn += 1
+	local v = 0
+	if g and (L.inv[g] or 0) > 0 and Data.Goods[g] and not Data.Goods[g].gov then
+		local q = math.min(L.inv[g], LC.BAY * (1 + 0.25 * (L.upg.rack or 0)) / 4 / Fleet.Tpu(g))
+		v = LC.Sell(s, ci, g, q)
+		R.ship += v
+		return p + v, ("Forklift job: shipped %d %s for $%d + $%d pay"):format(math.floor(q), Data.Goods[g].name, math.floor(v), p)
+	end
+	return p, ("Forklift job done: +$%d"):format(p)
+end
+-- web lcSellV: half of the build price, the expansions and what was spent on upgrades (L.spent)
+function LC.SellV(s, ci)
+	local L = LC.Get(s, ci)
+	if not L then
+		return 0
+	end
+	local v = LC.Cost(ci)
+	for l = 1, L.lv - 1 do
+		v += LC.UpCost(ci, l)
+	end
+	return math.floor((v + (L.spent or 0)) * 0.5 + 0.5)
+end
+-- web lcKeepTick (Warehouse Manager head "wh"): refill each keep-at target (L.keep[g]) in the center from the city depot
+function LC.KeepTick(s, log)
+	if not require(Shared:WaitForChild("Staff")).Has(s, "wh") then
+		return
+	end
+	for k, L in pairs(s.lc or {}) do
+		local ci = tonumber(k)
+		local D = (s.inv or {})[k]
+		if ci and Data.Cities[ci] and type(L.keep) == "table" and D then
+			for g, t in pairs(L.keep) do
+				local need = (tonumber(t) or 0) - (L.inv[g] or 0)
+				if Data.Goods[g] and need >= 0.01 and (D[g] or 0) >= 0.01 then
+					local fit = math.min(need, D[g], math.floor(LC.Room(s, ci) / Fleet.Tpu(g) * 100) / 100)
+					if fit >= 0.01 then
+						D[g] -= fit
+						if D[g] < 1e-6 then
+							D[g] = nil
+						end
+						L.inv[g] = (L.inv[g] or 0) + fit
+						table.insert(log, ("Warehouse Manager: refilled %d %s from the %s depot"):format(math.floor(fit), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
+					end
+				end
+			end
+		end
+	end
+end
+-- web lcSmUnload (Warehouse Manager): goods a supermarket here sells move from the center to the depot, only what its shelves can use
+function LC.SmUnload(s, log)
+	if not require(Shared:WaitForChild("Staff")).Has(s, "wh") then
+		return
+	end
+	local SM = require(Shared:WaitForChild("Supermarket"))
+	for k, L in pairs(s.lc or {}) do
+		local ci = tonumber(k)
+		if ci and s.smkt and s.smkt[k] and SM.Lv(s, ci) > 0 and Fleet.HasWh(s, ci) then
+			local t = SM.S(s, ci)
+			local inv = Fleet.Inv(s, ci)
+			for _, g in ipairs(t.ls) do
+				if (L.inv[g] or 0) >= 0.01 and Data.Goods[g] then
+					local want = math.floor(SM.Cap(s, ci, t) - (t.sh[g] or 0) - (inv[g] or 0))
+					local room = math.floor(Fleet.Room(s, ci) / Fleet.Tpu(g) * 100) / 100
+					local q = math.min(L.inv[g], want, room)
+					if want >= 1 and q >= 0.01 then
+						sub(L, g, q)
+						inv[g] = (inv[g] or 0) + q
+						table.insert(log, ("Warehouse Manager: moved %d %s to the %s depot for the supermarket"):format(math.floor(q), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
+					end
+				end
+			end
+		end
+	end
 end
 
 -- web lcMkt 15470: what this center has up on the player market (my escrowed lots listed from it). Roblox has no NPC listings.
@@ -29353,6 +29777,9 @@ OB.C = {
 	cappBase = 4, cappRate = 0.006, cappCap = 20, cardBase = 0.10, cardPrem = 0.12, cmMin = -0.05, cmMax = 0.10, cmFair = 0.03,
 	cardLim = { 0.04, 0.20 }, cardMaxLim = { 25000, 100000, 500000 }, cardSpend = { 0.05, 0.35 }, cardMin = 0.03, cardMinAbs = 25, cardFull = 0.35,
 	cardMissMul = 1.3, cardMissDef = 3, cardIx = 0.012, phKeep = 24, atR = { 0.4, 0.5, 0.6, 0.75 },
+	-- web BANKCFG.hs (obHealth) and OBMGR.hire (hiring fee = 3 months' pay from your cash)
+	hs = { w = { loss = 25, late = 15, nd = 10, hi = 15, res = 20, emerg = 15 }, hsRk = 0.25, lossX = 2, lateMax = 0.15, ndMax = 0.05, hiOk = 0.15, hiMax = 0.6, emergMax = 0.25, eqLoss = 0.5, runCap = 22, negCap = 18 },
+	mgrHire = 3,
 	collCap = 100, collBase = 0.45, collRisk = 0.6, collShare = 0.6, collDecay = 0.65, collFee = 0.04, collFeeMin = 250, setPct = 0.3, setBonus = 0.3,
 }
 local C = OB.C
@@ -29379,6 +29806,23 @@ local function ph(s)
 	return C.econ[OB.Econ(s).ph] or C.econ[2]
 end
 OB.Ph = ph
+-- web OBNF / obNote: per-type pop-up switches (o.nf[k] = 0 mutes); every line is still kept in the bank log (o.blog, last 50)
+OB.NF = { { "def", "Defaults" }, { "run", "Bank runs" }, { "eco", "Economy changes" }, { "shk", "Corporate shocks" }, { "tier", "Tier ups" }, { "lo", "Low reserves" } }
+local function note(s, log, k, m)
+	local o = s.ob
+	if o then
+		o.blog = type(o.blog) == "table" and o.blog or {}
+		table.insert(o.blog, m)
+		while #o.blog > 50 do
+			table.remove(o.blog, 1)
+		end
+		if type(o.nf) == "table" and o.nf[k] == 0 then
+			return
+		end
+	end
+	table.insert(log, m)
+end
+OB.Note = note
 local function econMonth(s, log)
 	local E = OB.Econ(s)
 	E.m += 1
@@ -29388,7 +29832,7 @@ local function econMonth(s, log)
 		local p, b0 = C.econ[np], E.base
 		E.ph, E.left = np, rnd(p.dur)
 		E.base = math.clamp(p.cb == nil and E.base + (C.baseRate - E.base) * 0.5 or E.base + p.cb, C.baseMin, C.baseMax)
-		table.insert(log, ("Bank: economy enters %s. Central bank rate %.2f%% → %.2f%%"):format(p.n, b0 * 100, E.base * 100))
+		note(s, log, "eco", ("Bank: economy enters %s. Central bank rate %.2f%% → %.2f%%"):format(p.n, b0 * 100, E.base * 100))
 	end
 	E.mult = ph(s).def
 end
@@ -29562,6 +30006,12 @@ function OB.Approve(o, id)
 end
 local function default(s, o, x, src, cm)
 	x.st = "defaulted"
+	-- web obDefault: the default log (o.dlog, last 50)
+	o.dlog = type(o.dlog) == "table" and o.dlog or {}
+	table.insert(o.dlog, { n = x.n, bal = math.floor((x.bal or 0) + 0.5), src = src or "loan", m = o.m, cr = x.cr })
+	while #o.dlog > 50 do
+		table.remove(o.dlog, 1)
+	end
 	if x.cid then
 		OB.PH((cm or custMap(o))[x.cid], "def")
 	end
@@ -29657,6 +30107,80 @@ function OB.CApprove(o, id)
 	end
 	return false, "Application gone"
 end
+-- web obCloseDep: pay the customer's deposit out of reserves, they leave, credit set to 300
+local function closeDep(o, cu)
+	if type(cu) ~= "table" or cu.rev then
+		return 0
+	end
+	local d = math.max(0, math.min(cu.dep or 0, o.deposits))
+	o.deposits -= d
+	o.reserves -= d
+	o.nc = math.max(0, o.nc - 1)
+	cu.dep, cu.cr, cu.risk, cu.rev = 0, 300, 1, true
+	return d
+end
+local function without(L, cid)
+	local keep, gone = {}, {}
+	for _, y in ipairs(L) do
+		table.insert(y.cid == cid and gone or keep, y)
+	end
+	return keep, gone
+end
+-- web obRevokeCust: default every loan and card of customer cid, drop their applications, close their deposit
+function OB.RevokeCust(s, o, cid)
+	local cu = custMap(o)[cid]
+	if not cu or cu.rev then
+		return 0, 0
+	end
+	local n, gone = 0, nil
+	o.loans, gone = without(o.loans, cid)
+	for _, y in ipairs(gone) do
+		default(s, o, y, "loan")
+		n += 1
+	end
+	o.cards, gone = without(o.cards, cid)
+	for _, y in ipairs(gone) do
+		default(s, o, y, "card")
+		n += 1
+	end
+	o.apps = without(o.apps, cid)
+	o.capps = without(o.capps, cid)
+	return n, closeDep(o, cu)
+end
+-- web obRevoke: cancel one loan (src "l") or card ("c"): it goes to collections and the customer's whole account is revoked
+function OB.Revoke(s, o, src, id, auto, log)
+	local x
+	for _, y in ipairs(src == "l" and o.loans or o.cards) do
+		if y.id == id then
+			x = y
+		end
+	end
+	if not x then
+		return 0
+	end
+	local n = x.cid and OB.RevokeCust(s, o, x.cid) or 0
+	if x.st ~= "defaulted" then -- customer not in the sample: default just this product
+		local keep = {}
+		for _, y in ipairs(src == "l" and o.loans or o.cards) do
+			if y ~= x then
+				table.insert(keep, y)
+			end
+		end
+		if src == "l" then
+			o.loans = keep
+		else
+			o.cards = keep
+		end
+		default(s, o, x, src == "l" and "loan" or "card")
+		n = math.max(1, n)
+	end
+	x.cr = 300
+	local t = ("%s %s's %s · account revoked, credit set to 300 (bad)%s"):format(auto and "Manager auto-cancelled" or "Cancelled", x.n, src == "l" and "loan" or "card", n > 1 and (" · %d products closed"):format(n) or "")
+	if log then
+		note(s, log, "def", "Bank: " .. t)
+	end
+	return n, t
+end
 local function cardMonth(s, o)
 	local ci, ix = 0, 0
 	local cm = custMap(o)
@@ -29679,9 +30203,9 @@ local function cardMonth(s, o)
 			c.miss += 1
 			c.st = "late"
 			OB.PH(cm[c.cid], "late")
-			if c.miss >= C.cardMissDef then
-				default(s, o, c, "card", cm)
-				gone = true
+			if c.miss >= C.cardMissDef and o.autoCut ~= 0 then
+				o.cut = o.cut or {}
+				table.insert(o.cut, { "c", c.id }) -- web obRevoke(auto), done once the month's loop is over
 			end
 		else
 			local pay = c.full and due or math.min(due, c.min + (due - c.min) * math.random() * (1 - c.risk) * 0.6)
@@ -29707,8 +30231,9 @@ local function loanMonth(s, o)
 			x.miss += 1
 			x.st = "late"
 			OB.PH(cm[x.cid], "late")
-			if x.miss >= C.missDef then
-				default(s, o, x, "loan", cm)
+			if x.miss >= C.missDef and o.autoCut ~= 0 then
+				o.cut = o.cut or {}
+				table.insert(o.cut, { "l", x.id })
 			end
 		else
 			OB.PH(cm[x.cid], "ok")
@@ -29737,7 +30262,7 @@ local function tierUp(o, log)
 	if nx and o.capital >= nx.req.cap and o.nc >= nx.req.cust and OB.LoanBal(o) >= nx.req.loans then
 		o.tier += 1
 		o.rep = math.min(100, o.rep + 5)
-		table.insert(log, ("Bank: %s is now a %s bank!"):format(o.name, nx.n))
+		note({ ob = o }, log, "tier", ("Bank: %s is now a %s bank!"):format(o.name, nx.n))
 	end
 end
 local function mgr(s, o, log)
@@ -29871,7 +30396,7 @@ function OB.Month(s, log)
 		o.deposits -= ro
 		o.reserves -= ro
 		if o.run == 0 then
-			table.insert(log, "Bank: the run on " .. o.name .. " is over")
+			note(s, log, "run", "Bank: the run on " .. o.name .. " is over")
 		end
 	else
 		local tgt = o.nc * t.avgDep * math.min(1.3, 0.7 + 0.3 * a) * E.dep
@@ -29888,7 +30413,7 @@ function OB.Month(s, log)
 		end
 		local x = (#cl > 0 and math.random() < 0.5) and cl[math.random(#cl)] or nil
 		if x and math.random() < math.min(1, x.risk * C.shockRisk) then
-			table.insert(log, ("Bank: %s defaulted on a %s corporate loan"):format(x.n, money(x.bal)))
+			note(s, log, "shk", ("Bank: %s defaulted on a %s corporate loan"):format(x.n, money(x.bal)))
 			default(s, o, x, "loan")
 			local keep = {}
 			for _, y in ipairs(o.loans) do
@@ -29901,13 +30426,18 @@ function OB.Month(s, log)
 			local v = o.deposits * (C.shockDep[1] + math.random() * (C.shockDep[2] - C.shockDep[1]))
 			o.deposits -= v
 			o.reserves -= v
-			table.insert(log, ("Bank: a corporate client pulled %s in deposits"):format(money(v)))
+			note(s, log, "shk", ("Bank: a corporate client pulled %s in deposits"):format(money(v)))
 		end
 	end
 	local ry = math.max(0, o.reserves) * b * C.yieldShare / 12
 	fix(o)
 	local li = loanMonth(s, o)
 	local ci, ix = cardMonth(s, o)
+	-- web autoCut (on unless o.autoCut == 0): 3 missed payments revoke the customer's whole account; off: they stay late
+	for _, k in ipairs(o.cut or {}) do
+		OB.Revoke(s, o, k[1], k[2], true, log)
+	end
+	o.cut = nil
 	local rc, cf = o.rcv, o.cfee
 	o.rcv, o.cfee = 0, 0
 	local inc = ry + li + ci + ix
@@ -29936,10 +30466,10 @@ function OB.Month(s, log)
 		- (p < -math.max(1e5, o.capital * C.bigLoss) and 3 or 0) - (o.run > 0 and 2 or 0) + ((rr >= C.reqRes and p > 0 and o.emerg == 0) and C.confUp or 0), 0, 100)
 	if o.run == 0 and o.deposits > 0 and (rr < C.runRR or o.reserves < 0) and o.rep < C.runRep and math.random() < C.runP then
 		o.run = rnd(C.runDur)
-		table.insert(log, "Bank: ⚠ bank run! Depositors are pulling money out of " .. o.name)
+		note(s, log, "run", "Bank: ⚠ bank run! Depositors are pulling money out of " .. o.name)
 	end
 	if (o.nd or 0) > 0 then
-		table.insert(log, ("Bank: %d loan%s defaulted at %s (%s written off)"):format(o.nd, o.nd > 1 and "s" or "", o.name, money(o.wo)))
+		note(s, log, "def", ("Bank: %d loan%s defaulted at %s (%s written off)"):format(o.nd, o.nd > 1 and "s" or "", o.name, money(o.wo)))
 	end
 	o.last = { p = p, inc = inc, exp = exp, add = add, lose = lose, li = li, wo = o.wo, ry = ry, sw = sw }
 	table.insert(o.hist, { m = o.m, p = math.floor(p), r = math.floor(o.reserves), dep = math.floor(o.deposits), c = o.nc })
@@ -29950,6 +30480,84 @@ function OB.Month(s, log)
 	if o.mgr then
 		mgr(s, o, log)
 	end
+end
+-- web obELoss / obHealth (BANKCFG.hs): expected monthly loss and a 0-100 health score with up to 3 reasons
+function OB.ELoss(s, o)
+	local v = 0
+	for _, x in ipairs(o.loans) do
+		v += x.bal * OB.Miss(s, x.risk, x.rate) / C.missDef
+	end
+	for _, c in ipairs(o.cards or {}) do
+		v += c.bal * math.min(0.9, OB.Miss(s, c.risk, c.rate) * C.cardMissMul) / C.cardMissDef
+	end
+	return v
+end
+function OB.Health(s)
+	local o, H = s.ob, C.hs
+	local W, b = H.w, OB.Econ(s).base
+	local function cl(v)
+		return math.max(0, math.min(1, v))
+	end
+	local pen = {}
+	local bl = math.min(0.9, OB.Miss(s, H.hsRk, b + H.hsRk * C.premRisk + C.lmFair)) / C.missDef
+	local bc = math.min(0.9, OB.Miss(s, H.hsRk, b + C.cardBase + C.cmFair + H.hsRk * C.cardPrem) * C.cardMissMul) / C.cardMissDef
+	local bk, base, late, nd, hi = 0, 0, 0, 0, 0
+	local function add(x, card)
+		local bal = math.max(0, x.bal or 0)
+		bk += bal
+		base += bal * (card and bc or bl)
+		if x.risk >= 0.55 then
+			hi += bal
+		end
+		if x.st == "late" then
+			late += bal / (card and C.cardMissMul or 1)
+			if x.miss >= (card and C.cardMissDef or C.missDef) - 1 then
+				nd += bal
+			end
+		end
+	end
+	for _, x in ipairs(o.loans) do
+		add(x, false)
+	end
+	for _, c in ipairs(o.cards or {}) do
+		add(c, true)
+	end
+	local function P(k, f, why)
+		local v = W[k] * cl(f)
+		if v >= 0.5 then
+			table.insert(pen, { v, why })
+		end
+		return v
+	end
+	local lost = 0
+	if bk > 0 then
+		local el, eq = OB.ELoss(s, o), OB.Equity(o)
+		local q = base > 0 and el / base or 1
+		local fq, fe = (q - 1) / H.lossX, eq > 0 and el * 12 / eq / H.eqLoss - 0.5 or 1
+		lost += P("loss", math.max(fq, fe), fq >= fe and ("expected losses %.1f× normal for your mix"):format(q) or eq > 0 and ("expected losses %d%% of equity a year"):format(math.floor(el * 12 / eq * 100 + 0.5)) or "expected losses with no equity")
+		lost += P("late", late / bk / H.lateMax, ("%d%% of book late"):format(math.floor(late / bk * 100 + 0.5)))
+		lost += P("nd", nd / bk / H.ndMax, ("%d%% one miss from default"):format(math.floor(nd / bk * 100 + 0.5)))
+		lost += P("hi", (hi / bk - H.hiOk) / (H.hiMax - H.hiOk), ("%d%% high-risk exposure"):format(math.floor(hi / bk * 100 + 0.5)))
+	end
+	local rr = OB.RR(o)
+	lost += P("res", o.reserves < 0 and 1 or (C.reqRes - rr) / C.reqRes, o.reserves < 0 and "negative reserves" or ("reserve ratio %.1f%% vs %d%% required"):format(math.floor(rr * 1000 + 0.5) / 10, C.reqRes * 100))
+	lost += P("emerg", o.emerg / math.max(1, o.deposits) / H.emergMax, "central-bank borrowing " .. money(o.emerg))
+	local sc = 100 - lost
+	if o.run > 0 then
+		sc = math.min(sc, H.runCap)
+		table.insert(pen, { 99, "bank run under way" })
+	end
+	if o.reserves < 0 then
+		sc = math.min(sc, H.negCap)
+	end
+	table.sort(pen, function(x, y)
+		return x[1] > y[1]
+	end)
+	local why = {}
+	for i = 1, math.min(3, #pen) do
+		why[i] = pen[i][2]
+	end
+	return { s = math.floor(math.max(0, math.min(100, sc)) + 0.5), why = why }
 end
 function OB.Tick(s, log)
 	local o = s.ob
@@ -30113,17 +30721,101 @@ function OB.Act(s, a, x, y, nw, cityName)
 		local g = OB.MgS(o)
 		g.r = g.r % 3 + 1
 		return true, ("Margin rate %d%% a year"):format(OB.MG.rates[g.r] * 100)
-	elseif a == "pwd" then
+	elseif a == "pwd" then -- web obPWd(v): part (x) or all (no x) of the profit account
+		local v = math.min(tonumber(x) or math.huge, o.pacct or 0)
+		if not (v >= 1) then
+			return false, "The profit account is empty"
+		end
+		o.pacct -= v
+		if o.pacct < 0.01 then
+			o.pacct = 0
+		end
+		s.cash += v
+		return true, ("Withdrew %s profit from %s"):format(money(v), o.name)
+	elseif a == "pback" then -- web obPBack: the whole profit account back into reserves
 		local v = o.pacct or 0
-		if v < 1 then
+		if not (v >= 1) then
 			return false, "The profit account is empty"
 		end
 		o.pacct = 0
+		o.reserves += v
+		o.capital = OB.Equity(o)
+		return true, ("Moved %s back into %s's reserves"):format(money(v), o.name)
+	elseif a == "psweep" then -- web obpsw: share of monthly profit swept to the profit account
+		local v = tonumber(x)
+		if v ~= 0 and v ~= 0.25 and v ~= 0.5 and v ~= 1 then
+			return false, "Unknown share"
+		end
+		o.psweep = v
+		return true, v > 0 and ("Sweeping %d%% of profit to the profit account"):format(v * 100) or "Profit sweep off"
+	elseif a == "pull" then -- web obPull: the founder borrows from reserves (owed capital)
+		local v = tonumber(x)
+		if not v or v ~= v or v <= 0 then
+			return false, "Bad amount"
+		end
+		if o.reserves < v then
+			return false, "Reserves only hold " .. money(o.reserves)
+		end
+		o.reserves -= v
 		s.cash += v
-		return true, ("Withdrew %s profit from %s"):format(money(v), o.name)
-	elseif a == "mgr" then
-		o.mgr = not o.mgr
-		return true, o.mgr and ("Manager hired (%s a month)"):format(money(C.mgrPay)) or "Manager let go"
+		o.owed = (o.owed or 0) + v
+		o.capital = OB.Equity(o)
+		return true, ("Withdrew %s from %s's reserves · you owe %s"):format(money(v), o.name, money(o.owed))
+	elseif a == "repay" then -- web obRepay
+		if not ((o.owed or 0) > 0) then
+			return false, "Nothing owed"
+		end
+		local v = math.min(o.owed, s.cash)
+		if v < 1 then
+			return false, "No cash to repay with"
+		end
+		s.cash -= v
+		o.reserves += v
+		o.owed = math.max(0, o.owed - v)
+		if o.owed < 0.01 then
+			o.owed = 0
+		end
+		o.capital = OB.Equity(o)
+		return true, ("Repaid %s to %s%s"):format(money(v), o.name, o.owed > 0 and (" · %s still owed"):format(money(o.owed)) or " · all paid back")
+	elseif a == "rev" then -- web obRevoke: x = "l" or "c", y = id
+		if x ~= "l" and x ~= "c" then
+			return false, "Unknown product"
+		end
+		local n, t = OB.Revoke(s, o, x, tonumber(y), false)
+		return n > 0, t or "Already closed"
+	elseif a == "revc" then -- web obRevokeCust: close a customer's account (deposit paid out of reserves)
+		local cu = custMap(o)[tonumber(x)]
+		if not cu or cu.rev then
+			return false, "Customer gone"
+		end
+		local n, d = OB.RevokeCust(s, o, cu.id)
+		return true, ("Closed %s's deposit account (%s paid out of reserves) · account revoked, credit set to 300%s"):format(cu.n, money(d), n > 0 and (" · %d loans/cards sent to Collect"):format(n) or "")
+	elseif a == "autocut" then -- web obauto
+		o.autoCut = (o.autoCut == 0) and 1 or 0
+		return true, o.autoCut == 0 and "Auto-cancel off: missed payments stay late" or "Auto-cancel on: 3 missed payments revoke the account"
+	elseif a == "nf" then -- web obnf
+		local ok = false
+		for _, k in ipairs(OB.NF) do
+			ok = ok or k[1] == x
+		end
+		if not ok then
+			return false, "Unknown alert"
+		end
+		o.nf = type(o.nf) == "table" and o.nf or {}
+		o.nf[x] = o.nf[x] == 0 and 1 or 0
+		return true, o.nf[x] == 0 and "Alert muted (still in the bank log)" or "Alert on"
+	elseif a == "mgr" then -- web obMgrSet: hiring fee = 3 months' pay from your cash; letting go is free
+		if o.mgr then
+			o.mgr = false
+			return true, "Bank manager let go"
+		end
+		local fee = C.mgrPay * C.mgrHire
+		if s.cash < fee then
+			return false, "Needs " .. money(fee) .. " to hire"
+		end
+		s.cash -= fee
+		o.mgr = true
+		return true, ("Bank manager hired (%s fee, %s a month)"):format(money(fee), money(C.mgrPay))
 	elseif a == "obmap" then
 		-- web obmap: 0 off, 1 match market, 2 keep customers; applied now and at the start of each month (needs a manager)
 		local v = tonumber(x)
@@ -36183,6 +36875,22 @@ function RE.Why(s, pj, t)
 	end
 	return ""
 end
+-- web skyHtml WHY texts and the delay line (pj.dh: weather / strikes / war hours)
+RE.WHY = { rad = "☢ Halted: the city is uninhabitable", funds = "💰 Waiting for funds", mats = "🧱 Waiting for materials in this depot", strike = "🪧 Crews on strike", storm = "⛈ Storm: outdoor work stopped", [""] = "🏗 Building" }
+function RE.Delays(pj)
+	local d = dh(pj)
+	local a = {}
+	if d.w >= 1 then
+		table.insert(a, ("weather %d h"):format(math.floor(d.w + 0.5)))
+	end
+	if d.s >= 1 then
+		table.insert(a, ("strikes %d h"):format(math.floor(d.s + 0.5)))
+	end
+	if d.x >= 1 then
+		table.insert(a, ("war %d h"):format(math.floor(d.x + 0.5)))
+	end
+	return table.concat(a, ", "), d.w + d.s + d.x
+end
 -- web skyLeft: game days of work left
 function RE.Left(pj)
 	local T = RE.TK[pj.k]
@@ -36652,7 +37360,11 @@ function Retail.UseRate(x, c)
 	local m = Retail.MenuOf(x)
 	return S.r * (1 + 0.55 * ((x.level or 1) - 1)) * (m and m.u or 1)
 end
+-- web unitCost: fuel businesses pay the city's market fuel price px(c, "fuel"); the rest SUP c × city price
 function Retail.UnitCost(x, c)
+	if x.k == "gasstation" and Data.Goods.fuel then
+		return Data.Goods.fuel.price * require(Shared:WaitForChild("Economy")).CityF("fuel", c)
+	end
 	return Retail.SUP[x.k].c * Retail.PRICE[c.size or 3]
 end
 
@@ -36793,7 +37505,8 @@ function Retail.Step(s, h)
 		local op = 1
 		if x.nostaff and not Retail.TENANT[x.k] then
 			op = 0
-			if s.home and s.home.city == x.city then
+			-- web shopStep: self-run only while you are present (S.loc, not on a trip)
+			if not s.trip and require(Shared:WaitForChild("Travel")).Loc(s) == x.city then
 				local b = Retail.ByKey[x.k]
 				local W = Retail.Wage(b, c, x.level or 1, s, x.city)
 				local save = x.opf
@@ -36853,6 +37566,22 @@ end
 function Retail.UpCost(b, c, lv)
 	return math.floor(Retail.Cost(b, c) * 0.8 * (Retail.CARTS[b.key] and 1.5 or 1.4) ^ (lv - 1) + 0.5)
 end
+-- web CITYCAP.biz / bizCount: units of every type (k = nil) or of one type in one city
+Retail.CITYCAP = 250
+function Retail.Count(s, ci, k)
+	local n = 0
+	for _, x in ipairs(s.shops or {}) do
+		if x.city == ci and (k == nil or x.k == k) then
+			n += 1
+		end
+	end
+	return n
+end
+-- web xuCost (XFREE 20): with n units of the type already in the city, the next one costs +3% of the base per unit past 20
+Retail.XFREE = 20
+function Retail.XCost(b, c, s, ci)
+	return math.floor(Retail.Cost(b, c) * (1 + math.max(0, Retail.Count(s, ci, b.key) - Retail.XFREE) * 0.03) + 0.5)
+end
 -- Resale value: 75% of everything paid in.
 function Retail.Value(b, c, lv)
 	local x = Retail.Cost(b, c)
@@ -36910,11 +37639,13 @@ function Retail.Block(b, c, ci, s)
 	if s and Gov.Ban(s, c, b.key) then
 		return "Gambling is banned in " .. c.country
 	end
-	if Retail.ONE_PER_CITY[b.key] then
-		for _, x in ipairs(s.shops or {}) do
-			if x.k == b.key and x.city == ci then
-				return "Only 1 " .. string.lower(b.name) .. " per city"
-			end
+	-- web bizBlock: ONE_PER_CITY and CITYCAP.biz (250 units per city) are skipped for the dev account (capDev)
+	if s and not s.devp then
+		if Retail.ONE_PER_CITY[b.key] and Retail.Count(s, ci, b.key) > 0 then
+			return "Only 1 " .. string.lower(b.name) .. " per city"
+		end
+		if Retail.Count(s, ci) >= Retail.CITYCAP then
+			return ("Max %d businesses per city in %s"):format(Retail.CITYCAP, c.name)
 		end
 	end
 	-- web bizBlock: uninhabitable (ICBM fallout) or being rebuilt (Civil.Block). s.nociv skips it (Brands' daily offer pool, which
@@ -36923,8 +37654,12 @@ function Retail.Block(b, c, ci, s)
 	if why ~= "" then
 		return why
 	end
-	if (b.key == "port" or b.key == "airport") and (c.size or 3) < 3 then
-		return (b.key == "port" and "Seaports" or "Airports") .. " need a size 3+ city"
+	-- web: hasAirport (size >= 2, index.html:17132); seaports need size 3+
+	if b.key == "airport" and (c.size or 3) < 2 then
+		return c.name .. " has no airport site"
+	end
+	if b.key == "port" and (c.size or 3) < 3 then
+		return "Seaports need a size 3+ city"
 	end
 	return ""
 end
@@ -38817,6 +39552,611 @@ return S
       </Item>
       <Item class="ModuleScript" referent="85">
         <Properties>
+          <string name="Name">Sites</string>
+          <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
+-- Sites.Install(handlers) adds them to Main's handler table; every handler is (player, s, ...) and validates its own input.
+local Shared = script.Parent
+local Data = require(Shared:WaitForChild("GameData"))
+local Config = require(Shared:WaitForChild("Config"))
+local Economy = require(Shared:WaitForChild("Economy"))
+local Retail = require(Shared:WaitForChild("Retail"))
+local Fleet = require(Shared:WaitForChild("Fleet"))
+local Research = require(Shared:WaitForChild("Research"))
+local LC = require(Shared:WaitForChild("LogiCenter"))
+local Travel = require(Shared:WaitForChild("Travel"))
+
+local Sites = {}
+local function More()
+	return require(Shared:WaitForChild("More"))
+end
+
+-- web govOK + action sell: government goods (armored vehicles, engines, satellites, moon goods) sell at their fixed price to
+-- government buyers in size 4+ cities, with the Defense contractor licence (govlic) and an HQ there. Launches never sell (noSell).
+-- noHq: the logistics center sale (web lcSell) checks govOK only, not the HQ
+function Sites.GovWhy(s, good, ci, noHq)
+	local g, c = Data.Goods[good], Data.Cities[ci]
+	if not (g and g.gov and c) then
+		return nil
+	end
+	if good == "launches" then
+		return "Orbital launches can't be sold. Launch them from the Space app"
+	end
+	if not Research.Has(s, "govlic") then
+		return "Research the Defense contractor licence to sell this"
+	end
+	if (c.size or 3) < 4 then
+		return "Government buyers are only in cities of size 4+"
+	end
+	if not noHq and not require(Shared:WaitForChild("HQ")).Has(s, c) then
+		return "Government contracts need a registered company: open an HQ here"
+	end
+	return nil
+end
+-- web sellGood: sells qty from the city depot; the tariff/war siteLaw applies to the sale price (not to site output)
+function Sites.SellGood(s, good, qty, ci)
+	local g = Data.Goods[good]
+	if not g or (g.gov and Sites.GovWhy(s, good, ci)) then
+		return 0
+	end
+	local inv = Fleet.Inv(s, ci)
+	qty = math.min(qty, inv[good] or 0)
+	if qty <= 0 then
+		return 0
+	end
+	local c = Data.Cities[ci]
+	local money = g.gov and g.price * qty or Economy.SellPrice(good, c) * qty * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+	inv[good] -= qty
+	if inv[good] < 1e-6 then
+		inv[good] = nil
+	end
+	s.cash += money
+	More().mods.baz.Sale(s, good, money)
+	return money
+end
+
+-- every 5 s from Main (web: every shop tick / every second): store managers and the Warehouse Manager head
+function Sites.Tick(s, log)
+	require(Shared:WaitForChild("Supermarket")).MgrPull(s)
+	LC.KeepTick(s, log)
+	LC.SmUnload(s, log)
+end
+Sites.JOB_GAP = 20 -- seconds between forklift jobs (server check: the web job is a hands-on minigame that takes time)
+
+function Sites.Install(handlers)
+	-- web lcJobDone: "Take a forklift job" at the center's job board; ships a pallet of the fullest product
+	function handlers.lcjob(player, s, ci)
+		ci = tonumber(ci)
+		local L = ci and LC.Get(s, ci)
+		if not L then
+			return false, "No logistics center here"
+		end
+		local now = os.time()
+		if (L.jt or 0) + Sites.JOB_GAP > now then
+			return false, "Finish this job first"
+		end
+		L.jt = now
+		local best, bq = nil, 0
+		for g, q in pairs(L.inv) do
+			if Data.Goods[g] and not Data.Goods[g].gov and q > bq then
+				best, bq = g, q
+			end
+		end
+		local _, msg = LC.JobDone(s, ci, best)
+		return true, msg
+	end
+	-- web lcsell: refunds half of what you paid; the center must be empty first
+	function handlers.lcsell(player, s, ci)
+		ci = tonumber(ci)
+		if not (ci and LC.Get(s, ci)) then
+			return false, "No logistics center here"
+		end
+		if LC.Used(s, ci) >= 0.05 then
+			return false, "Empty it first"
+		end
+		local v = LC.SellV(s, ci)
+		s.cash += v
+		s.lc[tostring(ci)] = nil
+		return true, ("Logistics center sold for $%d"):format(v)
+	end
+	-- web Warehouse Manager keep-at target (L.keep[g]); 0 clears it
+	function handlers.lckeep(player, s, ci, g, v)
+		ci, v = tonumber(ci), tonumber(v)
+		local L = ci and LC.Get(s, ci)
+		if not (L and Data.Goods[g] and v and v == v and v >= 0 and v < 1e9) then
+			return false, "Bad target"
+		end
+		L.keep = L.keep or {}
+		L.keep[g] = v > 0 and math.floor(v) or nil
+		return true, v > 0 and ("Keeping %d %s in the center"):format(math.floor(v), Data.Goods[g].name) or "Keep-at target cleared"
+	end
+	-- Retail (buy, upgrade, sell shops; like data-buy / data-up / data-sell on the web Business tab).
+	function handlers.buyshop(player, s, key, ci)
+		do
+			local why = tonumber(ci) and Data.Cities[tonumber(ci)] and Travel.Here(s, tonumber(ci))
+			if why then
+				return false, why
+			end
+		end
+		local b, c = Retail.ByKey[key], Data.Cities[ci]
+		if not (b and c) then
+			return false, "Unknown business"
+		end
+		s.shops = s.shops or {}
+		local why = Retail.Block(b, c, ci, s)
+		if why ~= "" then
+			return false, why
+		end
+		local p = Retail.XCost(b, c, s, ci) -- web xuCost: +3% per unit past the 20th of a type in a city
+		if s.cash < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
+		s.nextId += 1
+		return true, ("Opened %s in %s"):format(b.name, c.name)
+	end
+	-- web buyN (index.html:1275): open 5/10/15/20/25 more of a type you already own here, same price and rules as one at a time
+	function handlers.buyshopn(player, s, key, ci, n)
+		ci, n = tonumber(ci), tonumber(n)
+		local b, c = Retail.ByKey[key], ci and Data.Cities[ci]
+		if not (b and c and n and n >= 1) then
+			return false, "Unknown business"
+		end
+		do
+			local why = Travel.Here(s, ci)
+			if why then
+				return false, why
+			end
+		end
+		if Retail.Count(s, ci, key) < 1 then
+			return false, "Open the first one yourself"
+		end
+		n = math.min(25, math.floor(n))
+		local d, t = 0, 0
+		while d < n do
+			local p = Retail.XCost(b, c, s, ci)
+			if s.cash < p then
+				break
+			end
+			local why = Retail.Block(b, c, ci, s)
+			if why ~= "" then
+				if d == 0 then
+					return false, why
+				end
+				break
+			end
+			s.cash -= p
+			t += p
+			table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
+			s.nextId += 1
+			d += 1
+		end
+		if d == 0 then
+			return false, "Not enough cash"
+		end
+		return true, ("Opened %d × %s in %s for $%d"):format(d, b.name, c.name, t)
+	end
+	-- web sellAll (index.html:1305): every business in the city for its resale value, plus half the city manager's cost
+	function handlers.sellcity(player, s, ci)
+		ci = tonumber(ci)
+		local c = ci and Data.Cities[ci]
+		if not c then
+			return false, "Unknown city"
+		end
+		local v, n = 0, 0
+		for i = #(s.shops or {}), 1, -1 do
+			local x = s.shops[i]
+			if x.city == ci and Retail.ByKey[x.k] then
+				v += Retail.Value(Retail.ByKey[x.k], c, x.level) * (x.cm or 1)
+				table.remove(s.shops, i)
+				n += 1
+			end
+		end
+		if s.mgr and s.mgr[tostring(ci)] then
+			v += Retail.MgrCost(c, require(Shared:WaitForChild("HQ")).Perk(s, c)) * 0.5
+			s.mgr[tostring(ci)] = nil
+		end
+		if n == 0 then
+			return false, "You own no businesses here"
+		end
+		v = math.floor(v + 0.5)
+		s.cash += v
+		return true, ("Sold %s for $%d"):format(c.name, v)
+	end
+	function handlers.upshop(player, s, id)
+		for _, x in ipairs(s.shops or {}) do
+			if x.id == id then
+				local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+				if x.level >= Retail.MAXLV then
+					return false, "Already max level"
+				end
+				local p = math.floor(Retail.UpCost(b, c, x.level) * (x.cm or 1) + 0.5)
+				if s.cash < p then
+					return false, "Not enough cash"
+				end
+				s.cash -= p
+				x.level += 1
+				More().mods.baz.Spend(s, p)
+				return true, ("%s upgraded to level %d"):format(b.name, x.level)
+			end
+		end
+		return false, "Business not found"
+	end
+	function handlers.sellshop(player, s, id)
+		for i, x in ipairs(s.shops or {}) do
+			if x.id == id then
+				local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) * (x.cm or 1) + 0.5)
+				s.cash += v
+				table.remove(s.shops, i)
+				return true, ("Sold %s for $%d"):format(Retail.ByKey[x.k].name, v)
+			end
+		end
+		return false, "Business not found"
+	end
+
+	-- Staff, supplies, rivals, renting land.
+	local function shopById(s, id)
+		for _, x in ipairs(s.shops or {}) do
+			if x.id == id then
+				return x
+			end
+		end
+		return nil
+	end
+	function handlers.staff(player, s, id)
+		local x = shopById(s, id)
+		if not x then
+			return false, "Business not found"
+		end
+		x.nostaff = not x.nostaff or nil
+		return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you are in this city." or "Staff hired. Wages start now."
+	end
+	function handlers.restock(player, s, id, hours)
+		local x = shopById(s, id)
+		if not (x and Retail.SUP[x.k]) then
+			return false, "Nothing to stock"
+		end
+		local c = Data.Cities[x.city]
+		local q = math.ceil(Retail.UseRate(x, c) * math.clamp(tonumber(hours) or 12, 1, 72))
+		local cost = q * Retail.UnitCost(x, c)
+		if s.cash < cost then
+			return false, "Not enough cash"
+		end
+		s.cash -= cost
+		x.stock = (x.stock or 0) + q
+		return true, ("Bought %d %s for $%d"):format(q, Retail.SUP[x.k].u, math.floor(cost))
+	end
+	function handlers.autostock(player, s, id)
+		local x = shopById(s, id)
+		if not x then
+			return false, "Business not found"
+		end
+		x.auto = not x.auto or nil
+		return true, x.auto and "Auto-restock on (+10% fee)" or "Auto-restock off"
+	end
+	function handlers.buyout(player, s, ci, idx)
+		local c = Data.Cities[ci]
+		local r = Retail.Rivals(s)[tonumber(idx)]
+		if not (c and r) then
+			return false, "Unknown rival"
+		end
+		local at
+		for i, x in ipairs(r.cities) do
+			if x == ci then
+				at = i
+			end
+		end
+		if not at then
+			return false, "They're not in this city"
+		end
+		local k = Retail.BuyoutCost(c, s)
+		if s.cash < k then
+			return false, "Not enough cash"
+		end
+		s.cash -= k
+		table.remove(r.cities, at)
+		return true, ("Bought out %s in %s"):format(Retail.RIVALS[tonumber(idx)].n, c.name)
+	end
+	function handlers.leaseland(player, s, cityIndex, zone, size)
+		local c = Data.Cities[cityIndex]
+		if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
+			return false, "Unknown plot"
+		end
+		-- web bizBlock: land path too (uninhabitable or being rebuilt city)
+		do
+			local why = require(Shared:WaitForChild("Civil")).Block(s, cityIndex)
+			if why ~= "" then
+				return false, why
+			end
+		end
+		s.plots = s.plots or {} -- web: land itself has no cap; built sites are capped per city (Economy.SiteCapWhy)
+		table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size, lease = true })
+		Fleet.EnsureWh(s, cityIndex)
+		s.nextId += 1
+		return true, ("Renting %d ha of %s in %s"):format(Economy.LAND[size][2], string.lower(Economy.ZONE[zone].n), c.name)
+	end
+	function handlers.ownland(player, s, id)
+		for _, list in ipairs({ s.plots or {}, s.biz }) do
+			for _, p in ipairs(list) do
+				if p.id == id and p.lease then
+					local price = Economy.PlotPrice(Data.Cities[p.city], p.zone or "farm", p.size)
+					if s.cash < price then
+						return false, "Not enough cash"
+					end
+					s.cash -= price
+					p.lease = nil
+					return true, "Land bought. No more rent."
+				end
+			end
+		end
+		return false, "Not rented land"
+	end
+
+	-- Stocks and coins (trade()).
+	function handlers.crew(player, s, id)
+		local b
+		for _, x in ipairs(s.biz) do
+			if x.id == tonumber(id) then
+				b = x
+			end
+		end
+		if not b then
+			return false, "Site not found"
+		end
+		b.nocrew = not b.nocrew or nil
+		return true, b.nocrew and "Crew let go. The site only works (40%) while you are in this city." or "Crew hired. Full output."
+	end
+	-- Land (buy a zoned plot, then build an operation on it).
+	function handlers.buyplot(player, s, cityIndex, zone, size)
+		do
+			local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
+			if why then
+				return false, why
+			end
+		end
+		if tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] then
+			local why = require(Shared:WaitForChild("Civil")).Block(s, tonumber(cityIndex))
+			if why ~= "" then
+				return false, why
+			end
+		end
+		local c = Data.Cities[cityIndex]
+		if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
+			return false, "Unknown plot"
+		end
+		s.plots = s.plots or {} -- web: land itself has no cap; built sites are capped per city (Economy.SiteCapWhy)
+		local p = Economy.PlotPrice(c, zone, size)
+		if s.cash < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size })
+		Fleet.EnsureWh(s, cityIndex)
+		s.nextId += 1
+		return true, ("Bought %s (%s, %d ha) in %s"):format(Economy.ZONE[zone].n, Economy.LAND[size][1], Economy.LAND[size][2], c.name)
+	end
+	function handlers.buildsite(player, s, plotId, opKey)
+		local op = Economy.OpByKey[opKey]
+		for i, pl in ipairs(s.plots or {}) do
+			if pl.id == plotId then
+				local c = Data.Cities[pl.city]
+				do
+					local why = require(Shared:WaitForChild("Civil")).Block(s, pl.city)
+					if why ~= "" then
+						return false, why
+					end
+				end
+				if not (op and Economy.ZONE[pl.zone].cats[op.cat]) then
+					return false, "That can't be built on this land"
+				end
+				if op.tech and not Research.Has(s, op.tech) then
+					local t = Research.ByKey[op.tech]
+					return false, "Needs research: " .. (t and t.name or op.tech)
+				end
+				do -- web siteCapLeft: per-city caps by kind (dev exempt)
+					local why = Economy.SiteCapWhy(s, pl.city, op)
+					if why then
+						return false, why
+					end
+				end
+				if pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit) then
+					return false, "No " .. op.deposit .. " deposit here"
+				end
+				do -- web site build: uranium needs the World Council nuclear licence (nlcNeed)
+					local why = Economy.NlcWhy(op, s, Economy.IsDev(player))
+					if why then
+						return false, why
+					end
+				end
+				local cost = math.floor(op.cost * Economy.LAND[pl.size][2] + 0.5)
+				if s.cash < cost then
+					return false, "Not enough cash"
+				end
+				s.cash -= cost
+				table.remove(s.plots, i)
+				table.insert(s.biz, { id = pl.id, op = opKey, city = pl.city, level = 1, size = pl.size, zone = pl.zone, reg = pl.reg, lease = pl.lease })
+				return true, ("Built %s on your %s in %s"):format(op.name, string.lower(Economy.LAND[pl.size][1]), c.name)
+			end
+		end
+		return false, "Plot not found"
+	end
+	function handlers.sellplot(player, s, plotId)
+		for i, pl in ipairs(s.plots or {}) do
+			if pl.id == plotId then
+				local v = pl.lease and 0 or math.floor(Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75)
+				s.cash += v
+				table.remove(s.plots, i)
+				return true, "Land sold for $" .. v
+			end
+		end
+		return false, "Plot not found"
+	end
+
+	function handlers.upgrade(player, s, id)
+		for _, b in ipairs(s.biz) do
+			if b.id == id then
+				if (b.level or 1) >= (b.size and Economy.SITE_MAXLV or 10) then
+					return false, "Already max level"
+				end
+				if b.size and not b.reg then -- web action slv
+					return false, "Register this land at your HQ to upgrade it"
+				end
+				local cost = Economy.UpgradeCost(b)
+				if s.cash < cost then
+					return false, "Not enough cash"
+				end
+				s.cash -= cost
+				b.level = (b.level or 1) + 1
+				return true, "Upgraded to level " .. b.level
+			end
+		end
+		return false, "Business not found"
+	end
+
+	function handlers.demolish(player, s, id)
+		for i, b in ipairs(s.biz) do
+			if b.id == id then
+				local op = Economy.OpByKey[b.op]
+				if b.size and op then
+					-- web clear: 30% of the operation's build cost back; the land stays as an empty plot (sold separately for 75%)
+					local refund = math.floor(op.cost * Economy.Ha(b) * 0.3 + 0.5)
+					s.cash += refund
+					table.remove(s.biz, i)
+					s.plots = s.plots or {}
+					table.insert(s.plots, { id = b.id, city = b.city, zone = b.zone or Economy.ZoneOf(op) or "farm", size = b.size, reg = b.reg, lease = b.lease })
+					return true, "Demolished · 30% refunded ($" .. refund .. ")"
+				end
+				local refund = math.floor(Economy.Value(b) * 0.3)
+				s.cash += refund
+				table.remove(s.biz, i)
+				return true, "Sold for $" .. refund
+			end
+		end
+		return false, "Business not found"
+	end
+	-- web Pause / Resume (s.paused, crewF 0): a paused site makes nothing and still pays its upkeep
+	function handlers.sitepause(player, s, id)
+		for _, b in ipairs(s.biz) do
+			if b.id == tonumber(id) and b.size then
+				b.paused = not b.paused or nil
+				return true, b.paused and "Paused" or "Resumed"
+			end
+		end
+		return false, "Site not found"
+	end
+
+	function handlers.lcbuy(player, s, ci)
+		if not Data.Cities[ci] or LC.Get(s, ci) then
+			return false, "Already open"
+		end
+		local p = LC.Cost(ci)
+		if s.cash < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		s.lc = s.lc or {}
+		s.lc[tostring(ci)] = { lv = 1, inv = {}, rx = true, upg = {} }
+		Fleet.EnsureWh(s, ci, true)
+		return true, "Logistics center open in " .. Data.Cities[ci].name
+	end
+	function handlers.lcup(player, s, ci)
+		local L = LC.Get(s, ci)
+		if not L then
+			return false, "No logistics center here"
+		end
+		local p = LC.UpCost(ci, L.lv)
+		if s.cash < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		L.lv += 1
+		return true, ("Expanded to level %d"):format(L.lv)
+	end
+	function handlers.lcupg(player, s, ci, k)
+		local L, u = LC.Get(s, ci), LC.UPGK[k]
+		if not (L and u) then
+			return false, "Unknown upgrade"
+		end
+		local t = L.upg[k] or 0
+		if t >= u.max then
+			return false, "Fully upgraded"
+		end
+		local p = LC.UpgCost(ci, k, t)
+		if s.cash < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		L.spent = (L.spent or 0) + p -- web L.spent (counted in lcSellV)
+		L.upg[k] = t + 1
+		return true, "Installed " .. string.lower(u.n)
+	end
+	-- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
+	function handlers.lcoffice(player, s, ci, act, k, x, z)
+		local L = LC.Get(s, ci)
+		if not L then
+			return false, "No logistics center here"
+		end
+		return require(Shared:WaitForChild("OfficeShop")).Act(s, L, act, k, x, z)
+	end
+	function handlers.lcflag(player, s, ci, f)
+		local L = LC.Get(s, ci)
+		if not L or (f ~= "rx" and f ~= "ax") then
+			return false, "No logistics center here"
+		end
+		if f == "rx" then
+			L.rx = L.rx == false
+		else
+			L.ax = not L.ax or nil
+		end
+		return true, "Updated"
+	end
+	-- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell a share f (web: 25% or all) from the center
+	function handlers.lcmove(player, s, ci, g, dir, f)
+		local L = LC.Get(s, ci)
+		if not L or not Data.Goods[g] then
+			return false, "No logistics center here"
+		end
+		local inv = Fleet.Inv(s, ci)
+		if dir == "in" then
+			local q = math.min(inv[g] or 0, math.floor(LC.Room(s, ci) / Fleet.Tpu(g)))
+			if not (q >= 1) then
+				return false, "The logistics center is full"
+			end
+			inv[g] -= q
+			if inv[g] < 1e-6 then
+				inv[g] = nil
+			end
+			L.inv[g] = (L.inv[g] or 0) + q
+			return true, ("Moved %d into the logistics center"):format(q)
+		elseif dir == "out" then
+			local q = math.min(L.inv[g] or 0, math.floor(Fleet.Room(s, ci) / Fleet.Tpu(g)))
+			if not (q >= 1) then
+				return false, "The depot is full"
+			end
+			LC.Sub(L, g, q)
+			inv[g] = (inv[g] or 0) + q
+			return true, ("Moved %d to the depot"):format(q)
+		elseif dir == "sell" then
+			-- web lcSell (data-f .25 / 1): the server picks the share and the price; goods out and cash in happen together in LC.Sell
+			if f ~= nil and f ~= 0.25 and f ~= 1 then
+				return false, "Bad amount"
+			end
+			local v, msg = LC.Sell(s, ci, g, (L.inv[g] or 0) * (f or 1))
+			if v > 0 then
+				More().mods.baz.Sale(s, g, v)
+			end
+			return v > 0, msg
+		end
+		return false, "Bad move"
+	end
+end
+
+return Sites
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="86">
+        <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
 -- spH, spAiAt, spAiSats, spFeed: the seeded world launch registry, both directions).
@@ -39081,7 +40421,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -39559,7 +40899,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -39690,8 +41030,23 @@ function SM.S(s, ci)
 				table.insert(ls, SM.G[i])
 			end
 		end
-		t = { tier = 1, mk = 3, ls = ls, sh = {}, st = { cash = 2, stock = 1, sec = 0, mgr = 0 }, add = {}, ab = {}, loy = false, mem = 0, sb = false, pu = 0, pcd = 0, war = 0, wcd = 0, rv = SM.Rival(ci).base, rep = {} }
+		t = { tier = 1, mk = 3, ls = ls, sh = {}, st = { cash = 2, stock = 1, sec = 0, mgr = 0 }, add = {}, ab = {}, loy = false, mem = 0, sb = false, pu = 0, pcd = 0, war = 0, wcd = 0, rv = SM.Rival(ci).base, rep = {}, keep = {} }
 		s.smkt[k] = t
+	end
+	-- web smS: keep-at targets (t.keep), the daily auto-buy limit (t.cap, SM_CAP0 × PRICE) and today's spend (t.abd)
+	if type(t.keep) ~= "table" then
+		-- old Roblox stores refilled every good to the full shelf: keep that as "keep all at max" (web kmax)
+		t.keep = {}
+		for _, g in ipairs(t.ls or {}) do
+			t.keep[g] = SM.Cap(s, ci, t)
+		end
+	end
+	if not (tonumber(t.cap) and t.cap >= 0) then
+		t.cap = math.floor(SM.CAP0 * P(ci) + 0.5)
+	end
+	local day = s.hrs or 0
+	if type(t.abd) ~= "table" or t.abd.d ~= day then
+		t.abd = { d = day, v = 0 }
 	end
 	t.sl = type(t.sl) == "table" and t.sl or {}
 	for j in pairs(JW) do
@@ -39922,8 +41277,13 @@ function SM.Wage(s, ci)
 	return w + (t.loy and SM.LOY_FEE * P(ci) or 0)
 end
 -- top good g up to shelf max: depot first (free), then the market at +5% when auto-buy is on
+-- web smKeepT: the keep-at target, never above the shelf cap
+function SM.KeepT(s, ci, t, g)
+	return math.min(SM.Cap(s, ci, t), math.floor(tonumber((t.keep or {})[g]) or 0))
+end
+-- web smFill: top good g up to its keep target, depot first (free), then the market at +5% if auto-buy is on, within today's cap
 local function fill(s, ci, t, g, buy)
-	local need = SM.Cap(s, ci, t) - (t.sh[g] or 0)
+	local need = SM.KeepT(s, ci, t, g) - (t.sh[g] or 0)
 	if need < 0.01 then
 		return 0
 	end
@@ -39944,15 +41304,82 @@ local function fill(s, ci, t, g, buy)
 	if q < 1 then
 		return 0
 	end
-	local v = Economy.BuyPrice(g) * q * (1 + SM.CT_FEE)
-	if s.cash < v then
+	local day = s.hrs or 0
+	if type(t.abd) ~= "table" or t.abd.d ~= day then
+		t.abd = { d = day, v = 0 }
+	end
+	local left = math.min((tonumber(t.cap) or math.huge) - t.abd.v, s.cash)
+	if left <= 0 then
 		return 0
+	end
+	local unit = Economy.BuyPrice(g) * (1 + SM.CT_FEE)
+	local v = unit * q
+	if v > left then
+		q = math.floor(q * left / v)
+		if q < 1 then
+			return 0
+		end
+		v = unit * q
 	end
 	s.cash -= v
 	t.sh[g] = (t.sh[g] or 0) + q
+	t.abd.v += v
 	return v
 end
 SM.Fill = fill
+-- web smPull / smMgrPull / smMgrAll: a hired store manager keeps on-sale goods with no keep target topped up to the shelf cap from
+-- the depot (free); runs on every shop tick. Returns the units moved.
+function SM.MgrPull(s)
+	local n = 0
+	for k, t in pairs(s.smkt or {}) do
+		local ci = tonumber(k)
+		if ci and SM.Lv(s, ci) > 0 and type(t) == "table" and t.st and (t.st.mgr or 0) > 0 then
+			t = SM.S(s, ci)
+			local inv = (s.inv or {})[tostring(ci)]
+			for _, g in ipairs(t.ls) do
+				if inv and not ((tonumber(t.keep[g]) or 0) > 0) and (inv[g] or 0) > 0 then
+					local q = math.min(inv[g], SM.Cap(s, ci, t) - (t.sh[g] or 0))
+					if q > 0 then
+						inv[g] -= q
+						if inv[g] < 1e-6 then
+							inv[g] = nil
+						end
+						t.sh[g] = (t.sh[g] or 0) + q
+						n += q
+					end
+				end
+			end
+		end
+	end
+	return n
+end
+-- web smEmpty / smEmptyLoss: goods on sale with an empty shelf, and the estimated % of sales lost to them
+function SM.Empty(t)
+	local a = {}
+	for _, g in ipairs(t.ls or {}) do
+		if not (((t.sh or {})[g] or 0) >= 1) then
+			table.insert(a, g)
+		end
+	end
+	return a
+end
+function SM.EmptyLoss(t)
+	local tr, e = SM.TIER[t.tier], #SM.Empty(t)
+	if e == 0 then
+		return 0
+	end
+	local n = #inS(t)
+	local function vf(k)
+		local v = k / tr.slots
+		return 0.35 + 0.85 * v + (v >= 1 and 0.25 or 0)
+	end
+	return math.max(1, math.floor((1 - vf(n) / vf(n + e)) * 100 + 0.5))
+end
+-- web staff caps (smAct staff): cashiers tier.cash × 2 + 2, stockers tier.stock × 2 + 2, security 6, manager 1
+function SM.StaffMax(t, k)
+	local tr = SM.TIER[t.tier]
+	return ({ cash = tr.cash * 2 + 2, stock = tr.stock * 2 + 2, sec = 6, mgr = 1 })[k]
+end
 
 function SM.Hour(s, log)
 	s.hrs = (s.hrs or 0) + 1
@@ -40038,12 +41465,34 @@ function SM.Act(s, ci, a, x, y)
 		return true, SM.MK[t.mk].n .. " prices"
 	elseif a == "staff" then
 		local d = (y == 1) and 1 or -1
-		local max = ({ cash = 20, stock = 12, sec = 4, mgr = 1 })[x]
+		local max = SM.StaffMax(t, x)
 		if not max then
 			return false, "Unknown job"
 		end
 		t.st[x] = math.clamp((t.st[x] or 0) + d, 0, max)
 		return true, "Staff updated"
+	elseif a == "keep" then -- web smAct keep: 0 clears the target
+		if not table.find(t.ls, x) then
+			return false, "Not on sale here"
+		end
+		local v = math.clamp(math.floor(tonumber(y) or 0), 0, SM.Cap(s, ci, t))
+		t.keep[x] = v > 0 and v or nil
+		fill(s, ci, t, x, false)
+		return true, v > 0 and ("Keeping %s at %d"):format(Data.Goods[x].name, v) or "Keep-at target cleared"
+	elseif a == "kmax" then
+		local cp = SM.Cap(s, ci, t)
+		for _, g in ipairs(t.ls) do
+			t.keep[g] = cp
+			fill(s, ci, t, g, false)
+		end
+		return true, ("Keeping all %d on-sale goods at %d"):format(#t.ls, cp)
+	elseif a == "cap" then
+		local v = tonumber(x)
+		if not v or v ~= v or v < 0 or v > 1e12 then
+			return false, "Bad amount"
+		end
+		t.cap = math.floor(v + 0.5)
+		return true, ("Auto-buy limit set to %s a day"):format(money(t.cap))
 	elseif a == "add" then
 		for _, ad in ipairs(SM.ADD) do
 			if ad.k == x and not t.add[x] then
@@ -40182,7 +41631,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -40742,7 +42191,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -41083,7 +42532,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -41777,7 +43226,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -42604,7 +44053,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -42715,7 +44164,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -43357,7 +44806,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -43549,11 +44998,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="95">
+  <Item class="ServerScriptService" referent="96">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="96">
+    <Item class="Script" referent="97">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -43847,6 +45296,7 @@ local function load(player)
 	end
 	s.fleet = s.fleet or {}
 	Fleet.Mig(s) -- web fupMig: old fleet-wide upgrade levels move onto each vehicle once
+	s.aline = nil -- web: Auto-line is off after every load (S.aline = false); switch it on again in the app
 	-- drop anything no longer on Roblox (alcohol and drug items were removed 2026-12-16)
 	do
 		local keep = {}
@@ -43952,22 +45402,7 @@ local function notice(player, text)
 end
 
 local function sellGood(s, good, qty, ci)
-	if Data.Goods[good] and Data.Goods[good].gov then
-		return 0 -- government-only goods (orbital launches) can't be sold on any market
-	end
-	local inv = Fleet.Inv(s, ci)
-	qty = math.min(qty, inv[good] or 0)
-	if qty <= 0 then
-		return 0
-	end
-	local money = Economy.SellPrice(good, Data.Cities[ci]) * qty
-	inv[good] -= qty
-	if inv[good] < 1e-6 then
-		inv[good] = nil
-	end
-	s.cash += money
-	More.mods.baz.Sale(s, good, money)
-	return money
+	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci)
 end
 
 -- Actions from the phone UI ----------------------------------------------------
@@ -44005,32 +45440,7 @@ function handlers.build(player, s, opKey, cityIndex)
 	return true, ("Built %s in %s"):format(op.name, city.name)
 end
 
--- Retail (buy, upgrade, sell shops; like data-buy / data-up / data-sell on the web Business tab).
-function handlers.buyshop(player, s, key, ci)
-	do
-		local why = tonumber(ci) and Data.Cities[tonumber(ci)] and Travel.Here(s, tonumber(ci))
-		if why then
-			return false, why
-		end
-	end
-	local b, c = Retail.ByKey[key], Data.Cities[ci]
-	if not (b and c) then
-		return false, "Unknown business"
-	end
-	s.shops = s.shops or {}
-	local why = Retail.Block(b, c, ci, s)
-	if why ~= "" then
-		return false, why
-	end
-	local p = Retail.Cost(b, c)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
-	s.nextId += 1
-	return true, ("Opened %s in %s"):format(b.name, c.name)
-end
+require(Shared:WaitForChild("Sites")).Install(handlers) -- shop, land and logistics-center handlers (Shared/Sites.lua)
 -- sound settings: m = sound effects off, mu = music off
 function handlers.snd(player, s, k)
 	if k ~= "m" and k ~= "mu" then
@@ -44045,139 +45455,6 @@ function handlers.tut(player, s)
 	s.tut = 1
 	return true
 end
-function handlers.upshop(player, s, id)
-	for _, x in ipairs(s.shops or {}) do
-		if x.id == id then
-			local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
-			if x.level >= Retail.MAXLV then
-				return false, "Already max level"
-			end
-			local p = math.floor(Retail.UpCost(b, c, x.level) * (x.cm or 1) + 0.5)
-			if s.cash < p then
-				return false, "Not enough cash"
-			end
-			s.cash -= p
-			x.level += 1
-			More.mods.baz.Spend(s, p)
-			return true, ("%s upgraded to level %d"):format(b.name, x.level)
-		end
-	end
-	return false, "Business not found"
-end
-function handlers.sellshop(player, s, id)
-	for i, x in ipairs(s.shops or {}) do
-		if x.id == id then
-			local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) * (x.cm or 1) + 0.5)
-			s.cash += v
-			table.remove(s.shops, i)
-			return true, ("Sold %s for $%d"):format(Retail.ByKey[x.k].name, v)
-		end
-	end
-	return false, "Business not found"
-end
-
--- Staff, supplies, rivals, renting land.
-local function shopById(s, id)
-	for _, x in ipairs(s.shops or {}) do
-		if x.id == id then
-			return x
-		end
-	end
-	return nil
-end
-function handlers.staff(player, s, id)
-	local x = shopById(s, id)
-	if not x then
-		return false, "Business not found"
-	end
-	x.nostaff = not x.nostaff or nil
-	return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you live in this city." or "Staff hired. Wages start now."
-end
-function handlers.restock(player, s, id, hours)
-	local x = shopById(s, id)
-	if not (x and Retail.SUP[x.k]) then
-		return false, "Nothing to stock"
-	end
-	local c = Data.Cities[x.city]
-	local q = math.ceil(Retail.UseRate(x, c) * math.clamp(tonumber(hours) or 12, 1, 72))
-	local cost = q * Retail.UnitCost(x, c)
-	if s.cash < cost then
-		return false, "Not enough cash"
-	end
-	s.cash -= cost
-	x.stock = (x.stock or 0) + q
-	return true, ("Bought %d %s for $%d"):format(q, Retail.SUP[x.k].u, math.floor(cost))
-end
-function handlers.autostock(player, s, id)
-	local x = shopById(s, id)
-	if not x then
-		return false, "Business not found"
-	end
-	x.auto = not x.auto or nil
-	return true, x.auto and "Auto-restock on (+10% fee)" or "Auto-restock off"
-end
-function handlers.buyout(player, s, ci, idx)
-	local c = Data.Cities[ci]
-	local r = Retail.Rivals(s)[tonumber(idx)]
-	if not (c and r) then
-		return false, "Unknown rival"
-	end
-	local at
-	for i, x in ipairs(r.cities) do
-		if x == ci then
-			at = i
-		end
-	end
-	if not at then
-		return false, "They're not in this city"
-	end
-	local k = Retail.BuyoutCost(c, s)
-	if s.cash < k then
-		return false, "Not enough cash"
-	end
-	s.cash -= k
-	table.remove(r.cities, at)
-	return true, ("Bought out %s in %s"):format(Retail.RIVALS[tonumber(idx)].n, c.name)
-end
-function handlers.leaseland(player, s, cityIndex, zone, size)
-	local c = Data.Cities[cityIndex]
-	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
-		return false, "Unknown plot"
-	end
-	-- web bizBlock: land path too (uninhabitable or being rebuilt city)
-	do
-		local why = require(Shared:WaitForChild("Civil")).Block(s, cityIndex)
-		if why ~= "" then
-			return false, why
-		end
-	end
-	s.plots = s.plots or {}
-	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
-		return false, "You own the maximum number of sites"
-	end
-	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size, lease = true })
-	Fleet.EnsureWh(s, cityIndex)
-	s.nextId += 1
-	return true, ("Renting %d ha of %s in %s"):format(Economy.LAND[size][2], string.lower(Economy.ZONE[zone].n), c.name)
-end
-function handlers.ownland(player, s, id)
-	for _, list in ipairs({ s.plots or {}, s.biz }) do
-		for _, p in ipairs(list) do
-			if p.id == id and p.lease then
-				local price = Economy.PlotPrice(Data.Cities[p.city], p.zone or "farm", p.size)
-				if s.cash < price then
-					return false, "Not enough cash"
-				end
-				s.cash -= price
-				p.lease = nil
-				return true, "Land bought. No more rent."
-			end
-		end
-	end
-	return false, "Not rented land"
-end
-
--- Stocks and coins (trade()).
 function handlers.trade(player, s, sym, amt)
 	local a = Market.ByS[sym]
 	amt = tonumber(amt)
@@ -44265,9 +45542,6 @@ function handlers.buyveh(player, s, key, ci, n)
 	if not (V and c) then
 		return false, "Unknown vehicle"
 	end
-	if V.cls == "ship" and (c.size or 3) < 3 then
-		return false, "Ships need a size 3+ port city"
-	end
 	if s.cash < V.cost * n then
 		return false, "Not enough cash"
 	end
@@ -44311,6 +45585,9 @@ end
 -- web fxService / vsvcall (index.html 11816, 12099-12100): the fee comes from the saved condition, never from the client
 function handlers.vsvc(player, s, id)
 	return Fleet.Service(s, id)
+end
+function handlers.vupall(player, s) -- web fupMaxAll
+	return Fleet.MaxAll(s)
 end
 function handlers.vsvcall(player, s)
 	return Fleet.ServiceAll(s)
@@ -44456,19 +45733,6 @@ function handlers.firemgr(player, s, ci)
 	s.mgr[tostring(ci)] = nil
 	return true, "Manager fired. No refund."
 end
-function handlers.crew(player, s, id)
-	local b
-	for _, x in ipairs(s.biz) do
-		if x.id == tonumber(id) then
-			b = x
-		end
-	end
-	if not b then
-		return false, "Site not found"
-	end
-	b.nocrew = not b.nocrew or nil
-	return true, b.nocrew and "Crew let go. The site only works (40%) while you live in this city." or "Crew hired. Full output."
-end
 function handlers.hqhide(player, s, lv)
 	lv = tonumber(lv)
 	if not lv or lv < 0 or lv > 3 then
@@ -44482,126 +45746,13 @@ function handlers.hqhide(player, s, lv)
 	return true, ("Hiding %d%% of income"):format(HQ.EVADE.lv[t.hide + 1] * 100)
 end
 
--- Land (buy a zoned plot, then build an operation on it).
-function handlers.buyplot(player, s, cityIndex, zone, size)
-	do
-		local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
-		if why then
-			return false, why
-		end
-	end
-	if tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] then
-		local why = require(Shared:WaitForChild("Civil")).Block(s, tonumber(cityIndex))
-		if why ~= "" then
-			return false, why
-		end
-	end
-	local c = Data.Cities[cityIndex]
-	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
-		return false, "Unknown plot"
-	end
-	s.plots = s.plots or {}
-	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
-		return false, "You own the maximum number of sites"
-	end
-	local p = Economy.PlotPrice(c, zone, size)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size })
-	Fleet.EnsureWh(s, cityIndex)
-	s.nextId += 1
-	return true, ("Bought %s (%s, %d ha) in %s"):format(Economy.ZONE[zone].n, Economy.LAND[size][1], Economy.LAND[size][2], c.name)
-end
-function handlers.buildsite(player, s, plotId, opKey)
-	local op = Economy.OpByKey[opKey]
-	for i, pl in ipairs(s.plots or {}) do
-		if pl.id == plotId then
-			local c = Data.Cities[pl.city]
-			do
-				local why = require(Shared:WaitForChild("Civil")).Block(s, pl.city)
-				if why ~= "" then
-					return false, why
-				end
-			end
-			if not (op and Economy.ZONE[pl.zone].cats[op.cat]) then
-				return false, "That can't be built on this land"
-			end
-			if op.tech and not Research.Has(s, op.tech) then
-				local t = Research.ByKey[op.tech]
-				return false, "Needs research: " .. (t and t.name or op.tech)
-			end
-			if pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit) then
-				return false, "No " .. op.deposit .. " deposit here"
-			end
-			do -- web site build: uranium needs the World Council nuclear licence (nlcNeed)
-				local why = Economy.NlcWhy(op, s, Economy.IsDev(player))
-				if why then
-					return false, why
-				end
-			end
-			local cost = math.floor(op.cost * Economy.LAND[pl.size][2] + 0.5)
-			if s.cash < cost then
-				return false, "Not enough cash"
-			end
-			s.cash -= cost
-			table.remove(s.plots, i)
-			table.insert(s.biz, { id = pl.id, op = opKey, city = pl.city, level = 1, size = pl.size, zone = pl.zone, reg = pl.reg, lease = pl.lease })
-			return true, ("Built %s on your %s in %s"):format(op.name, string.lower(Economy.LAND[pl.size][1]), c.name)
-		end
-	end
-	return false, "Plot not found"
-end
-function handlers.sellplot(player, s, plotId)
-	for i, pl in ipairs(s.plots or {}) do
-		if pl.id == plotId then
-			local v = pl.lease and 0 or math.floor(Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75)
-			s.cash += v
-			table.remove(s.plots, i)
-			return true, "Land sold for $" .. v
-		end
-	end
-	return false, "Plot not found"
-end
-
-function handlers.upgrade(player, s, id)
-	for _, b in ipairs(s.biz) do
-		if b.id == id then
-			if (b.level or 1) >= (b.size and Economy.SITE_MAXLV or 10) then
-				return false, "Already max level"
-			end
-			local cost = Economy.UpgradeCost(b)
-			if s.cash < cost then
-				return false, "Not enough cash"
-			end
-			s.cash -= cost
-			b.level = (b.level or 1) + 1
-			return true, "Upgraded to level " .. b.level
-		end
-	end
-	return false, "Business not found"
-end
-
-function handlers.demolish(player, s, id)
-	for i, b in ipairs(s.biz) do
-		if b.id == id then
-			local refund = math.floor(Economy.Value(b) * 0.3)
-			s.cash += refund
-			table.remove(s.biz, i)
-			return true, "Sold for $" .. refund
-		end
-	end
-	return false, "Business not found"
-end
-
 function handlers.sell(player, s, good, qty, ci)
 	if type(qty) ~= "number" or qty ~= qty or not Data.Cities[ci] then
 		return false, "Bad amount"
 	end
 	local money = sellGood(s, good, qty, ci)
 	if money <= 0 then
-		return false, "Nothing to sell"
+		return false, require(Shared:WaitForChild("Sites")).GovWhy(s, good, ci) or "Nothing to sell"
 	end
 	return true, ("Sold for $%d"):format(money)
 end
@@ -44630,109 +45781,6 @@ function handlers.sm(player, s, ci, a, x, y)
 		return false, "Pick a city"
 	end
 	return Supermarket.Act(s, ci, a, x, y)
-end
-function handlers.lcbuy(player, s, ci)
-	if not Data.Cities[ci] or LC.Get(s, ci) then
-		return false, "Already open"
-	end
-	local p = LC.Cost(ci)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	s.lc = s.lc or {}
-	s.lc[tostring(ci)] = { lv = 1, inv = {}, rx = true, upg = {} }
-	Fleet.EnsureWh(s, ci, true)
-	return true, "Logistics center open in " .. Data.Cities[ci].name
-end
-function handlers.lcup(player, s, ci)
-	local L = LC.Get(s, ci)
-	if not L then
-		return false, "No logistics center here"
-	end
-	local p = LC.UpCost(ci, L.lv)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	L.lv += 1
-	return true, ("Expanded to level %d"):format(L.lv)
-end
-function handlers.lcupg(player, s, ci, k)
-	local L, u = LC.Get(s, ci), LC.UPGK[k]
-	if not (L and u) then
-		return false, "Unknown upgrade"
-	end
-	local t = L.upg[k] or 0
-	if t >= u.max then
-		return false, "Fully upgraded"
-	end
-	local p = LC.UpgCost(ci, k, t)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	L.upg[k] = t + 1
-	return true, "Installed " .. string.lower(u.n)
-end
--- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
-function handlers.lcoffice(player, s, ci, act, k, x, z)
-	local L = LC.Get(s, ci)
-	if not L then
-		return false, "No logistics center here"
-	end
-	return require(Shared:WaitForChild("OfficeShop")).Act(s, L, act, k, x, z)
-end
-function handlers.lcflag(player, s, ci, f)
-	local L = LC.Get(s, ci)
-	if not L or (f ~= "rx" and f ~= "ax") then
-		return false, "No logistics center here"
-	end
-	if f == "rx" then
-		L.rx = L.rx == false
-	else
-		L.ax = not L.ax or nil
-	end
-	return true, "Updated"
-end
--- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell a share f (web: 25% or all) from the center
-function handlers.lcmove(player, s, ci, g, dir, f)
-	local L = LC.Get(s, ci)
-	if not L or not Data.Goods[g] then
-		return false, "No logistics center here"
-	end
-	local inv = Fleet.Inv(s, ci)
-	if dir == "in" then
-		local q = math.min(inv[g] or 0, math.floor(LC.Room(s, ci) / Fleet.Tpu(g)))
-		if not (q >= 1) then
-			return false, "The logistics center is full"
-		end
-		inv[g] -= q
-		if inv[g] < 1e-6 then
-			inv[g] = nil
-		end
-		L.inv[g] = (L.inv[g] or 0) + q
-		return true, ("Moved %d into the logistics center"):format(q)
-	elseif dir == "out" then
-		local q = math.min(L.inv[g] or 0, math.floor(Fleet.Room(s, ci) / Fleet.Tpu(g)))
-		if not (q >= 1) then
-			return false, "The depot is full"
-		end
-		LC.Sub(L, g, q)
-		inv[g] = (inv[g] or 0) + q
-		return true, ("Moved %d to the depot"):format(q)
-	elseif dir == "sell" then
-		-- web lcSell (data-f .25 / 1): the server picks the share and the price; goods out and cash in happen together in LC.Sell
-		if f ~= nil and f ~= 0.25 and f ~= 1 then
-			return false, "Bad amount"
-		end
-		local v, msg = LC.Sell(s, ci, g, (L.inv[g] or 0) * (f or 1))
-		if v > 0 then
-			More.mods.baz.Sale(s, g, v)
-		end
-		return v > 0, msg
-	end
-	return false, "Bad move"
 end
 function handlers.hire(player, s, i, from, to, g, q)
 	if type(q) ~= "number" or q ~= q or not Data.Cities[from] or not Data.Cities[to] or not Data.Goods[g] then
@@ -44906,6 +45954,12 @@ function handlers.buy(player, s, good, qty, ci)
 	end
 	if g.gov then
 		return false, "Only governments buy orbital launches"
+	end
+	if good == "uranium" then -- web action buy: market uranium needs the nuclear licence (nlcNeed)
+		local why = require(Shared:WaitForChild("Intel")).NlcNeed(s, Economy.IsDev(player))
+		if why then
+			return false, why
+		end
 	end
 	local cost = Economy.BuyPrice(good) * qty
 	if s.cash < cost then
@@ -45278,6 +46332,7 @@ task.spawn(function()
 				OB.Tick(s, obLog)
 				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), inc = Bank.IncomeHr(s) })
 				UG.Tick(s, obLog)
+				require(Shared:WaitForChild("Sites")).Tick(s, obLog)
 				for _, line in ipairs(obLog) do
 					logLine(s, line)
 					notice(player, line)
@@ -46249,9 +47304,10 @@ task.spawn(function()
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s, Economy.IsDev(player))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s, Economy.IsDev(player))
 				up *= (opd and Research.Up(s, opd) or 1) * More.mods.baz.UpMult(s)
-				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
+				-- web runIndustry (index.html:1656) output = effHa*thr*ievM*crewF: no govMult/siteLaw on site output
+				upkeep += up -- web indUpkeep: no wage law or staff bonus on sites; siteLaw is on the sale price (Sites.SellGood)
 			end
 			-- auto-sell is per city depot and needs an HQ in that country; 3% handling cut (web S.auto)
 			for ci, gs in pairs(s.auto or {}) do
@@ -47672,7 +48728,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="97">
+    <Item class="ModuleScript" referent="98">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -48215,15 +49271,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="98">
+  <Item class="StarterPlayer" referent="99">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="99">
+    <Item class="StarterPlayerScripts" referent="100">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="100">
+      <Item class="LocalScript" referent="101">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -49050,12 +50106,20 @@ local function bizList(parent, filterCity)
 					act("upgrade", b.id)
 				end)
 			end
-			pill(br, "Sell", "ghost", function()
+			pill(br, b.size and "Demolish (30% back)" or "Sell", "ghost", function()
 				act("demolish", b.id)
 			end)
 			pill(br, b.nocrew and "Hire crew" or "Let crew go", b.nocrew and "solid" or "chip", function()
 				act("crew", b.id)
 			end)
+			if b.size then -- web Pause / Resume
+				pill(br, b.paused and "Resume" or "Pause", "chip", function()
+					act("sitepause", b.id)
+				end)
+			end
+			if b.why then -- web s.why: why a site is stopped (uninhabitable, no licence, paused, no crew)
+				text(r, "Stopped: " .. b.why, 12, T.bad, BOLD, 6)
+			end
 			local ie = (state.iev or {})[tostring(b.city)]
 			if ie and World.IEV[ie.t] and World.IEV[ie.t].cats[op.cat] then
 				text(r, ("%s here: output ×%s for %d more h"):format(World.IEV[ie.t].n, tostring(World.IEV[ie.t].m), ie.d), 12, World.IEV[ie.t].m >= 1 and T.good or T.bad, BOLD, 5)
@@ -49066,7 +50130,7 @@ local function bizList(parent, filterCity)
 				end)
 			end
 			if b.nocrew then
-				text(r, "No crew: 40% output only while you live here, 20% upkeep.", 12, T.bad, SANS, 6)
+				text(r, "No crew: 40% output only while you are in this city, 20% upkeep.", 12, T.bad, SANS, 6)
 			end
 			if not filterCity then
 				pill(br, "City", "chip", function()
@@ -49136,7 +50200,7 @@ shopRows = function(parent, filterCity, order)
 				act("staff", x.id)
 			end)
 			if x.nostaff and not Retail.TENANT[x.k] then
-				text(r, "No staff: opens (up to 60%) only while you live here. Wages 25%.", 12, T.bad, SANS, 6)
+				text(r, "No staff: opens (up to 60%) only while you are in this city. Wages 25%.", 12, T.bad, SANS, 6)
 			end
 			if Retail.SUP[x.k] then
 				local S, rate = Retail.SUP[x.k], Retail.UseRate(x, c)
@@ -49345,7 +50409,19 @@ local function shopPage(parent, ci)
 				pill(r5, ("%s%s"):format(Data.Goods[g].name, isOn and (" " .. math.floor(t.sh[g] or 0)) or ""), isOn and "chipOn" or "chip", sm("good", g))
 				if isOn then
 					pill(r5, t.ab[g] and "⟳ on" or "⟳", t.ab[g] and "chipOn" or "ghost", sm("ab", g))
+					-- web keep-at target: tap cycles off -> half shelf -> full shelf
+					pill(r5, "keep " .. (SM.KeepT(state, ci, t, g) > 0 and SM.KeepT(state, ci, t, g) or "off"), SM.KeepT(state, ci, t, g) > 0 and "chipOn" or "ghost", sm("keep", g, SM.KeepT(state, ci, t, g) <= 0 and math.floor(SM.Cap(state, ci, t) / 2) or SM.KeepT(state, ci, t, g) < SM.Cap(state, ci, t) and SM.Cap(state, ci, t) or 0))
 				end
+			end
+		end
+		do -- web kmax, the daily auto-buy limit (t.cap / t.abd) and the empty-shelf alert (smEmpty / smEmptyLoss)
+			local r6 = buttonRow(parent, 169)
+			pill(r6, "Keep all at max", "chip", sm("kmax"))
+			pill(r6, ("Auto-buy limit %s/day (spent %s) ÷2"):format(money(t.cap or 0), money((t.abd or {}).v or 0)), "chip", sm("cap", math.floor((t.cap or 0) / 2)))
+			pill(r6, "×2", "chip", sm("cap", math.max(1000, (t.cap or 0) * 2)))
+			local em = SM.Empty(t)
+			if #em > 0 then
+				text(parent, ("⚠ %d on-sale goods have empty shelves: about %d%% of sales lost. Set keep-at targets or hire a store manager to refill from the depot."):format(#em, SM.EmptyLoss(t)), 12, T.bad, BOLD, 169)
 			end
 		end
 	end
@@ -49361,7 +50437,7 @@ local function shopPage(parent, ci)
 				local r = row(parent, n)
 				local why = RE.Why(state, pj)
 				if pj.done then
-					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state))), 14, T.own, BOLD, 1)
+					text(r, ("%s %s · level %d · %s/hr rent%s"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state)), select(2, RE.Delays(pj)) >= 1 and (" · built with %d h of delays"):format(math.floor(select(2, RE.Delays(pj)) + 0.5)) or ""), 14, T.own, BOLD, 1)
 				else
 					local st = RE.Stages(pj)[pj.s]
 					local extra = ""
@@ -49376,6 +50452,11 @@ local function shopPage(parent, ci)
 						extra = " · 💰 needs " .. money(RE.Quote(state, pj).v)
 					elseif why == "strike" then
 						extra = " · 🪧 crews on strike"
+					else -- web skyHtml WHY: rad, storm, or building
+						extra = " · " .. RE.WHY[why]
+					end
+					if RE.Delays(pj) ~= "" then
+						extra ..= " · delays: " .. RE.Delays(pj)
 					end
 					text(r, ("%s %s · %s %d%%%s"):format(Tt.i, Tt.n, st.n, math.floor(pj.p * 100), extra), 14, T.ink, BOLD, 1)
 				end
@@ -49407,12 +50488,24 @@ local function shopPage(parent, ci)
 	end
 	if nShops > 0 then
 		section(parent, "Open another", 200)
+		do -- web sellAll: sell every business here (+50% of the manager's cost); tap twice to confirm
+			local armed = sheetBody:GetAttribute("sellArm") == ci
+			pill(buttonRow(parent, 200), armed and "Tap again to confirm sale" or ("Sell everything in " .. c.name), "ghost", function()
+				if armed then
+					sheetBody:SetAttribute("sellArm", nil)
+					act("sellcity", ci)
+				else
+					sheetBody:SetAttribute("sellArm", ci)
+					render()
+				end
+			end)
+		end
 	else
 		section(parent, "Open a business in " .. c.name, 200)
 	end
 	for i, b in ipairs(Data.Biz) do
 		local why = Retail.Block(b, c, ci, state)
-		local p = Retail.Cost(b, c)
+		local p = Retail.XCost(b, c, state, ci)
 		local est = Retail.Profit({ k = b.key, city = ci, level = 1 }, state, HQ.Mult(state, ci))
 		local r = row(parent, 200 + i)
 		text(r, b.name, 15, why ~= "" and T.muted or T.ink, BOLD, 1)
@@ -49425,6 +50518,14 @@ local function shopPage(parent, ci)
 				sheetBody:SetAttribute("buyH", sheetBody.AbsoluteCanvasSize.Y)
 				act("buyshop", b.key, ci)
 			end)
+			if Retail.Count(state, ci, b.key) > 0 then -- web buyN: +5 to +25
+				local br5 = buttonRow(r, 5)
+				for _, k in ipairs({ 5, 10, 15, 20, 25 }) do
+					pill(br5, "+" .. k, "chip", function()
+						act("buyshopn", b.key, ci, k)
+					end)
+				end
+			end
 		end
 	end
 end
@@ -49544,7 +50645,7 @@ local function fleetSection(parent, ci, order)
 		text(r, (tr.i > 1 and ("Perks: hire fees -%d%% · +%d shipment slots · service -%d%%"):format(math.floor(tr.disc * 100 + 0.5), tr.jobs, math.floor(tr.sv * 100 + 0.5)) or "Haul goods with your own vehicles to earn perks") .. (nx and (" · next: fees -%d%%, +%d slots"):format(math.floor(nx.disc * 100 + 0.5), nx.jobs) or ""), 12, T.muted, SANS, 2)
 		local band = fm < 0.85 and "cheap" or fm < 1.2 and "normal" or fm < 1.6 and "high" or "very high"
 		local spark = {}
-		for i = math.max(1, #W.h - 11), #W.h do
+		for i = math.max(1, #W.h - 23), #W.h do -- web fxSpark: 24 points
 			table.insert(spark, ("%.2f"):format(W.h[i]))
 		end
 		text(r, ("Fuel price index %.2fx%s · fuel is %s · applies to running costs and part of hire fees"):format(fm, W.ev and (W.ev.up and " · SPIKE" or " · CRASH") or "", band), 13, W.ev and (W.ev.up and T.bad or T.good) or T.ink, BOLD, 3)
@@ -49556,6 +50657,9 @@ local function fleetSection(parent, ci, order)
 				act("vsvcall")
 			end)
 		end
+		pill(buttonRow(r, 8), "Max upgrades on all trucks", "chip", function() -- web fupMaxAll
+			act("vupall")
+		end)
 	end
 	section(parent, "Vehicles here", order)
 	local n = 0
@@ -49567,7 +50671,7 @@ local function fleetSection(parent, ci, order)
 			if v.arr then
 				text(r, ("%s #%d · arriving in %.1f h%s"):format(V.name, v.id, math.max(0, v.arr - os.time()) / 3600, v.cargo and (" with " .. math.floor(v.cargo.q) .. " " .. Data.Goods[v.cargo.g].name) or ""), 14, T.muted, BOLD, 1)
 			else
-				text(r, ("%s #%d · %s t · %d km/day · %d%% condition%s"):format(V.name, v.id, math.floor(V.cap * Fleet.M(v, "cap")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), math.floor(Fleet.Cond(v)), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, Fleet.Cond(v) < 40 and T.bad or T.ink, BOLD, 1)
+				text(r, ("%s #%d · %s t · %d km/day · %d%% condition%s"):format(V.name, v.id, math.floor(Fleet.CapU(v, "steel", state) * Fleet.Tpu("steel")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), math.floor(Fleet.Cond(v)), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name .. (Fleet.RouteWhy(state, v) and (" · " .. Fleet.RouteWhy(state, v)) or "")) or ""), 14, Fleet.Cond(v) < 40 and T.bad or T.ink, BOLD, 1)
 				local br = buttonRow(r, 2)
 				-- web vsvc: service back to 100% (the server prices it)
 				local fee = Fleet.Fee(state, v)
@@ -49654,8 +50758,8 @@ local function fleetSection(parent, ci, order)
 					if sendTo then
 						local q = sendGood and math.min(Fleet.CapU(v, sendGood, state), Fleet.Inv(state, ci)[sendGood] or 0) or 0
 						local km = Fleet.Km(c, Data.Cities[sendTo])
-						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0))
-						text(r, ("%.1f h trip · fuel %s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel)), 12, T.ink, MONO, 7)
+						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0), state, ci, sendTo)
+						text(r, ("%.1f h trip · fuel %s%s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel), HQ.Ship(state, ci, sendTo) < 1 and " (HQ link −25%)" or ""), 12, T.ink, MONO, 7)
 						local gb = buttonRow(r, 8)
 						pill(gb, "Go", "solid", function()
 							act("sendveh", v.id, sendTo, sendGood)
@@ -49776,6 +50880,9 @@ local function depotList(parent, cityIndex)
 			pill(br, L.ax and "Auto-expand on" or "Auto-expand off", L.ax and "chipOn" or "chip", function()
 				act("lcflag", cityIndex, "ax")
 			end)
+			pill(br, used >= 0.05 and "Sell (empty it first)" or ("Sell center · " .. money(LC.SellV(state, cityIndex))), "ghost", function()
+				act("lcsell", cityIndex)
+			end)
 			local ur = buttonRow(parent, 4)
 			for _, u in ipairs(LC.UPG) do
 				local t = L.upg[u.k] or 0
@@ -49795,6 +50902,10 @@ local function depotList(parent, cityIndex)
 				local b2 = buttonRow(rr, 2)
 				pill(b2, "To depot", "chip", function()
 					act("lcmove", cityIndex, g, "out")
+				end)
+				-- web Warehouse Manager keep-at target: tap keeps today's amount, tap again clears it
+				pill(b2, (L.keep or {})[g] and ("Keep " .. qty(L.keep[g]) .. " ✕") or "Keep at this level", (L.keep or {})[g] and "chipOn" or "chip", function()
+					act("lckeep", cityIndex, g, (L.keep or {})[g] and 0 or math.floor(q))
 				end)
 				if Data.Goods[g] and not Data.Goods[g].gov then -- web lcSell: 25% or all, at the live price
 					pill(b2, "Sell 25%", "chip", function()
@@ -49928,7 +51039,11 @@ local function depotList(parent, cityIndex)
 			local r = row(parent, 3 + i)
 			itemPreview(r, g)
 			text(r, ("%s · %s"):format(Data.Goods[g].name, qty(n)), 15, T.ink, BOLD, 1)
-			text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city)), city.name, money(Economy.SellPrice(g, city) * n)), 12, T.muted, SANS, 2)
+			if Data.Goods[g].gov then -- web govOK: fixed price to government buyers (size 4+, Defense contractor licence, HQ)
+				text(r, require(Shared:WaitForChild("Sites")).GovWhy(state, g, cityIndex) or ("Government buyers pay %s each · %s total"):format(money(Data.Goods[g].price), money(Data.Goods[g].price * n)), 12, T.muted, SANS, 2)
+			else -- web sellGood: × siteLaw (tariff law, war) on the sale price
+				text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city) * Gov.SiteLaw(state, city)), city.name, money(Economy.SellPrice(g, city) * Gov.SiteLaw(state, city) * n)), 12, T.muted, SANS, 2)
+			end
 			local br = buttonRow(r, 3)
 			pill(br, "Sell all", "solid", function()
 				act("sell", g, n, cityIndex)
@@ -51512,11 +52627,49 @@ local function renderPhone(target, appKey, plain)
 			if l then
 				text(body, ("Last month: profit %s (income %s, costs %s, written off %s) · +%d / −%d customers"):format(money(l.p), money(l.inc), money(l.exp), money(l.wo or 0), l.add, l.lose), 12, l.p >= 0 and T.good or T.bad, SANS, 3)
 			end
-			text(body, ("A bank month is 15 minutes. Profit account %s (half of each profitable month)."):format(money(o.pacct or 0)), 12, T.muted, SANS, 4)
+			text(body, ("A bank month is 15 minutes. Profit account %s (%d%% of each profitable month)."):format(money(o.pacct or 0), (o.psweep or 0.5) * 100), 12, T.muted, SANS, 4)
 			local br = buttonRow(body, 5)
 			pill(br, "Withdraw profit", "solid", function()
 				act("ob", "pwd")
 			end)
+			do -- web obHealth, obPWd(v), obPBack, obpsw, obPull / obRepay, obauto, obnf, the default log
+				local hs = OB.Health(state)
+				text(body, ("Health %d/100%s"):format(hs.s, #hs.why > 0 and (" · " .. table.concat(hs.why, " · ")) or ""), 12, hs.s >= 70 and T.good or hs.s >= 40 and T.ink or T.bad, BOLD, 4)
+				local pr = buttonRow(body, 5)
+				pill(pr, "Withdraw half", "chip", function()
+					act("ob", "pwd", (o.pacct or 0) / 2)
+				end)
+				pill(pr, "Profit → reserves", "chip", function()
+					act("ob", "pback")
+				end)
+				for _, v in ipairs({ 0, 0.25, 0.5, 1 }) do
+					pill(pr, (v > 0 and ("Sweep %d%%"):format(v * 100) or "Sweep off"), (o.psweep or 0.5) == v and "chipOn" or "chip", function()
+						act("ob", "psweep", v)
+					end)
+				end
+				local pr2 = buttonRow(body, 5)
+				pill(pr2, "Borrow $1M from reserves", "ghost", function()
+					act("ob", "pull", 1e6)
+				end)
+				if (o.owed or 0) > 0 then
+					pill(pr2, "Repay founder loan " .. money(o.owed), "ghost", function()
+						act("ob", "repay")
+					end)
+				end
+				pill(pr2, o.autoCut == 0 and "Auto-cancel: off" or "Auto-cancel: on", o.autoCut == 0 and "chip" or "chipOn", function()
+					act("ob", "autocut")
+				end)
+				for _, k in ipairs(OB.NF) do
+					pill(pr2, (o.nf and o.nf[k[1]] == 0) and ("🔕 " .. k[2]) or ("🔔 " .. k[2]), (o.nf and o.nf[k[1]] == 0) and "ghost" or "chip", function()
+						act("ob", "nf", k[1])
+					end)
+				end
+				local dl = o.dlog or {}
+				if #dl > 0 then
+					local last = dl[#dl]
+					text(body, ("Defaults so far: %d logged · last: %s, %s %s (month %d)"):format(#dl, last.n, money(last.bal), last.src, last.m or 0), 12, T.muted, SANS, 5)
+				end
+			end
 			pill(br, (o.mg and o.mg.on) and ("Margin desk on · %s lent · %d%%"):format(money(o.mg.book or 0), OB.MG.rates[o.mg.r or 2] * 100) or "Margin desk off", (o.mg and o.mg.on) and "chip" or "ghost", function()
 				act("ob", "mgon")
 			end)
@@ -51677,6 +52830,17 @@ local function renderPhone(target, appKey, plain)
 					table.insert(dots, ('<font color="#%s">▮</font>'):format(v > 0 and "4ade80" or v == 0 and "fbbf24" or "f87171"))
 				end
 				text(body, ("%s · %s left · %.2f%%%s%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or "", #dots > 0 and ("  " .. table.concat(dots)) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
+				if x.st == "late" then -- web obRevoke / obRevokeCust
+					local rv = buttonRow(body, n)
+					pill(rv, "Cancel loan", "ghost", function()
+						act("ob", "rev", "l", x.id)
+					end)
+					if x.cid then
+						pill(rv, "Close customer", "ghost", function()
+							act("ob", "revc", x.cid)
+						end)
+					end
+				end
 			end
 		end
 	elseif app == "ug" then
@@ -53848,6 +55012,10 @@ do
 			openPresPC()
 			return
 		end
+		if a == "lcjob" then -- web lcJobDone: the forklift job board pays a job and ships a pallet
+			act("lcjob", Interior.lcCity)
+			return
+		end
 		if a == "exit" then
 			Interior.Exit()
 			if roomUI.gui then
@@ -55354,12 +56522,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="101">
+  <Item class="Workspace" referent="102">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="102">
+    <Item class="Part" referent="103">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -55386,7 +56554,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="103">
+    <Item class="SpawnLocation" referent="104">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

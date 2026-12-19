@@ -145,6 +145,22 @@ function RE.Why(s, pj, t)
 	end
 	return ""
 end
+-- web skyHtml WHY texts and the delay line (pj.dh: weather / strikes / war hours)
+RE.WHY = { rad = "☢ Halted: the city is uninhabitable", funds = "💰 Waiting for funds", mats = "🧱 Waiting for materials in this depot", strike = "🪧 Crews on strike", storm = "⛈ Storm: outdoor work stopped", [""] = "🏗 Building" }
+function RE.Delays(pj)
+	local d = dh(pj)
+	local a = {}
+	if d.w >= 1 then
+		table.insert(a, ("weather %d h"):format(math.floor(d.w + 0.5)))
+	end
+	if d.s >= 1 then
+		table.insert(a, ("strikes %d h"):format(math.floor(d.s + 0.5)))
+	end
+	if d.x >= 1 then
+		table.insert(a, ("war %d h"):format(math.floor(d.x + 0.5)))
+	end
+	return table.concat(a, ", "), d.w + d.s + d.x
+end
 -- web skyLeft: game days of work left
 function RE.Left(pj)
 	local T = RE.TK[pj.k]

@@ -85,7 +85,11 @@ function Retail.UseRate(x, c)
 	local m = Retail.MenuOf(x)
 	return S.r * (1 + 0.55 * ((x.level or 1) - 1)) * (m and m.u or 1)
 end
+-- web unitCost: fuel businesses pay the city's market fuel price px(c, "fuel"); the rest SUP c × city price
 function Retail.UnitCost(x, c)
+	if x.k == "gasstation" and Data.Goods.fuel then
+		return Data.Goods.fuel.price * require(Shared:WaitForChild("Economy")).CityF("fuel", c)
+	end
 	return Retail.SUP[x.k].c * Retail.PRICE[c.size or 3]
 end
 
@@ -226,7 +230,8 @@ function Retail.Step(s, h)
 		local op = 1
 		if x.nostaff and not Retail.TENANT[x.k] then
 			op = 0
-			if s.home and s.home.city == x.city then
+			-- web shopStep: self-run only while you are present (S.loc, not on a trip)
+			if not s.trip and require(Shared:WaitForChild("Travel")).Loc(s) == x.city then
 				local b = Retail.ByKey[x.k]
 				local W = Retail.Wage(b, c, x.level or 1, s, x.city)
 				local save = x.opf
@@ -286,6 +291,22 @@ end
 function Retail.UpCost(b, c, lv)
 	return math.floor(Retail.Cost(b, c) * 0.8 * (Retail.CARTS[b.key] and 1.5 or 1.4) ^ (lv - 1) + 0.5)
 end
+-- web CITYCAP.biz / bizCount: units of every type (k = nil) or of one type in one city
+Retail.CITYCAP = 250
+function Retail.Count(s, ci, k)
+	local n = 0
+	for _, x in ipairs(s.shops or {}) do
+		if x.city == ci and (k == nil or x.k == k) then
+			n += 1
+		end
+	end
+	return n
+end
+-- web xuCost (XFREE 20): with n units of the type already in the city, the next one costs +3% of the base per unit past 20
+Retail.XFREE = 20
+function Retail.XCost(b, c, s, ci)
+	return math.floor(Retail.Cost(b, c) * (1 + math.max(0, Retail.Count(s, ci, b.key) - Retail.XFREE) * 0.03) + 0.5)
+end
 -- Resale value: 75% of everything paid in.
 function Retail.Value(b, c, lv)
 	local x = Retail.Cost(b, c)
@@ -343,11 +364,13 @@ function Retail.Block(b, c, ci, s)
 	if s and Gov.Ban(s, c, b.key) then
 		return "Gambling is banned in " .. c.country
 	end
-	if Retail.ONE_PER_CITY[b.key] then
-		for _, x in ipairs(s.shops or {}) do
-			if x.k == b.key and x.city == ci then
-				return "Only 1 " .. string.lower(b.name) .. " per city"
-			end
+	-- web bizBlock: ONE_PER_CITY and CITYCAP.biz (250 units per city) are skipped for the dev account (capDev)
+	if s and not s.devp then
+		if Retail.ONE_PER_CITY[b.key] and Retail.Count(s, ci, b.key) > 0 then
+			return "Only 1 " .. string.lower(b.name) .. " per city"
+		end
+		if Retail.Count(s, ci) >= Retail.CITYCAP then
+			return ("Max %d businesses per city in %s"):format(Retail.CITYCAP, c.name)
 		end
 	end
 	-- web bizBlock: uninhabitable (ICBM fallout) or being rebuilt (Civil.Block). s.nociv skips it (Brands' daily offer pool, which
@@ -356,8 +379,12 @@ function Retail.Block(b, c, ci, s)
 	if why ~= "" then
 		return why
 	end
-	if (b.key == "port" or b.key == "airport") and (c.size or 3) < 3 then
-		return (b.key == "port" and "Seaports" or "Airports") .. " need a size 3+ city"
+	-- web: hasAirport (size >= 2, index.html:17132); seaports need size 3+
+	if b.key == "airport" and (c.size or 3) < 2 then
+		return c.name .. " has no airport site"
+	end
+	if b.key == "port" and (c.size or 3) < 3 then
+		return "Seaports need a size 3+ city"
 	end
 	return ""
 end

@@ -822,12 +822,20 @@ local function bizList(parent, filterCity)
 					act("upgrade", b.id)
 				end)
 			end
-			pill(br, "Sell", "ghost", function()
+			pill(br, b.size and "Demolish (30% back)" or "Sell", "ghost", function()
 				act("demolish", b.id)
 			end)
 			pill(br, b.nocrew and "Hire crew" or "Let crew go", b.nocrew and "solid" or "chip", function()
 				act("crew", b.id)
 			end)
+			if b.size then -- web Pause / Resume
+				pill(br, b.paused and "Resume" or "Pause", "chip", function()
+					act("sitepause", b.id)
+				end)
+			end
+			if b.why then -- web s.why: why a site is stopped (uninhabitable, no licence, paused, no crew)
+				text(r, "Stopped: " .. b.why, 12, T.bad, BOLD, 6)
+			end
 			local ie = (state.iev or {})[tostring(b.city)]
 			if ie and World.IEV[ie.t] and World.IEV[ie.t].cats[op.cat] then
 				text(r, ("%s here: output ×%s for %d more h"):format(World.IEV[ie.t].n, tostring(World.IEV[ie.t].m), ie.d), 12, World.IEV[ie.t].m >= 1 and T.good or T.bad, BOLD, 5)
@@ -838,7 +846,7 @@ local function bizList(parent, filterCity)
 				end)
 			end
 			if b.nocrew then
-				text(r, "No crew: 40% output only while you live here, 20% upkeep.", 12, T.bad, SANS, 6)
+				text(r, "No crew: 40% output only while you are in this city, 20% upkeep.", 12, T.bad, SANS, 6)
 			end
 			if not filterCity then
 				pill(br, "City", "chip", function()
@@ -908,7 +916,7 @@ shopRows = function(parent, filterCity, order)
 				act("staff", x.id)
 			end)
 			if x.nostaff and not Retail.TENANT[x.k] then
-				text(r, "No staff: opens (up to 60%) only while you live here. Wages 25%.", 12, T.bad, SANS, 6)
+				text(r, "No staff: opens (up to 60%) only while you are in this city. Wages 25%.", 12, T.bad, SANS, 6)
 			end
 			if Retail.SUP[x.k] then
 				local S, rate = Retail.SUP[x.k], Retail.UseRate(x, c)
@@ -1117,7 +1125,19 @@ local function shopPage(parent, ci)
 				pill(r5, ("%s%s"):format(Data.Goods[g].name, isOn and (" " .. math.floor(t.sh[g] or 0)) or ""), isOn and "chipOn" or "chip", sm("good", g))
 				if isOn then
 					pill(r5, t.ab[g] and "⟳ on" or "⟳", t.ab[g] and "chipOn" or "ghost", sm("ab", g))
+					-- web keep-at target: tap cycles off -> half shelf -> full shelf
+					pill(r5, "keep " .. (SM.KeepT(state, ci, t, g) > 0 and SM.KeepT(state, ci, t, g) or "off"), SM.KeepT(state, ci, t, g) > 0 and "chipOn" or "ghost", sm("keep", g, SM.KeepT(state, ci, t, g) <= 0 and math.floor(SM.Cap(state, ci, t) / 2) or SM.KeepT(state, ci, t, g) < SM.Cap(state, ci, t) and SM.Cap(state, ci, t) or 0))
 				end
+			end
+		end
+		do -- web kmax, the daily auto-buy limit (t.cap / t.abd) and the empty-shelf alert (smEmpty / smEmptyLoss)
+			local r6 = buttonRow(parent, 169)
+			pill(r6, "Keep all at max", "chip", sm("kmax"))
+			pill(r6, ("Auto-buy limit %s/day (spent %s) ÷2"):format(money(t.cap or 0), money((t.abd or {}).v or 0)), "chip", sm("cap", math.floor((t.cap or 0) / 2)))
+			pill(r6, "×2", "chip", sm("cap", math.max(1000, (t.cap or 0) * 2)))
+			local em = SM.Empty(t)
+			if #em > 0 then
+				text(parent, ("⚠ %d on-sale goods have empty shelves: about %d%% of sales lost. Set keep-at targets or hire a store manager to refill from the depot."):format(#em, SM.EmptyLoss(t)), 12, T.bad, BOLD, 169)
 			end
 		end
 	end
@@ -1133,7 +1153,7 @@ local function shopPage(parent, ci)
 				local r = row(parent, n)
 				local why = RE.Why(state, pj)
 				if pj.done then
-					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state))), 14, T.own, BOLD, 1)
+					text(r, ("%s %s · level %d · %s/hr rent%s"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state)), select(2, RE.Delays(pj)) >= 1 and (" · built with %d h of delays"):format(math.floor(select(2, RE.Delays(pj)) + 0.5)) or ""), 14, T.own, BOLD, 1)
 				else
 					local st = RE.Stages(pj)[pj.s]
 					local extra = ""
@@ -1148,6 +1168,11 @@ local function shopPage(parent, ci)
 						extra = " · 💰 needs " .. money(RE.Quote(state, pj).v)
 					elseif why == "strike" then
 						extra = " · 🪧 crews on strike"
+					else -- web skyHtml WHY: rad, storm, or building
+						extra = " · " .. RE.WHY[why]
+					end
+					if RE.Delays(pj) ~= "" then
+						extra ..= " · delays: " .. RE.Delays(pj)
 					end
 					text(r, ("%s %s · %s %d%%%s"):format(Tt.i, Tt.n, st.n, math.floor(pj.p * 100), extra), 14, T.ink, BOLD, 1)
 				end
@@ -1179,12 +1204,24 @@ local function shopPage(parent, ci)
 	end
 	if nShops > 0 then
 		section(parent, "Open another", 200)
+		do -- web sellAll: sell every business here (+50% of the manager's cost); tap twice to confirm
+			local armed = sheetBody:GetAttribute("sellArm") == ci
+			pill(buttonRow(parent, 200), armed and "Tap again to confirm sale" or ("Sell everything in " .. c.name), "ghost", function()
+				if armed then
+					sheetBody:SetAttribute("sellArm", nil)
+					act("sellcity", ci)
+				else
+					sheetBody:SetAttribute("sellArm", ci)
+					render()
+				end
+			end)
+		end
 	else
 		section(parent, "Open a business in " .. c.name, 200)
 	end
 	for i, b in ipairs(Data.Biz) do
 		local why = Retail.Block(b, c, ci, state)
-		local p = Retail.Cost(b, c)
+		local p = Retail.XCost(b, c, state, ci)
 		local est = Retail.Profit({ k = b.key, city = ci, level = 1 }, state, HQ.Mult(state, ci))
 		local r = row(parent, 200 + i)
 		text(r, b.name, 15, why ~= "" and T.muted or T.ink, BOLD, 1)
@@ -1197,6 +1234,14 @@ local function shopPage(parent, ci)
 				sheetBody:SetAttribute("buyH", sheetBody.AbsoluteCanvasSize.Y)
 				act("buyshop", b.key, ci)
 			end)
+			if Retail.Count(state, ci, b.key) > 0 then -- web buyN: +5 to +25
+				local br5 = buttonRow(r, 5)
+				for _, k in ipairs({ 5, 10, 15, 20, 25 }) do
+					pill(br5, "+" .. k, "chip", function()
+						act("buyshopn", b.key, ci, k)
+					end)
+				end
+			end
 		end
 	end
 end
@@ -1316,7 +1361,7 @@ local function fleetSection(parent, ci, order)
 		text(r, (tr.i > 1 and ("Perks: hire fees -%d%% · +%d shipment slots · service -%d%%"):format(math.floor(tr.disc * 100 + 0.5), tr.jobs, math.floor(tr.sv * 100 + 0.5)) or "Haul goods with your own vehicles to earn perks") .. (nx and (" · next: fees -%d%%, +%d slots"):format(math.floor(nx.disc * 100 + 0.5), nx.jobs) or ""), 12, T.muted, SANS, 2)
 		local band = fm < 0.85 and "cheap" or fm < 1.2 and "normal" or fm < 1.6 and "high" or "very high"
 		local spark = {}
-		for i = math.max(1, #W.h - 11), #W.h do
+		for i = math.max(1, #W.h - 23), #W.h do -- web fxSpark: 24 points
 			table.insert(spark, ("%.2f"):format(W.h[i]))
 		end
 		text(r, ("Fuel price index %.2fx%s · fuel is %s · applies to running costs and part of hire fees"):format(fm, W.ev and (W.ev.up and " · SPIKE" or " · CRASH") or "", band), 13, W.ev and (W.ev.up and T.bad or T.good) or T.ink, BOLD, 3)
@@ -1328,6 +1373,9 @@ local function fleetSection(parent, ci, order)
 				act("vsvcall")
 			end)
 		end
+		pill(buttonRow(r, 8), "Max upgrades on all trucks", "chip", function() -- web fupMaxAll
+			act("vupall")
+		end)
 	end
 	section(parent, "Vehicles here", order)
 	local n = 0
@@ -1339,7 +1387,7 @@ local function fleetSection(parent, ci, order)
 			if v.arr then
 				text(r, ("%s #%d · arriving in %.1f h%s"):format(V.name, v.id, math.max(0, v.arr - os.time()) / 3600, v.cargo and (" with " .. math.floor(v.cargo.q) .. " " .. Data.Goods[v.cargo.g].name) or ""), 14, T.muted, BOLD, 1)
 			else
-				text(r, ("%s #%d · %s t · %d km/day · %d%% condition%s"):format(V.name, v.id, math.floor(V.cap * Fleet.M(v, "cap")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), math.floor(Fleet.Cond(v)), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name) or ""), 14, Fleet.Cond(v) < 40 and T.bad or T.ink, BOLD, 1)
+				text(r, ("%s #%d · %s t · %d km/day · %d%% condition%s"):format(V.name, v.id, math.floor(Fleet.CapU(v, "steel", state) * Fleet.Tpu("steel")), math.floor(V.spd * Fleet.M(v, "spd") + 0.5), math.floor(Fleet.Cond(v)), v.route and (" · route " .. Data.Goods[v.route.g].name .. " to " .. Data.Cities[v.route.to].name .. (Fleet.RouteWhy(state, v) and (" · " .. Fleet.RouteWhy(state, v)) or "")) or ""), 14, Fleet.Cond(v) < 40 and T.bad or T.ink, BOLD, 1)
 				local br = buttonRow(r, 2)
 				-- web vsvc: service back to 100% (the server prices it)
 				local fee = Fleet.Fee(state, v)
@@ -1426,8 +1474,8 @@ local function fleetSection(parent, ci, order)
 					if sendTo then
 						local q = sendGood and math.min(Fleet.CapU(v, sendGood, state), Fleet.Inv(state, ci)[sendGood] or 0) or 0
 						local km = Fleet.Km(c, Data.Cities[sendTo])
-						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0))
-						text(r, ("%.1f h trip · fuel %s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel)), 12, T.ink, MONO, 7)
+						local fuel = Fleet.Fuel(v, km, q * (sendGood and Fleet.Tpu(sendGood) or 0), state, ci, sendTo)
+						text(r, ("%.1f h trip · fuel %s%s"):format(Fleet.LegSec(v, ci, sendTo, state) / 3600, money(fuel), HQ.Ship(state, ci, sendTo) < 1 and " (HQ link −25%)" or ""), 12, T.ink, MONO, 7)
 						local gb = buttonRow(r, 8)
 						pill(gb, "Go", "solid", function()
 							act("sendveh", v.id, sendTo, sendGood)
@@ -1548,6 +1596,9 @@ local function depotList(parent, cityIndex)
 			pill(br, L.ax and "Auto-expand on" or "Auto-expand off", L.ax and "chipOn" or "chip", function()
 				act("lcflag", cityIndex, "ax")
 			end)
+			pill(br, used >= 0.05 and "Sell (empty it first)" or ("Sell center · " .. money(LC.SellV(state, cityIndex))), "ghost", function()
+				act("lcsell", cityIndex)
+			end)
 			local ur = buttonRow(parent, 4)
 			for _, u in ipairs(LC.UPG) do
 				local t = L.upg[u.k] or 0
@@ -1567,6 +1618,10 @@ local function depotList(parent, cityIndex)
 				local b2 = buttonRow(rr, 2)
 				pill(b2, "To depot", "chip", function()
 					act("lcmove", cityIndex, g, "out")
+				end)
+				-- web Warehouse Manager keep-at target: tap keeps today's amount, tap again clears it
+				pill(b2, (L.keep or {})[g] and ("Keep " .. qty(L.keep[g]) .. " ✕") or "Keep at this level", (L.keep or {})[g] and "chipOn" or "chip", function()
+					act("lckeep", cityIndex, g, (L.keep or {})[g] and 0 or math.floor(q))
 				end)
 				if Data.Goods[g] and not Data.Goods[g].gov then -- web lcSell: 25% or all, at the live price
 					pill(b2, "Sell 25%", "chip", function()
@@ -1700,7 +1755,11 @@ local function depotList(parent, cityIndex)
 			local r = row(parent, 3 + i)
 			itemPreview(r, g)
 			text(r, ("%s · %s"):format(Data.Goods[g].name, qty(n)), 15, T.ink, BOLD, 1)
-			text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city)), city.name, money(Economy.SellPrice(g, city) * n)), 12, T.muted, SANS, 2)
+			if Data.Goods[g].gov then -- web govOK: fixed price to government buyers (size 4+, Defense contractor licence, HQ)
+				text(r, require(Shared:WaitForChild("Sites")).GovWhy(state, g, cityIndex) or ("Government buyers pay %s each · %s total"):format(money(Data.Goods[g].price), money(Data.Goods[g].price * n)), 12, T.muted, SANS, 2)
+			else -- web sellGood: × siteLaw (tariff law, war) on the sale price
+				text(r, ("%s each in %s · %s total"):format(money(Economy.SellPrice(g, city) * Gov.SiteLaw(state, city)), city.name, money(Economy.SellPrice(g, city) * Gov.SiteLaw(state, city) * n)), 12, T.muted, SANS, 2)
+			end
 			local br = buttonRow(r, 3)
 			pill(br, "Sell all", "solid", function()
 				act("sell", g, n, cityIndex)
@@ -3284,11 +3343,49 @@ local function renderPhone(target, appKey, plain)
 			if l then
 				text(body, ("Last month: profit %s (income %s, costs %s, written off %s) · +%d / −%d customers"):format(money(l.p), money(l.inc), money(l.exp), money(l.wo or 0), l.add, l.lose), 12, l.p >= 0 and T.good or T.bad, SANS, 3)
 			end
-			text(body, ("A bank month is 15 minutes. Profit account %s (half of each profitable month)."):format(money(o.pacct or 0)), 12, T.muted, SANS, 4)
+			text(body, ("A bank month is 15 minutes. Profit account %s (%d%% of each profitable month)."):format(money(o.pacct or 0), (o.psweep or 0.5) * 100), 12, T.muted, SANS, 4)
 			local br = buttonRow(body, 5)
 			pill(br, "Withdraw profit", "solid", function()
 				act("ob", "pwd")
 			end)
+			do -- web obHealth, obPWd(v), obPBack, obpsw, obPull / obRepay, obauto, obnf, the default log
+				local hs = OB.Health(state)
+				text(body, ("Health %d/100%s"):format(hs.s, #hs.why > 0 and (" · " .. table.concat(hs.why, " · ")) or ""), 12, hs.s >= 70 and T.good or hs.s >= 40 and T.ink or T.bad, BOLD, 4)
+				local pr = buttonRow(body, 5)
+				pill(pr, "Withdraw half", "chip", function()
+					act("ob", "pwd", (o.pacct or 0) / 2)
+				end)
+				pill(pr, "Profit → reserves", "chip", function()
+					act("ob", "pback")
+				end)
+				for _, v in ipairs({ 0, 0.25, 0.5, 1 }) do
+					pill(pr, (v > 0 and ("Sweep %d%%"):format(v * 100) or "Sweep off"), (o.psweep or 0.5) == v and "chipOn" or "chip", function()
+						act("ob", "psweep", v)
+					end)
+				end
+				local pr2 = buttonRow(body, 5)
+				pill(pr2, "Borrow $1M from reserves", "ghost", function()
+					act("ob", "pull", 1e6)
+				end)
+				if (o.owed or 0) > 0 then
+					pill(pr2, "Repay founder loan " .. money(o.owed), "ghost", function()
+						act("ob", "repay")
+					end)
+				end
+				pill(pr2, o.autoCut == 0 and "Auto-cancel: off" or "Auto-cancel: on", o.autoCut == 0 and "chip" or "chipOn", function()
+					act("ob", "autocut")
+				end)
+				for _, k in ipairs(OB.NF) do
+					pill(pr2, (o.nf and o.nf[k[1]] == 0) and ("🔕 " .. k[2]) or ("🔔 " .. k[2]), (o.nf and o.nf[k[1]] == 0) and "ghost" or "chip", function()
+						act("ob", "nf", k[1])
+					end)
+				end
+				local dl = o.dlog or {}
+				if #dl > 0 then
+					local last = dl[#dl]
+					text(body, ("Defaults so far: %d logged · last: %s, %s %s (month %d)"):format(#dl, last.n, money(last.bal), last.src, last.m or 0), 12, T.muted, SANS, 5)
+				end
+			end
 			pill(br, (o.mg and o.mg.on) and ("Margin desk on · %s lent · %d%%"):format(money(o.mg.book or 0), OB.MG.rates[o.mg.r or 2] * 100) or "Margin desk off", (o.mg and o.mg.on) and "chip" or "ghost", function()
 				act("ob", "mgon")
 			end)
@@ -3449,6 +3546,17 @@ local function renderPhone(target, appKey, plain)
 					table.insert(dots, ('<font color="#%s">▮</font>'):format(v > 0 and "4ade80" or v == 0 and "fbbf24" or "f87171"))
 				end
 				text(body, ("%s · %s left · %.2f%%%s%s"):format(x.n, money(x.bal), x.rate * 100, x.st == "late" and (" · LATE ×" .. x.miss) or "", #dots > 0 and ("  " .. table.concat(dots)) or ""), 12, x.st == "late" and T.bad or T.muted, SANS, n)
+				if x.st == "late" then -- web obRevoke / obRevokeCust
+					local rv = buttonRow(body, n)
+					pill(rv, "Cancel loan", "ghost", function()
+						act("ob", "rev", "l", x.id)
+					end)
+					if x.cid then
+						pill(rv, "Close customer", "ghost", function()
+							act("ob", "revc", x.cid)
+						end)
+					end
+				end
 			end
 		end
 	elseif app == "ug" then
@@ -5618,6 +5726,10 @@ do
 	Interior.OnUse = function(a, label)
 		if a == "pc" then
 			openPresPC()
+			return
+		end
+		if a == "lcjob" then -- web lcJobDone: the forklift job board pays a job and ships a pallet
+			act("lcjob", Interior.lcCity)
 			return
 		end
 		if a == "exit" then

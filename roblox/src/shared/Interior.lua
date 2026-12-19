@@ -116,7 +116,7 @@ I.SPOTS = {
 		{ 0, 0, 9, "🖥 Use the central computer", "desk:hq:logi" },
 		{ -14.3, 0, 8.5, "🛒 Open the warehouse shop", "desk:hq:depots" },
 		{ 10, 0, 12.5, "👔 Staff office: hire staff", "desk:hq:staff" },
-		{ 16.1, 0, 13.5, "📋 Take a forklift job", "desk:freight" },
+		{ 16.1, 0, 13.5, "📋 Take a forklift job", "lcjob" },
 		{ 0, 0, 23.2, "🚪 Leave the building", "exit" },
 	},
 	bunker = {
