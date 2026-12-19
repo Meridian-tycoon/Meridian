@@ -12,7 +12,7 @@
 --   Main.server.lua; this module only builds the writes (ShWrite), validates what is read (ShRead) and applies it (ShMerge, Rbj*).
 --   No money moves through it: a write is queued by the server from its own state (own ICBM, own won/cancelled/finished job), never
 --   from a client value; reads are checked (known city, finite times within the fallout/rebuild window) before they touch a save.
--- Not ported: royalty offers between players (royoffer), court claims from the online player freight board (crtFrMiss, crtFrLost:
+-- Royalty offers between players: Shared/Royo.lua. Not ported: court claims from the online player freight board (crtFrMiss, crtFrLost:
 -- Roblox has no player freight board), the offline verdict summary (crtOffNote) and the cancelled trip into a city that a shared ICBM hits.
 -- Court news (web stNews in crtFile/crtVerdict) goes to the story journal through Bazaar.StNews.
 local Shared = script.Parent
@@ -1127,8 +1127,12 @@ function C.Act(s, ctx, a, x, y, z)
 		if not (s.roy and s.roy[key]) then
 			return false, "No deal there"
 		end
+		require(Shared:WaitForChild("Royo")).Queue(s, ci, s.roy[key]) -- web royCancel -> royOfferPub
 		s.roy[key] = nil
-		return true, ("Royalty deal for %s ended"):format(c.name)
+		return true, ("Royalty deal for %s ended; other governments can now take it over"):format(c.name)
+	elseif a == "royt" then
+		local RY = require(Shared:WaitForChild("Royo"))
+		return RY.Escrow(s, ci, ctx.uid or (ctx.player and ctx.player.UserId), RY.LIST, now)
 	end
 	return false, "Unknown action"
 end
@@ -1372,6 +1376,28 @@ local function rebuildUI(body, kit)
 				kit.act("more", "civil", "royx", tonumber(key))
 			end)
 		end
+	end
+	-- web royHtml: other players' ended deals up for grabs (Shared/Royo.lua board, replicated as ReplicatedStorage Royo)
+	if s.pol and (s.pol.r or -1) >= 0 then
+		pcall(function()
+			local RY = require(Shared:WaitForChild("Royo"))
+			local list = game:GetService("HttpService"):JSONDecode(game:GetService("ReplicatedStorage"):GetAttribute("Royo") or "[]")
+			local me = game:GetService("Players").LocalPlayer and game:GetService("Players").LocalPlayer.UserId
+			for _, ro in ipairs(RY.Open(list, me, s)) do
+				local c = Data.Cities[ro.ci]
+				if first then
+					first = false
+					o += 1
+					kit.section(body, "Rebuild royalties", o)
+				end
+				o += 1
+				local row = kit.row(body, o)
+				kit.text(row, ("%s, %s · up for grabs. %s ended this deal. Take it over for %s and get %s every game day while an AI governs %s."):format(c.name, tostring(ro.n), tostring(ro.name or "A player"), kit.money(ro.amt), kit.money(ro.amt * C.ROY), tostring(ro.n)), 12, T.ink, kit.SANS, 1)
+				kit.pill(kit.buttons(row, 2), "Take deal · " .. kit.money(ro.amt), (s.cash or 0) >= ro.amt and "solid" or "ghost", function()
+					kit.act("more", "civil", "royt", ro.ci)
+				end)
+			end
+		end)
 	end
 	for i, l in ipairs((s.wd and s.wd.log) or {}) do
 		if i <= 8 then
