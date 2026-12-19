@@ -4179,46 +4179,48 @@ local function renderPhone(target, appKey, plain)
 				end
 			end
 		end
-		if ld then -- web Army app "Strike without war" (8392): pick a country, then fire at one of its cities (server checks wmdPeaceOk)
-			local ok = Army.PeaceList(state)
-			local hv = {}
-			for _, k in ipairs(Army.WORDER) do
-				if ((m.wpn or {})[k] or 0) >= 1 then
-					table.insert(hv, k)
+		pcall(function() -- web Army "Strike without war" picker: an error here must not break the Army app
+			if ld then -- web Army app "Strike without war" (8392): pick a country, then fire at one of its cities (server checks wmdPeaceOk)
+				local ok = Army.PeaceList(state)
+				local hv = {}
+				for _, k in ipairs(Army.WORDER) do
+					if ((m.wpn or {})[k] or 0) >= 1 then
+						table.insert(hv, k)
+					end
 				end
-			end
-			n += 1
-			section(body, "🎯 Strike without war", n)
-			Army.pk = ok[Army.pk or 0] and Army.pk or nil
-			n += 1
-			local r = row(body, n)
-			text(r, #hv == 0 and "Build a missile, gas bomb, nuke or ICBM to strike any foreign country without declaring war." or Army.pk and (ok[Army.pk] .. ": tap a weapon on a city. No war starts; sanctions, approval and loyalty costs still apply.") or "Pick a country, then tap a weapon on one of its cities. No war starts.", 12, T.muted, SANS, 1)
-			local br = buttonRow(r, 2)
-			if #hv > 0 and #ok > 0 then
-				pill(br, "◀", "ghost", function()
-					Army.pk = ((Army.pk or 1) - 2) % #ok + 1
-					render()
-				end)
-				pill(br, Army.pk and ok[Army.pk] or "Pick a country…", "chip", function()
-					Army.pk = (Army.pk or 0) % #ok + 1
-					render()
-				end)
-				for i, c in ipairs(Army.pk and Data.Cities or {}) do
-					if c.country == ok[Army.pk] then
-						for _, k in ipairs(hv) do
-							pill(br, ("%s %s (%d)"):format(Army.W[k].i, c.name, m.wpn[k]), "solid", function()
-								act("army", "fire", k, i)
-							end)
-						end
-						if (m.wpn.msl or 0) >= 2 then
-							pill(br, ("🎆 %s ×%d"):format(c.name, math.min(Army.BARRAGE.n, m.wpn.msl)), "solid", function()
-								act("army", "barrage", i)
-							end)
+				n += 1
+				section(body, "🎯 Strike without war", n)
+				Army.pk = ok[Army.pk or 0] and Army.pk or nil
+				n += 1
+				local r = row(body, n)
+				text(r, #hv == 0 and "Build a missile, gas bomb, nuke or ICBM to strike any foreign country without declaring war." or Army.pk and (ok[Army.pk] .. ": tap a weapon on a city. No war starts; sanctions, approval and loyalty costs still apply.") or "Pick a country, then tap a weapon on one of its cities. No war starts.", 12, T.muted, SANS, 1)
+				local br = buttonRow(r, 2)
+				if #hv > 0 and #ok > 0 then
+					pill(br, "◀", "ghost", function()
+						Army.pk = ((Army.pk or 1) - 2) % #ok + 1
+						render()
+					end)
+					pill(br, Army.pk and ok[Army.pk] or "Pick a country…", "chip", function()
+						Army.pk = (Army.pk or 0) % #ok + 1
+						render()
+					end)
+					for i, c in ipairs(Army.pk and Data.Cities or {}) do
+						if c.country == ok[Army.pk] then
+							for _, k in ipairs(hv) do
+								pill(br, ("%s %s (%d)"):format(Army.W[k].i, c.name, m.wpn[k]), "solid", function()
+									act("army", "fire", k, i)
+								end)
+							end
+							if (m.wpn.msl or 0) >= 2 then
+								pill(br, ("🎆 %s ×%d"):format(c.name, math.min(Army.BARRAGE.n, m.wpn.msl)), "solid", function()
+									act("army", "barrage", i)
+								end)
+							end
 						end
 					end
 				end
 			end
-		end
+		end)
 		for n2, o in pairs(m.occ or {}) do
 			n += 1
 			local r = row(body, n)
@@ -6157,6 +6159,7 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	pcall(function() -- the 🏰 base pin follows s.mbase (BasePin.Sync rebuilds only when lat/lon change)
 		require(Shared:WaitForChild("BasePin")).Sync(s)
 	end)
+	pcall(Interior.SyncRide, s) -- logistics center: a vehicle change while inside re-applies its speed
 	if Interior.Key() == "base" then -- at the base: rebuild its buildings only if levels / builds changed (BaseView.Sync)
 		pcall(function() -- an error in the base view must not stop render() below
 			require(Shared:WaitForChild("BaseView")).Sync(s)
