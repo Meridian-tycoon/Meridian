@@ -98,7 +98,9 @@ function Life.UniCity(c)
 end
 -- Why a course can't be bought here (nil = can buy).
 function Life.EduBlock(e, s, c)
-	if Life.HasEdu(s, e.key) then
+	if s.jail and (tonumber(s.jail["until"]) or 0) > os.time() then
+		return "Not from prison" -- web enroll 2065
+	elseif Life.HasEdu(s, e.key) then
 		return "Already earned"
 	elseif e.req ~= "" and not Life.HasEdu(s, e.req) then
 		return "Needs " .. Life.EduByKey[e.req].name .. "."

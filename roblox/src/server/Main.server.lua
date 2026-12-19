@@ -1126,6 +1126,9 @@ function handlers.apply(player, s, jobKey, cityIndex)
 	if not (j and c) then
 		return false, "Unknown job"
 	end
+	if s.jail and (tonumber(s.jail["until"]) or 0) > os.time() then
+		return false, "Not from prison" -- web apply 2063
+	end
 	if not (s.home and s.home.city == cityIndex) then
 		return false, "Live here to apply"
 	end

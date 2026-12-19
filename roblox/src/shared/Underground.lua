@@ -93,9 +93,19 @@ function UG.Arrest(s, reason, sev, c, pre, dev)
 	s.trip = nil
 	s.rec = s.rec or {}
 	table.insert(s.rec, { t = os.time(), what = reason })
+	-- web logCrime ("Justice:" log lines) 6183-6184
+	s.log = type(s.log) == "table" and s.log or {}
+	local function crime(m)
+		table.insert(s.log, 1, "Justice: " .. m)
+		while #s.log > 3 do
+			table.remove(s.log)
+		end
+	end
 	if s.job and h > 24 then
 		s.job = nil
+		crime("You lost your job while in prison")
 	end
+	crime(("Arrested in %s for %s. Sentence: %d h"):format(c.name, reason, math.floor(h + 0.5)))
 	return true, h
 end
 -- one 5-second step: heat cools, turf pays and draws rival attacks
