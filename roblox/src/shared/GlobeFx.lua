@@ -2,10 +2,10 @@
 -- Web sources: drawStorms (storm rings on the globe) + street rain, lnFly / lnFlyPub (strike flights and
 -- interceptions from the shared feed), drawWarMarks (troop marks on countries at war), the "🛡 In bunker" pill
 -- (index.html ~8297). Wave 14: troop marches (troopFly / wlMarch), oil-rig tanker shuttles (rigShip), launch trails (spLaunch) and the
--- landmark night look (landmark(.., night)). Wave 15: strike scorch marks and ICBM fallout zones (G.Scorches). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
+-- landmark night look (landmark(.., night)). Wave 15: strike scorch marks and ICBM fallout zones (G.Scorches), street snow (G.WxKind), rig helicopter shuttles (G.RigHub/G.Shuttle). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
 -- Heartbeat that is disconnected by G.Stop(). Markers live under workspace.Planet, so they hide in street view.
 local G = {}
-G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8 }
+G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3, scorch = 8, heli = 4 }
 -- wave 15: strike scorch radius (web WPNCFG r, px at zoom 1) and its size on the globe (degrees per px, approximate)
 G.SCR = { r = { msl = 6, clu = 14, gas = 12, nuke = 22, hbomb = 30, emp = 40, icbm = 34 }, deg = 0.12 }
 G.MARCH = 3 -- seconds a troop march (web troopFly / wlMarch) takes
@@ -224,6 +224,27 @@ function G.Scorches(s, now, cap)
 	end
 	return out
 end
+-- wave 15: rig helicopter shuttles (web drawRigs: 🚁 to the nearest habitable city and back every RIGCFG.heliS = 40 s, offset by r.id x 3)
+G.RIG = { heliS = 40 }
+function G.RigHub(Data, r, s, now)
+	local best, bd = nil, math.huge
+	local la, lo = math.rad(tonumber(r.lat) or 0), math.rad(tonumber(r.lon) or 0)
+	for i, c in ipairs(Data.Cities) do
+		if not (type(s) == "table" and type(s.unh) == "table" and (tonumber(s.unh[tostring(i)]) or 0) > now) then
+			local cb, ca = math.rad(c.lat), math.rad(c.lon)
+			local d = math.acos(math.clamp(math.sin(la) * math.sin(cb) + math.cos(la) * math.cos(cb) * math.cos(ca - lo), -1, 1))
+			if d < bd then
+				best, bd = i, d
+			end
+		end
+	end
+	return best
+end
+-- 0 at the rig, 1 at the hub, back again (web sh(sec, off))
+function G.Shuttle(sec, off, t)
+	local u = ((t + off) % sec) / sec
+	return u < 0.5 and u * 2 or 2 - u * 2
+end
 -- web street weather (3682): a storm over a city above 48° latitude snows, elsewhere it rains
 function G.WxKind(lat)
 	return math.abs(tonumber(lat) or 0) > 48 and "snow" or "rain"
@@ -270,7 +291,10 @@ function G.Client(ctx)
 	for i = 1, G.CAP.war do
 		wars[i] = part(Color3.fromRGB(216, 74, 74), Vector3.new(1.4, 1.4, 1.4))
 	end
-	local troops, tankers, trails, scorch = {}, {}, {}, {}
+	local troops, tankers, trails, scorch, helis, hubs = {}, {}, {}, {}, {}, {}
+	for i = 1, G.CAP.heli do
+		helis[i] = part(Color3.fromRGB(250, 204, 21), Vector3.new(0.35, 0.35, 0.35))
+	end
 	for i = 1, G.CAP.scorch do
 		scorch[i] = part(Color3.fromRGB(40, 16, 8), Vector3.new(0.1, 1, 1), Enum.PartType.Cylinder)
 		scorch[i].Material = Enum.Material.SmoothPlastic
@@ -536,6 +560,28 @@ function G.Client(ctx)
 				else
 					p.Transparency = 1
 				end
+			end
+			-- helicopter shuttles from each rig to its nearest habitable city (hub cached per rig for 60 s)
+			local hi = 0
+			for _, r in ipairs(not low and type(s.rigs) == "table" and s.rigs or {}) do
+				if type(r) == "table" and tonumber(r.lat) and tonumber(r.lon) and hi < G.CAP.heli then
+					local hk = tostring(r.id) .. "@" .. tostring(r.lat) .. "," .. tostring(r.lon)
+					local hb = hubs[hk]
+					if not hb or now - hb.t >= 60 then
+						hb = { c = G.RigHub(Data, r, s, now), t = now }
+						hubs[hk] = hb
+					end
+					local hc = hb.c and Data.Cities[hb.c]
+					if hc then
+						hi += 1
+						local a, b = G.Unit(r.lat, r.lon), G.Unit(hc.lat, hc.lon)
+						helis[hi].CFrame = CFrame.new(C + G.Arc(a, b, G.Shuttle(G.RIG.heliS, (tonumber(r.id) or 0) * 3, os.clock()), R).Unit * (R + 0.35))
+						helis[hi].Transparency = 0
+					end
+				end
+			end
+			for i3 = hi + 1, G.CAP.heli do
+				helis[i3].Transparency = 1
 			end
 			-- launch trails for your launches since you joined
 			if not low then

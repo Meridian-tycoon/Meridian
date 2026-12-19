@@ -74,6 +74,10 @@ do -- wave 15: strike scorches (web drawStrikes) and ICBM fallout zones
 	check("fallout-only city", sc[3].ci == 9 and sc[3].unh == true and sc[3].fade == 1)
 	check("scorch cap", #G.Scorches(s, now, 1) == 1)
 	check("no save", #G.Scorches(nil, now) == 0)
+	check("shuttle goes out and back", G.Shuttle(40, 0, 0) == 0 and G.Shuttle(40, 0, 10) == 0.5 and G.Shuttle(40, 0, 20) == 1 and G.Shuttle(40, 0, 30) == 0.5 and G.Shuttle(40, 3, 17) == 1)
+	local D = { Cities = { { lat = 0, lon = 0 }, { lat = 10, lon = 10 }, { lat = 50, lon = 50 } } }
+	check("rig hub nearest city", G.RigHub(D, { lat = 9, lon = 9 }, {}, 0) == 2)
+	check("rig hub skips fallout", G.RigHub(D, { lat = 9, lon = 9 }, { unh = { ["2"] = 99 } }, 0) == 1)
 	check("snow above 48 degrees", G.WxKind(55) == "snow" and G.WxKind(-60) == "snow" and G.WxKind(40) == "rain" and G.WxKind(nil) == "rain")
 end
 print(("%d passed, %d failed"):format(pass, fail))
