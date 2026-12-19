@@ -231,6 +231,12 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	-- web rvSend: amt == "revive" sends a revive (rv = 1, no cash); the recipient's sweep clears their GAME OVER (Death.Revive)
 	local rv = amt == "revive"
 	local sc = type(amt) == "table" and amt.set ~= nil
+	if sc then
+		local v = tonumber(amt.set)
+		if not v or v ~= v or v < 0 or v == math.huge then
+			return false, "Enter a cash amount"
+		end
+	end
 	amt = rv and 0 or whole(sc and amt.set or amt)
 	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
