@@ -4338,20 +4338,28 @@ function BM.Sig(m, now, low)
 	return table.concat(t, "|")
 end
 
+BM.CLOCKMAX = 99 * 3600 -- the countdown never shows more than 99 hours (a junk or far-off finish time)
 -- "1:05:09" / "4:07" style countdown
 function BM.Clock(sec)
-	sec = math.max(0, math.floor(sec))
+	sec = tonumber(sec) or 0
+	if sec ~= sec then
+		sec = 0
+	end
+	sec = math.floor(math.clamp(sec, 0, BM.CLOCKMAX))
 	local h, mi, se = math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60
 	if h > 0 then
 		return ("%d:%02d:%02d"):format(h, mi, se)
 	end
 	return ("%d:%02d"):format(mi, se)
 end
--- the label over a building under construction
+-- the label over a building under construction (now: server time, BaseView.Now)
 function BM.Timer(k, b, now)
 	local lv, up, left = BM.Eff(b, now)
 	if not up then
 		return ("✅ %s · Lv %d"):format(BM.NAME[k] or k, lv)
+	end
+	if lv >= BM.LVMAX then -- already at the top level: no "→ Lv 11"
+		return ("🏗 %s · Lv %d\n%s left"):format(BM.NAME[k] or k, lv, BM.Clock(left))
 	end
 	return ("🏗 %s → Lv %d\n%s left"):format(BM.NAME[k] or k, lv + 1, BM.Clock(left))
 end
@@ -4564,6 +4572,18 @@ function BV.Spawn(sz)
 	return { 0, 0, H - 12 }, { 0, 0, 0 }
 end
 
+-- Server time for the build timers and finish checks, so the view agrees with the server's Office.BaseTick
+-- (workspace:GetServerTimeNow(), as Main.client uses for server time); os.time() if it is unavailable (tests inject a clock).
+function BV.Now()
+	local ok, t = pcall(function()
+		return workspace:GetServerTimeNow()
+	end)
+	if ok and type(t) == "number" and t == t then
+		return t
+	end
+	return os.time()
+end
+
 -- Can the player visit right now? Pure apart from BV.Busy (another Interior room open).
 BV.Busy = function()
 	local ok, I = pcall(function()
@@ -4577,7 +4597,7 @@ function BV.Can(s, now)
 		return false, "You have no military base yet"
 	end
 	local tr = s.trip
-	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or os.time()) then
+	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or BV.Now()) then
 		return false, "You're travelling. Visit the base once you land"
 	end
 	if BV.Busy() then
@@ -4637,13 +4657,14 @@ function BV.Sig(s, now)
 	if type(m) ~= "table" then
 		return ""
 	end
-	return BM().Sig(m, now or os.time(), BV.Low(s))
+	return BM().Sig(m, now or BV.Now(), BV.Low(s))
 end
 
 -- Builds the buildings into a new Model "Buildings" (not parented). Returns model, part count and the timer labels
--- { k, label } of the builds in progress (a BillboardGui over the scaffolding, counting down from b.to; no server calls).
+-- { k, label } of the builds in progress (a BillboardGui over the scaffolding, counting down from b.to; no server calls),
+-- and the part tuples (web metres, for BV.Unstick).
 function BV.Buildings(s, now)
-	now = now or os.time()
+	now = now or BV.Now()
 	local m = s.mbase
 	local low = BV.Low(s)
 	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
@@ -4679,10 +4700,11 @@ function BV.Buildings(s, now)
 		a.Parent = model
 		table.insert(labels, { k = l[1], label = t })
 	end
-	return model, #P + #L, labels
+	return model, #P + #L, labels, P
 end
 
--- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count.
+-- Builds the compound and its buildings into a new Model (not parented). Returns model, spawn position, part count,
+-- the Buildings model and the timer labels.
 function BV.Build(s, now)
 	local m = s.mbase
 	local low = BV.Low(s)
@@ -4715,20 +4737,28 @@ function BV.Build(s, now)
 	pp.MaxActivationDistance = 12
 	pp.Parent = a
 	pp.Triggered:Connect(function()
-		local ok, I = pcall(function()
-			return require(script.Parent:WaitForChild("Interior"))
-		end)
-		if ok and I.OnUse then
-			I.OnUse("exit", "🚪 Leave the base")
-		else
-			BV.Exit()
-		end
+		BV.Leave()
 	end)
 	a.Parent = model
 	cnt += 1
 	local sp = BV.Spawn(m.sz)
 	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt, bld, labels
 end
+
+-- Leave through the client's room handler (Interior.OnUse "exit": Interior.Exit, the room bar hidden, the HUD back), or
+-- straight through BV.Exit if the client has not set one (or its handler left the base open).
+function BV.Leave()
+	local ok, I = pcall(function()
+		return require(script.Parent:WaitForChild("Interior"))
+	end)
+	if ok and type(I) == "table" and I.OnUse then
+		I.OnUse("exit", "🚪 Leave the base")
+	end
+	if cur then
+		BV.Exit()
+	end
+end
+BV.Toast = nil -- set by the client: function(msg) shows a short toast
 
 local function controls(on)
 	pcall(function()
@@ -4759,7 +4789,7 @@ function BV.Enter(s)
 	if not (hrp and hum) then
 		return false, "Your character hasn't loaded yet. Try again in a moment"
 	end
-	local now = os.time()
+	local now = BV.Now()
 	local model, spawn, _, bld, labels = BV.Build(s, now)
 	model.Parent = workspace
 	cur = {
@@ -4781,7 +4811,7 @@ function BV.Enter(s)
 			if cur ~= c then
 				break
 			end
-			BV.Tick(os.time())
+			pcall(BV.Tick, BV.Now()) -- an error in one tick must not kill the timer thread
 		end
 	end)
 	Lighting.Ambient = Color3.fromRGB(150, 150, 150)
@@ -4831,13 +4861,100 @@ function BV.Exit()
 	controls(false)
 end
 
+-- The character's HumanoidRootPart, or nil.
+local function root()
+	local ch = game:GetService("Players").LocalPlayer.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+-- Puts the character at BV.Spawn the way Enter does: 4 studs up, facing the Command Post.
+local function toSpawn(sz)
+	local hrp = root()
+	if not hrp then
+		return
+	end
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	local sp = BV.Spawn(sz)
+	local p = O + Vector3.new(sp[1] * SC, 4, sp[3] * SC)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.lookAt(p, p + Vector3.new(0, 0, -10))
+end
+
+-- The character's body around the HumanoidRootPart centre, in studs: half-width (plus a small margin) and how far the
+-- body reaches down (feet: R15 hip height + half the root) and up. A part counts only if it cuts into this box, so
+-- standing on top of a part (feet at its top) or brushing a wall that did not move does not count.
+BV.BODY = { r = 0.4, margin = 0.1, down = 2.5, up = 2 }
+BV.LIFT = 3 -- studs from a top surface up to the root centre when the character is lifted onto it
+
+-- Pure: is a character whose root is at pos (studs, world) inside a solid part of P (part tuples in web metres, relative
+-- to the compound centre, as BaseModels.Layout returns them)? Returns nil if it is clear; else the free root position,
+-- lifted onto the tallest solid part it is in (+ BV.LIFT), again while that spot is inside another part; or "spawn" if
+-- no free spot is found within 6 lifts.
+function BV.Unstick(P, pos)
+	local SC, O = BV.SC, BV.O
+	local B = BV.BODY
+	local r = B.r + B.margin
+	local function over(x, y, z)
+		local top = nil
+		for _, p in ipairs(P) do
+			if p[8] then
+				local x0, x1, y0, y1, z0, z1 = BM().PartBox(p)
+				x0, x1 = O[1] + x0 * SC, O[1] + x1 * SC
+				y0, y1 = O[2] + y0 * SC, O[2] + y1 * SC
+				z0, z1 = O[3] + z0 * SC, O[3] + z1 * SC
+				if x + r > x0 and x - r < x1 and z + r > z0 and z - r < z1 and y - B.down < y1 - 0.05 and y + B.up > y0 then
+					top = math.max(top or -math.huge, y1)
+				end
+			end
+		end
+		return top
+	end
+	local x, y, z = pos.X, pos.Y, pos.Z
+	local top = over(x, y, z)
+	if not top then
+		return nil
+	end
+	for _ = 1, 6 do
+		y = top + BV.LIFT
+		top = over(x, y, z)
+		if not top then
+			return Vector3.new(x, y, z)
+		end
+	end
+	return "spawn"
+end
+
+-- After the buildings were rebuilt: move the character out if it now stands inside one of the new solid parts.
+local function unstick(P, sz)
+	local hrp = root()
+	if not hrp then
+		return
+	end
+	local to = BV.Unstick(P, hrp.CFrame.Position)
+	if to == "spawn" then
+		toSpawn(sz)
+	elseif to then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = CFrame.new(to) * hrp.CFrame.Rotation
+	end
+end
+
 -- New state from the server (Main.client's State handler) or the 1-second loop: rebuild only if BV.Sig changed. Only the
--- buildings are rebuilt; a different land size rebuilds the whole compound in place. Returns true if anything was rebuilt.
+-- buildings are rebuilt; a different land size rebuilds the whole compound in place and moves the character to the new
+-- spawn. After a rebuild a character caught inside a new solid part is lifted out (BV.Unstick). If the base is gone from
+-- the save, the visit ends (BV.Leave) with a toast. Returns true if anything was rebuilt.
 function BV.Sync(s, now)
-	if not cur or type(s) ~= "table" or type(s.mbase) ~= "table" then
+	if not cur or type(s) ~= "table" then
 		return false
 	end
-	now = now or os.time()
+	if type(s.mbase) ~= "table" then
+		BV.Leave()
+		if BV.Toast then
+			pcall(BV.Toast, "Your military base is gone, so you've left it")
+		end
+		return false
+	end
+	now = now or BV.Now()
 	cur.s = s
 	local sig = BV.Sig(s, now)
 	if sig == cur.sig then
@@ -4849,11 +4966,13 @@ function BV.Sync(s, now)
 		model.Parent = workspace
 		cur.model:Destroy()
 		cur.model, cur.bld, cur.labels, cur.sz = model, bld, labels, s.mbase.sz
+		toSpawn(s.mbase.sz)
 	else
 		cur.bld:Destroy()
-		local bld, _, labels = BV.Buildings(s, now)
+		local bld, _, labels, P = BV.Buildings(s, now)
 		bld.Parent = cur.model
 		cur.bld, cur.labels = bld, labels
+		unstick(P, s.mbase.sz)
 	end
 	return true
 end
@@ -4863,8 +4982,11 @@ function BV.Tick(now)
 	if not cur then
 		return
 	end
-	now = now or os.time()
+	now = now or BV.Now()
 	BV.Sync(cur.s, now)
+	if not cur then
+		return
+	end
 	local b = cur.s.mbase.b or {}
 	for _, l in ipairs(cur.labels) do
 		l.label.Text = BM().Timer(l.k, b[l.k], now)
@@ -52474,6 +52596,7 @@ do
 			end,
 		})
 	end
+	require(Shared:WaitForChild("BaseView")).Toast = showToast -- e.g. "Your military base is gone" while visiting it
 	Interior.OnUse = function(a, label)
 		if a == "pc" then
 			openPresPC()
@@ -52790,7 +52913,9 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	roomUI.ready = true
 	updateNeeds()
 	if Interior.Key() == "base" then -- at the base: rebuild its buildings only if levels / builds changed (BaseView.Sync)
-		require(Shared:WaitForChild("BaseView")).Sync(s)
+		pcall(function() -- an error in the base view must not stop render() below
+			require(Shared:WaitForChild("BaseView")).Sync(s)
+		end)
 	end
 	if light or UIS:GetFocusedTextBox() then
 		cashLabel.Text = money(state.cash)
