@@ -4,8 +4,8 @@
 -- s.pol.mil = {units, morale, supply, wars, occ, cd, rep, log, wpn, wq, strikes, agar = {ally country = infantry stationed there}};
 -- s.pol.ctrl = countries you won. One web DAYMS = one real hour, so a "game hour" tick is every real hour too (same as the web hourly loop).
 -- Death counts, city damage and fallout live in Civil.lua. Air defence (web ADCFG, adCover, adRoll, ironDome, bunkIntercept): A.Intercept is the one roll for
--- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick). Not ported: city scorch marks, missile flight animations, the God's Scythe guard
--- (scyGuard), other players' batteries (adPeer), peacetime barrage (wave 11: barrage uses web wmdPeaceOk too), (shared strike feed: Pulse.lua), the ICBM fallout zone,
+-- every strike on the player's cities (wpnLand here, AI missiles in Intel.Tick); the parked God's Scythe (Deep.ScyGuard, web scyGuard) is checked
+-- in A.Intercept and fire (wave 15). Not ported: city scorch marks, missile flight animations, other players' batteries (adPeer), peacetime barrage (wave 11: barrage uses web wmdPeaceOk too), (shared strike feed: Pulse.lua), the ICBM fallout zone,
 -- garrisons with player pacts (allies here are Pres.lua AI allies only), the barrage launch countdown against a player government (lnStart), president perks.
 -- Every WMD fired (yours in fire, an AI government's in retal) calls A.Wmd, which starts the RPL rally on the server (web xrpBoomGo).
 -- Living wars: every strike that lands (wpnLand, fire) thins the troops of the struck city's country (War.WlStrike, web wlStrike), and
@@ -537,6 +537,14 @@ function A.Intercept(s, k, ci, dev, rnd)
 	if A.IronDome(s, ci, dev) then
 		return "dome"
 	end
+	local c = Data.Cities[tonumber(ci) or 0]
+	local okD, Dp = pcall(require, Shared:WaitForChild("Deep"))
+	if c and okD and Dp.ScyGuard then -- web scyGuard (parked God's Scythe, yours or another server's via the player directory)
+		local okC, CM = pcall(require, Shared:WaitForChild("Commons"))
+		if Dp.ScyGuard(c.country, s, nil, okC and CM.dir or nil) then
+			return "scy"
+		end
+	end
 	if A.ADRoll(s, k, ci, rnd, dev) then
 		return "ad"
 	end
@@ -554,7 +562,7 @@ local function wpnLand(s, n, k, ci, log)
 	end
 	local by = A.Intercept(s, k, ci, A.hourDev == true)
 	if by then
-		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or "")
+		local t = ("🛡 %s intercepted over %s%s"):format(W.n, Data.Cities[ci].name, by == "dome" and " by Iron Dome" or by == "scy" and " by the God's Scythe" or "")
 		logm(m, t)
 		table.insert(log, "Government: " .. t)
 		pcall(function() require(Shared:WaitForChild("Pulse")).Strike(s, k, n, ci, true, n .. " government", true) end) -- web sfPost (wave 7 shared feed)
@@ -1233,6 +1241,11 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		local bk = type(s.bunk) == "table" and s.bunk
 		if (x == "icbm" or x == "nuke" or x == "hbomb") and Death.Present(s, ci) and not (bk and bk.inb and bk.city == ci and (bk.lv or 0) > 0) and city ~= 1 then
 			return false, ("You are in %s: a %s here would kill you"):format(c.name, string.lower(W.n)), "sure"
+		end
+		local okD, Dp = pcall(require, Shared:WaitForChild("Deep"))
+		local okC, CM = pcall(require, Shared:WaitForChild("Commons"))
+		if okD and Dp.ScyGuard and Dp.ScyGuard(c.country, s, nil, okC and CM.dir or nil) then -- web wpnFire 7665
+			return false, ("🛰 The God's Scythe is parked over %s: strikes there are blocked"):format(c.country)
 		end
 		-- web wmdPeaceOk 7661: a strike on a country you're not at war with (not yours, not one you control or occupy) uses a
 		-- throwaway war record (front 0, peace): damage, sanctions, approval and loyalty costs apply, no war starts

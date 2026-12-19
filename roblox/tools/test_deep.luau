@@ -554,6 +554,16 @@ do
 	local s = save(1e14)
 	local dctx = { now = clock, dev = true }
 	check("non-dev can't queue", D.Act(s, { now = clock }, "sq", { a = "calm", x = "all" }, 0) == false)
+	do -- web scyAct park / unpark
+		local s2 = save(1e14)
+		local cn = Data.Cities[1].country
+		check("park needs the Scythe", D.Act(s2, dctx, "park", cn) == false)
+		D.Act(s2, dctx, "sbuild")
+		check("park refuses non-dev", D.Act(s2, { now = clock }, "park", cn) == false)
+		check("park bad country", D.Act(s2, dctx, "park", "Atlantis") == false)
+		check("park", D.Act(s2, dctx, "park", cn) == true and s2.scy.pk == cn and D.ScyGuard(cn, s2, clock) == true)
+		check("unpark", D.Act(s2, dctx, "unpark") == true and s2.scy.pk == nil and D.ScyGuard(cn, s2, clock) == false)
+	end
 	D.Act(s, dctx, "sbuild")
 	check("scythe up", D.ScyOn(s, clock))
 	check("bad wait refused", D.Act(s, dctx, "sq", { a = "calm", x = "all" }, 5) == false)

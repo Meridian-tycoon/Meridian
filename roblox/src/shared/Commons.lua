@@ -6,7 +6,7 @@
 --   shared terraforming (TF, tfApply, tfFund, world/terra) and Mars licences (MBLIC, mbLicGovs, mbLicFee, mbLicAsk, mbLicDecide,
 --   mbLicSweep), player-decided research licences (RSQ, uranGov, uranIGov, rsApply, rsCancel, rsSweep, uranRule).
 -- Stores (all pcall'd, throttled, retried with backoff; Studio without API access: everything shared is off and the solo rules stay):
---   MemoryStore sorted map "meridia_pdir_v1"   player directory: {u, n, c, r, ad, adc, mb, al, t} per player in government (TTL 3 days),
+--   MemoryStore sorted map "meridia_pdir_v1"   player directory: {u, n, c, r, ad, adc, mb, al, t, pk, pt} per player in government (TTL 3 days),
 --                                              written at most once a minute per player (every 10 min unchanged), read every 60 s.
 --   MemoryStore sorted map "meridia_wfund_v1"  war-funding board records {id, k, to, vs, amt, t} with NO sender (TTL 7 days), read 60 s.
 --   DataStore "meridia_world_v1"               key "terra" {tot, top, feed, ids} (UpdateAsync, idempotent by id), key "rivals"
@@ -108,7 +108,10 @@ function CM.DirEntry(s, uid, name, now)
 	local mb = type(s.mb) == "table" and s.mb.crew and type(s.mb.b) == "table" and #s.mb.b > 0 and 1 or nil
 	-- w = net worth in $K and s = time in office for the cabinet seat rules (Shared/Cabinet.lua, web players/{uid} nw / govS)
 	local w = CM.nwOf and math.floor((tonumber(CM.nwOf(s)) or 0) / 1000) or nil
-	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, w = w, s = tonumber(s.pol.since) or 0, t = now }
+	-- pk/pt: the dev's parked God's Scythe (web scyPub pk) so strikes on that country are blocked on every server (Deep.ScyGuard)
+	local z = type(s.scy) == "table" and s.scy
+	local pk = z and z.on == true and type(z.pk) == "string" and (tonumber(z.till) or 0) > now and z.pk or nil
+	return { u = uid, n = clean(name, 20), c = c, r = s.pol.r, ad = ad, adc = ad and adc or nil, mb = mb, al = #al > 0 and al or nil, w = w, s = tonumber(s.pol.since) or 0, t = now, pk = pk, pt = pk and z.till or nil }
 end
 function CM.DirValid(e, now)
 	return type(e) == "table" and type(e.u) == "number" and isC(e.c) and type(e.r) == "number" and type(e.t) == "number" and now - e.t < CM.DIR.ttl
@@ -1772,7 +1775,7 @@ function CM.Install(deps)
 		-- directory (web onPublish: at most once a minute, refreshed every 10 min)
 		if st.dir and now - (pubAt[p] or 0) >= CM.DIR.pub then
 			local e = CM.DirEntry(s, p.UserId, p.Name, now)
-			local sig = e and J({ e.c, e.r, e.ad, e.adc, e.mb, e.al }) or "none"
+			local sig = e and J({ e.c, e.r, e.ad, e.adc, e.mb, e.al, e.pk }) or "none"
 			if sig ~= pubSig[p] or now - (pubAt[p] or 0) >= CM.DIR.keep then
 				pubAt[p] = now
 				local ok = pcall(function()

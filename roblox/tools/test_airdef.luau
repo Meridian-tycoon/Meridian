@@ -258,6 +258,19 @@ check("wpnLand calls Intercept", armySrc:find("local by = A%.Intercept%(s, k, ci
 check("A.Hour takes the server dev flag", armySrc:find("function A.Hour(s, log, dev)", 1, true) ~= nil and armySrc:find("A.hourDev = dev == true", 1, true) ~= nil)
 check("wpnLand intercept text", armySrc:find('"🛡 %s intercepted over %s%s"', 1, true) ~= nil)
 
+do -- web scyGuard: a parked God's Scythe blocks strikes on that country (own save or another server's directory entry)
+	local now = os.time()
+	check("no park, no guard", Deep.ScyGuard(home, {}, now, nil) == false)
+	local mine = { scy = { on = true, till = now + 999, pk = home } }
+	check("own parked Scythe guards", Deep.ScyGuard(home, mine, now) == true and Deep.ScyGuard(Data.Cities[abroad].country, mine, now) == false)
+	mine.scy.till = now - 1
+	check("Scythe out of orbit: no guard", Deep.ScyGuard(home, mine, now) == false)
+	Mods.Commons = { dir = { [5] = { pk = home, pt = clock + 999 } } }
+	check("directory Scythe blocks an AI strike", A.Intercept({}, "msl", ci, false, 0.99) == "scy")
+	Mods.Commons.dir[5].pt = clock - 1
+	check("expired directory park ignored", A.Intercept({}, "msl", ci, false, 0.99) == nil)
+	Mods.Commons = nil
+end
 print(("airdef: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

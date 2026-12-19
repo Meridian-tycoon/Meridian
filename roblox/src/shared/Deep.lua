@@ -821,6 +821,23 @@ end
 function D.ScyOn(s, now)
 	return type(s.scy) == "table" and s.scy.on == true and (s.scy.till or 0) > (now or os.time())
 end
+-- web scyPark / scyGuard: a parked Scythe (s.scy.pk) hovers over one country and blocks every strike on it. Your own (dev) Scythe,
+-- else any directory entry (Commons pdir, field pk with pt = when the Scythe leaves orbit) from another server.
+function D.ScyPark(s, now, dir)
+	now = now or os.time()
+	if D.ScyOn(s, now) and type(s.scy.pk) == "string" then
+		return s.scy.pk
+	end
+	for _, e in pairs(type(dir) == "table" and dir or {}) do
+		if type(e) == "table" and type(e.pk) == "string" and (tonumber(e.pt) or 0) > now then
+			return e.pk
+		end
+	end
+	return nil
+end
+function D.ScyGuard(n, s, now, dir)
+	return type(n) == "string" and D.ScyPark(s, now, dir) == n
+end
 function D.ScyBlocks(s, ci)
 	local now = os.time()
 	if not D.ScyOn(s, now) then
@@ -1245,6 +1262,20 @@ scyAct = function(s, ctx, a, x, y)
 	elseif a == "calm" then
 		z.calm = now + C.calm * DAY
 		return note("The world is calm: no disasters for 12 hours")
+	elseif a == "park" then -- web scyAct park / unpark
+		local okc = false
+		for _, c in ipairs(type(x) == "string" and Data.Cities or {}) do
+			okc = okc or c.country == x
+		end
+		if not okc then
+			return false, "Pick a country"
+		end
+		z.pk = x
+		note(("Holding position over %s. Nothing gets through."):format(x))
+		return true, "🛰 The God's Scythe is now guarding " .. x
+	elseif a == "unpark" then
+		z.pk = nil
+		return note("Back to orbit.")
 	end
 	return false, "Unknown action"
 end
@@ -1318,7 +1349,7 @@ end
 
 function D.Act(s, ctx, a, x, y)
 	local now = ctx.now
-	if a == "sbuild" or a == "sq" or a == "sqx" or a == "restock" or a == "restockall" or a == "watch" or a == "spy" or a == "spyp" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" then
+	if a == "sbuild" or a == "sq" or a == "sqx" or a == "restock" or a == "restockall" or a == "watch" or a == "spy" or a == "spyp" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" or a == "park" or a == "unpark" then
 		return scyAct(s, ctx, a, x, y)
 	end
 	if a == "bbuy" or a == "benter" or a == "bexit" or a == "vin" or a == "vout" then
@@ -2006,6 +2037,18 @@ local function scytheUI(body, kit)
 	kit.pill(b3, "🌤 Calm the world", "chip", function()
 		act("calm")
 	end)
+	n += 1
+	local rk = kit.row(body, n)
+	kit.text(rk, type(z.pk) == "string" and ("🛰 Parked over %s: every strike on it is blocked"):format(z.pk) or "🛰 Defend a country: park the Scythe over it", 12, T.ink, kit.SANS, 1)
+	local bk = kit.buttons(rk, 2)
+	kit.pill(bk, z.pk and "Park over " .. c.country .. " instead" or "Park over " .. c.country, "chip", function()
+		act("park", c.country)
+	end)
+	if z.pk then
+		kit.pill(bk, "Resume orbit", "ghost", function()
+			act("unpark")
+		end)
+	end
 	kit.section(body, "Strike bays (countries your army is fighting)", n + 1)
 	n += 1
 	local any = false
