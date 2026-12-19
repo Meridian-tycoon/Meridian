@@ -74,5 +74,6 @@ do -- wave 15: strike scorches (web drawStrikes) and ICBM fallout zones
 	check("fallout-only city", sc[3].ci == 9 and sc[3].unh == true and sc[3].fade == 1)
 	check("scorch cap", #G.Scorches(s, now, 1) == 1)
 	check("no save", #G.Scorches(nil, now) == 0)
+	check("snow above 48 degrees", G.WxKind(55) == "snow" and G.WxKind(-60) == "snow" and G.WxKind(40) == "rain" and G.WxKind(nil) == "rain")
 end
 print(("%d passed, %d failed"):format(pass, fail))

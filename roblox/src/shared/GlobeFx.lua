@@ -224,6 +224,10 @@ function G.Scorches(s, now, cap)
 	end
 	return out
 end
+-- web street weather (3682): a storm over a city above 48° latitude snows, elsewhere it rains
+function G.WxKind(lat)
+	return math.abs(tonumber(lat) or 0) > 48 and "snow" or "rain"
+end
 function G.Stop()
 	if conn then
 		conn:Disconnect()
@@ -473,9 +477,9 @@ function G.Client(ctx)
 				end
 			end
 			-- strike scorches and ICBM fallout zones (wave 15): dark discs fading over the strike's days, a yellow-green zone under fallout
-			local sc = low and {} or G.Scorches(s, now, G.CAP.scorch)
+			local scl = low and {} or G.Scorches(s, now, G.CAP.scorch)
 			for i, p in ipairs(scorch) do
-				local x = sc[i]
+				local x = scl[i]
 				local c = x and Data.Cities[x.ci]
 				if c then
 					local u = G.Unit(c.lat, c.lon)
@@ -559,6 +563,16 @@ function G.Client(ctx)
 			-- street-view rain under a storm (Main.client sets workspace "StreetCity" in enterStreets / leaveStreets)
 			local sc = workspace:GetAttribute("StreetCity")
 			local wet = not low and sc and GX.StormAt(Data.Cities[sc], now)
+			local wk = wet and G.WxKind(Data.Cities[sc].lat) or nil
+			if wk and wk ~= rain:GetAttribute("K") then -- web setWx: snow above 48° latitude (slow white flakes), rain elsewhere
+				rain:SetAttribute("K", wk)
+				local sn = wk == "snow"
+				rain.Speed = NumberRange.new(sn and 12 or 90)
+				rain.Lifetime = NumberRange.new(sn and 6 or 1.2)
+				rain.Size = NumberSequence.new(sn and 0.45 or 0.25)
+				rain.Color = ColorSequence.new(sn and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(170, 200, 235))
+				rain.SpreadAngle = sn and Vector2.new(25, 25) or Vector2.new(0, 0)
+			end
 			rain.Enabled = wet and true or false
 			rain.Rate = wet and G.CAP.rain or 0
 			if wet then
