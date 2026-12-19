@@ -842,7 +842,7 @@ function handlers.army(player, s, a, x, y, city)
 end
 function handlers.mars(player, s, a, x, from)
 	local ci = tonumber(from)
-	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
+	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv"), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
 end
 function handlers.rig(player, s, a, x, y)
 	Rigs.nwOf = netWorth -- web bigMove threshold: 3% of net worth
@@ -2234,8 +2234,19 @@ do
 					end
 				end
 				if not okR then
-					okR, items = pcall(function()
-						return PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100)
+					okR, items = pcall(function() -- page past settled sold/back records (kept 45 d) so open ones still show
+						local all, lo = {}, nil
+						for _ = 1, 5 do
+							local pg = PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100, lo)
+							for _, it in ipairs(pg) do
+								table.insert(all, it)
+							end
+							if #pg < 100 then
+								break
+							end
+							lo = { key = pg[#pg].key, sortKey = pg[#pg].sortKey }
+						end
+						return all
 					end)
 					-- the bounded call failed but the plain one works: after 3 such refreshes stop asking for bounds
 					if okR and bound then

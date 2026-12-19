@@ -418,6 +418,7 @@ function O._sweep(s, ctx, st, log)
 				if e.sc and e.g and dv and tonumber(e.to) == ctx.uid and finite(amt) and amt >= 0 and amt <= O.GCAP then
 					-- web gcTick st: the developer set your cash (applied once, like a grant)
 					s.cash = amt
+					hist(s, { from = "Developer", u = f, v = amt, t = ctx.now, note = "Set cash" })
 					table.insert(log, ("💰 The developer set your cash to %s"):format(money(amt)))
 				elseif e.sc and pend then
 					continue

@@ -1714,6 +1714,9 @@ function CM.Install(deps)
 		for _, it in ipairs(items or {}) do
 			local e = it.value
 			if CM.DirValid(e, now) then
+				if (e.pk or e.sy) and not deps.dev({ UserId = tonumber(e.u) }) then
+					e.pk, e.pt, e.sy = nil, nil, nil -- only a dev's Scythe counts (pre-fix entries from other players are ignored)
+				end
 				d[e.u] = e
 				-- pk/pt/sy: the dev's God's Scythe (parked country / in orbit until), drawn on every globe (GlobeFx.ScyAt, web scyPub)
 				table.insert(pub, { u = e.u, n = e.n, c = e.c, r = e.r, mb = e.mb, sa = tonumber(e.sa), pk = type(e.pk) == "string" and e.pk or nil, pt = tonumber(e.pt), sy = tonumber(e.sy), nad = CM.AdN(e.ad) })
