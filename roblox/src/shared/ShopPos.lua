@@ -4,8 +4,8 @@
 -- streets (you must be in the city's 3D district); the server checks the shop is yours and the spot is within 40 km of the
 -- city (web pickSpot) and stores it. Pins: a BillboardGui over each of your shops in the city district you are standing in.
 -- Differs from web: web places a shop while buying it (street view opens first); Roblox places or moves it after buying, any
--- time. Not ported: the street address under the pin (web lookupAddr uses OpenStreetMap Nominatim from the browser; the pin
--- shows the shop name and level), other players' shop pins (web pinsPub / obPins).
+-- time. Street address (web lookupAddr, OpenStreetMap Nominatim): deliberate deviation, the pin shows the distance and direction
+-- from the city centre instead (SP.Addr). Other players' placed shops (web pinsPub / obPins) come from Shared/ShopPins.lua (blue pins).
 -- Coordinates: the city district is the Web Mercator zoom-14 tile map of MapTiles.lua (1 stud = 1 m) around CityWorld.Origin.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
@@ -188,6 +188,10 @@ function SP.Sync(s)
 			end
 		end
 	end
+	local others = ci and SP.Others(ci) or {}
+	for _, o in ipairs(others) do
+		table.insert(parts, ("o%s:%s:%s:%s"):format(o.n, o.k, o.lat, o.lon))
+	end
 	local ns = tostring(ci) .. "|" .. table.concat(parts, ",")
 	if ns == sig then
 		return
@@ -231,7 +235,8 @@ function SP.Sync(s)
 			l.TextSize = 12
 			l.TextTruncate = Enum.TextTruncate.AtEnd
 			local b = Retail().ByKey[x.k]
-			l.Text = ("🏪 %s · Lv %d"):format(x.cn or (b and b.name) or x.k, x.level or 1)
+			l.Text = ("🏪 %s · Lv %d · %s"):format(x.cn or (b and b.name) or x.k, x.level or 1, SP.Addr(c, la, lo))
+			bb.Size = UDim2.fromOffset(230, 24)
 			l.Parent = bb
 			local cr = Instance.new("UICorner")
 			cr.CornerRadius = UDim.new(0, 8)
@@ -239,6 +244,84 @@ function SP.Sync(s)
 			table.insert(pins, a)
 		end
 	end
+	local o3 = o
+	for _, o in ipairs(others) do -- web obPins: other players' placed shops (Shared/ShopPins.lua), blue
+		if #pins >= 120 then
+			break
+		end
+		local dx, dz = SP.XZ(c, o.lat, o.lon)
+		local a = Instance.new("Part")
+		a.Anchored, a.CanCollide, a.CanQuery, a.CanTouch, a.CastShadow = true, false, false, false, false
+		a.Transparency = 1
+		a.Size = Vector3.new(0.2, 0.2, 0.2)
+		a.Position = o3 + Vector3.new(dx, 6, dz)
+		a.Parent = folder
+		local bb = Instance.new("BillboardGui")
+		bb.Size = UDim2.fromOffset(190, 22)
+		bb.SizeOffset = Vector2.new(0, 0.5)
+		bb.MaxDistance = 1500
+		bb.LightInfluence = 0
+		bb.Adornee = a
+		bb.Parent = a
+		local l = Instance.new("TextLabel")
+		l.Size = UDim2.fromScale(1, 1)
+		l.BackgroundColor3 = Color3.fromHex("2563eb")
+		l.TextColor3 = Color3.new(1, 1, 1)
+		l.Font = Enum.Font.GothamBold
+		l.TextSize = 11
+		l.TextTruncate = Enum.TextTruncate.AtEnd
+		local b = Retail().ByKey[o.k]
+		l.Text = ("🏪 %s · %s"):format(o.n, b and b.name or o.k)
+		l.Parent = bb
+		local cr = Instance.new("UICorner")
+		cr.CornerRadius = UDim.new(0, 8)
+		cr.Parent = l
+		table.insert(pins, a)
+	end
+end
+-- other players' pins in city ci from ReplicatedStorage.ShopPins (not mine)
+function SP.Others(ci)
+	local v = game:GetService("ReplicatedStorage"):FindFirstChild("ShopPins")
+	if not (v and v:IsA("StringValue")) then
+		return {}
+	end
+	local ok, all = true, SP.pcache
+	if SP.pkey ~= v.Value then
+		ok, all = pcall(function()
+			return game:GetService("HttpService"):JSONDecode(v.Value)
+		end)
+		SP.pkey, SP.pcache = v.Value, ok and all or nil
+	end
+	if not ok or type(all) ~= "table" then
+		return {}
+	end
+	local me = tostring(game:GetService("Players").LocalPlayer.UserId)
+	local PN = require(Shared:WaitForChild("ShopPins"))
+	local out = {}
+	for uid, e in pairs(all) do
+		if uid ~= me and type(e) == "table" then
+			for _, p in ipairs(PN.Parse(e.p, ci, function(k)
+				return Retail().ByKey[k] ~= nil
+			end)) do
+				p.n = tostring(e.n or "Player")
+				table.insert(out, p)
+			end
+		end
+	end
+	return out
+end
+-- Address under a pin. Web lookupAddr asks OpenStreetMap Nominatim for the street; Roblox can't call it from the client and the
+-- server would need HttpService plus Nominatim's usage policy, so the pin shows the distance and direction from the city centre.
+function SP.Addr(c, lat, lon)
+	local dy = (lat - c.lat) * 111
+	local dx = (lon - c.lon) * 111 * math.cos(math.rad(c.lat))
+	local km = math.sqrt(dx * dx + dy * dy)
+	if km < 0.15 then
+		return c.name .. " centre"
+	end
+	local dirs = { "E", "NE", "N", "NW", "W", "SW", "S", "SE" }
+	local i = math.floor((math.deg(math.atan2(dy, dx)) % 360 + 22.5) / 45) % 8 + 1
+	return ("%.1f km %s of %s centre"):format(km, dirs[i], c.name)
 end
 
 return SP

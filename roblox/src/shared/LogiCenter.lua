@@ -200,7 +200,7 @@ function LC.Sell(s, ci, g, q)
 		return 0, why
 	end
 	q = math.min(q, L.inv[g])
-	local v = G.gov and G.price * q or Economy.SellPrice(g, c) * q * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
+	local v = G.gov and G.price * q or Economy.SellPrice(g, c, s) * q * require(Shared:WaitForChild("Gov")).SiteLaw(s, c)
 	if not (v > 0) then
 		return 0, "Nothing to sell"
 	end

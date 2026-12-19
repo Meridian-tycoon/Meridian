@@ -721,6 +721,11 @@ function Fleet.Run(s)
 			if v.cargo and v.cargo.lco and Fleet.OnLco then
 				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
 				Fleet.OnLco(s, v, d, log) -- web lcoDrop: a center-to-center order load (Shared/LcOps.lua)
+			elseif v.cargo and v.cargo.lxj then
+				if not v.cargo.rc then
+					Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
+				end
+				require(script.Parent:WaitForChild("Freight")).OnLx(s, v, d, log) -- web lxDeliver: a freight-exchange job load
 			elseif v.cargo then
 				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
 				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, d, v.cargo.g, v.cargo.q) or v.cargo.q
