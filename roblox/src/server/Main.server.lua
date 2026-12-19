@@ -338,6 +338,7 @@ local function save(player)
 	if not ok then
 		warn("Meridia: save failed for", player.Name, err)
 	end
+	return ok
 end
 
 -- Helpers ---------------------------------------------------------------------
@@ -2032,26 +2033,6 @@ function handlers.devstart(player, s)
 	task.spawn(save, player)
 	return true, "Fresh start: $500B, Leader of Canada, World Council Leader"
 		.. (nyse == "ok" and ", stock exchange owner" or nyse == "other" and " (the stock exchange belongs to another player)" or " (the stock exchange couldn't be reached: buy it in its city later)")
-end
--- answer an antitrust probe from the city Business tab: "sell" | "fine" | "lobby"
-function handlers.antitrust(player, s, a)
-	local log = {}
-	local ok, msg = Antitrust.Act(s, a, Economy.IsDev(player) and not Config.AntitrustTestNoImmunity, log)
-	for _, line in ipairs(log) do
-		logLine(s, line)
-	end
-	return ok, msg
-end
-function handlers.antitrustforce(player, s, ci)
-	if not Economy.IsDev(player) then
-		return false, "Dev only"
-	end
-	local log = {}
-	local ok, msg = Antitrust.Force(s, tonumber(ci), log)
-	for _, line in ipairs(log) do
-		logLine(s, line)
-	end
-	return ok, msg
 end
 function handlers.council(player, s, a, k, v)
 	return Council.Act(s, a, k, v)
@@ -4104,3 +4085,7 @@ do
 		end
 	end)
 end
+-- player-Leader antitrust cases + the antitrust handlers (Shared/ATCase.lua)
+require(Shared:WaitForChild("ATCase")).Roblox({ h = handlers, st = states, log = logLine, nt = notice, push = push, js = joinSyncing, sv = save, dev = function(p)
+	return Economy.IsDev(p) and not Config.AntitrustTestNoImmunity
+end })
