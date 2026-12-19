@@ -379,6 +379,15 @@ do
 	end
 	local S1, r, cash0, ok = go(true)
 	check("rp expired cancel: AI grants, fee spent", ok and r.done and S1.cash == cash0 and S1.gov.Spain.rPermit and not S1.gov.Spain.rReq)
+	-- never delivered (w ~= 1, nothing in the inbox): withdrawing is a plain refund even past the wait, no AI decision
+	boxes = {}
+	local S2 = { cash = 2e12 }
+	local r2 = CM.Make(S2, ctx(1), "rp", 2, "Gov", CM.RSQ or 1e9, "Spain")
+	S2.gov = { Spain = { rReq = { id = r2.id } } }
+	local ok2 = CM.Act(S2, { player = { UserId = 1 }, now = now + CM.DL.wait + 100, dev = true }, "cancel", r2.id)
+	check("rp undelivered withdraw = plain refund", ok2 and r2.done and S2.cash == 2e12 and not S2.gov.Spain.rPermit and not S2.gov.Spain.rReq)
+	local ok3 = CM.Act(S2, { player = { UserId = 1 }, now = now + CM.DL.wait + 200 }, "cancel", r2.id)
+	check("rp undelivered withdraw once", not ok3 and S2.cash == 2e12)
 	CM.srv = nil
 end
 print(("%d passed, %d failed"):format(pass, fail))

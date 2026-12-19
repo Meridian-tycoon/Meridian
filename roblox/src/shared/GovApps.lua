@@ -926,6 +926,26 @@ function W.cc(body, ctx)
 			W[k](sb, ctx)
 		end
 	end
+	W.ccFeed(body)
+end
+-- web sfFeedHtml: live strike feed, all strikes worldwide over the last 4 days (shared feed, Shared/Pulse.lua attribute SFEED)
+function W.ccFeed(body)
+	local Pulse = require(Shared:WaitForChild("Pulse"))
+	local now = os.time()
+	local L = Pulse.Rows(game:GetService("ReplicatedStorage"):GetAttribute("SFEED"), now)
+	B.txt(body, ("📡 Live strike feed · all strikes worldwide · last 4 days · %d"):format(#L), 12, C.ink, BOLD)
+	if #L == 0 then
+		B.m(body, "No strikes in the last 4 days. New ones appear here live.")
+	end
+	local me = game:GetService("Players").LocalPlayer.UserId
+	for i = 1, math.min(60, #L) do
+		local x = L[i]
+		local c = Data.Cities[x.c] or {}
+		local src = x.u == me and "YOU" or x.ai and "AI GOV" or "PLAYER"
+		local age = now - (x.t or now)
+		local ago = age >= 86400 and ("%dd %dh"):format(age // 86400, age % 86400 // 3600) or age >= 3600 and ("%dh %dm"):format(age // 3600, age % 3600 // 60) or ("%dm"):format(age // 60)
+		B.m(body, ("[%s] %s %s %s → %s (%s)%s%s · %s ago"):format(src, x.i == 1 and "🛡" or "💥", Pulse.WN[x.k] or "Strike", tostring(x.f or "?"), c.name or "?", c.country or "", x.i == 1 and " · intercepted" or "", x.nm and (" · " .. tostring(x.nm)) or "", ago))
+	end
 end
 function W.mbaMini(body, ctx)
 	local s = ctx.state

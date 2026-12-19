@@ -252,9 +252,16 @@ function P.Client(ctx)
 			end
 		end
 	end
+	-- persisted seen ids (web S.gaSeen): with them, anything from the last GA.days not closed yet is shown, as on the web
+	local st = ctx.state and ctx.state()
+	local gs = st and type(st.gaSeen) == "table" and st.gaSeen
+	for _, id in ipairs(gs or {}) do
+		seen[tostring(id)] = true
+	end
+	local since = gs and (t0 - P.GA.days) or (t0 - 600)
 	local function onAnn()
 		for _, a in ipairs(list("GANN")) do
-			if not seen[a.id] and a.u ~= me.UserId and P.GAHOW[a.how] and (a.t or 0) >= t0 - 600 then
+			if not seen[a.id] and a.u ~= me.UserId and P.GAHOW[a.how] and (a.t or 0) >= since then
 				seen[a.id] = true
 				local h = P.GAHOW[a.how]
 				ctx.ann(("%s %s %s %s%s"):format(h[1], a.name or "Tycoon", h[2], a.c, a.role and (" as " .. a.role) or ""), a.id)
@@ -268,7 +275,8 @@ function P.Client(ctx)
 			return
 		end
 		open = true
-		local txt = table.remove(q, 1)
+		local it = table.remove(q, 1)
+		local txt = type(it) == "table" and it[1] or it
 		local g = Instance.new("ScreenGui")
 		g.Name, g.ResetOnSpawn, g.DisplayOrder = "GovAnn", false, 95
 		local bg = Instance.new("Frame", g)
@@ -287,12 +295,15 @@ function P.Client(ctx)
 		b.Activated:Connect(function()
 			g:Destroy()
 			open = false
+			if type(it) == "table" and it[2] and ctx.seen then
+				task.spawn(pcall, ctx.seen, it[2])
+			end
 			nextAnn()
 		end)
 		g.Parent = me:WaitForChild("PlayerGui")
 	end
-	ctx.ann = ctx.ann or function(txt)
-		table.insert(q, txt)
+	ctx.ann = ctx.ann or function(txt, id)
+		table.insert(q, { txt, id })
 		nextAnn()
 	end
 	RS:GetAttributeChangedSignal("SFEED"):Connect(onStrikes)

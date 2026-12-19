@@ -194,7 +194,12 @@ function Off.Pay(s)
 	if not p or p.r < 1 or not p.c then
 		return 0
 	end
-	return Off.O[p.r].pay * G().SCALE[p.c]
+	local v = Off.O[p.r].pay * G().SCALE[p.c]
+	-- web polIncome: every bought country pays a Leader's salary (TKCFG takeover, Shared/Commons.lua)
+	for n in pairs(type(p.own) == "table" and p.own or {}) do
+		v += Off.O[#Off.O].pay * (G().SCALE[n] or 0)
+	end
+	return v
 end
 -- web polPRq: gain ×(1 + presFx pr) and cost ×(1 − presFx cost) with presidential office tools (pass s)
 local function fx(s, k)
