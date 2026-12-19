@@ -137,6 +137,10 @@ function Sites.Install(handlers)
 		end)
 		Fleet.OnLco = Ops.Drop
 	end
+	-- web Deliveries dashboard actions (dvCreate / dvRecall / dvCancel / line pause): Shared/Deliv.lua
+	function handlers.dv(player, s, a, x, y)
+		return require(Shared:WaitForChild("Deliv")).Act(s, a, x, y)
+	end
 	-- web lcJobDone: "Take a forklift job" at the center's job board; ships a pallet of the fullest product
 	function handlers.lcjob(player, s, ci)
 		ci = tonumber(ci)

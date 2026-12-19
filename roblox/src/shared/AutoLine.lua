@@ -17,8 +17,8 @@
 -- s.aline (bool, off by default), s.alPause["ci:g"] = true pauses one line (no new trips; capped at 200 lines), s.alLog (last 30
 -- lines), s.alMiss (one message per problem, at most 60 kept). Vehicle state: v.al = {home, to, g} (push) or
 -- {home, to, g, fx = 1, src, q, st = "go"|"del"|"back"} (fetch). Roblox: one game day = one real hour, so web hours are real hours.
--- Not ported: standing lines (alPlan, S.dvl) and the Deliveries dashboard with custom deliveries (dvStep, dvLines, recall v.hm), the
--- offline catch-up (alRun, plan task 22), buying at another city's market on a fetch trip (Roblox market buy prices are the same in
+-- Standing lines (alPlan, s.dvl au lines), custom deliveries (dvStep, dvLines, recall v.hm) and the offline catch-up (alRun) live in
+-- Shared/Deliv.lua and run from AL.Run / Offline. Not ported: buying at another city's market on a fetch trip (Roblox market buy prices are the same in
 -- every city, so the web rule always picks the local buy instead), land plots and factories drawing inputs from the depot (sites),
 -- the Properties-card miss text.
 local Shared = script.Parent
@@ -520,7 +520,9 @@ end
 function AL.Step(s, spare)
 	for _, v in ipairs(s.fleet or {}) do
 		local a = v.al
-		if a ~= nil and not v.arr then
+		if type(a) == "table" and a.cu and not v.arr then
+			mod("Deliv").Step(s, v, Fleet.NOW or os.time(), 0) -- web alTick: custom deliveries (Deliveries dashboard), on or off
+		elseif a ~= nil and not v.arr then
 			if type(a) ~= "table" or v.route or v.job or v.lco or v.ish or not Data.Cities[a.home] or not Data.Cities[a.to] then
 				v.al = nil -- taken over manually, or a broken entry
 			elseif v.cargo then
@@ -572,10 +574,29 @@ function AL.Run(s, now)
 	now = now or os.time()
 	local R = AL.Rates(s)
 	local spare = spareOf(s, R)
+	local Dv = mod("Deliv")
+	for _, v in ipairs(s.fleet or {}) do -- web alTick: recalled vehicles drive home once parked
+		if v.hm ~= nil and not v.arr and not v.al then
+			Dv.Home(s, v)
+		end
+	end
 	AL.Step(s, spare)
+	pcall(Dv.Lines, s, now) -- repeating custom lines run whether Auto-line is on or off
 	if not s.aline then
+		local keep, cut = {}, false
+		for _, x in ipairs(type(s.dvl) == "table" and s.dvl or {}) do
+			if x.au then
+				cut = true
+			else
+				table.insert(keep, x)
+			end
+		end
+		if cut then
+			s.dvl = keep -- Auto-line off: its standing lines stop (vehicles finish the leg and drive back)
+		end
 		return
 	end
+	pcall(Dv.Plan, s, R, now) -- web alPlan: standing lines
 	local sends = 0
 	-- idle vehicles, built once per tick (by city for push, all for fetch); each entry is re-checked with Fleet.Idle when used
 	local idle = { all = {}, at = {} }
@@ -633,10 +654,7 @@ function AL.Run(s, now)
 end
 
 function AL.Tick(s, log, ctx)
-	local busy = s.aline
-	for _, v in ipairs(not busy and type(s.fleet) == "table" and s.fleet or {}) do
-		busy = busy or v.al ~= nil
-	end
+	local busy = mod("Deliv").Busy(s)
 	if busy then
 		AL.Run(s, ctx and ctx.now or os.time())
 	end

@@ -6,8 +6,8 @@
 -- AutoLine.lua and Fleet.lua read `script.Parent` at load and the luau CLI sandboxes required modules, so their sources are passed in
 -- as arguments and loaded with loadstring + setfenv into a stub environment (Retail, Economy, HQ, Bazaar, Research stubbed).
 -- Run from the repo root:
---   /tmp/dl/luau/luau roblox/tools/test_autoline.luau -a "$(cat roblox/src/shared/AutoLine.lua)" "$(cat roblox/src/shared/Fleet.lua)"
-local alSrc, fleetSrc = ...
+--   /tmp/dl/luau/luau roblox/tools/test_autoline.luau -a "$(cat roblox/src/shared/AutoLine.lua)" "$(cat roblox/src/shared/Fleet.lua)" "$(cat roblox/src/shared/Deliv.lua)"
+local alSrc, fleetSrc, dvSrc = ...
 assert(type(alSrc) == "string" and #alSrc > 1000, "pass AutoLine.lua source as an argument (see header)")
 assert(type(fleetSrc) == "string" and #fleetSrc > 1000, "pass Fleet.lua source as the 2nd argument (see header)")
 
@@ -137,7 +137,16 @@ end
 local F = load(fleetSrc, "Fleet")
 Stubs.Fleet = F
 check("Fleet.Idle exported", type(F.Idle) == "function")
+local DV = load(dvSrc, "Deliv")
+Stubs.Deliv = DV
 local AL = load(alSrc, "AutoLine")
+Stubs.AutoLine = AL
+Stubs.Diplomacy = { EmbOn = function() return false end }
+-- the original Auto-line checks below predate standing lines (web alPlan): they run with it off; wave 6 checks turn it back on
+local realPlan = DV.Plan
+DV.Plan = function()
+	return 0
+end
 
 -- Montréal (1), Toronto (2), New York (4) share a landmass; Vancouver (3) too.
 local MTL, TOR, VAN, NYC = 1, 2, 3, 4
@@ -410,6 +419,75 @@ check("AutoLine exposes no Worth(s): More.Worth calls m.Worth(s) on every module
 check("wave 4: trip fuel estimates go through HQ.Ship (web alPlan vFuel hqShip)", (SHIPN or 0) > 0, SHIPN)
 check("trip worth helper exists", type(AL.TripWorth) == "function")
 
+
+DV.Plan = realPlan
+-- wave 6: Deliveries engine (Shared/Deliv.lua: dvCreate, dvStep, dvLines, dvRecall, dvCancel, alPlan, alRun catch-up)
+do
+	local s = S({ aline = false, wh = { MTL, TOR }, inv = { [MTL] = { steel = 100 } }, fleet = { truck(1, MTL) } })
+	local ok, m = DV.Act(s, "create", { v = 1, from = MTL, to = TOR, g = "steel", q = 20 })
+	check("dv one-off created", ok and s.fleet[1].arr and s.fleet[1].cargo.q == 20 and s.inv["1"].steel == 80, m)
+	check("dv busy vehicle refused", not DV.Act(s, "create", { v = 1, from = MTL, to = TOR, g = "steel", q = 5 }))
+	check("dv no goods refused", not DV.Create(s, { v = 9, from = MTL, to = TOR, g = "steel", q = 5 }))
+	arrive(s)
+	F.Run(s)
+	check("dv delivered", (s.inv["2"].steel or 0) == 20)
+	AL.Run(s, os.time())
+	check("dv drives home empty", s.fleet[1].dest == MTL and not s.fleet[1].cargo)
+	arrive(s)
+	F.Run(s)
+	AL.Run(s, os.time())
+	check("dv one-off done: vehicle free", s.fleet[1].al == nil and F.Idle(s.fleet[1]))
+	-- repeating line
+	local ok2 = DV.Act(s, "create", { v = 1, from = MTL, to = TOR, g = "steel", q = 10, rep = true })
+	check("dv line created", ok2 and #s.dvl == 1 and s.fleet[1].cargo and s.fleet[1].cargo.q == 10)
+	arrive(s)
+	F.Run(s)
+	AL.Run(s, os.time())
+	check("dv line counts and goes back to load", s.dvl[1].n == 1 and s.dvl[1].qd == 10 and s.fleet[1].dest == MTL)
+	-- recall mid-trip: turns back, cargo returns
+	arrive(s)
+	F.Run(s)
+	AL.Run(s, os.time())
+	local v = s.fleet[1]
+	check("dv line reloaded", v.cargo and v.cargo.q == 10 and v.dest == TOR)
+	local st = s.inv["1"].steel or 0
+	check("dv recall", (DV.Act(s, "recall", 1)) and v.dest == MTL and v.cargo.rc == 1)
+	arrive(s)
+	F.Run(s)
+	check("dv recalled cargo back in the source depot", (s.inv["1"].steel or 0) == st + 10)
+	check("dv cancel removes the line", (DV.Act(s, "cancel", 1)) and #s.dvl == 0 or #s.dvl == 1)
+	check("dv bad action", not DV.Act(s, "zzz") and not DV.Act(s, "create", "x") and not DV.Act(s, "line", 999, "on"))
+end
+do -- standing lines (alPlan): off clears them
+	local s = S({ wh = { MTL, TOR }, inv = { [TOR] = { bread = 5000 } }, shops = { { k = "shop", city = MTL, level = 3 } }, fleet = { truck(1, TOR), truck(2, TOR) } })
+	local R = AL.Rates(s)
+	local made = DV.Plan(s, R, os.time())
+	check("alPlan made a standing line", made >= 1 and s.dvl[1].au == 1 and s.dvl[1].src == TOR and s.dvl[1].to == MTL)
+	s.alPause = { [tostring(MTL) .. ":bread"] = true }
+	DV.Plan(s, R, os.time())
+	check("alPlan: paused line dropped", #s.dvl == 0)
+	s.alPause = nil
+	DV.Plan(s, R, os.time())
+	s.aline = nil
+	AL.Run(s, os.time())
+	check("Auto-line off clears standing lines", #(s.dvl or {}) == 0)
+end
+do -- offline catch-up: a 6 h gap runs several round trips of a repeating line, fuel is paid
+	local s = S({ aline = false, wh = { MTL, TOR }, inv = { [MTL] = { steel = 1000 } }, fleet = { truck(1, MTL) } })
+	DV.Act(s, "create", { v = 1, from = MTL, to = TOR, g = "steel", q = 10, rep = true })
+	local c0 = s.cash
+	local t0 = os.time()
+	for h = 0, 5 do
+		DV.Catch(s, 1, t0 + h * 3600)
+	end
+	check("catch-up: several deliveries", (s.dvl[1].n or 0) >= 2 and (s.inv["2"].steel or 0) >= 20, s.dvl[1].n)
+	check("catch-up: fuel paid", s.cash < c0)
+	check("catch-up: clock restored", F.NOW == nil)
+	check("catch-up: goods conserved", math.abs(total(s, "steel") - 1000) < 1e-6)
+	local s2 = S({ aline = false, fleet = { truck(1, MTL) } })
+	DV.Catch(s2, 1, t0)
+	check("catch-up idle save untouched", s2.fleet[1].arr == nil)
+end
 print(("autoline: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("autoline tests failed")

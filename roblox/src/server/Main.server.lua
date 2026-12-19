@@ -1982,6 +1982,7 @@ Players.PlayerAdded:Connect(function(player)
 						return b
 					end,
 					space = Space.Acc,
+					fleet = require(Shared:WaitForChild("Deliv")).Catch,
 					upk = HQ.TotalUpkeep,
 					tax = function(x, h)
 						local reg, un = HQ.Taxable(x, true)
