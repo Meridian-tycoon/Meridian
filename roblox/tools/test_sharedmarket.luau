@@ -507,25 +507,37 @@ end
 
 -- ---------- clock skew: a lease renewed "in the future" is held ----------
 do
-	local r = SMod.Clean({ v = 1, day = Market.DayOf(T0), ut = T0, lease = { id = "Z", t = T0 + 600 } }, T0)
-	check("skew: a future lease time counts as now", r.lease and r.lease.id == "Z" and r.lease.t == T0)
+	local r = SMod.Clean({ v = 1, day = Market.DayOf(T0), ut = T0, lease = { id = "Z", t = T0 + 540 } }, T0)
+	check("skew: a future lease time (9 min ahead) counts as now", r.lease and r.lease.id == "Z" and r.lease.t == T0)
+	local rb = SMod.Clean({ v = 1, day = Market.DayOf(T0), ut = T0, lease = { id = "Z", t = T0 + SMod.SKEW } }, T0)
+	check("skew: exactly SKEW s ahead is still held", SMod.SKEW == 600 and rb.lease and rb.lease.t == T0)
+	check("skew: SKEW + 1 s ahead is junk (free)", SMod.Clean({ v = 1, lease = { id = "Z", t = T0 + SMod.SKEW + 1 } }, T0).lease == nil)
+	check("skew: 11 min ahead is junk (free)", SMod.Clean({ v = 1, lease = { id = "Z", t = T0 + 660 } }, T0).lease == nil)
 	check("skew: a junk lease time (hours ahead) is dropped", SMod.Clean({ v = 1, lease = { id = "Z", t = T0 + 4000 } }, T0).lease == nil)
-	-- runner Fast's clock is 10 minutes ahead; Slow reads its record and must follow, not claim
+	-- runner Fast's clock is 9 minutes ahead; Slow reads its record and must follow, not claim
 	local s = newStore()
-	local Fast = server(s, "Fast", T0 + 600)
-	Fast.sm:Tick(T0 + 600)
-	check("skew: fast runner holds the market", Fast.sm.mode == "run" and s.val.lease.t == T0 + 600)
+	local Fast = server(s, "Fast", T0 + 540)
+	Fast.sm:Tick(T0 + 540)
+	check("skew: fast runner holds the market", Fast.sm.mode == "run" and s.val.lease.t == T0 + 540)
 	local Slow = server(s, "Slow", T0)
 	Slow.sm:Tick(T0)
 	check("skew: slow server follows (lease held)", Slow.sm.mode == "follow" and s.val.lease.id == "Fast", Slow.sm.mode)
 	-- no ping-pong: a write by the slow server (if it ever thought it ran) is refused
 	Slow.sm.lastR = -math.huge
 	tick(Slow, T0 + 20)
-	tick(Fast, T0 + 620)
+	tick(Fast, T0 + 560)
 	Slow.sm.lastR = -math.huge
 	tick(Slow, T0 + 40)
 	check("skew: still one runner after several ticks", Fast.sm.mode == "run" and Slow.sm.mode == "follow" and s.val.lease.id == "Fast")
 	check("skew: the slow server never wrote", Slow.v.sets == 0)
+	-- a crashed runner whose clock was 11 minutes ahead doesn't block a takeover for skew + LEASE s
+	local s2 = newStore()
+	local Far = server(s2, "Far", T0 + 660)
+	Far.sm:Tick(T0 + 660)
+	check("skew: far-fast runner stored its lease", Far.sm.mode == "run" and s2.val.lease.t == T0 + 660)
+	local Slow2 = server(s2, "Slow2", T0)
+	Slow2.sm:Tick(T0)
+	check("skew: 11 min ahead counts as free, slow server takes over", Slow2.sm.mode == "run" and s2.val.lease.id == "Slow2", Slow2.sm.mode)
 end
 
 -- ---------- two servers racing for an empty market ----------

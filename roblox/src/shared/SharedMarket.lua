@@ -35,6 +35,7 @@ S.STALE = 180 -- a follower with no good read for this long steps the market its
 S.RETRY = 300 -- a server that never reached the store retries this often
 S.BAND = { 0.05, 1e6 } -- prices read back are clamped to p0 x this band (the walk floors at 5%; RPL rallies reach 1000x)
 S.NEWS = 10 -- news lines carried to followers per write
+S.SKEW = 600 -- a lease renewal up to this far ahead of our clock is held (clamped to now); further ahead is junk (free)
 
 local function fin(x)
 	return type(x) == "number" and x == x and x > -math.huge and x < math.huge
@@ -71,9 +72,10 @@ function S.Clean(raw, now)
 	end
 	r.stale = r.day == nil or r.day < today - 1 or now - r.ut > 86400 or r.ut > now + 3600
 	local l = raw.lease
-	-- a renewal time ahead of our clock (the holder's clock runs fast) counts as renewed now: the lease is held, not free, so two
-	-- servers with skewed clocks don't take the market from each other in turn. Over an hour ahead is junk and dropped.
-	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + 3600 then
+	-- a renewal time up to S.SKEW s ahead of our clock (the holder's clock runs fast) counts as renewed now: the lease is held, not
+	-- free, so two servers with skewed clocks don't take the market from each other in turn. Further ahead is junk and dropped (the
+	-- lease is free), so a crashed runner with a far-fast clock can't block a takeover for skew + LEASE s.
+	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + S.SKEW then
 		r.lease = { id = l.id, t = math.min(l.t, now) }
 	end
 	local px, op, dd, dk = type(raw.px) == "table" and raw.px or {}, type(raw.open) == "table" and raw.open or {}, type(raw.dd) == "table" and raw.dd or {}, type(raw.dk) == "table" and raw.dk or {}
