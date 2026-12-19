@@ -5920,6 +5920,9 @@ Remotes:WaitForChild("State").OnClientEvent:Connect(function(s, dev, light)
 	isDev = dev
 	roomUI.ready = true
 	updateNeeds()
+	pcall(function() -- the 🏰 base pin follows s.mbase (BasePin.Sync rebuilds only when lat/lon change)
+		require(Shared:WaitForChild("BasePin")).Sync(s)
+	end)
 	if Interior.Key() == "base" then -- at the base: rebuild its buildings only if levels / builds changed (BaseView.Sync)
 		pcall(function() -- an error in the base view must not stop render() below
 			require(Shared:WaitForChild("BaseView")).Sync(s)
@@ -6251,7 +6254,7 @@ for _, p in ipairs(cityParts:GetChildren()) do
 end
 
 local function focusCity(i)
-	local c = Data.Cities[i]
+	local c = type(i) == "table" and i or Data.Cities[i] -- a city index, or any { lat, lon } (the 🏰 base pin)
 	local goalYaw, goalPitch = math.rad(c.lon), math.rad(c.lat)
 	-- spin the short way round
 	local d = (goalYaw - yaw + math.pi) % (2 * math.pi) - math.pi
@@ -6275,6 +6278,10 @@ function openCity(i)
 	focusCity(i)
 	render()
 end
+-- 🏰 base pin on the globe (web mbaSync; Shared/BasePin.lua): tap it to turn the globe there and get "Visit base"
+require(Shared:WaitForChild("BasePin")).Init({ planet = planet, gui = gui, T = T, toast = showToast, fly = focusCity, visit = function(m)
+	enterRoom("base", ("🏰 %s military base"):format(m.cty or ""))
+end })
 
 -- Tapping the needs bars opens Life in your home city (like the web game).
 make("TextButton", { BackgroundTransparency = 1, Text = "", Size = UDim2.new(1, 0, 1, 0), ZIndex = 5 }, needs).Activated:Connect(function()
@@ -6766,6 +6773,9 @@ UIS.InputEnded:Connect(function(input)
 	dragging = false
 	if dragMoved > 6 then
 		return
+	end
+	if require(Shared:WaitForChild("BasePin")).Tap(input.Position, street) then
+		return -- the 🏰 base pin took the tap (not the city under it)
 	end
 	local ci = pickCity(Vector2.new(input.Position.X, input.Position.Y))
 	if ci then
