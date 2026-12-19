@@ -111,6 +111,7 @@ function CO.AiAt(i)
 end
 -- the shared Moon registry: CO.Reg = {["<site>"] = {c, u, n, lv, def, d, ...}} on the server, attribute MOONR on the client
 CO.Live = false
+CO.Net = false -- set by Shared/SpaceNet.lua when the shared registry is expected (DataStore available)
 function CO.RegOf()
 	if CO.Reg then
 		return CO.Reg
@@ -150,6 +151,30 @@ function CO.AtWar(s, n)
 		end
 	end
 	return false
+end
+-- the countries my government is at war with (CO.AtWar's sources), carried on an assault mission (m.wl) so the shared registry
+-- can re-check the war at landing (Shared/SpaceNet.lua N.Settle). Server-computed in CO.Send, never from the client.
+function CO.WarList(s)
+	local t = {}
+	local function add(n)
+		if type(n) == "string" and n ~= CO.Gov(s) and not table.find(t, n) and #t < 40 then
+			table.insert(t, n)
+		end
+	end
+	if s.pol and s.pol.mil and type(s.pol.mil.wars) == "table" then
+		for n, v in pairs(s.pol.mil.wars) do
+			if v then
+				add(n)
+			end
+		end
+	end
+	for _, w in ipairs(s.wars or {}) do
+		if type(w) == "table" and (w.l or 0) >= 3 then
+			add(w.a)
+			add(w.b)
+		end
+	end
+	return t
 end
 function CO.Ai(s, i, now)
 	now = now or os.time()
@@ -300,7 +325,7 @@ function CO.Send(s, i, t, from, inv, hasLunar, u, b)
 	local uk = u == "drones" and "drones" or "armored"
 	local n = CO.C.unit[t] and cargo[uk] or 0
 	c0.seq += 1
-	table.insert(c0.ms, { id = c0.seq, site = i, t = t, at = now, eta = now + CO.C.days * H, from = from, c = CO.Gov(s), u = uk, n = n, atk = t == "assault" and CO.C.str[uk] * n or 0, b = t == "build" and b or nil })
+	table.insert(c0.ms, { id = c0.seq, site = i, t = t, at = now, eta = now + CO.C.days * H, from = from, c = CO.Gov(s), u = uk, n = n, atk = t == "assault" and CO.C.str[uk] * n or 0, b = t == "build" and b or nil, wl = t == "assault" and CO.WarList(s) or nil })
 	return true, ("%s %s to %s (Moon) launched: arrives in %d h"):format(CO.T[t][2], CO.T[t][1], CO.SITES[i][1], CO.C.days)
 end
 function CO.Prod(x, now)
@@ -341,6 +366,8 @@ local function arrive(s, m, now, log)
 			else
 				msg = ("⚔ Victory! %s taken from %s (%d vs %d): a level %d colony"):format(site[1], tostring(res.was), m.atk, math.floor(tonumber(res.d) or 0), x2.lv)
 			end
+		elseif res.k == "held" and m.t == "assault" then
+			msg = ("🕊 %s at %s %s. The assault force heads home"):format(tostring(res.by), site[1], res.why == "dev" and "is protected" or res.why == "own" and "is your own country's base" or "is no longer a country you are at war with")
 		elseif res.k == "held" then
 			msg = ("🏚 %s was claimed by %s before your ship landed. The crew heads home"):format(site[1], tostring(res.by))
 		elseif res.k == "empty" then
@@ -480,7 +507,8 @@ function CO.Tick(s, log, invOf)
 			local j
 			for k, m in ipairs(c0.ms) do
 				-- with the shared registry live, founding and assault landings wait for SpaceNet's outcome (m.res)
-				if m.eta <= now and not (CO.Live and not m.ret and (m.t == "found" or m.t == "assault") and m.res == nil) then
+				-- (CO.Net: the registry is expected but not read yet: hold too, so no founding grant is paid before CO.Live)
+				if m.eta <= now and not ((CO.Live or CO.Net) and not m.ret and (m.t == "found" or m.t == "assault") and m.res == nil) then
 					j = k
 					break
 				end
