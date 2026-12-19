@@ -3928,6 +3928,384 @@ return Bank
       </Item>
       <Item class="ModuleScript" referent="9">
         <Properties>
+          <string name="Name">BaseView</string>
+          <string name="Source"><![CDATA[-- Walk-in 3D military base compound (web build.mbase 3177, mbaModel 15744, MBA_HALF 15743).
+-- Client only and view only: it reads s.mbase = {cty, lat, lon, km, near, sz, cap, pl, b, at}, never writes the save and
+-- sends nothing to the server. The compound is built locally at its own ORIGIN (far from the globe, the Interior rooms
+-- and the CityWorld districts), the character walks in like an Interior room, and Exit destroys everything.
+-- PR 1 of 4 (roblox-plan/military-units.md): ground, ring road, access road, fence, gate, 4 watchtowers, Command Post.
+-- Base buildings (PR 2), unit models (PR 3) and the globe pin (PR 4) come later; part budget 1,500 for all four.
+local BV = {}
+
+-- web MBA_HALF: half-width of the fenced compound in metres, by land size (web default 80)
+BV.HALF = { Small = 70, Medium = 95, Large = 125, Vast = 150 }
+BV.SC = 3.5 -- studs per web metre: the same scale as the Interior rooms (export_interiors: 1 web unit = 3.5 studs)
+BV.O = { 0, 1500, 30000 } -- origin (studs). Interior rooms sit at (0, 1500, 9000), CityWorld districts at y 0, x/z >= 10000
+BV.CAP = 600 -- parts this PR may build at most (Vast, full detail)
+BV.APRON = 34 -- metres of open ground outside the fence (the access road runs H+20 m out of the gate)
+
+-- web colours (build.mbase): only plain olive, grey, concrete and tarmac; no insignia
+local COL = {
+	D = "6b7d5a", fe = "9aa3ad", con = "a8a29e", ol = "4d5d3a", dk = "2f3640", wh = "e5e7eb", rd = "b91c1c",
+	tar = "3f4247", sand = "c8b27a", pav = "7d8086", ln = "f1f1e6", rf = "55606b", win = "5d7a96", door = "3b3f45",
+	lamp = "fff6d6", flag = "1f6f3f",
+}
+
+function BV.Half(sz)
+	return BV.HALF[sz] or 80
+end
+
+-- graphics trim, like the web's m.low (S.set.gfx === "low"). Roblox saves have no gfx setting yet, so the player's own
+-- Roblox graphics quality (levels 1-3) also counts as low.
+function BV.Low(s)
+	if type(s) == "table" and type(s.set) == "table" and s.set.gfx == "low" then
+		return true
+	end
+	local ok, low = pcall(function()
+		local q = UserSettings():GetService("UserGameSettings").SavedQualityLevel
+		return q ~= Enum.SavedQualitySetting.Automatic and q.Value <= 3
+	end)
+	return ok and low == true
+end
+
+-- Pure layout in web metres, relative to the compound centre: { w, h, d, x, y (bottom), z, colour, solid, kind }.
+-- kind: nil box, "cyl" upright cylinder, "neon" lamp, "glass" see-through fence panel, "wall" invisible boundary.
+-- The box helper matches the web's box(w,h,d,x,y,z): y is the bottom of the box.
+function BV.Layout(sz, low)
+	local H = BV.Half(sz)
+	local P = {}
+	local function bx(w, h, d, x, y, z, c, solid, kind)
+		table.insert(P, { w, h, d, x, y, z, c, solid == true, kind })
+	end
+	-- ground (solid) with an apron outside the fence, and invisible walls round the apron so nobody walks off the edge
+	local G = H + BV.APRON
+	bx(2 * G, 1, 2 * G, 0, -0.8, 0, COL.D, true)
+	for _, w in ipairs({ { 2 * G, 1, 0, -G }, { 2 * G, 1, 0, G }, { 1, 2 * G, -G, 0 }, { 1, 2 * G, G, 0 } }) do
+		bx(w[1], 12, w[2], w[3], 0, w[4], COL.D, true, "wall")
+	end
+	-- ring road and the access road out through the gate (web: R = H-7, 6 m wide; access 8 m wide, H+20 long)
+	local R = H - 7
+	for _, r in ipairs({ { 2 * R + 6, 6, 0, -R }, { 2 * R + 6, 6, 0, R }, { 6, 2 * R, -R, 0 }, { 6, 2 * R, R, 0 } }) do
+		bx(r[1], 0.24, r[2], r[3], 0, r[4], COL.tar)
+	end
+	bx(8, 0.25, H + 20, 0, 0, H / 2 + 10, COL.tar)
+	if not low then
+		-- centre-line dashes (web every 8 m; every 16 m here to save parts)
+		for i = -R + 4, R - 4, 16 do
+			bx(2.4, 0.05, 0.2, i, 0.24, -R, COL.ln)
+			bx(2.4, 0.05, 0.2, i, 0.24, R, COL.ln)
+			bx(0.2, 0.05, 2.4, -R, 0.24, i, COL.ln)
+			bx(0.2, 0.05, 2.4, R, 0.24, i, COL.ln)
+		end
+		for z = 14, H + 18, 16 do
+			bx(0.2, 0.05, 2.4, 0, 0.25, z, COL.ln)
+		end
+	end
+	-- fence: posts (web every 8 m, lo 16; here 16 / 32), rails, and a solid see-through mesh panel per side; gate gap |x| < 6
+	local st = low and 32 or 16
+	local n = math.floor(2 * H / st)
+	for j = 1, n - 1 do -- corners are the watchtowers
+		local i = -H + j * (2 * H / n)
+		for _, q in ipairs({ { i, -H }, { i, H }, { -H, i }, { H, i } }) do
+			if not (q[2] == H and math.abs(q[1]) < 6) then
+				bx(0.25, 3.2, 0.25, q[1], 0, q[2], COL.fe)
+			end
+		end
+	end
+	for _, y in ipairs(low and { 2.6 } or { 1, 2.6, 3.2 }) do
+		local c, t = y > 3 and COL.dk or COL.fe, y > 3 and 0.2 or 0.12
+		bx(2 * H, t, t, 0, y, -H, c)
+		bx(t, t, 2 * H, -H, y, 0, c)
+		bx(t, t, 2 * H, H, y, 0, c)
+		bx(H - 6, t, t, -(H + 6) / 2, y, H, c)
+		bx(H - 6, t, t, (H + 6) / 2, y, H, c)
+	end
+	for _, f in ipairs({ { 2 * H, 0.1, 0, -H }, { 0.1, 2 * H, -H, 0 }, { 0.1, 2 * H, H, 0 }, { H - 6, 0.1, -(H + 6) / 2, H }, { H - 6, 0.1, (H + 6) / 2, H } }) do
+		bx(f[1], 3.2, f[2], f[3], 0, f[4], COL.fe, true, "glass")
+	end
+	-- corner watchtowers: 4 legs, platform, sandbag walls and posts (full detail), roof, searchlight
+	for _, c in ipairs({ { -H, -H }, { H, -H }, { -H, H }, { H, H } }) do
+		local x, z = c[1], c[2]
+		for _, a in ipairs({ { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }) do
+			bx(0.3, 9, 0.3, x + a[1] * 1.3, 0, z + a[2] * 1.3, COL.ol)
+		end
+		bx(3.6, 0.3, 3.6, x, 9, z, COL.con)
+		if not low then
+			bx(3.6, 1.1, 0.2, x, 9.3, z - 1.7, COL.sand)
+			bx(3.6, 1.1, 0.2, x, 9.3, z + 1.7, COL.sand)
+			bx(0.2, 1.1, 3.6, x - 1.7, 9.3, z, COL.sand)
+			bx(0.2, 1.1, 3.6, x + 1.7, 9.3, z, COL.sand)
+			for _, a in ipairs({ { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }) do
+				bx(0.15, 2, 0.15, x + a[1] * 1.6, 10.4, z + a[2] * 1.6, COL.ol)
+			end
+		end
+		bx(4, 0.35, 4, x, 12.4, z, COL.rf)
+		bx(0.7, 0.5, 0.7, x - math.sign(x) * 1.3, 12.75, z - math.sign(z) * 1.3, COL.lamp, false, "neon")
+	end
+	-- floodlights along the fence (full detail): pole and lamp head
+	local function flood(x, z, h)
+		bx(0.25, h, 0.25, x, 0, z, COL.fe, false, "cyl")
+		bx(1.4, 0.45, 0.5, x, h, z, COL.lamp, false, "neon")
+	end
+	if not low then
+		for i = -H + H / 2, H - 1, H / 2 do
+			for _, q in ipairs({ { i, -H + 2 }, { -H + 2, i }, { H - 2, i } }) do
+				flood(q[1], q[2], 9)
+			end
+		end
+	end
+	-- plain flags (no insignia): pole and cloth
+	local function flag(x, z, h)
+		bx(0.16, h, 0.16, x, 0, z, COL.fe, false, "cyl")
+		bx(2.4, 1.5, 0.05, x + 1.2, h - 1.55, z, COL.flag)
+	end
+	-- sandbag arc: a few short segments (web 8 bags x 2 layers)
+	local function sbag(x, z, r, a0, a1)
+		local k = low and 3 or 5
+		for i = 0, k do
+			local a = a0 + (a1 - a0) * i / k
+			bx(1.6, 0.9, 0.55, x + math.sin(a) * r, 0, z + math.cos(a) * r, COL.sand, true)
+		end
+	end
+	-- gate: guard house, boom barrier, lights, flags, sandbags, jersey barriers
+	bx(3, 3.4, 3, -8, 0, H - 1, COL.con, true)
+	bx(3.4, 0.4, 3.4, -8, 3.4, H - 1, COL.rf)
+	bx(2.6, 1, 0.15, -8, 1.4, H + 0.55, COL.win)
+	bx(0.3, 1.2, 0.3, 4.2, 0, H, COL.rd)
+	for i = 0, 3 do
+		bx(0.9, 0.25, 0.25, 3.5 - i * 0.9 - 0.45, 1.1, H, i % 2 == 1 and COL.rd or COL.wh)
+	end
+	for _, s in ipairs({ -1, 1 }) do
+		flood(s * 6.5, H - 3, 8)
+		flag(s * 11, H - 2, 9)
+		sbag(s * 7, H + 4, 2.2, s < 0 and -0.5 or -0.5 + math.pi, s < 0 and 1.8 or 1.8 + math.pi)
+	end
+	if not low then
+		for _, q in ipairs({ { -2.2, H + 10 }, { 2.2, H + 15 }, { -2.2, H + 20 } }) do
+			bx(3, 0.9, 0.6, q[1], 0, q[2], COL.con, true)
+		end
+	end
+	-- Command Post (web bldg(0,0,18,14,7,con,dk)) on a parade ground, with antennas, flags and a sandbag arc
+	bx(30, 0.22, 10, 0, 0, 12, COL.pav)
+	do
+		local x, z, w, d, h = 0, 0, 18, 14, 7
+		bx(w, h, d, x, 0, z, COL.con, true)
+		bx(w + 0.6, 0.5, d + 0.6, x, h, z, COL.dk)
+		local nf, nw = math.max(1, math.floor(h / 3.4 + 0.5)), math.max(1, math.floor(w / 3.6))
+		for f = 0, nf - 1 do
+			for j = 0, nw - 1 do
+				local wx = x - w / 2 + (j + 0.5) * w / nw
+				if not (f == 0 and math.abs(wx - x) < 1.8) then
+					for _, s in ipairs(low and { 1 } or { 1, -1 }) do
+						bx(1.4, 1.1, 0.15, wx, f * 3.4 + 1.1, z + s * (d / 2 + 0.05), COL.win)
+					end
+				end
+			end
+		end
+		bx(1.8, 2.3, 0.15, x, 0, z + d / 2 + 0.06, COL.door)
+		bx(2.8, 0.2, 1.3, x, 2.5, z + d / 2 + 0.65, COL.dk)
+		bx(0.4, 0.4, 0.3, x, 2.75, z + d / 2 + 0.2, COL.lamp, false, "neon")
+		if not low then
+			bx(1.8, 0.9, 1.3, x - w / 4, h + 0.5, z, COL.fe)
+			bx(0.6, 1.3, 0.6, x + w / 4, h + 0.5, z - d / 5, COL.fe)
+			bx(0.5, 0.3, 0.5, x + w / 4, h + 1.8, z - d / 5, COL.dk)
+		end
+	end
+	bx(0.3, 9, 0.3, 6, 7.5, 4, COL.fe)
+	bx(0.2, 5, 0.2, -6, 7.5, -4, COL.fe)
+	if not low then
+		bx(3, 0.15, 0.15, -6, 11.5, -4, COL.fe)
+	end
+	for _, x in ipairs({ -4, 0, 4 }) do
+		flag(x, 15.5, low and 8 or (x ~= 0 and 9 or 11))
+	end
+	sbag(0, 7, 4.2, -1.2, 1.2)
+	return P, H
+end
+
+-- Where the character appears (web metres): on the access road just inside the gate, facing the Command Post.
+function BV.Spawn(sz)
+	local H = BV.Half(sz)
+	return { 0, 0, H - 12 }, { 0, 0, 0 }
+end
+
+-- Can the player visit right now? Pure apart from BV.Busy (another Interior room open).
+BV.Busy = function()
+	local ok, I = pcall(function()
+		return require(script.Parent:WaitForChild("Interior"))
+	end)
+	return ok and I.InRoom ~= nil and I.InRoom() == true
+end
+function BV.Can(s, now)
+	local m = type(s) == "table" and s.mbase
+	if type(m) ~= "table" then
+		return false, "You have no military base yet"
+	end
+	local tr = s.trip
+	if type(tr) == "table" and (tonumber(tr.arr) or 0) > (now or os.time()) then
+		return false, "You're travelling. Visit the base once you land"
+	end
+	if BV.Busy() then
+		return false, "Leave this room first, then visit the base"
+	end
+	return true
+end
+
+local cur = nil -- { model, back, light, zoom }
+function BV.Active()
+	return cur ~= nil
+end
+
+-- Builds the compound into a new Model (not parented). Returns model, spawn position, part count.
+function BV.Build(s)
+	local m = s.mbase
+	local low = BV.Low(s)
+	local L = BV.Layout(m.sz, low)
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	local model = Instance.new("Model")
+	model.Name = "MeridiaBase"
+	local cnt = 0
+	for _, p in ipairs(L) do
+		local part = Instance.new("Part")
+		part.Anchored = true
+		part.CanTouch = false
+		part.CanQuery = false
+		part.CastShadow = false
+		part.TopSurface, part.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+		part.Size = Vector3.new(p[1] * SC, p[2] * SC, p[3] * SC)
+		local pos = O + Vector3.new(p[4] * SC, (p[5] + p[2] / 2) * SC, p[6] * SC)
+		if p[9] == "cyl" then
+			part.Shape = Enum.PartType.Cylinder
+			part.Size = Vector3.new(p[2] * SC, p[1] * SC, p[1] * SC)
+			part.CFrame = CFrame.new(pos) * CFrame.Angles(0, 0, math.pi / 2)
+		else
+			part.CFrame = CFrame.new(pos)
+		end
+		part.Color = Color3.fromHex(p[7])
+		part.Material = p[9] == "neon" and Enum.Material.Neon or (p[7] == COL.D and Enum.Material.Grass or Enum.Material.SmoothPlastic)
+		part.Transparency = p[9] == "wall" and 1 or (p[9] == "glass" and 0.75 or 0)
+		part.CanCollide = p[8]
+		part.Parent = model
+		cnt += 1
+	end
+	-- "Leave the base" at the gate: the client's room handler (Interior.OnUse "exit") takes the player back
+	local H = BV.Half(m.sz)
+	local a = Instance.new("Part")
+	a.Name = "Use"
+	a.Anchored, a.CanCollide, a.CanQuery, a.CanTouch = true, false, false, false
+	a.Transparency = 1
+	a.Size = Vector3.new(1, 1, 1)
+	a.CFrame = CFrame.new(O + Vector3.new(0, 3, (H - 4) * SC))
+	local pp = Instance.new("ProximityPrompt")
+	pp.ActionText = "Use"
+	pp.ObjectText = "🚪 Leave the base"
+	pp.KeyboardKeyCode = Enum.KeyCode.E
+	pp.HoldDuration = 0
+	pp.RequiresLineOfSight = false
+	pp.MaxActivationDistance = 12
+	pp.Parent = a
+	pp.Triggered:Connect(function()
+		local ok, I = pcall(function()
+			return require(script.Parent:WaitForChild("Interior"))
+		end)
+		if ok and I.OnUse then
+			I.OnUse("exit", "🚪 Leave the base")
+		else
+			BV.Exit()
+		end
+	end)
+	a.Parent = model
+	cnt += 1
+	local sp = BV.Spawn(m.sz)
+	return model, O + Vector3.new(sp[1] * SC, 0, sp[3] * SC), cnt
+end
+
+local function controls(on)
+	pcall(function()
+		local pm = require(game:GetService("Players").LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule"))
+		local c = pm:GetControls()
+		if on then
+			c:Enable()
+		else
+			c:Disable()
+		end
+	end)
+end
+
+-- Same as Interior.Enter: save where the character was, build, move in, walking on. Reads s only.
+function BV.Enter(s)
+	local ok, why = BV.Can(s)
+	if not ok then
+		return false, why
+	end
+	if cur then
+		BV.Exit()
+	end
+	local Players, Lighting = game:GetService("Players"), game:GetService("Lighting")
+	local plr = Players.LocalPlayer
+	local ch = plr.Character
+	local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not (hrp and hum) then
+		return false, "Your character hasn't loaded yet. Try again in a moment"
+	end
+	local model, spawn = BV.Build(s)
+	model.Parent = workspace
+	cur = {
+		model = model,
+		back = hrp.CFrame,
+		light = { Lighting.Ambient, Lighting.OutdoorAmbient, Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd },
+		zoom = { plr.CameraMaxZoomDistance, plr.CameraMinZoomDistance },
+	}
+	Lighting.Ambient = Color3.fromRGB(150, 150, 150)
+	Lighting.OutdoorAmbient = Color3.fromRGB(170, 170, 170)
+	Lighting.Brightness = 2
+	Lighting.ClockTime = 12
+	Lighting.FogEnd = 100000
+	plr.CameraMaxZoomDistance = 40
+	plr.CameraMinZoomDistance = 0.5
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.lookAt(spawn + Vector3.new(0, 4, 0), spawn + Vector3.new(0, 4, -10))
+	hrp.Anchored = false
+	hum.PlatformStand = false
+	hum.Sit = false
+	if hum.WalkSpeed < 8 then
+		hum.WalkSpeed = 16
+	end
+	local cam = workspace.CurrentCamera
+	cam.CameraType = Enum.CameraType.Custom
+	cam.CameraSubject = hum
+	controls(true)
+	return true
+end
+
+-- Same as Interior.Exit: character back where it was, lighting and zoom restored, everything built is destroyed.
+function BV.Exit()
+	if not cur then
+		return
+	end
+	local c = cur
+	cur = nil
+	local plr = game:GetService("Players").LocalPlayer
+	local Lighting = game:GetService("Lighting")
+	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	if hrp then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = c.back
+	end
+	Lighting.Ambient, Lighting.OutdoorAmbient, Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd = table.unpack(c.light)
+	plr.CameraMaxZoomDistance, plr.CameraMinZoomDistance = c.zoom[1], c.zoom[2]
+	c.model:Destroy()
+	workspace.CurrentCamera.CameraType = Enum.CameraType.Scriptable
+	controls(false)
+end
+
+return BV
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="10">
+        <Properties>
           <string name="Name">Bazaar</string>
           <string name="Source"><![CDATA[-- Auction house (web AUCL, aucLots, aucBid, aucMult), item shop (web ISH_DEFS, ishE, ishQuote, ishBuy, ishSell),
 -- weekly world events (web WEVK, WEVFX, WEVR), the story chapters (web STORYCH, stUnlock, stJournal) and the narration-only story
@@ -5581,7 +5959,7 @@ return B
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">Borders</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_borders.js: country outlines as flat {lon,lat,lon,lat,...} rings
@@ -5630,7 +6008,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">Brands</string>
           <string name="Source"><![CDATA[-- Franchising (web FRC, frStart, frSign, frBuyout, frSell, frEnd, frTick, franIncome) and custom brands (web CB_SIZE, CB_STY, cbEcon, cbFee).
@@ -6123,7 +6501,7 @@ return B
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">CityWorld</string>
           <string name="Source"><![CDATA[-- Walkable 3D cities. Each city gets its own district far from the planet, generated from a
@@ -6275,7 +6653,7 @@ return CityWorld
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">Civil</string>
           <string name="Source"><![CDATA[-- Population, pandemics, city damage, uninhabitable cities, reconstruction and the courts.
@@ -7605,7 +7983,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">Colony</string>
           <string name="Source"><![CDATA[-- Moon colonies and asteroid mining (web COLCFG, COLT, UPK, COLP.moon, colAi, colRate, colSup, colDefFull, colCost, colWhy, colSend,
@@ -8505,7 +8883,7 @@ return CO
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="15">
+      <Item class="ModuleScript" referent="16">
         <Properties>
           <string name="Name">Companies</string>
           <string name="Source"><![CDATA[-- Multiple named companies (index.html COCFG / coSt / coHr / coAcc / coNew / coWithdraw / coMove / coClose).
@@ -8595,7 +8973,7 @@ return Companies
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="16">
+      <Item class="ModuleScript" referent="17">
         <Properties>
           <string name="Name">Config</string>
           <string name="Source"><![CDATA[-- Settings for Meridia on Roblox. Change numbers here, not in the scripts.
@@ -8632,7 +9010,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="17">
+      <Item class="ModuleScript" referent="18">
         <Properties>
           <string name="Name">Council</string>
           <string name="Source"><![CDATA[-- World Council (web WCR, wcS, wcW, wcAI, wcTally, wcPass, wcActive, wcBiz, wcUp, wcArms, wcVote, WCLCFG, wclBuy, wclSet, wcCut).
@@ -8809,7 +9187,7 @@ return C
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="18">
+      <Item class="ModuleScript" referent="19">
         <Properties>
           <string name="Name">Dash</string>
           <string name="Source"><![CDATA[-- Full-size dashboards drawn like the web game's mdx windows (index.html mkdOpen market dashboard, parts/oil-rigs.js rxRender,
@@ -10148,7 +10526,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="19">
+      <Item class="ModuleScript" referent="20">
         <Properties>
           <string name="Name">Deep</string>
           <string name="Source"><![CDATA[-- Deep space (web ICSCFG command station, glxGen galaxies, PRBCFG probes, ALCFG species, SHP ships, ALWCFG raids and tribute, OPCFG outposts, GXT/GATECFG gates),
@@ -11622,7 +12000,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="20">
+      <Item class="ModuleScript" referent="21">
         <Properties>
           <string name="Name">Diplomacy</string>
           <string name="Source"><![CDATA[-- World diplomacy (web DIPCFG, dip, dipGrow, dipPower, ALLYCFG, sidePower, allyDay, warJoin, PEACE, peaceOffer, peaceAiDay, peaceEnd,
@@ -12294,7 +12672,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="21">
+      <Item class="ModuleScript" referent="22">
         <Properties>
           <string name="Name">Economy</string>
           <string name="Source"><![CDATA[-- Pure economy rules shared by server and client.
@@ -12601,7 +12979,7 @@ return Economy
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="22">
+      <Item class="ModuleScript" referent="23">
         <Properties>
           <string name="Name">ExDash</string>
           <string name="Source"><![CDATA[-- Stock exchange dashboard data (web parts/exchange.js exDraw, exIndex / exIndexOpen, exAct, exAiVol, exGross, exIncome, exCap,
@@ -13088,7 +13466,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="23">
+      <Item class="ModuleScript" referent="24">
         <Properties>
           <string name="Name">ExStock</string>
           <string name="Source"><![CDATA[-- Exchange stock: players trading shares through the stock exchange owner's stock (web index.html "Exchange stock" 6867-6968:
@@ -14722,7 +15100,7 @@ return E
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="24">
+      <Item class="ModuleScript" referent="25">
         <Properties>
           <string name="Name">Exchange</string>
           <string name="Source"><![CDATA[-- Stock Exchange (web EXC, exOwn, exAct, exGross, exBoost, exIncome, exMove, exBuy/exFound). One exchange per server, in New York:
@@ -14940,7 +15318,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="25">
+      <Item class="ModuleScript" referent="26">
         <Properties>
           <string name="Name">Flags</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_flags from the web game's flagSvg(). Do not edit by hand.
@@ -14987,7 +15365,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="26">
+      <Item class="ModuleScript" referent="27">
         <Properties>
           <string name="Name">Fleet</string>
           <string name="Source"><![CDATA[-- Depots (per-city stock, S.inv, warehouses whCap/whUp/whSell) and vehicles (VEH, depart, runFleet, routeStep, vFuel, legMs),
@@ -15581,7 +15959,7 @@ return Fleet
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="27">
+      <Item class="ModuleScript" referent="28">
         <Properties>
           <string name="Name">Futures</string>
           <string name="Source"><![CDATA[-- Commodity futures (web FUTC, futPx, futOpen, futClose, futTick). Cash-settled contracts on game prices.
@@ -15896,7 +16274,7 @@ return F
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="28">
+      <Item class="ModuleScript" referent="29">
         <Properties>
           <string name="Name">Galaxy</string>
           <string name="Source"><![CDATA[-- Galaxy outposts and rebuild royalties, imported from the web save (web opTick / royIncome).
@@ -15942,7 +16320,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="29">
+      <Item class="ModuleScript" referent="30">
         <Properties>
           <string name="Name">GameData</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_data.js from index.html. Do not edit by hand.
@@ -15965,7 +16343,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
@@ -16346,7 +16724,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
@@ -17157,6 +17535,21 @@ function W.mba(body, ctx)
 	B.txt(right, ("🏰 %s base"):format(m.cty), 14, C.ink, BOLD)
 	B.m(right, p.c == m.cty and "Your base is active." or ("Inactive: you no longer govern %s."):format(m.cty))
 	B.pk(right, "Land", ("%s%s · %d/%d plots cleared · %d built"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or "", pl, cap, used))
+	do -- web mbaView: go and see the base (client-side 3D view, nothing saved or sent)
+		local okB, BV = pcall(require, Shared:WaitForChild("BaseView"))
+		local can, why = false, nil
+		if okB then
+			can, why = BV.Can(s)
+		end
+		B.b(right, "🗺 Visit base", function()
+			if ctx.room then
+				ctx.room("base", ("🏰 %s military base"):format(m.cty or ""))
+			end
+		end, nil, not can or not ctx.room)
+		if okB and not can and why then
+			B.m(right, why)
+		end
+	end
 	if pl < cap then
 		local pc = math.floor(Office.MB.plot.c * Office.MB.plot.g ^ pl + 0.5)
 		B.b(right, ("🚧 Clear plot %d · %s"):format(pl + 1, money(pc)), function()
@@ -18129,7 +18522,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -18442,7 +18835,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -19163,7 +19556,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -20544,7 +20937,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="35">
+      <Item class="ModuleScript" referent="36">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -21356,7 +21749,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="36">
+      <Item class="ModuleScript" referent="37">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -21603,15 +21996,31 @@ function I.Build(key)
 	return model, ORIGIN + Vector3.new(D.spawn[1], 0, D.spawn[3]), D
 end
 
-function I.Active()
+-- The military base (BaseView) counts as a room for the client's checks (HUD hidden, globe camera paused, sounds);
+-- Enter("base", s) and Exit() pass through to it. InRoom is true only inside one of the rooms above.
+local baseMod = nil
+local function base()
+	baseMod = baseMod or require(script.Parent:WaitForChild("BaseView"))
+	return baseMod
+end
+function I.InRoom()
 	return cur ~= nil
 end
+function I.Active()
+	return cur ~= nil or base().Active()
+end
 function I.Key()
-	return cur and cur.key
+	return cur and cur.key or (base().Active() and "base" or nil)
 end
 
 -- enter: build the room, move the character in, normal follow camera
-function I.Enter(key)
+function I.Enter(key, s)
+	if key == "base" then
+		return base().Enter(s) -- refuses while one of the rooms above is open
+	end
+	if base().Active() then
+		return false, "Leave the base first"
+	end
 	if cur then
 		I.Exit()
 	end
@@ -21659,6 +22068,9 @@ end
 
 function I.Exit()
 	if not cur then
+		if base().Active() then
+			base().Exit()
+		end
 		return
 	end
 	local c = cur
@@ -21679,11 +22091,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="37">
+      <Item class="Folder" referent="38">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="38">
+        <Item class="ModuleScript" referent="39">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -21943,7 +22355,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="39">
+        <Item class="ModuleScript" referent="40">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -21955,7 +22367,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="40">
+        <Item class="ModuleScript" referent="41">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -22311,7 +22723,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="41">
+        <Item class="ModuleScript" referent="42">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -22326,7 +22738,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="42">
+        <Item class="ModuleScript" referent="43">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -22805,7 +23217,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="43">
+        <Item class="ModuleScript" referent="44">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -22834,7 +23246,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="44">
+        <Item class="ModuleScript" referent="45">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -22864,7 +23276,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="45">
+        <Item class="ModuleScript" referent="46">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -22887,7 +23299,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="46">
+        <Item class="ModuleScript" referent="47">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -23150,7 +23562,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="47">
+        <Item class="ModuleScript" referent="48">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -23166,7 +23578,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -23350,7 +23762,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -23986,7 +24398,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -24186,7 +24598,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -24602,7 +25014,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -26148,7 +26560,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="53">
+      <Item class="ModuleScript" referent="54">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -26542,7 +26954,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="54">
+      <Item class="ModuleScript" referent="55">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -26829,7 +27241,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="55">
+      <Item class="ModuleScript" referent="56">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -27217,7 +27629,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -27343,7 +27755,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -27425,7 +27837,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -27439,7 +27851,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -28275,7 +28687,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="61">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -28841,7 +29253,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="61">
+      <Item class="ModuleScript" referent="62">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -29232,7 +29644,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="62">
+      <Item class="ModuleScript" referent="63">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -29395,7 +29807,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="63">
+      <Item class="ModuleScript" referent="64">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -30078,7 +30490,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -31039,7 +31451,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -32759,7 +33171,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -33117,7 +33529,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -33472,7 +33884,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -34134,7 +34546,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -34449,7 +34861,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -34615,7 +35027,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -34986,7 +35398,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -35662,7 +36074,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -35884,7 +36296,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -35999,7 +36411,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -36585,7 +36997,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -36851,7 +37263,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -37329,7 +37741,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -37952,7 +38364,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -38487,7 +38899,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -38763,7 +39175,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -39457,7 +39869,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -40284,7 +40696,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -40395,7 +40807,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -41037,7 +41449,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -41229,11 +41641,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="86">
+  <Item class="ServerScriptService" referent="87">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="87">
+    <Item class="Script" referent="88">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -45331,7 +45743,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="88">
+    <Item class="ModuleScript" referent="89">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -45874,15 +46286,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="89">
+  <Item class="StarterPlayer" referent="90">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="90">
+    <Item class="StarterPlayerScripts" referent="91">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="91">
+      <Item class="LocalScript" referent="92">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -46315,7 +46727,7 @@ local function enterRoom(key, title)
 		make("TextLabel", { BackgroundTransparency = 1, Font = SANS, TextSize = 12, TextColor3 = T.muted, Text = "WASD or the joystick to walk · drag to look · Exit to leave", Size = UDim2.new(0, 0, 0, 16), AutomaticSize = Enum.AutomaticSize.X, Position = UDim2.new(0, 16, 0, inset + 60) }, g)
 		roomUI.gui = g
 	end
-	local ok, msg = Interior.Enter(key)
+	local ok, msg = Interior.Enter(key, state)
 	if ok == false then
 		showToast(msg)
 		return
@@ -51094,6 +51506,10 @@ PC.govWin = function(g, a, sy)
 		repaint = function()
 			PC.paint()
 		end,
+		room = function(k, t) -- 🗺 Visit base (W.mba): walk in like a room; the computer closes once inside
+			enterRoom(k, t)
+			PC.gui.Enabled = Interior.Key() ~= "base"
+		end,
 		phoneCard = function(parent, key)
 			local inner = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 999 }, PC.gov.card(parent))
 			vlist(inner, 8)
@@ -52981,12 +53397,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="92">
+  <Item class="Workspace" referent="93">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="93">
+    <Item class="Part" referent="94">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -53013,7 +53429,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="94">
+    <Item class="SpawnLocation" referent="95">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
