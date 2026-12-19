@@ -428,7 +428,7 @@ local function enterRoom(key, title)
 		make("TextLabel", { BackgroundTransparency = 1, Font = SANS, TextSize = 12, TextColor3 = T.muted, Text = "WASD or the joystick to walk · drag to look · Exit to leave", Size = UDim2.new(0, 0, 0, 16), AutomaticSize = Enum.AutomaticSize.X, Position = UDim2.new(0, 16, 0, inset + 60) }, g)
 		roomUI.gui = g
 	end
-	local ok, msg = Interior.Enter(key)
+	local ok, msg = Interior.Enter(key, state)
 	if ok == false then
 		showToast(msg)
 		return
@@ -5206,6 +5206,10 @@ PC.govWin = function(g, a, sy)
 		toast = showToast,
 		repaint = function()
 			PC.paint()
+		end,
+		room = function(k, t) -- 🗺 Visit base (W.mba): walk in like a room; the computer closes once inside
+			enterRoom(k, t)
+			PC.gui.Enabled = Interior.Key() ~= "base"
 		end,
 		phoneCard = function(parent, key)
 			local inner = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 999 }, PC.gov.card(parent))
