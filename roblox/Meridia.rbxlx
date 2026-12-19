@@ -3162,7 +3162,7 @@ function AL.Local(s, ci, g)
 			return R.UnitCost(x, Data.Cities[ci]) * R.AUTO_FEE
 		end
 	end
-	return mod("Economy").BuyPrice(g)
+	return mod("Economy").BuyPrice(g, ci)
 end
 -- the market price of g in the needy city (web px), for alWorth
 local function px(ci, g)
@@ -3219,7 +3219,7 @@ function AL.BuyLocal(s, n, want, bridge)
 			AL.Once(s, mk .. "$r", ("no depot room in %s to buy %s"):format(cname(ci), gname(g)))
 			return -1
 		end
-		local p = mod("Economy").BuyPrice(g)
+		local p = mod("Economy").BuyPrice(g, ci)
 		if s.cash < q * p then
 			short = true
 			q = math.floor(math.max(0, s.cash) / p)
@@ -10102,7 +10102,7 @@ function CO.MgrBuyAt(s, c, g, now)
 	-- Roblox guard: the unit price never goes below 0.95 x the Buy button (Economy.BuyPrice) or below the best sell price in any
 	-- city, so a manager buy then a sale anywhere can never make a profit (the Space head only trims the fee down to that floor).
 	local E = mod("Economy")
-	local lo = E.BuyPrice(g) * 0.95
+	local lo = E.BuyPrice(g, c) * 0.95
 	for _, city in ipairs(Data.Cities) do
 		lo = math.max(lo, E.SellPrice(g, city))
 	end
@@ -14258,10 +14258,20 @@ function Economy.CityF0(good, city)
 	return 0.8 + 0.1 * size
 end
 
--- web buyGood prices through cityF too, so an event moves the buy price with the sell price (no in-event buy/sell gap opens up)
-function Economy.BuyPrice(good)
+-- web buyGood: G[g][1] x cityF(c,g) x depth avg x 1.15. city (table or index) gives the city factor, so a raw good never
+-- costs less to buy than it sells for in the same city (no buy-then-sell loop). Without a city only the event factor applies.
+function Economy.BuyPrice(good, city)
 	local g = Data.Goods[good]
-	return g and g.price * Config.BuyMarkup * (g.gov and 1 or Economy.EvGoodF(good)) or math.huge
+	if not g then
+		return math.huge
+	end
+	if type(city) == "number" then
+		city = Data.Cities[city]
+	end
+	if g.gov then
+		return g.price * Config.BuyMarkup
+	end
+	return g.price * Config.BuyMarkup * (city and Economy.CityF(good, city) or Economy.EvGoodF(good))
 end
 
 -- Runs one production day for one business against a stock table. Returns produced, upkeep.
@@ -37718,7 +37728,7 @@ function Retail.Alerts(s, now, out)
 							a.n[tier] = now
 							local nm = x.cn or b.name
 							local dur = hrs < 1 and (math.floor(hrs * 60 + 0.5) .. " min") or ("%.1f h"):format(hrs)
-							table.insert(out, tier == "empty" and ("Out of stock: %s in %s has stopped selling"):format(nm, c.name) or tier == "critical" and ("Stock critical: %s in %s runs out in ~%s"):format(nm, c.name, dur) or ("Low stock: %s in %s has ~%s left"):format(nm, c.name, dur))
+							table.insert(out, tier == "empty" and ("Out of stock: %s in %s has stopped selling%s"):format(nm, c.name, (x.auto and not Retail.HasMgr(s, x.city)) and " (auto-restock needs a city manager: hire one in the city's Staff tab)" or "") or tier == "critical" and ("Stock critical: %s in %s runs out in ~%s"):format(nm, c.name, dur) or ("Low stock: %s in %s has ~%s left"):format(nm, c.name, dur))
 						end
 					end
 				end
@@ -37795,10 +37805,27 @@ local function mgrRestock(s, x, c, rate, now, msgs)
 	return cost
 end
 
+-- Roblox migration: auto-restock used to run without a city manager (and gas stations always took depot fuel). Tell each
+-- player once per city (s.rsMig[city]) where they have auto on but no manager.
+function Retail.MigNote(s, msgs)
+	s.rsMig = type(s.rsMig) == "table" and s.rsMig or {}
+	local gas = {}
+	for _, x in ipairs(s.shops or {}) do
+		local k = tostring(x.city)
+		if x.auto and Retail.SUP[x.k] and Data.Cities[x.city] and not s.rsMig[k] and not Retail.HasMgr(s, x.city) then
+			gas[k] = math.max(gas[k] or 1, x.k == "gasstation" and 2 or 1)
+		end
+	end
+	for k, v in pairs(gas) do
+		s.rsMig[k] = true
+		table.insert(msgs, ("Auto-restock in %s now needs a city manager (hire one in the city's Staff tab)%s"):format(Data.Cities[tonumber(k)].name, v == 2 and "; gas stations no longer take depot fuel without one" or ""))
+	end
+end
 -- returns cash spent and a list of log lines (manager short of cash, stock alerts)
 function Retail.Step(s, h, now)
 	now = now or os.time()
 	local spent, msgs = 0, {}
+	Retail.MigNote(s, msgs)
 	for _, x in ipairs(s.shops or {}) do
 		local c = Data.Cities[x.city]
 		local op = 1
@@ -41140,7 +41167,11 @@ function S.Tick(s, log, ctx)
 		end
 		return
 	end
-	pcall(S.AskTick, s, o, log, now, ctx.dev)
+	local okA, eA = pcall(S.AskTick, s, o, log, now, ctx.dev)
+	if not okA and not S.askWarned then
+		S.askWarned = true
+		warn("Staff.AskTick failed: " .. tostring(eA))
+	end
 	-- R&D: 15% on top of the research points earned since the last tick
 	local rp = s.rp or 0
 	if S.Has(s, "rnd") and o.rp and rp > o.rp then
@@ -41857,7 +41888,7 @@ local function fill(s, ci, t, g, buy)
 	if left <= 0 then
 		return 0
 	end
-	local unit = Economy.BuyPrice(g) * (1 + SM.CT_FEE)
+	local unit = Economy.BuyPrice(g, ci) * (1 + SM.CT_FEE)
 	local v = unit * q
 	if v > left then
 		q = math.floor(q * left / v)
@@ -46518,7 +46549,7 @@ function handlers.buy(player, s, good, qty, ci)
 	end
 	local Sites = require(Shared:WaitForChild("Sites"))
 	local avg, m1, px = Sites.PxMove(s, ci, good, qty, 1) -- web buyGood: depth moves the city price up
-	local cost = Economy.BuyPrice(good) * avg * qty
+	local cost = Economy.BuyPrice(good, ci) * avg * qty
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end
@@ -51626,7 +51657,7 @@ local function depotList(parent, cityIndex)
 		end)
 		for i, g in ipairs(keys) do
 			local r = row(parent, 3 + i)
-			text(r, ("%s · %s each"):format(Data.Goods[g].name, money(Economy.BuyPrice(g))), 14, T.ink, BOLD, 1)
+			text(r, ("%s · %s each"):format(Data.Goods[g].name, money(Economy.BuyPrice(g, cityIndex))), 14, T.ink, BOLD, 1)
 			local br = buttonRow(r, 2)
 			for _, n in ipairs({ 1, 10, 100 }) do
 				pill(br, "Buy " .. n, "chip", function()
