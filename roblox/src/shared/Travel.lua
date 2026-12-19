@@ -137,7 +137,7 @@ function T.GovSt(s)
 	if a.fl ~= nil and (type(a.fl) ~= "table" or not Data.Cities[tonumber(a.fl.city) or 0] or not Data.Cities[tonumber(a.fl.to) or 0]) then
 		a.fl = nil
 	end
-	a.al = type(a.al) == "table" and a.al or nil -- {city, till}: an evacuation alert was shown for this city (no automatic evacuation then)
+	a.al = type(a.al) == "table" and a.al or nil -- {city, till, id}: an evacuation alert was shown for this city (no automatic evacuation then)
 	s.g1 = s.g1 or { lv = 0 }
 	s.s1 = s.s1 or { lv = 0 }
 	s.luxv = s.luxv or {}
@@ -473,7 +473,7 @@ function T.EvFly(s, log, now, rnd)
 end
 -- web evStart + evLand + evClear in one step (Roblox strikes land at once, so your detail reacts the moment it is launched):
 -- k lands on city ci while you are there. Returns true if Air One got you out, so the strike's losses are skipped (web bunkPlayer).
-function T.Evac(s, k, ci, now, log, rnd)
+function T.Evac(s, k, ci, now, log, rnd, sid)
 	rnd = rnd or math.random
 	now = now or os.time()
 	local E = T.EV
@@ -500,7 +500,8 @@ function T.Evac(s, k, ci, now, log, rnd)
 		a.fl = nil
 		return false
 	end
-	if type(a.al) == "table" and a.al.city == ci and now <= (tonumber(a.al.till) or 0) then
+	-- only the alerted strike (a.al.id; old alerts without an id: any strike on that city) skips the automatic evacuation
+	if type(a.al) == "table" and a.al.city == ci and now <= (tonumber(a.al.till) or 0) and (a.al.id == nil or a.al.id == sid) then
 		return false
 	end
 	if (a.cd or 0) > now then

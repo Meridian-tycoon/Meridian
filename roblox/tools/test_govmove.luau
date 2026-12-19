@@ -70,8 +70,10 @@ do
 	check("tick lands due strikes (Army.IncTick)", landed == 1)
 	check("tick marks the alert (no automatic evacuation)", s.a1.al and s.a1.al.city == NY and s.a1.al.till == clock + 240)
 	local log = {}
-	check("alert shown and ignored: Air One does not take you", not T.Evac(s, "icbm", NY, clock + 180, log, function() return 0 end))
+	check("alert keeps the strike id", s.a1.al.id == GM.Id(x))
+	check("alert shown and ignored: Air One does not take you", not T.Evac(s, "icbm", NY, clock + 180, log, function() return 0 end, GM.Id(x)))
 	check("alert ignored: no cooldown spent", s.a1.cd == 0)
+	check("a different strike on the same city still gets the automatic evacuation (player safe)", T.Evac(s, "icbm", NY, clock + 180, log, function() return 0 end, NY .. ":" .. (clock + 5)) and s.a1.cd > 0)
 end
 -- evStart from the alert
 do

@@ -52,7 +52,7 @@ function GM.Tick(s, log, ctx)
 	local x = GM.Alert(s, now)
 	if x then
 		local a = req("Travel").GovSt(s).a1
-		a.al = { city = tonumber(x.city), till = (tonumber(x.at) or now) + 60 }
+		a.al = { city = tonumber(x.city), till = (tonumber(x.at) or now) + 60, id = GM.Id(x) }
 	end
 end
 function GM.Act(s, ctx, a, id, to)

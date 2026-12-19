@@ -593,7 +593,7 @@ function A.Intercept0(s, k, ci, dev, rnd)
 	end
 	return nil
 end
-local function wpnLand(s, n, k, ci, log)
+local function wpnLand(s, n, k, ci, log, sid, at)
 	local m, p = A.M(s)
 	local W, E = A.W[k], A.WC.ret.hit[k]
 	if require(Shared:WaitForChild("Intel")).Foil(s, n, k, log) then
@@ -607,7 +607,7 @@ local function wpnLand(s, n, k, ci, log)
 		pcall(function() require(Shared:WaitForChild("Pulse")).Strike(s, k, n, ci, true, n .. " government", true) end) -- web sfPost (wave 7 shared feed)
 		return
 	end
-	local now = os.time()
+	local now = at or os.time()
 	local w = m.wars[n]
 	for i = #m.strikes, 1, -1 do
 		if m.strikes[i].city == ci and m.strikes[i].k == k then
@@ -627,7 +627,9 @@ local function wpnLand(s, n, k, ci, log)
 	end
 	local t = ("%s %s struck %s with a %s%s, approval %d · businesses there are hit"):format(W.i, n, c.name, string.lower(W.n), w and (", front −" .. E.front) or "", E.appr)
 	logm(m, t)
-	table.insert(log, "Government: " .. t)
+	table.insert(log, "Government: " .. t)	-- web wpnLand 7757 bunkPlayer(k,c,n,quiet,0): the strike hits you if you're in the city (Iron Dome for the server-verified
+	-- developer, Air One evacuation, bunker survival inside Death.Hit). sid = the in-flight strike id (GovMove.Id) for the evac alert.
+	require(Shared:WaitForChild("Death")).Hit(s, k, ci, n, false, A.hourDev == true, log, nil, now, sid)
 end
 -- A government used a WMD: the server sets A.OnWmd (the RPL rally, Market.RplGo); nil on the client and in tests. Never fails the strike.
 function A.Wmd(by)
@@ -682,7 +684,8 @@ local function retal(s, n, w, log)
 	local wn = (A.WARN[k] or 90) + 3 * blv(s, "rad")
 	table.insert(m.inc, { n = n, k = k, city = ci, t = now, at = now + wn })
 	while #m.inc > 20 do
-		table.remove(m.inc, 1)
+		local d = table.remove(m.inc, 1)
+		warn(("[Army.Retal] 20 strikes in flight: dropped %s %s at city %s"):format(tostring(d.n), tostring(d.k), tostring(d.city)))
 	end
 end
 A.Retal = retal -- (tests)
@@ -705,7 +708,11 @@ function A.IncTick(s, log, now, dev)
 	m.inc = keep
 	A.hourDev = dev == true
 	for _, x in ipairs(due) do
-		wpnLand(s, tostring(x.n), x.k, tonumber(x.city), log)
+		-- each landing on its own: one error must not drop the others (they're already off m.inc)
+		local ok, err = pcall(wpnLand, s, tostring(x.n), x.k, tonumber(x.city), log, tostring(x.city) .. ":" .. tostring(x.t), now)
+		if not ok then
+			warn("[Army.IncTick] landing failed: " .. tostring(err))
+		end
 		if s.dead then
 			break
 		end
