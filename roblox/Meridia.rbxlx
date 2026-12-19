@@ -1452,8 +1452,10 @@ function A.Tick(s, isDev)
 				got += net
 				local St = require(script.Parent:WaitForChild("Staff"))
 				local fp = St.P and St.Sav and St.P(s, "air") or 0
-				if fp > 0 then -- web ofSav("air", e.fuel / (1 - 0.2 fp) x 0.2 fp)
-					St.Sav(s, "air", e.fuel / math.max(0.1, 1 - 0.2 * fp) * 0.2 * fp, now)
+				if fp > 0 then -- web ofSav("air", e.fuel / (1 - 0.2 fp) x 0.2 fp) = fuel / k x (1 - k); k = St.AirK (floored at 0.1, so
+					-- the saving is what the floored cut really saved, never more than the fuel at full price)
+					local k = St.AirK and St.AirK(s) or math.max(0.1, 1 - 0.2 * fp)
+					St.Sav(s, "air", e.fuel / k * (1 - k), now)
 				end
 				a.legs += 1
 				a.pax += e.pax
@@ -2198,6 +2200,55 @@ function A.Terrain(n)
 	end
 	return A.C.terrains[hashS(n) % 5 + 1]
 end
+-- web wmdPeaceOk (7661): a foreign country you don't govern, control or occupy can be struck without a war
+-- web milOccLeft: the occupation countdown text
+function A.OccLeft(s, n)
+	local p = type(s.pol) == "table" and s.pol or {}
+	local m = type(p.mil) == "table" and p.mil or {}
+	local o = m.occ and m.occ[n]
+	if not o then
+		return ""
+	end
+	local C = A.C
+	local need, full = math.max(1, A.Scale(n) * 0.5), C.occDays * 24
+	local dr = C.occDrift - C.occGar * 2 * math.min(1.5, (o.gar or 0) / need) + (p.r == 3 and 0 or 0.5)
+	if (o.resist or 0) < C.occCalm then
+		return (" · ⏳ ~%dh left (calm %d/%dh)"):format(math.max(1, full - (o.calm or 0)), o.calm or 0, full)
+	end
+	if dr >= 0 then
+		return " · ⏳ add garrison to calm it"
+	end
+	return (" · ⏳ ~%dh left"):format(math.ceil(((o.resist or 0) - C.occCalm) / -dr) + full)
+end
+function A.PeaceOk(s, n)
+	local p = type(s.pol) == "table" and s.pol or {}
+	local m = type(p.mil) == "table" and p.mil or {}
+	if type(n) ~= "string" or n == p.c or (p.ctrl and p.ctrl[n]) or (m.occ and m.occ[n]) or (m.wars and m.wars[n]) then
+		return false
+	end
+	local Data = require(script.Parent:WaitForChild("GameData"))
+	for _, c in ipairs(Data.Cities) do
+		if c.country == n then
+			return true
+		end
+	end
+	return false
+end
+-- web Army app "Strike without war" picker (8392): sorted countries that pass wmdPeaceOk
+function A.PeaceList(s)
+	local Data = require(script.Parent:WaitForChild("GameData"))
+	local seen, out = {}, {}
+	for _, c in ipairs(Data.Cities) do
+		if not seen[c.country] then
+			seen[c.country] = true
+			if A.PeaceOk(s, c.country) then
+				table.insert(out, c.country)
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
 function A.Enemy(n)
 	local C = A.C
 	return math.floor(math.max(C.enemyMin, A.Scale(n) * C.enemyStr * (1 - C.enemyVar + (hashS(n .. "#") % 100) / 100 * 2 * C.enemyVar)) + 0.5)
@@ -2780,6 +2831,9 @@ function A.Hour(s, log, dev)
 		local need = math.max(1, A.Scale(n) * 0.5)
 		o.resist = math.max(0, math.min(100, o.resist + C.occDrift - C.occGar * 2 * math.min(1.5, (o.gar or 0) / need) + (ld and 0 or 0.5) + (math.random() - 0.5)))
 		o.calm = o.resist < C.occCalm and (o.calm or 0) + 1 or 0
+		pcall(function() -- web stOcc (story arc 3: occupation timer lines, narration only)
+			require(Shared:WaitForChild("Bazaar")).StOcc(s, log, n, o, C.occDays * 24, A.OccLeft(s, n), m.occ)
+		end)
 		if o.calm >= C.occDays * 24 then
 			m.occ[n] = nil
 			p.ctrl[n] = { since = now, loy = C.occLoy }
@@ -5907,6 +5961,202 @@ local function mk(p, parent, O, SC)
 	return part
 end
 
+-- ---------- wave 14: support buildings on the free ground (web build.mbase DEC: admin, mess, yard, fuel, motor, heli, water,
+-- mast, range, extra barracks blocks by Barracks level, tents / vehicle parks), nearest the centre first on a ~20 m lot grid.
+-- Plain boxes and cylinders (the web's quonset huts, cones and parked vehicles are boxes here). obs = {x0, x1, z0, z1} rects in use.
+BV.FILLLOW = 2
+BV.FILLK = { "admin", "mess", "yard", "fuel", "motor", "heli", "water", "mast", "range" }
+function BV.FillCells(H, obs)
+	local E = H - 22
+	local stp = math.max(22, H / 4.6)
+	local nC = math.floor(2 * E / stp) + 1
+	local cells = {}
+	for a = 0, nC - 1 do
+		for b = 0, nC - 1 do
+			local x = -E + a * 2 * E / math.max(1, nC - 1)
+			local z = -E + b * 2 * E / math.max(1, nC - 1)
+			local hit = false
+			for _, o in ipairs(obs) do
+				if x > o[1] - 9.5 and x < o[2] + 9.5 and z > o[3] - 9.5 and z < o[4] + 9.5 then
+					hit = true
+					break
+				end
+			end
+			if not hit then
+				table.insert(cells, { x = x, z = z })
+			end
+		end
+	end
+	table.sort(cells, function(p, q)
+		local dp, dq = p.x * p.x + p.z * p.z, q.x * q.x + q.z * q.z
+		if dp ~= dq then
+			return dp < dq
+		end
+		return p.x < q.x or (p.x == q.x and p.z < q.z)
+	end)
+	return cells
+end
+function BV.FillWant(barLv, low)
+	local want = table.clone(BV.FILLK)
+	for _ = 1, math.min(6, math.ceil((tonumber(barLv) or 0) / 2)) do
+		table.insert(want, "bx")
+	end
+	for j = 0, (low and 2 or 8) - 1 do
+		table.insert(want, j % 2 == 1 and "tent" or "park")
+	end
+	return want
+end
+-- returns part tuples and the rects the fillers use (for the unit layout)
+function BV.Fillers(m, H, obs, low)
+	local P, R = {}, {}
+	local function bx(w, h, d, x, y, z, c, solid, kind)
+		table.insert(P, { w, h, d, x, y, z, c, solid == true, kind })
+	end
+	local function bldg(x, z, w, d, h, c, r)
+		bx(w, h, d, x, 0, z, c, true)
+		bx(w + 0.4, 0.4, d + 0.4, x, h, z, r)
+		if not low then
+			for j = 0, math.max(0, math.floor(w / 4) - 1) do
+				bx(1.4, 1.1, 0.15, x - w / 2 + (j + 0.5) * w / math.max(1, math.floor(w / 4)), 1.4, z + d / 2 + 0.05, COL.win)
+			end
+		end
+	end
+	local function flag(x, z, h)
+		bx(0.16, h, 0.16, x, 0, z, COL.fe, false, "cyl")
+		bx(2.4, 1.5, 0.05, x + 1.2, h - 1.55, z, COL.flag)
+	end
+	local olive, brick, dirt, camo, beac = COL.ol, "8c6b55", "9b8461", "56683f", "ef4444"
+	local DEC = {
+		admin = function(x, z)
+			bldg(x, z - 2, 14, 9, 7, COL.con, COL.dk)
+			bx(14, 0.22, 6, x, 0, z + 6, COL.pav)
+			flag(x + 6, z + 3, 7)
+		end,
+		mess = function(x, z)
+			bldg(x, z, 16, 10, 4.2, brick, COL.rf)
+			bx(0.8, 2.5, 0.8, x - 5, 4.2, z - 2, COL.dk, false, "cyl")
+		end,
+		yard = function(x, z)
+			bx(19, 0.22, 19, x, 0, z, dirt)
+			if not low then
+				bx(4, 2.2, 0.3, x + 6, 0.2, z - 7, "8b6a43", true)
+				bx(0.25, 4, 0.25, x + 8, 0.2, z - 2, COL.fe)
+				bx(0.25, 4, 0.25, x + 8, 0.2, z + 2, COL.fe)
+				bx(0.25, 0.25, 4, x + 8, 4.2, z, COL.fe)
+			end
+		end,
+		fuel = function(x, z)
+			bx(14, 0.22, 12, x, 0, z, COL.pav)
+			for _, q in ipairs({ { -4, -3 }, { 4, -3 }, { -4, 3 }, { 4, 3 } }) do
+				bx(0.4, 4.5, 0.4, x + q[1], 0, z + q[2], COL.fe)
+			end
+			bx(10, 0.5, 8, x, 4.5, z, "e4e4e4")
+			bx(10.1, 0.4, 8.1, x, 4.4, z, COL.rd)
+			bx(3, 2.6, 3, x, 0, z - 5, COL.con, true)
+			bx(6, 2.8, 2.8, x, 0.2, z + 5, COL.wh, true)
+		end,
+		motor = function(x, z)
+			bx(14, 4, 8, x, 0, z - 4, olive, true)
+			bx(14, 4, 8, x, 0, z + 4.5, olive, true)
+			if not low then
+				bx(4, 0.6, 2, x + 9.5, 0, z, COL.dk)
+			end
+		end,
+		heli = function(x, z)
+			bx(16, 0.24, 16, x, 0, z, COL.con)
+			bx(0.8, 0.05, 4.6, x - 1.6, 0.24, z, COL.ln)
+			bx(0.8, 0.05, 4.6, x + 1.6, 0.24, z, COL.ln)
+			bx(2.4, 0.05, 0.8, x, 0.24, z, COL.ln)
+		end,
+		water = function(x, z)
+			for _, q in ipairs({ { -2, -2 }, { 2, -2 }, { -2, 2 }, { 2, 2 } }) do
+				bx(0.35, 12, 0.35, x + q[1], 0, z + q[2], COL.fe)
+			end
+			bx(6.8, 4, 6.8, x, 12, z, COL.wh, false, "cyl")
+			bx(5, 1.6, 5, x, 16, z, COL.rf)
+			bx(0.5, 0.5, 0.5, x, 17.6, z, beac, false, "neon")
+		end,
+		mast = function(x, z)
+			bx(5, 2.6, 4, x + 4, 0, z, COL.con, true)
+			bx(0.8, 28, 0.8, x - 2, 0, z, COL.fe)
+			if not low then
+				for y = 4, 24, 8 do
+					bx(2.2 - y / 16, 0.12, 2.2 - y / 16, x - 2, y, z, COL.fe)
+				end
+			end
+			bx(0.5, 0.5, 0.5, x - 2, 28, z, beac, false, "neon")
+		end,
+		range = function(x, z)
+			bx(8, 0.22, 19, x, 0, z, dirt)
+			bx(9, 2.6, 1.6, x, 0, z - 9, "7a6a4a", true)
+			for j = 0, 3 do
+				bx(1, 1, 0.08, x - 3 + j * 2, 1.4, z - 7.5, j % 2 == 1 and COL.wh or COL.rd)
+			end
+			bx(8, 0.2, 2.6, x, 2.4, z + 8, COL.rf)
+		end,
+		bx = function(x, z)
+			bldg(x, z, 16, 7, 4.2, olive, COL.dk)
+		end,
+		park = function(x, z)
+			bx(14, 0.22, 12, x, 0, z, COL.pav)
+			bx(13, 0.12, 11, x, 3.4, z, camo)
+			for _, q in ipairs({ { -6, -5 }, { 6, -5 }, { -6, 5 }, { 6, 5 } }) do
+				bx(0.2, 3.4, 0.2, x + q[1], 0, z + q[2], COL.fe)
+			end
+			bx(4.5, 1.8, 2.2, x - 3, 0.22, z, olive, true)
+		end,
+		tent = function(x, z)
+			for _, a in ipairs({ -4, 4 }) do
+				bx(4.2, 2.6, 4.2, x + a, 0, z, camo, true)
+			end
+		end,
+	}
+	local b = type(m) == "table" and type(m.b) == "table" and m.b or {}
+	local cells = BV.FillCells(H, obs)
+	local want = BV.FillWant(type(b.bar) == "table" and b.bar.lv or 0, low)
+	-- Roblox: low graphics keeps the whole base under 400 parts, so only the first BV.FILLLOW lots are built there
+	for j = 1, math.min(#cells, #want, low and BV.FILLLOW or #want) do
+		local c = cells[j]
+		DEC[want[j]](c.x, c.z)
+		table.insert(R, { c.x - 9.5, c.x + 9.5, c.z - 9.5, c.z + 9.5 })
+	end
+	return P, R
+end
+-- waving flags and turning rotors (web dyn "flag" / "rotor"): parts per Buildings model, moved by the Heartbeat in BV.Enter
+BV.FLAGS = setmetatable({}, { __mode = "k" })
+BV.ROTORS = setmetatable({}, { __mode = "k" })
+BV.ROTORRATE = 14 -- radians per second
+function BV.IsRotor(p) -- helicopter main/tail rotor blades: a very thin, long plate (generated BaseUnits/helicopter.lua)
+	return p[2] <= 0.05 and math.max(p[1], p[3]) >= 5
+end
+function BV.WaveStep(bld, t)
+	local list = BV.FLAGS[bld]
+	if not list then
+		return 0
+	end
+	for _, f in ipairs(list) do
+		if f.p.Parent then
+			-- the cloth hangs 1.2 m out from its pole (flag(): cloth centre x + 1.2)
+			f.p.CFrame = f.pole * CFrame.Angles(0, 0.35 * math.sin(t * 2.2 + f.ph), 0) * CFrame.new(1.2 * BV.SC, 0, 0)
+		end
+	end
+	return #list
+end
+function BV.RotorStep(bld, a)
+	local list = BV.ROTORS[bld]
+	if not list then
+		return 0
+	end
+	for _, r in ipairs(list) do
+		local hub = CFrame.new(r.hub)
+		for _, part in ipairs(r.parts) do
+			if part.Parent then
+				part.CFrame = hub * CFrame.Angles(0, a, 0) * hub:Inverse() * part.CFrame
+			end
+		end
+	end
+	return #list
+end
 -- radar dish parts per Buildings model (weak keys: a destroyed model drops out); turned by the spin loop in BV.Enter
 BV.SPIN = setmetatable({}, { __mode = "k" })
 BV.SPINRATE = 0.8 -- radians per second
@@ -6063,13 +6313,16 @@ BV.PADH, BV.MARKH = 0.15, 0.03 -- helipad slab and H marking thickness
 -- milUnitsInto: -0.45H + i * 2.2), shoulder to shoulder.
 -- Heights: open-ground units, the helipad and its marking stand on the grass top (BV.GROUND, BV.Layout's ground slab);
 -- the jet on the runway stands on the tarmac top.
-function BV.UnitLayout(m, set, H, now, low, getModel)
+function BV.UnitLayout(m, set, H, now, low, getModel, extra)
 	local P, L, own, groups = {}, {}, {}, {}
 	if not set then
 		return P, L, own, groups
 	end
 	getModel = getModel or BV.UnitModel
 	local obs = { BV.CPRECT, { -4.5, 4.5, 18.5, H + 1 } }
+	for _, r in ipairs(extra or {}) do -- wave 14: the support buildings' lots
+		table.insert(obs, r)
+	end
 	local strip
 	for _, pd in ipairs(BM().Pads(m, H, now, low)) do
 		for i, r in ipairs(BM().Rects(pd, low)) do
@@ -6233,15 +6486,48 @@ function BV.Buildings(s, now)
 		table.insert(labels, { k = l[1], label = board("Timer", l, 200, 46, "f59e0b", BM().Timer(l[1], m.b[l[1]], now)) })
 	end
 	-- PR 3: the parked units and one count / strength label per group (static: the rebuild key holds the label texts)
+	-- wave 14: support buildings on the free ground (web DEC fillers), placed before the units so they avoid them
+	local Hh = BV.Half(m.sz)
+	local fobs = { BV.CPRECT, { -4.5, 4.5, 18.5, Hh + 1 } }
+	for _, pd in ipairs(BM().Pads(m, Hh, now, low)) do
+		for _, r in ipairs(BM().Rects(pd, low)) do
+			table.insert(fobs, r)
+		end
+	end
+	local FP, FR = BV.Fillers(m, Hh, fobs, low)
+	local fm = Instance.new("Model")
+	fm.Name = "Support"
+	local flags = {}
+	for i, p in ipairs(FP) do
+		local part = mk(p, fm, O, SC)
+		table.insert(P, p)
+		if not low and p[7] == COL.flag then
+			local pole = CFrame.new(O + Vector3.new((p[4] - 1.2) * SC, (p[5] + p[2] / 2) * SC, p[6] * SC))
+			table.insert(flags, { p = part, pole = pole, ph = i })
+		end
+	end
+	fm.Parent = model
+	BV.FLAGS[model] = #flags > 0 and flags or nil
 	local set = BV.UnitSet(s, BV.AtWar(s), BV.GovHome(s))
-	local UP, UL = BV.UnitLayout(m, set, BV.Half(m.sz), now, low)
+	local UP, UL, uown = BV.UnitLayout(m, set, Hh, now, low, nil, FR)
 	local texts = BV.UnitLabels(s, set)
 	local units = Instance.new("Model")
 	units.Name = "Units"
-	for _, p in ipairs(UP) do
-		mk(p, units, O, SC)
+	local rot = {}
+	for i, p in ipairs(UP) do
+		local part = mk(p, units, O, SC)
 		table.insert(P, p)
+		if not low and uown and uown[i] == "helicopter" and BV.IsRotor(p) then
+			local key = ("%.2f/%.2f"):format(p[4], p[6])
+			rot[key] = rot[key] or { hub = part.Position, parts = {} }
+			table.insert(rot[key].parts, part)
+		end
 	end
+	local rl = {}
+	for _, r in pairs(rot) do
+		table.insert(rl, r)
+	end
+	BV.ROTORS[model] = #rl > 0 and rl or nil
 	units.Parent = model
 	local nu = 0
 	for _, l in ipairs(UL) do
@@ -6263,11 +6549,23 @@ function BV.Build(s, now)
 	local model = Instance.new("Model")
 	model.Name = "MeridiaBase"
 	local cnt = 0
-	for _, p in ipairs(L) do
-		mk(p, model, O, SC)
+	local cflags = {}
+	for i, p in ipairs(L) do
+		local part = mk(p, model, O, SC)
 		cnt += 1
+		if not low and p[7] == COL.flag then -- gate and Command Post flags wave too
+			local pole = CFrame.new(O + Vector3.new((p[4] - 1.2) * SC, (p[5] + p[2] / 2) * SC, p[6] * SC))
+			table.insert(cflags, { p = part, pole = pole, ph = i })
+		end
 	end
 	local bld, nb, labels, BP = BV.Buildings(s, now)
+	if #cflags > 0 then
+		local fl = BV.FLAGS[bld] or {}
+		for _, f in ipairs(cflags) do
+			table.insert(fl, f)
+		end
+		BV.FLAGS[bld] = fl
+	end
 	bld.Parent = model
 	cnt += nb
 	-- "Leave the base" at the gate: the client's room handler (Interior.OnUse "exit") takes the player back
@@ -6371,6 +6669,8 @@ function BV.Enter(s)
 	c.hb = game:GetService("RunService").Heartbeat:Connect(function(dt)
 		if cur == c and c.bld then
 			BV.SpinStep(c.bld, math.min(dt, 0.1) * BV.SPINRATE)
+			BV.RotorStep(c.bld, math.min(dt, 0.1) * BV.ROTORRATE)
+			BV.WaveStep(c.bld, os.clock())
 		end
 	end)
 	Lighting.Ambient = Color3.fromRGB(150, 150, 150)
@@ -6583,8 +6883,8 @@ return BV
 -- Event price moves (web WEVFX prices, wevGoodF, wevFuelF, wevPropF, wevRenoF, wevStk, wevBoom/wevRnd/wevPropAt): GoodF, FuelF, PropF,
 -- RenoF, WevStk, Boom. Every factor comes from the shared week (os.time), never from a per-server roll, so all servers agree; read by
 -- Economy.CityF/BuyPrice (goods, both ways as web cityF), Fleet.FuelM, Props.Mk/RvCost and Market.WevStep.
--- Not ported: story: fault-line rows other than
--- the Yellow Sea one, backer-offer echoes (B3/B4), Priya/Ines calls, generals and occupation lines, the F2 needle trigger (F2 fires 2 days in).
+-- Story: every fault-line row (web FL), backer-offer echoes, Priya/Ines calls (wave 12), generals, conquest, liberation and occupation
+-- lines (wave 14) are in. Not ported: the F2 needle trigger (F2 fires 2 days in).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -7331,12 +7631,38 @@ local function rn(i)
 end
 -- fault lines (web FL): the Yellow Sea row and the catch-all row; t/h/b/w = Tense, Hostile, Brink, War start
 local FL = {
-	{ YSC, { t = { '@Japan:Hideaki Morosawa: "We do not forget eleven names"', "@South Korea:Park Ji-hwan urges calm as {A} and {B} swap ambassadors' protests" },
+	{ YSC, 0, { t = { '@Japan:Hideaki Morosawa: "We do not forget eleven names"', "@South Korea:Park Ji-hwan urges calm as {A} and {B} swap ambassadors' protests" },
 		h = { "Boat rammed off Kestrel Shoal; {A} and {B} blame each other", '@China:Lin Shoumei: "Our waters, our laws"; Seoul closes its airspace' },
 		b = { "@China:{A} mobilises reservists, {B} carrier group leaves Qingdao", '@South Korea:Talia Okonjo, Busan: "Streets are empty, ports are not"' },
 		w = { "War in the Yellow Sea: {fav} and {oth} exchange fire after anonymous money surges", "@Japan:War in the Yellow Sea: {fav} and {oth} exchange fire after anonymous money surges. " .. rn(3) .. " halts Tokyo lines" } } },
-	{ nil, { t = { "Old wounds: {A} recalls its ambassador from {capB}" }, h = { "{A}-{B} talks collapse; markets slide" }, b = { "Brink: {A} mobilises reservists, {B} closes its border" }, w = {} } },
+	-- §27 (wave 14): the other fault lines (web FL rows 2-9), real brand names swapped for the Roblox rivals
+	{ { "USA", "Canada" }, 0, { t = { "{B} taxes cloud traffic; Ruth Calloway calls " .. rn(2) .. ' "a company with a country attached"', "@Canada:Mark Dev recalls trade envoy from {capA}" },
+		h = { "{A}-{B} talks collapse in {capB}; truckers block the border at {city}", "Dale Pruett: " .. rn(1) .. ' shelves "at risk" if the Data Act stays' },
+		b = { "Reservists called up on both sides of the 49th parallel", 'Doug Tremblay: "Not one more tariff" as {capA} masses on the border' },
+		w = { "Unthinkable: {fav} and {oth} at war after a surge of anonymous funding" } } },
+	{ { "Saudi Arabia", "UAE", "Iraq", "India" }, 0, { t = { "{A} undercuts {B} on crude again", '@Saudi Arabia,UAE:{A} undercuts {B} on crude again; Hassan Kirkuki "listens to both"' },
+		h = { "OPEC-style talks fail in Istanbul; Kerem Aydınlı offers a new round", "Pipeline row: India quietly funds a bypass" },
+		b = { "{A} moves armour toward the {B} border; tankers wait off Fujairah", "Sir Alistair Penrose denies " .. rn(4) .. " money is behind the build-up" },
+		w = { "Gulf war: {fav} and {oth} clash; Brent jumps, Lars Vinding reroutes the fleet" } } },
+	{ { "UK", "France", "Germany", "Poland" }, 0, { t = { '@UK,France:Clare Ashdown recalls envoy; Étienne Marchais: "Paris will not be lectured"', '@Germany,Poland:Ewa Kowalczyk accuses Matthias Brandl of pipeline "games"' },
+		h = { "{A}-{B} fishing and port talks collapse; Claudine Vautrin: \"" .. rn(8) .. ' has no comment"', "@UK:Dominic Faulke demands a Channel blockade" },
+		b = { "Nuclear powers {A} and {B} on alert; Solène Darrieux calls for a general strike", "{A} and {B} on alert; Solène Darrieux calls for a general strike" },
+		w = { "Europe at war: {fav} and {oth} exchange fire. Kerem Aydınlı calls for talks" } } },
+	{ { "Brazil", "Argentina", "Chile" }, 0, { t = { '@Brazil,Argentina:Rodrigo Bastião: "The Cone is ours"; Mariela Quiroga closes another port to {B} steel' },
+		h = { "Grain dispute turns to ban: {A} and {B} expel ambassadors; Chile sells copper to both" },
+		b = { "{A} troops mass on the River Plate; " .. rn(1) .. " warns of empty shelves in {capB}" },
+		w = { "South America at war: {fav} advances on {oth}'s grain belt" } } },
+	{ { "DR Congo", "Kenya", "South Africa", "Nigeria" }, 0, { t = { "{A} accuses {B} of smuggling cobalt through Lubumbashi" },
+		h = { "Mine seized at Kolwezi; Dr Amara Nwosu counts new arrivals at Nairobi camps" },
+		b = { "Mercenaries cross the {A}-{B} border; every battery maker watches the price" },
+		w = { "War over the Copper Belt: {fav} moves on {oth}. " .. rn(5) .. "'s Mina Castell flies to {capA}" } } },
+	{ { "Singapore", "Indonesia", "Thailand" }, 0, { t = { "Toll hike on the lane; " .. rn(6) .. ' "reviewing routes"' }, h = { "{A} detains a tanker; Lars Vinding raises rates" }, b = {}, w = { "Straits closed: {fav} and {oth} at war, ships detour via Lombok" } } },
+	{ { "Australia", "New Zealand" }, 0, { t = { "Sheep tariff: Kieran Walsh vs Hana Te Rangi" }, h = { 'Both ambassadors recalled; "this is not a joke anymore"' }, b = {}, w = { "Tasman war: {fav} and {oth} exchange fire, farmers fume" } } },
+	{ { "Türkiye" }, 1, { t = { "Drone sales to {B} anger {A}; Selin Oztürkmen demands an inquiry" }, h = { "{A} suspends talks hosted in Istanbul; Yusuf Demirel flies shuttle to {capB}" }, b = { "Turkish drones spotted on both sides of the {A}-{B} line" },
+		w = { '{fav} and {oth} at war; Istanbul offers to host the ceasefire talks "the moment anyone asks"' } } },
+	{ nil, 0, { t = { "Old wounds: {A} recalls its ambassador from {capB}" }, h = { "{A}-{B} talks collapse; markets slide" }, b = { "Brink: {A} mobilises reservists, {B} closes its border" }, w = {} } },
 }
+B.FL = FL
 local function pick(t)
 	return t[math.random(#t)]
 end
@@ -7379,12 +7705,15 @@ end
 -- web flNews
 function B.FlNews(a, b, lv, x)
 	x = x or {}
-	local f = FL[2]
-	if idx(YSC, a) and idx(YSC, b) then
-		f = FL[1]
+	local f = FL[#FL]
+	for _, e in ipairs(FL) do -- web FL.find: first row whose countries hold both (row flag 1: the first country is either side)
+		if not e[1] or (e[2] == 1 and (e[1][1] == a or e[1][1] == b)) or (e[2] ~= 1 and idx(e[1], a) and idx(e[1], b)) then
+			f = e
+			break
+		end
 	end
 	local A, Bc = a, b
-	if lv < 4 and f[1] and idx(f[1], a) > idx(f[1], b) then
+	if lv < 4 and f[1] and f[2] ~= 1 and idx(f[1], a) > idx(f[1], b) then
 		A, Bc = b, a
 	end
 	local fav = x.fav == Bc and Bc or A
@@ -7392,7 +7721,7 @@ function B.FlNews(a, b, lv, x)
 	local cs = cty(Bc)
 	local cx = { A = A, B = Bc, fav = fav, oth = oth, capA = (capOf(A) or {}).name or A, capB = (capOf(Bc) or {}).name or Bc, city = #cs > 0 and pick(cs).name or Bc, co = rn(math.random(#Retail.RIVALS)) }
 	local rows = {}
-	for _, r in ipairs(f[2][({ "t", "h", "b", "w" })[lv]] or {}) do
+	for _, r in ipairs(f[3][({ "t", "h", "b", "w" })[lv]] or {}) do
 		local m = r:match("^@([^:]+):")
 		local ok = true
 		if m then
@@ -7445,6 +7774,7 @@ local function stS(s)
 	return st
 end
 -- web stNews + stJournal: a journal line (from = a character's phone message) and a log line
+local STMIN_ -- set below (STMIN)
 local function news(s, log, t, from)
 	local st = stS(s)
 	table.insert(st.j, 1, { t = t, f = from, d = s.days or 0 })
@@ -7454,10 +7784,76 @@ local function news(s, log, t, from)
 	table.insert(log, from and ("📨 " .. from .. ": " .. t) or ("📰 " .. t))
 end
 B.StNews = news -- other modules' story/news lines (Civil court news)
+-- Arc 3 (web stBattle, stConq, stFree, stOcc; docs/story/arc-wars.md): generals on captures and holds (one line per war per 5 days),
+-- conquest, liberation and the occupation timer. Narration only. s.story.wg = {war key = day a general last spoke}, s.story.oc = {country = {d, h}}
+B.STGEN = { USA = { "General Dana Reyes", "Hold the line, count the cost." }, China = { "General Gao Wenbo", "The sea does not forget." }, India = { "General Vikram Rathore", "We do not start, we finish." },
+	Japan = { "Admiral Noriko Hayakawa", "The tide decides, not the speech." }, UK = { "General Sir Rupert Ainsley", "Steady, gentlemen." }, France = { "General Bastien Roche", "We carry our own flag." },
+	["Türkiye"] = { "General Orhan Tekin", "Air is cheaper than blood." }, Brazil = { "General Ana Beatriz Lacerda", "Supply first, glory later." } }
+local function wgS(s)
+	local st = stS(s)
+	st.wg = type(st.wg) == "table" and st.wg or {}
+	st.oc = type(st.oc) == "table" and st.oc or {}
+	return st
+end
+-- k: 0 hold, 1 capture, 2 recapture
+function B.StBattle(s, log, w, n, c, k)
+	local st, day = wgS(s), s.days or 0
+	local id = tostring(w.id or w.gid or ((w.a or "") .. "|" .. (w.b or "")))
+	for i, v in pairs(st.wg) do
+		if v < day - 30 then
+			st.wg[i] = nil
+		end
+	end
+	local g = B.STGEN[n]
+	if not g or (st.wg[id] ~= nil and day < st.wg[id] + 5) then
+		return
+	end
+	st.wg[id] = day
+	news(s, log, ('%s after %s %s: "%s"'):format(g[1], k == 2 and "retaking" or k == 1 and "taking" or "holding", c.name, g[2]))
+end
+function B.StConq(s, log, a, b, pc)
+	local g, m = B.STGEN[a], STMIN_[b]
+	local cb = capOf(b)
+	news(s, log, g and ('%s: "%s has fallen." Meridian Wire: the map has changed'):format(g[1], cb and cb.name or b) or ('%s takes control of %s; Meridian Wire: "the map has changed"'):format(a, b))
+	if m and b ~= pc then
+		news(s, log, ('%s, from exile in Istanbul: "%s is not a province of %s"'):format(m, b, a))
+	end
+end
+function B.StFree(s, log, n, by)
+	local cn = capOf(n)
+	news(s, log, ("%s is free again; crowds fill %s as %s's garrison leaves"):format(n, cn and cn.name or n, by))
+end
+-- o = occupation record after this hour's calm update; full = occDays x 24; left = web milOccLeft text
+function B.StOcc(s, log, n, o, full, left, occ)
+	local st, day = wgS(s), s.days or 0
+	local pc = s.pol and s.pol.c
+	local g = B.STGEN[pc or ""]
+	local who = g and g[1] or "Your chief of staff"
+	local x = st.oc[n] or {}
+	st.oc[n] = x
+	local t = ""
+	if o.calm == 1 and x.d ~= day then
+		t = ("Resistance in %s down to %d%%"):format((capOf(n) or { name = n }).name, math.floor((o.resist or 0) + 0.5))
+	elseif o.calm == math.ceil(full / 2) and x.h ~= day then
+		x.h = day
+		t = ("Garrison holds; %d h until %s is ours"):format(full - o.calm, n)
+	end
+	if t == "" then
+		return
+	end
+	x.d = day
+	news(s, log, t .. (left or ""), who)
+	for k in pairs(st.oc) do
+		if not (occ and occ[k]) and k ~= n then
+			st.oc[k] = nil
+		end
+	end
+end
 -- WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, rv.off): Mr Gray delivers backer offers, Dr Amara Nwosu thanks
 -- a player who declined 3, Priya Lindqvist calls about the Ledger on the 3rd taken offer (and when an echo turns to war/conquest),
 -- Ines Barros sometimes leaks after you talk to Priya. Flavour only: no cash or odds change.
 local STMIN = { USA = "Marcus Whitlock", China = "Zhao Yilan", India = "Kavita Menon", Japan = "Shingo Kurata", UK = "Hugh Marlowe", France = "Camille Duvernay", ["Türkiye"] = "Berna Karaca", Brazil = "Tiago Valadares", Canada = "Mark Dev", ["South Korea"] = "Park Ji-hwan", ["Saudi Arabia"] = "Faisal al-Qadri", UAE = "Noor bint Rashed", Iraq = "Hassan Kirkuki", Argentina = "Mariela Quiroga", ["DR Congo"] = "Joseph-Désiré Mbala", Australia = "Kieran Walsh", ["New Zealand"] = "Hana Te Rangi", Germany = "Matthias Brandl", Poland = "Ewa Kowalczyk" }
+STMIN_ = STMIN
 local OFFN = { [0] = "Councillor", [1] = "Minister", [2] = "👑 Leader" }
 local function rvOff(s)
 	local r = stS(s).rv
@@ -11578,7 +11974,7 @@ return C
 -- one shared Moon registry for every server (CO.Reg, CO.Live). With it live, founding and assault landings wait (m.res == nil) until
 -- SpaceNet has claimed or attacked the site in one UpdateAsync and written the outcome into m.res; arrive() then follows m.res.
 -- Another player's site (CO.Held) can be assaulted only at war with its country (web intAtWar) and never a dev account's (colImm).
--- Not ported: the God's Scythe switch (dev-only web scyDev), the Office "saved" tally (ofSav).
+-- Not ported: the God's Scythe switch (dev-only web scyDev). The Office "saved" tally (ofSav space) is in (wave 14).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
@@ -12330,8 +12726,9 @@ function CO.MgrBuyAt(s, c, g, now)
 	for _, city in ipairs(Data.Cities) do
 		lo = math.max(lo, E.SellPrice(g, city))
 	end
+	-- full = the price without the Space head's cut (web b.full, used for ofSav("space"))
 	if ok(c) then
-		return { w = c, u = math.max(px(c, g) * (1 + fee), lo) }
+		return { w = c, u = math.max(px(c, g) * (1 + fee), lo), full = math.max(px(c, g) * (1 + CO.MGR.fee), lo) }
 	end
 	local best, bd
 	for k in pairs(type(s.wh) == "table" and s.wh or {}) do
@@ -12346,7 +12743,8 @@ function CO.MgrBuyAt(s, c, g, now)
 	if not best then
 		return nil
 	end
-	return { w = best, u = math.max(math.max(px(best, g), px(c, g)) * (1 + far), lo) }
+	local base = math.max(px(best, g), px(c, g))
+	return { w = best, u = math.max(base * (1 + far), lo), full = math.max(base * (1 + CO.MGR.far), lo) }
 end
 -- web colMgr: 1 sell ore stacks over sellAt to the broker (if sell), 2 stock the launch depots, 3 send crews and supply runs (max maxPerTick)
 function CO.Mgr(s, now, invOf, out)
@@ -12460,6 +12858,11 @@ function CO.Mgr(s, now, invOf, out)
 							s.cash -= v
 							inv[k] = (tonumber(inv[k]) or 0) + q
 							CO.MgrRep(m, "spent", v, now)
+							if (b.full or 0) > b.u then -- web ofSav("space", q x (full - u))
+								pcall(function()
+									mod("Staff").Sav(s, "space", q * (b.full - b.u), now)
+								end)
+							end
 							CO.MgrLog(m, ("Bought %d %s %s for %s"):format(q, string.lower(gname(k)), b.w == c and "in " .. Data.Cities[c].name or ("in %s (space freight to %s)"):format(Data.Cities[b.w].name, Data.Cities[c].name), money(v)), now)
 						end
 					end
@@ -17220,7 +17623,7 @@ return D
 -- Alien cargo (web shpArrive/shpTrade): a cargo ship docked at a species buys their export with your cash (+2 standing) and sells it when it docks at Sol;
 -- exotic matter (web alFuelPx/shpFuelBuy) is bought from species in packs of 10/50 and burnt before cash (Roblox keeps cash fuel as the fallback).
 -- Not ported: the 3D galaxy map and hangar,
--- the Scythe manager queue and watch list, the bunker HUD.
+-- the Scythe orbit view and player-targeted powers (spy, restock, gear and the watch list are in, wave 14), the bunker HUD.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local GX = require(Shared:WaitForChild("WorldExtras"))
@@ -17251,6 +17654,49 @@ D.FUEL = 2e8 -- cash per fuel unit
 D.UNIT = 1.5e6 -- cargo value per unit at a trade
 D.NSYS = 24
 D.SCY = { cost = 50e9, days = 14, nuke = 8e9, plague = 4e9, bs = 20e9, nukeCd = 2, plagueCd = 3, reapCd = 1, sunCd = 1, shel = 2, calm = 0.5, bless = 1.25, scorch = 0.5 }
+-- web SCY.stlCost / laser / flare / drone / gear (scyRestock): bought with cash, kept on s.scy
+D.SCYG = { stl = { 5e9, 8e9, 12e9, 18e9, 25e9 }, laser = 6e9, flare = 3e9, drone = 2e9, gear = { cam = 4e9, shield = 6e9, mirror = 5e9, thr = 7e9 } }
+D.SCYGN = { stl = "Stealth level", laser = "Laser", flare = "Flare", drone = "Drone", cam = "Camera", shield = "Shield", mirror = "Mirror", thr = "Thrusters", bplague = "Plague bay", bbs = "Black sun bay" }
+-- players this server knows (web ON.players): {uid, name, nw, city, govC}; ctx.players overrides (tests)
+function D.ScyPlayers(ctx)
+	if type(ctx) == "table" and type(ctx.players) == "table" then
+		return ctx.players
+	end
+	local out = {}
+	pcall(function()
+		for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+			local st = ctx and ctx.peer and ctx.peer(p.UserId)
+			if type(st) == "table" then
+				local gc = type(st.pol) == "table" and (st.pol.r or 0) >= 4 and st.pol.c or nil
+				table.insert(out, { uid = p.UserId, name = p.Name, nw = tonumber(st.cash) or 0, city = type(st.loc) == "table" and st.loc.city or nil, govC = gc })
+			end
+		end
+	end)
+	return out
+end
+-- web scySpy(c): disaster in the city, then up to 6 players based there or governing its country
+function D.ScySpy(s, ci, players, now)
+	local c = Data.Cities[tonumber(ci) or 0]
+	if not c then
+		return nil
+	end
+	local l = {}
+	local d = GX.S(s).act[tostring(ci)]
+	if d then
+		table.insert(l, ("⚠️ %s here, %d d left"):format((GX.DZ.k[d.k] or {}).n or "Disaster", tonumber(d.left) or 0))
+	end
+	local k = 0
+	for _, x in ipairs(players or {}) do
+		if k < 6 and (x.city == c.id or tonumber(x.city) == tonumber(ci) or x.govC == c.country) then
+			k += 1
+			table.insert(l, ("%s: %s%s%s"):format(tostring(x.name or "Player"):sub(1, 30), money(tonumber(x.nw) or 0), x.govC == c.country and (" · runs " .. c.country) or "", tonumber(x.city) == tonumber(ci) and " · based here" or ""))
+		end
+	end
+	if k == 0 then
+		table.insert(l, "No players based here")
+	end
+	return { at = now, c = c.name .. ", " .. c.country, l = l }
+end
 D.BUNK = {
 	lv = { { n = "Reinforced shelter", cost = 25e6, build = 2 }, { n = "Hardened bunker", cost = 200e6, build = 6 }, { n = "Deep command bunker", cost = 900e6, build = 12 }, { n = "Doomsday vault", cost = 4e9, build = 24 } },
 	surv = { { msl = 0.6, clu = 0.5, emp = 1, nuke = 0, hbomb = 0, icbm = 0 }, { msl = 1, clu = 1, emp = 1, nuke = 0.7, hbomb = 0.5, icbm = 0 }, { msl = 1, clu = 1, emp = 1, nuke = 0.8, hbomb = 0.7, icbm = 0.9 }, { msl = 1, clu = 1, emp = 1, nuke = 1, hbomb = 1, icbm = 1 } },
@@ -18010,12 +18456,112 @@ scyAct = function(s, ctx, a, x, y)
 		table.insert(z.q, { a = j.a, x = j.x, y = j.y, at = now + D.SCYQW[w], id = now * 100 + #z.q })
 		return true, ("⏰ Queued %s"):format(D.SCYQA[j.a])
 	elseif a == "sqx" then
-		local i = tonumber(x)
-		if not (i and type(z.q) == "table" and z.q[i]) then
+		-- web scyQDel: remove by job id (an index can point at the wrong job after the queue fired one)
+		local id, i = tonumber(x), nil
+		for k, j in ipairs(type(z.q) == "table" and z.q or {}) do
+			if j.id == id then
+				i = k
+			end
+		end
+		if not i then
 			return false, "No such job"
 		end
 		table.remove(z.q, i)
 		return true, "⏰ Job removed"
+	end
+	-- web scyRestock / scyRestockAll: gear and stealth bought with cash (dev only, like the whole Scythe)
+	if a == "restock" then
+		local k = tostring(x)
+		local G = D.SCYG
+		local cost
+		if k == "stl" then
+			local L = tonumber(z.stl) or 0
+			if L >= 5 then
+				return false, "Stealth is at the top level"
+			end
+			cost = G.stl[L + 1]
+		elseif k == "laser" then
+			if z.laser then
+				return false, "Already fitted"
+			end
+			cost = G.laser
+		elseif k == "flare" then
+			cost = G.flare
+		elseif k == "drone" then
+			if (tonumber(z.drones) or 0) >= 4 then
+				return false, "Drone bay is full (4)"
+			end
+			cost = G.drone
+		elseif G.gear[k] then
+			if z[k] then
+				return false, "Already fitted"
+			end
+			cost = G.gear[k]
+		else
+			return false, "Unknown item"
+		end
+		if s.cash < cost then
+			return false, "Not enough cash"
+		end
+		s.cash -= cost
+		if k == "stl" then
+			z.stl = (tonumber(z.stl) or 0) + 1
+		elseif k == "flare" then
+			z.flare = (tonumber(z.flare) or 0) + 1
+		elseif k == "drone" then
+			z.drones = (tonumber(z.drones) or 0) + 1
+		else
+			z[k] = 1
+		end
+		return true, ("🛰 %s fitted for %s"):format(D.SCYGN[k], money(cost))
+	elseif a == "restockall" then
+		local need = math.max(0, 3 - (tonumber(z.flare) or 0)) * D.SCYG.flare + math.max(0, 4 - (tonumber(z.drones) or 0)) * D.SCYG.drone
+		if need <= 0 then
+			return false, "The Scythe is already fully stocked"
+		end
+		if s.cash < need then
+			return false, "Not enough cash"
+		end
+		s.cash -= need
+		z.flare, z.drones = math.max(3, tonumber(z.flare) or 0), 4
+		return true, "🛰 REAPER: Fully armed and ready."
+	elseif a == "watch" then -- web scyWatchT: toggle a player on the watch list (12 max)
+		local uid = tonumber(x)
+		if not uid then
+			return false, "Pick a player"
+		end
+		z.watch = type(z.watch) == "table" and z.watch or {}
+		for i, u in ipairs(z.watch) do
+			if u == uid then
+				table.remove(z.watch, i)
+				return true, "👁 Removed from the watch list"
+			end
+		end
+		if #z.watch >= 12 then
+			return false, "Watch list is full (12)"
+		end
+		table.insert(z.watch, uid)
+		return true, "👁 Added to the watch list"
+	elseif a == "spy" or a == "spyp" then -- web scySpy / scySpyP: a snapshot of a city (or a player's city)
+		local pl = D.ScyPlayers(ctx)
+		local ci = tonumber(x)
+		if a == "spyp" then
+			ci = nil
+			for _, p in ipairs(pl) do
+				if p.uid == tonumber(x) then
+					ci = tonumber(p.city)
+				end
+			end
+			if not ci then
+				return false, "No city known for that player"
+			end
+		end
+		local r = D.ScySpy(s, ci, pl, now)
+		if not r then
+			return false, "Pick a city"
+		end
+		z.spy = r
+		return true, "📷 Spy pass over " .. r.c
 	end
 	-- web scyInf / scyRefill: on the dev Scythe the bays refill and there are no cooldowns (Mark's request 2026-11-04)
 	z.cd, z.bs = {}, nil
@@ -18161,7 +18707,7 @@ end
 
 function D.Act(s, ctx, a, x, y)
 	local now = ctx.now
-	if a == "sbuild" or a == "sq" or a == "sqx" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" then
+	if a == "sbuild" or a == "sq" or a == "sqx" or a == "restock" or a == "restockall" or a == "watch" or a == "spy" or a == "spyp" or a == "reap" or a == "nuke" or a == "plague" or a == "bs" or a == "bless" or a == "scorch" or a == "shel" or a == "calm" then
 		return scyAct(s, ctx, a, x, y)
 	end
 	if a == "bbuy" or a == "benter" or a == "bexit" or a == "vin" or a == "vout" then
@@ -18896,7 +19442,55 @@ local function scytheUI(body, kit)
 		local cj = Data.Cities[tonumber(j.x) or 0]
 		kit.text(rj, ("%s on %s · %s"):format(D.SCYQA[j.a] or "?", cj and cj.name or tostring(j.x), j.at > now and ("in " .. left(j.at - now)) or "waiting to be ready"), 12, T.muted, kit.MONO, 1)
 		kit.pill(kit.buttons(rj, 2), "✕", "ghost", function()
-			act("sqx", i)
+			act("sqx", j.id)
+		end)
+	end
+	-- web scySpy / scyRestock / scyWatchT
+	n += 1
+	local rs = kit.row(body, n)
+	kit.text(rs, "📷 Spy on " .. c.name, 12, T.ink, kit.SANS, 1)
+	kit.pill(kit.buttons(rs, 2), "Spy", "chip", function()
+		act("spy", ui.city)
+	end)
+	if type(z.spy) == "table" then
+		txt(("📷 %s · %s ago"):format(tostring(z.spy.c), left(now - (tonumber(z.spy.at) or now))), T.ink, 12, kit.MONO)
+		for _, l in ipairs(type(z.spy.l) == "table" and z.spy.l or {}) do
+			txt("  " .. tostring(l))
+		end
+	end
+	kit.section(body, ("Gear · stealth L%d · flares %d · drones %d/4"):format(tonumber(z.stl) or 0, tonumber(z.flare) or 0, tonumber(z.drones) or 0), n + 1)
+	n += 1
+	n += 1
+	local rg = kit.row(body, n)
+	kit.text(rg, "Restock", 12, T.ink, kit.SANS, 1)
+	local bg = kit.buttons(rg, 2)
+	local G = D.SCYG
+	local items = { { "stl", G.stl[math.min(5, (tonumber(z.stl) or 0) + 1)] }, { "laser", G.laser }, { "flare", G.flare }, { "drone", G.drone }, { "cam", G.gear.cam }, { "shield", G.gear.shield }, { "mirror", G.gear.mirror }, { "thr", G.gear.thr } }
+	for _, it in ipairs(items) do
+		local own = (it[1] == "laser" or G.gear[it[1]]) and z[it[1]]
+		kit.pill(bg, (own and "✓ " or "") .. D.SCYGN[it[1]] .. (own and "" or " " .. kit.money(it[2])), own and "ghost" or "chip", function()
+			act("restock", it[1])
+		end)
+	end
+	kit.pill(bg, "Restock all", "solid", function()
+		act("restockall")
+	end)
+	kit.section(body, "👁 Watch list (players in this server)", n + 1)
+	n += 1
+	local wl = {}
+	for _, u in ipairs(type(z.watch) == "table" and z.watch or {}) do
+		wl[u] = true
+	end
+	for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+		n += 1
+		local rp = kit.row(body, n)
+		kit.text(rp, (wl[p.UserId] and "👁 " or "") .. p.Name, 12, T.ink, kit.SANS, 1)
+		local bp = kit.buttons(rp, 2)
+		kit.pill(bp, wl[p.UserId] and "Unwatch" or "Watch", "ghost", function()
+			act("watch", p.UserId)
+		end)
+		kit.pill(bp, "📷 Spy", "chip", function()
+			act("spyp", p.UserId)
 		end)
 	end
 	for _, l in ipairs(z.log or {}) do
@@ -19721,6 +20315,11 @@ local function conquer(s, w, a, b, log)
 		end
 	end
 	say(s, ("🏳 %s surrenders: %s now rules %s"):format(b, a, b), log, true)
+	if a ~= me then -- web stConq (story arc 3, narration only)
+		pcall(function()
+			require(Shared:WaitForChild("Bazaar")).StConq(s, log, a, b, me)
+		end)
+	end
 end
 -- web warSide: "a" or "b" for country n in war w
 local function side(w, n)
@@ -19914,6 +20513,9 @@ function D.Day(s, log)
 				d.ruler[n] = nil
 				gov(s, n).appr = 55
 				say(s, ("%s breaks free from %s and is independent again"):format(n, by), log, true)
+				pcall(function() -- web stFree
+					require(Shared:WaitForChild("Bazaar")).StFree(s, log, n, by)
+				end)
 			end
 		end
 		for _, w in ipairs(s.wars or {}) do
@@ -20056,6 +20658,11 @@ function D.Day(s, log)
 				end,
 				conquer = function(w, a, b)
 					conquer(s, w, a, b, log)
+				end,
+				st = function(w, n, c, k) -- web stBattle (story arc 3)
+					pcall(function()
+						require(Shared:WaitForChild("Bazaar")).StBattle(s, log, w, n, c, k)
+					end)
 				end,
 				-- the side you govern collapsed: the winner invades your country (web dipConquer would hand it over at once)
 				invade = function(w, by)
@@ -24361,6 +24968,524 @@ return G
       </Item>
       <Item class="ModuleScript" referent="46">
         <Properties>
+          <string name="Name">GlobeFx</string>
+          <string name="Source"><![CDATA[-- GlobeFx: cheap client visuals (wave 13). Lazily required from Main.client.lua's Pulse task.spawn block.
+-- Web sources: drawStorms (storm rings on the globe) + street rain, lnFly / lnFlyPub (strike flights and
+-- interceptions from the shared feed), drawWarMarks (troop marks on countries at war), the "🛡 In bunker" pill
+-- (index.html ~8297). Wave 14: troop marches (troopFly / wlMarch), oil-rig tanker shuttles (rigShip), launch trails (spLaunch) and the
+-- landmark night look (landmark(.., night)). Everything is pooled and capped, turned off in low graphics, and runs on ONE throttled
+-- Heartbeat that is disconnected by G.Stop(). Markers live under workspace.Planet, so they hide in street view.
+local G = {}
+G.CAP = { storm = 4, flight = 6, war = 12, rain = 120, troop = 15, tanker = 8, trail = 3 }
+G.MARCH = 3 -- seconds a troop march (web troopFly / wlMarch) takes
+G.TRAIL = 5 -- seconds a launch trail (web space launch animation) climbs
+G.FLY = 4 -- seconds a strike flight takes on screen
+G.LIFT = 1.2 -- arc height over the globe (studs per unit of arc)
+
+-- low graphics (Roblox quality 1-3, not Automatic) turns all of this off, like web "low gfx"
+function G.Low(q)
+	q = tonumber(q) or 0
+	return q >= 1 and q <= 3
+end
+function G.Unit(lat, lon)
+	local la, lo = math.rad(lat), math.rad(lon)
+	return Vector3.new(math.cos(la) * math.sin(lo), math.sin(la), math.cos(la) * math.cos(lo))
+end
+-- point on a raised great-circle arc from unit a to unit b at t (0..1), radius R
+function G.Arc(a, b, t, R)
+	local w = math.acos(math.clamp(a:Dot(b), -1, 1))
+	local d = a
+	if w > 1e-4 then
+		d = (a * math.sin((1 - t) * w) + b * math.sin(t * w)) / math.sin(w)
+	end
+	return d.Unit * (R + R * 0.08 * G.LIFT * w * math.sin(math.pi * t))
+end
+-- biggest city of a country (strike origin point), cached
+local cpos = {}
+function G.CountryCity(Data, country)
+	if cpos[country] ~= nil then
+		return cpos[country] or nil
+	end
+	local best
+	for _, c in ipairs(Data.Cities) do
+		if c.country == country and (not best or (c.size or 0) > (best.size or 0)) then
+			best = c
+		end
+	end
+	cpos[country] = best or false
+	return best
+end
+-- feed rows → new flights to show (not seen, recent, capped); intercepted rows stop at 80% with a burst
+function G.NewFlights(rows, seen, now, live, cap)
+	local out = {}
+	for _, r in ipairs(rows or {}) do
+		local id = r.id or (tostring(r.t) .. tostring(r.c))
+		if not seen[id] then
+			seen[id] = true
+			if (tonumber(r.t) or 0) > now - 30 and live + #out < (cap or G.CAP.flight) then
+				table.insert(out, { c = r.c, f = r.f, icpt = r.i == 1, n = math.clamp(tonumber(r.n) or 1, 1, 3) })
+			end
+		end
+	end
+	return out
+end
+-- countries to mark: level 3+ wars (clashes / war), highest level wins, capped
+function G.WarMarks(wars, cap)
+	local m, n = {}, 0
+	for _, w in ipairs(wars or {}) do
+		local l = tonumber(w.l) or 0
+		if l >= 3 then
+			for _, c in ipairs({ w.a, w.b }) do
+				if type(c) == "string" and (not m[c] or m[c] < l) then
+					if not m[c] then
+						if n >= (cap or G.CAP.war) then
+							break
+						end
+						n += 1
+					end
+					m[c] = l
+				end
+			end
+		end
+	end
+	return m
+end
+-- web bunker pill text (index.html ~8297), nil when not inside
+function G.BunkPill(s, adOn)
+	local b = type(s) == "table" and type(s.bunk) == "table" and s.bunk
+	if not (b and b.inb and (tonumber(b.lv) or 0) > 0) then
+		return nil
+	end
+	return ("🛡 In bunker · L%d%s"):format(b.lv, adOn and " · air defense on" or "")
+end
+
+-- wave 14 -----------------------------------------------------------------------------------------------
+-- troop links (web troopFly / wlMarch callers): garrisons abroad (agSend / agHome) and your army joining a war side (warJoin, agDefend)
+function G.TroopLinks(s)
+	local out = {}
+	local p = type(s) == "table" and type(s.pol) == "table" and s.pol or {}
+	local pc = p.c
+	if type(pc) ~= "string" then
+		return out
+	end
+	local m = type(p.mil) == "table" and p.mil or {}
+	for n, v in pairs(type(m.agar) == "table" and m.agar or {}) do
+		if (tonumber(v) or 0) > 0 and type(n) == "string" then
+			out[pc .. ">" .. n] = true
+		end
+	end
+	for _, w in ipairs(type(s.wars) == "table" and s.wars or {}) do
+		local sd = type(w) == "table" and type(w.al) == "table" and w.al[pc]
+		if sd and type(w[sd]) == "string" and w.a ~= pc and w.b ~= pc then
+			out[pc .. ">" .. w[sd]] = true
+		end
+	end
+	return out
+end
+-- new links march out, dropped links march home (web agHome troopFly(n, pc))
+function G.MarchDiff(prev, now)
+	local out = {}
+	for k in pairs(now) do
+		if not prev[k] then
+			local a, b = k:match("^(.-)>(.+)$")
+			table.insert(out, { a, b })
+		end
+	end
+	for k in pairs(prev) do
+		if not now[k] then
+			local a, b = k:match("^(.-)>(.+)$")
+			table.insert(out, { b, a })
+		end
+	end
+	table.sort(out, function(x, y)
+		return x[1] .. x[2] < y[1] .. y[2]
+	end)
+	return out
+end
+-- living-war fronts (web wlDraw march arrows): the pushing side's capital toward the city being fought over
+function G.Fronts(s, cap)
+	local out = {}
+	for _, w in ipairs(type(s) == "table" and type(s.wars) == "table" and s.wars or {}) do
+		if #out >= (cap or 4) then
+			break
+		end
+		if type(w) == "table" and (tonumber(w.l) or 0) >= 3 and type(w.bt) == "table" and tonumber(w.bt.c) then
+			local sd = w.bt.s == "b" and "b" or "a"
+			if type(w[sd]) == "string" then
+				table.insert(out, { from = w[sd], c = tonumber(w.bt.c) })
+			end
+		end
+	end
+	return out
+end
+-- tankers at sea (web rigShip: out to the depot city by r.sh, back empty until t.back): {rig, to, t (0..1), back}
+function G.Tankers(s, now, memo, cap)
+	local out = {}
+	memo = memo or {}
+	for _, r in ipairs(type(s) == "table" and type(s.rigs) == "table" and s.rigs or {}) do
+		if type(r) == "table" and tonumber(r.lat) and tonumber(r.lon) then
+			for _, sh in ipairs(type(r.sh) == "table" and r.sh or {}) do
+				if type(sh) == "table" and sh.tk then
+					memo[tostring(r.id) .. "/" .. tostring(sh.tk)] = { to = sh.to, t = sh.t, arr = sh.arr }
+				end
+			end
+			for _, t in ipairs(type(r.tk) == "table" and r.tk or {}) do
+				local m = type(t) == "table" and memo[tostring(r.id) .. "/" .. tostring(t.id)]
+				local back = type(t) == "table" and tonumber(t.back) or 0
+				if m and back > now and #out < (cap or G.CAP.tanker) then
+					local t0, arr = tonumber(m.t) or now, tonumber(m.arr) or now
+					if now < arr then
+						table.insert(out, { r = r, to = m.to, k = math.clamp((now - t0) / math.max(1, arr - t0), 0, 1) })
+					else
+						table.insert(out, { r = r, to = m.to, k = 1 - math.clamp((now - arr) / math.max(1, back - arr), 0, 1), back = true })
+					end
+				end
+			end
+		end
+	end
+	return out
+end
+-- your launches since you joined (s.space.log newest first, web spLaunch draws the rocket from the spaceport)
+function G.NewLaunches(s, since, seen, cap)
+	local out = {}
+	local lg = type(s) == "table" and type(s.space) == "table" and type(s.space.log) == "table" and s.space.log or {}
+	for _, x in ipairs(lg) do
+		local id = tostring(x.t) .. "/" .. tostring(x.city)
+		if type(x) == "table" and (tonumber(x.t) or 0) > since and not seen[id] and #out < (cap or G.CAP.trail) then
+			seen[id] = true
+			table.insert(out, { city = tonumber(x.city), ok = x.ok and true or false })
+		end
+	end
+	return out
+end
+-- landmark night look (web landmark(n, x, z, night)): darker day colours, warm ring lights on the CN Tower and Space Needle decks
+G.NIGHT = { ["6e5b49"] = "4a3d30", c3c6ca = "7d8186", ["9aa0a6"] = "555a5f", eef0f2 = "8a8e92", cdb677 = "6a6350", ["9fb4c7"] = "56606b" }
+G.RING = { cn = { y = 342.6 / 555, r = 15.2 / 555, h = 3.2 / 555 }, needle = { y = 148.5 / 184, r = 21.7 / 184, h = 2 / 184 } }
+function G.IsNight(h) -- web nightNow: 19:00 to 06:00 local time
+	h = tonumber(h) or 12
+	return h >= 19 or h < 6
+end
+function G.NightHex(hex)
+	return G.NIGHT[string.lower(tostring(hex))]
+end
+
+local conn
+function G.Stop()
+	if conn then
+		conn:Disconnect()
+		conn = nil
+	end
+end
+
+-- ctx = { state = fn, Data, Config, GX (WorldExtras), Deep }
+function G.Client(ctx)
+	G.Stop()
+	local RS = game:GetService("ReplicatedStorage")
+	local Http = game:GetService("HttpService")
+	local Run = game:GetService("RunService")
+	local me = game:GetService("Players").LocalPlayer
+	local Data, Config, GX = ctx.Data, ctx.Config, ctx.GX
+	local C, R = Config.GlobeCenter, Config.GlobeRadius
+	local planet = workspace:WaitForChild("Planet")
+	local root = Instance.new("Folder")
+	root.Name, root.Parent = "GlobeFx", planet
+	local function part(col, size, shape)
+		local p = Instance.new("Part")
+		p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+		p.Material, p.Color, p.Size, p.Shape = Enum.Material.Neon, col, size, shape or Enum.PartType.Ball
+		p.Transparency = 1
+		p.Parent = root
+		return p
+	end
+	-- pools
+	local storms, flights, wars = {}, {}, {}
+	for i = 1, G.CAP.storm do
+		storms[i] = part(Color3.fromRGB(120, 170, 230), Vector3.new(1, 0.2, 1), Enum.PartType.Cylinder)
+	end
+	for i = 1, G.CAP.flight do
+		flights[i] = { p = part(Color3.fromRGB(255, 120, 60), Vector3.new(0.9, 0.9, 0.9)), b = part(Color3.fromRGB(255, 210, 90), Vector3.new(1, 1, 1)) }
+	end
+	for i = 1, G.CAP.war do
+		wars[i] = part(Color3.fromRGB(216, 74, 74), Vector3.new(1.4, 1.4, 1.4))
+	end
+	local troops, tankers, trails = {}, {}, {}
+	for i = 1, G.CAP.troop do
+		troops[i] = part(Color3.fromRGB(74, 222, 128), Vector3.new(0.5, 0.5, 0.5))
+	end
+	for i = 1, G.CAP.tanker do
+		tankers[i] = part(Color3.fromRGB(30, 41, 59), Vector3.new(0.7, 0.35, 0.35), Enum.PartType.Block)
+		tankers[i].Material = Enum.Material.SmoothPlastic
+	end
+	for i = 1, G.CAP.trail do
+		local tr = { p = part(Color3.fromRGB(255, 255, 255), Vector3.new(0.6, 0.6, 0.6)), d = {} }
+		for j = 1, 5 do
+			tr.d[j] = part(Color3.fromRGB(255, 170, 60), Vector3.new(0.4, 0.4, 0.4))
+		end
+		trails[i] = tr
+	end
+	local marches, links, joinT, lseen, tmemo, frontT = {}, nil, os.time(), {}, {}, 0
+	local function march(a, b, n, col)
+		local fa, fb = G.CountryCity(Data, a), type(b) == "number" and Data.Cities[b] or G.CountryCity(Data, b)
+		if not (fa and fb) then
+			return
+		end
+		for k = 1, n do
+			for _, d in ipairs(troops) do
+				if d:GetAttribute("busy") ~= true then
+					d:SetAttribute("busy", true)
+					d.Color = col
+					table.insert(marches, { p = d, a = G.Unit(fa.lat, fa.lon), b = G.Unit(fb.lat, fb.lon), t0 = os.clock() + k * 0.18 })
+					break
+				end
+			end
+		end
+	end
+	local lmDone, lmKey, lmScan = setmetatable({}, { __mode = "k" }), nil, 0
+	local function lmNight(on)
+		for _, m in ipairs(workspace:GetDescendants()) do
+			if m:IsA("Model") and m.Name:sub(1, 9) == "Landmark_" and lmDone[m] ~= on then
+				lmDone[m] = on
+				local kind = m.Name:sub(10)
+				for _, q in ipairs(m:GetDescendants()) do
+					if q:IsA("BasePart") and q.Material ~= Enum.Material.Neon then
+						local day = q:GetAttribute("dayHex") or q.Color:ToHex()
+						q:SetAttribute("dayHex", day)
+						local nh = G.NightHex(day)
+						q.Color = Color3.fromHex(on and nh or day)
+					end
+				end
+				local ring = m:FindFirstChild("NightRing")
+				local R = G.RING[kind]
+				if R and on and not ring then
+					local cf, sz = m:GetBoundingBox()
+					local H = sz.Y
+					ring = Instance.new("Part")
+					ring.Name, ring.Anchored, ring.CanCollide, ring.CanQuery, ring.CanTouch, ring.CastShadow = "NightRing", true, false, false, false, false
+					ring.Shape, ring.Material, ring.Color = Enum.PartType.Cylinder, Enum.Material.Neon, Color3.fromHex("ffd98a")
+					ring.Size = Vector3.new(math.max(0.2, R.h * H), 2 * R.r * H, 2 * R.r * H)
+					ring.CFrame = CFrame.new(cf.Position.X, cf.Position.Y - H / 2 + R.y * H, cf.Position.Z) * CFrame.Angles(0, 0, math.rad(90))
+					ring.Parent = m
+				elseif ring and not on then
+					ring:Destroy()
+				end
+			end
+		end
+	end
+	-- rain: one emitter on a part above the camera, only in street view under a storm
+	local rainP = Instance.new("Part")
+	rainP.Anchored, rainP.CanCollide, rainP.CanQuery, rainP.CanTouch, rainP.Transparency = true, false, false, false, 1
+	rainP.Size = Vector3.new(160, 1, 160)
+	local rain = Instance.new("ParticleEmitter")
+	rain.Texture, rain.Rate, rain.Lifetime, rain.Speed = "rbxasset://textures/particles/sparkles_main.dds", 0, NumberRange.new(1.2), NumberRange.new(90)
+	rain.EmissionDirection, rain.Size, rain.Color = Enum.NormalId.Bottom, NumberSequence.new(0.25), ColorSequence.new(Color3.fromRGB(170, 200, 235))
+	rain.LightEmission, rain.Enabled = 0.2, false
+	rain.Parent = rainP
+	rainP.Parent = workspace
+	local pill = Instance.new("TextLabel")
+	pill.Size, pill.Position, pill.AnchorPoint = UDim2.fromOffset(260, 30), UDim2.new(0.5, 0, 0, 96), Vector2.new(0.5, 0)
+	pill.BackgroundColor3, pill.TextColor3, pill.Font, pill.TextSize = Color3.fromHex("14532d"), Color3.fromHex("bbf7d0"), Enum.Font.GothamBold, 14
+	pill.Visible = false
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+	local sg = Instance.new("ScreenGui")
+	sg.Name, sg.ResetOnSpawn, sg.DisplayOrder = "GlobeFxGui", false, 20
+	pill.Parent = sg
+	sg.Parent = me:WaitForChild("PlayerGui")
+
+	local live, seen, acc, slow = {}, {}, 0, 1
+	local first = true
+	local function feed()
+		local ok, v = pcall(Http.JSONDecode, Http, RS:GetAttribute("SFEED") or "[]")
+		local add = G.NewFlights(ok and type(v) == "table" and v or {}, seen, os.time(), #live, G.CAP.flight)
+		if first then -- rows already there on join are history, not new launches
+			first, add = false, {}
+		end
+		for _, f in ipairs(add) do
+			local tc = Data.Cities[tonumber(f.c) or 0]
+			local fc = G.CountryCity(Data, f.f)
+			if tc and fc then
+				for _, slot in ipairs(flights) do
+					if not slot.busy then
+						slot.busy, slot.a, slot.b, slot.t0, slot.icpt = true, G.Unit(fc.lat, fc.lon), G.Unit(tc.lat, tc.lon), os.clock(), f.icpt
+						table.insert(live, slot)
+						break
+					end
+				end
+			end
+		end
+	end
+	RS:GetAttributeChangedSignal("SFEED"):Connect(feed)
+	feed()
+	local UGS = UserSettings():GetService("UserGameSettings")
+	conn = Run.Heartbeat:Connect(function(dt)
+		local low = G.Low(UGS.SavedQualityLevel.Value)
+		-- flights (every frame while any is live)
+		for i = #live, 1, -1 do
+			local f = live[i]
+			local t = (os.clock() - f.t0) / G.FLY
+			local stop = f.icpt and 0.8 or 1
+			if low or t >= stop + 0.25 then
+				f.p.Transparency, f.b.Transparency, f.busy = 1, 1, false
+				table.remove(live, i)
+			elseif t >= stop then -- burst: interception (yellow puff mid-air) or impact
+				local k = (t - stop) / 0.25
+				f.p.Transparency = 1
+				f.b.Position = C + G.Arc(f.a, f.b, stop, R)
+				f.b.Size = Vector3.one * (1 + 5 * k)
+				f.b.Color = f.icpt and Color3.fromRGB(255, 230, 120) or Color3.fromRGB(255, 90, 40)
+				f.b.Transparency = 0.2 + 0.8 * k
+			else
+				f.p.Position, f.p.Transparency = C + G.Arc(f.a, f.b, t, R), 0
+			end
+		end
+		-- troop marches (web troopFly): dots along a low arc, staggered
+		for i = #marches, 1, -1 do
+			local mm = marches[i]
+			local t = (os.clock() - mm.t0) / G.MARCH
+			if low or t >= 1 then
+				mm.p.Transparency = 1
+				mm.p:SetAttribute("busy", false)
+				table.remove(marches, i)
+			elseif t >= 0 then
+				mm.p.Position, mm.p.Transparency = C + G.Arc(mm.a, mm.b, t, R) * (1 - 0.03 * math.sin(math.pi * t)), 0.1
+			end
+		end
+		-- launch trails: rocket climbing from the spaceport with a fading exhaust trail
+		for _, tr in ipairs(trails) do
+			if tr.busy then
+				local t = (os.clock() - tr.t0) / G.TRAIL
+				if low or t >= 1 then
+					tr.busy, tr.p.Transparency = false, 1
+					for _, d in ipairs(tr.d) do
+						d.Transparency = 1
+					end
+				else
+					local function at(k)
+						k = math.max(0, k)
+						return C + tr.u * (R + R * 0.35 * k * k) + tr.side * (R * 0.12 * k * k)
+					end
+					tr.p.Position, tr.p.Transparency = at(t), 0
+					tr.p.Color = (not tr.ok and t > 0.6) and Color3.fromRGB(255, 80, 40) or Color3.fromRGB(255, 255, 255)
+					for j, d in ipairs(tr.d) do
+						d.Position, d.Transparency = at(t - j * 0.05), 0.3 + j * 0.13
+					end
+				end
+			end
+		end
+		acc += dt
+		if acc < slow then
+			return
+		end
+		acc = 0
+		local s = ctx.state() or {}
+		local now = os.time()
+		-- storms on the globe (web drawStorms): flat rings at each active storm's drifting centre
+		local list = low and {} or GX.Storms(now)
+		for i, p in ipairs(storms) do
+			local x = list[i]
+			if x then
+				local lon, lat = GX.StormCenter(x, now)
+				local u = G.Unit(lat, lon)
+				local d = x.rad / 57.3 * R * 2
+				p.Size = Vector3.new(0.2, d, d)
+				p.CFrame = CFrame.lookAt(C + u * (R + 0.3), C + u * (R + 2)) * CFrame.Angles(0, math.rad(90), 0) * CFrame.Angles(now % 360 * x.spin, 0, 0)
+				p.Transparency = 0.7
+			else
+				p.Transparency = 1
+			end
+		end
+		-- war marks (web drawWarMarks): a pulsing dot on the biggest city of each country at clashes / war
+		local wm, i = low and {} or G.WarMarks(s.wars, G.CAP.war), 0
+		for c, l in pairs(wm) do
+			local cc = G.CountryCity(Data, c)
+			if cc then
+				i += 1
+				local p = wars[i]
+				p.Position = C + G.Unit(cc.lat, cc.lon) * (R + 0.6)
+				p.Color = l >= 4 and Color3.fromRGB(155, 17, 17) or Color3.fromRGB(216, 74, 74)
+				p.Transparency = 0.25 + 0.35 * (now % 2)
+			end
+		end
+		for j = i + 1, #wars do
+			wars[j].Transparency = 1
+		end
+		-- garrisons and war alliances: a march out on a new link, home on a dropped one (first look is history)
+		local now2 = G.TroopLinks(s)
+		if links and not low then
+			for _, d in ipairs(G.MarchDiff(links, now2)) do
+				march(d[1], d[2], 5, Color3.fromRGB(74, 222, 128))
+			end
+		end
+		links = now2
+		-- living-war fronts: every 8 s a short column from the pushing side toward the battle city
+		if not low and now - frontT >= 8 then
+			frontT = now
+			for _, f in ipairs(G.Fronts(s, 3)) do
+				march(f.from, f.c, 3, Color3.fromRGB(216, 74, 74))
+			end
+		end
+		-- tanker shuttles between your oil rigs and the depot cities they ship to
+		local tk = low and {} or G.Tankers(s, now, tmemo, G.CAP.tanker)
+		for i2, p in ipairs(tankers) do
+			local x = tk[i2]
+			local tc = x and Data.Cities[tonumber(x.to) or 0]
+			if tc then
+				local a, b = G.Unit(x.r.lat, x.r.lon), G.Unit(tc.lat, tc.lon)
+				local pos = C + G.Arc(a, b, x.k, R).Unit * (R + 0.15)
+				local nxt = C + G.Arc(a, b, math.clamp(x.k + (x.back and -0.01 or 0.01), 0, 1), R).Unit * (R + 0.15)
+				p.CFrame = CFrame.lookAt(pos, pos + (nxt - pos).Unit)
+				p.Transparency = 0
+			else
+				p.Transparency = 1
+			end
+		end
+		-- launch trails for your launches since you joined
+		if not low then
+			for _, l in ipairs(G.NewLaunches(s, joinT, lseen, G.CAP.trail)) do
+				local c = Data.Cities[l.city or 0]
+				for _, tr in ipairs(trails) do
+					if c and not tr.busy then
+						local u = G.Unit(c.lat, c.lon)
+						tr.busy, tr.t0, tr.u, tr.ok = true, os.clock(), u, l.ok
+						local e = Vector3.new(0, 1, 0)
+						tr.side = (math.abs(u:Dot(e)) > 0.95 and Vector3.new(1, 0, 0) or e:Cross(u).Unit)
+						break
+					end
+				end
+			end
+		end
+		-- landmark night look in street view (web landmark night colours and deck lights)
+		local sc0 = workspace:GetAttribute("StreetCity")
+		local nOn = (sc0 ~= nil and not low and G.IsNight(tonumber(os.date("%H")))) and true or false
+		local key = tostring(sc0) .. tostring(nOn)
+		if key ~= lmKey or (nOn and now - lmScan >= 15) then -- rescan when it changes, and every 15 s at night for tiles still loading
+			lmKey, lmScan = key, now
+			pcall(lmNight, nOn)
+		end
+		-- street-view rain under a storm (Main.client sets workspace "StreetCity" in enterStreets / leaveStreets)
+		local sc = workspace:GetAttribute("StreetCity")
+		local wet = not low and sc and GX.StormAt(Data.Cities[sc], now)
+		rain.Enabled = wet and true or false
+		rain.Rate = wet and G.CAP.rain or 0
+		if wet then
+			local cam = workspace.CurrentCamera
+			rainP.CFrame = CFrame.new(cam.CFrame.Position + Vector3.new(0, 60, 0))
+		end
+		-- 🛡 In bunker pill
+		local okD, ad = pcall(function()
+			return ctx.Deep and ctx.Deep.BunkAD and ctx.Deep.BunkAD(s)
+		end)
+		local txt = G.BunkPill(s, okD and ad)
+		pill.Visible = txt ~= nil
+		pill.Text = txt or ""
+	end)
+	return G
+end
+return G
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="47">
+        <Properties>
           <string name="Name">Gov</string>
           <string name="Source"><![CDATA[-- Governments and laws (web PARTIES, LAWS, gov, lawBan, lawMult, taxRateC, rentLaw, jobLaw, siteLaw, govHour, election, lobby,
 -- donations, puppet control, state contracts, exposure, general strikes, advanced research licence).
@@ -24794,7 +25919,7 @@ return Gov
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="47">
+      <Item class="ModuleScript" referent="48">
         <Properties>
           <string name="Name">GovApps</string>
           <string name="Source"><![CDATA[-- Presidential computer government windows, drawn like the web game's PCW windows (index.html PCW.eo/bud/poll/dip/red/nuke/spy/cc/mba/cal/ad/ars, .pcw/.pw-it/.pw-b CSS).
@@ -26760,7 +27885,7 @@ return G
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="48">
+      <Item class="ModuleScript" referent="49">
         <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
@@ -27128,7 +28253,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="49">
+      <Item class="ModuleScript" referent="50">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -27849,7 +28974,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="50">
+      <Item class="ModuleScript" referent="51">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -29272,7 +30397,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="51">
+      <Item class="ModuleScript" referent="52">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -30092,7 +31217,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="52">
+      <Item class="ModuleScript" referent="53">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -30403,6 +31528,13 @@ function I.Enter(key, s)
 	if hum.WalkSpeed < 8 then
 		hum.WalkSpeed = 16
 	end
+	cur.ws = hum.WalkSpeed
+	if key == "lc" then -- web LCVEH: the vehicle you ride sets the speed in the center
+		local okR, sp = pcall(function()
+			return require(script.Parent:WaitForChild("LogiCenter")).RideSp(s, I.lcCity)
+		end)
+		hum.WalkSpeed = cur.ws * (okR and sp or 1)
+	end
 	cam.CameraType = Enum.CameraType.Custom
 	cam.CameraSubject = hum
 	controls(true)
@@ -30419,6 +31551,10 @@ function I.Exit()
 	local c = cur
 	cur = nil
 	local plr = Players.LocalPlayer
+	local hum0 = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+	if hum0 and c.ws then
+		hum0.WalkSpeed = c.ws
+	end
 	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
 	if hrp then
 		hrp.AssemblyLinearVelocity = Vector3.zero
@@ -30434,11 +31570,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="53">
+      <Item class="Folder" referent="54">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="54">
+        <Item class="ModuleScript" referent="55">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -30698,7 +31834,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="55">
+        <Item class="ModuleScript" referent="56">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -30710,7 +31846,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="56">
+        <Item class="ModuleScript" referent="57">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -31066,7 +32202,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="57">
+        <Item class="ModuleScript" referent="58">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -31081,7 +32217,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="58">
+        <Item class="ModuleScript" referent="59">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -31560,7 +32696,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="59">
+        <Item class="ModuleScript" referent="60">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -31589,7 +32725,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="60">
+        <Item class="ModuleScript" referent="61">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -31619,7 +32755,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="61">
+        <Item class="ModuleScript" referent="62">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -31642,7 +32778,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="62">
+        <Item class="ModuleScript" referent="63">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -31905,7 +33041,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="63">
+        <Item class="ModuleScript" referent="64">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -31921,7 +33057,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="64">
+      <Item class="ModuleScript" referent="65">
         <Properties>
           <string name="Name">LcOps</string>
           <string name="Source"><![CDATA[-- Logistics center operations (web index.html 15495-15700): the activity log (lcLog), staff (LCW, lcHire/lcFire/lcPromote/lcTrain/
@@ -32937,7 +34073,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="65">
+      <Item class="ModuleScript" referent="66">
         <Properties>
           <string name="Name">LcUI</string>
           <string name="Source"><![CDATA[-- Client-only extra sections of the logistics center (Depot → Center tab): Activity log (web lcLog), Staff (lcHire/lcFire/
@@ -33165,7 +34301,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="66">
+      <Item class="ModuleScript" referent="67">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -33379,7 +34515,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="67">
+      <Item class="ModuleScript" referent="68">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -34015,7 +35151,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="68">
+      <Item class="ModuleScript" referent="69">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -34038,7 +35174,20 @@ LC.UPG = {
 	{ k = "brk", n = "Break room", d = "Each tier: the crew tires 7% slower and morale rises (3 + tier) points a day. Tier 10: morale is always 100% and the crew never tires.", max = 10, p = 150000, pp = { 15e4, 75e4, 25e5, 75e5, 2e7, 5e7, 1e8, 2e8, 35e7, 5e8 } },
 	{ k = "conv", n = "Overhead conveyors", d = "Orders turn around 10% faster and the crew tires half as fast.", max = 1, p = 400000 },
 	{ k = "robo", n = "Robot pickers", d = "Each tier: +8% order speed (and +5% to the speed cap) and worker wages 10% lower.", max = 3, p = 600000 },
+	-- web LCUPG led / sort: brighter floor lights in the walk-in center; the auto-sorter files goods by type (raw, parts, finished)
+	{ k = "led", n = "LED high-bay lighting", d = "Brighter, whiter light across the whole floor.", max = 1, p = 30000 },
+	{ k = "sort", n = "Auto-sorter", d = "New deliveries are filed by type (raw, parts, finished) automatically.", max = 1, p = 90000 },
 }
+-- web LCVEH: ride-on vehicles for the walk-in center (L.veh owned ids, L.ride the one you drive); price x city PRICE (lcShopP)
+LC.VEH = {
+	{ k = "jack", n = "Electric pallet jack", e = "🛒", sp = 1.6, p = 15000, d = "Ride-on jack. 1.6× walking speed." },
+	{ k = "fork", n = "Forklift", e = "🚜", sp = 2.1, p = 60000, d = "Sit-down counterbalance forklift. 2.1× walking speed." },
+	{ k = "cart", n = "Warehouse cart", e = "🛺", sp = 2.8, p = 110000, d = "Electric tug cart for long aisles. 2.8× walking speed." },
+}
+LC.VEHK = {}
+for _, v in ipairs(LC.VEH) do
+	LC.VEHK[v.k] = v
+end
 LC.UPGK = {}
 for _, u in ipairs(LC.UPG) do
 	LC.UPGK[u.k] = u
@@ -34063,6 +35212,71 @@ function LC.UpgCost(ci, k, tier)
 		return math.floor(u.pp[math.min(tier, #u.pp - 1) + 1] * price(ci) + 0.5)
 	end
 	return math.floor(LC.UPGK[k].p * price(ci) * (tier + 1) + 0.5)
+end
+function LC.VehCost(ci, k)
+	return math.floor(LC.VEHK[k].p * price(ci) + 0.5)
+end
+-- web lcBuy "veh": buy once, start driving it; "ride": switch to an owned one ("" = walk)
+function LC.Veh(s, ci, a, k)
+	local L = LC.Get(s, ci)
+	if not L then
+		return false, "No logistics center"
+	end
+	L.veh = type(L.veh) == "table" and L.veh or {}
+	if a == "ride" then
+		if k ~= "" and not table.find(L.veh, k) then
+			return false, "You don't own that"
+		end
+		L.ride = k
+		return true, k == "" and "On foot" or ("Driving the " .. string.lower(LC.VEHK[k].n))
+	end
+	local v = LC.VEHK[k]
+	if not v then
+		return false, "Unknown item"
+	end
+	if table.find(L.veh, k) then
+		return false, "Already owned"
+	end
+	local p = LC.VehCost(ci, k)
+	if s.cash < p then
+		return false, ("Needs $%s"):format(tostring(p):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+	end
+	s.cash -= p
+	table.insert(L.veh, k)
+	L.ride = k
+	L.spent = (L.spent or 0) + p
+	LC.Log(L, "Bought from the shop: " .. string.lower(v.n))
+	return true, "Bought: " .. v.n
+end
+-- walk speed multiplier inside the center (1 on foot)
+function LC.RideSp(s, ci)
+	local L = LC.Get(s, ci)
+	local v = L and type(L.veh) == "table" and L.ride and table.find(L.veh, L.ride) and LC.VEHK[L.ride]
+	return v and v.sp or 1
+end
+-- web lcAdd with the auto-sorter: goods listed raw, parts, finished, then by name; without it, by name
+function LC.Order(s, ci)
+	local L = LC.Get(s, ci)
+	local out = {}
+	for g in pairs(L and L.inv or {}) do
+		table.insert(out, g)
+	end
+	local T = { raw = 0, mid = 1, part = 1, fin = 2, finished = 2 }
+	local srt = L and (L.upg or {}).sort
+	local function nm(g)
+		return string.lower(Data.Goods[g] and Data.Goods[g].name or g)
+	end
+	table.sort(out, function(a, b)
+		if srt then
+			local ta = T[Data.Goods[a] and Data.Goods[a].tier or ""] or 3
+			local tb = T[Data.Goods[b] and Data.Goods[b].tier or ""] or 3
+			if ta ~= tb then
+				return ta < tb
+			end
+		end
+		return nm(a) < nm(b)
+	end)
+	return out
 end
 function LC.Cap(s, ci)
 	local L = LC.Get(s, ci)
@@ -34347,7 +35561,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="69">
+      <Item class="ModuleScript" referent="70">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -34824,7 +36038,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="70">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -36370,7 +37584,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -36796,7 +38010,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -37084,7 +38298,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -37549,7 +38763,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -37675,7 +38889,120 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
+        <Properties>
+          <string name="Name">MissionCtl</string>
+          <string name="Source"><![CDATA[-- Mission control screen (web spOpen / spDraw, index.html ~14390): Overview KPIs and the spaceport table, the Fleet orbit table
+-- (SATORB orbit, age, health, Replace / Deorbit) and the Launch log. Client-only view, lazily required from the phone Space app
+-- (Main.client.lua) inside a pcall; every button sends the existing "space" remote actions, which the server validates.
+-- The Moon colony, Mars base, Command station, Ore exchange and World registry tabs live in their own phone cards on Roblox.
+local Shared = script.Parent
+local M = {}
+M.TABS = { { "ov", "Overview" }, { "fl", "Fleet" }, { "lg", "Launch log" } }
+M.SATORB = { { 51.6, -40, 0, 90 }, { 28.5, 70, 2.1, 110 }, { 97.4, 160, 4.2, 100 } } -- web SATORB [inclination, node lon, phase, minutes per orbit]
+M.tab = "ov"
+
+local function f1(v)
+	return ("%.1f"):format(math.floor(v * 10 + 0.5) / 10)
+end
+-- web spDraw ov: the KPI numbers (pure, stub-tested)
+function M.Kpis(s, SP, now)
+	local sp = type(s.space) == "table" and s.space or { fl = {}, log = {} }
+	local P = SP.Ports(s)
+	local ready, worn, ok = 0, 0, 0
+	for _, p in ipairs(P) do
+		ready += math.floor(p.st.launches or 0)
+	end
+	for _, x in ipairs(sp.fl or {}) do
+		if SP.Hp(x, now) <= 0 then
+			worn += 1
+		end
+	end
+	for _, x in ipairs(sp.log or {}) do
+		if x.ok then
+			ok += 1
+		end
+	end
+	local sats = math.floor(tonumber(s.sats) or 0)
+	return { sats = sats, worn = worn, bon = math.min(50, sats * 0.5), ready = ready, rate = SP.Rate(s, P), eta = SP.Eta(s, P), ports = P, ok = ok, logN = #(sp.log or {}), fail = SP.Fail(s), inc = sp.inc or 0 }
+end
+-- web Fleet tab row: orbit text, age in game days (1 day = 1 real hour), health
+function M.FleetRow(x, SP, now)
+	local o = M.SATORB[((tonumber(x.o) or 0) % 3) + 1]
+	return { id = x.id, t = x.t, orbit = ("%s° · %d min"):format(tostring(o[1]), o[4]), age = f1((now - (x.at or now)) / 3600), hp = math.floor(SP.Hp(x, now) + 0.5), old = x.old }
+end
+
+-- k = { body, n, text, row, section, buttons, pill, act, money, T, SANS, BOLD, MONO, render, Data }
+function M.UI(state, k)
+	local SP = require(Shared:WaitForChild("Space"))
+	local now = os.time()
+	local n, T = k.n, k.T
+	n += 1
+	k.section(k.body, "🛰 Mission control", n)
+	n += 1
+	local tr = k.buttons(k.body, n)
+	for _, t in ipairs(M.TABS) do
+		k.pill(tr, t[2], M.tab == t[1] and "chipOn" or "chip", function()
+			M.tab = t[1]
+			k.render()
+		end)
+	end
+	local K = M.Kpis(state, SP, now)
+	local function line(t, col, font)
+		n += 1
+		k.text(k.body, t, 12, col or T.muted, font or k.SANS, n)
+	end
+	if M.tab == "ov" then
+		line(("🛰️ Satellites in orbit %d (%d worn out) · 📈 demand +%.1f%% of +50%%"):format(K.sats, K.worn, K.bon), T.ink, k.MONO)
+		line(("🚀 Launches ready %d (%s) · ⏱️ %s/day · %d spaceport%s"):format(K.ready, K.ready > 0 and "in spaceport stock" or #K.ports > 0 and ("next in " .. SP.Dur(K.eta)) or "no spaceport yet", f1(K.rate), #K.ports, #K.ports == 1 and "" or "s"), T.ink, k.MONO)
+		line(("📋 Launch log %d/%d successful · 💥 failure %.1f%% · 📡 data fees %s · 🏛 %s per launch"):format(K.ok, K.logN, K.fail * 100, k.money(K.inc), k.money(SP.Pay())), T.ink, k.MONO)
+		for _, p in ipairs(K.ports) do
+			local inv = type(state.inv) == "table" and state.inv[tostring(p.c)] or {}
+			local c = k.Data.Cities[p.c] or { name = "?" }
+			line(("%s%s · engines %s · satellites %s · fuel %d · launches %s · %s"):format(c.name, (p.n or 1) > 1 and (" ×" .. p.n) or "", f1(tonumber(inv.engines) or 0), f1(tonumber(inv.satellites) or 0), math.floor(tonumber(inv.fuel) or 0), f1(p.st.launches or 0), (p.k or 1) < 1 and "Short of inputs" or "Running"))
+		end
+		if #K.ports == 0 then
+			line("No spaceport yet. Build one on an industrial site (needs rocket engines, satellites and fuel).")
+		end
+	elseif M.tab == "fl" then
+		local fl = type(state.space) == "table" and state.space.fl or {}
+		line(("Your satellites · %d"):format(#fl), T.ink, k.BOLD)
+		for i = #fl, 1, -1 do
+			local x = M.FleetRow(fl[i], SP, now)
+			n += 1
+			local r = k.row(k.body, n)
+			local ty = SP.T[x.t] or { "?", "?" }
+			k.text(r, ("#%d %s %s · %s · %s days · health %d%%%s"):format(x.id, ty[2], ty[1], x.orbit, x.age, x.hp, x.old and " · launch sold earlier" or ""), 12, x.hp > 60 and T.good or x.hp > 25 and T.ink or T.bad, k.SANS, 1)
+			local br = k.buttons(r, 2)
+			k.pill(br, "Replace", "ghost", function()
+				k.act("space", "deorbit", x.id, "rep")
+			end)
+			k.pill(br, "Deorbit", "ghost", function()
+				k.act("space", "deorbit", x.id)
+			end)
+		end
+		if #fl == 0 then
+			line("No satellites in orbit yet. Launch one from a spaceport above.")
+		end
+		line(("Health falls from 100%% to 0%% over %d game days. Worn-out satellites still count for demand but lose their type effect."):format(SP.C.life))
+	else
+		local lg = type(state.space) == "table" and state.space.log or {}
+		for _, x in ipairs(lg) do
+			local ty = SP.T[x.ty] or { "?", "?" }
+			local c = k.Data.Cities[tonumber(x.city) or 0]
+			line(("%s · %s · %s %s · %s · %s"):format(os.date("%b %d %H:%M", x.t or now), SP.Ago(x.t or now, now), ty[2], ty[1], c and c.name or "?", x.ok and ("Success · " .. k.money(x.pay or 0)) or "Failed"), x.ok and T.good or T.bad)
+		end
+		if #lg == 0 then
+			line("No launches yet.")
+		end
+	end
+	return n
+end
+return M
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -37762,7 +39089,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -37776,7 +39103,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -38887,7 +40214,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">ObUI</string>
           <string name="Source"><![CDATA[-- Client-only bank sheets (web obTabs2 "an" Analytics with obChart, and "cu" Customers with the obCust detail sheet), shown under the
@@ -39083,7 +40410,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -39908,7 +41235,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -40299,7 +41626,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -40479,7 +41806,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -41185,7 +42512,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -42146,7 +43473,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -43909,7 +45236,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -44267,7 +45594,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -44714,7 +46041,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -45401,7 +46728,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">Pulse</string>
           <string name="Source"><![CDATA[-- Shared world pulse across every Roblox server (wave 7): the live strike feed and government announcements.
@@ -45735,7 +47062,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -46079,7 +47406,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">Report</string>
           <string name="Source"><![CDATA[-- Weekly empire report (web wrS, wrSeg, wrDay, wrHtml 12368-12392). Rules only; the card is the "📊 Report" tab of the Head
@@ -46342,7 +47669,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -46543,7 +47870,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -47095,7 +48422,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -47771,7 +49098,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -47993,7 +49320,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -48276,7 +49603,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="96">
+      <Item class="ModuleScript" referent="98">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -48391,7 +49718,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="97">
+      <Item class="ModuleScript" referent="99">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -48983,7 +50310,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="98">
+      <Item class="ModuleScript" referent="100">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -49629,6 +50956,13 @@ function Sites.Install(handlers)
 		end
 		return true, "Installed " .. string.lower(u.n)
 	end
+	-- web lcBuy "veh" (LCVEH) and the ride pick: ride-on vehicles for the walk-in center
+	function handlers.lcveh(player, s, ci, a, k)
+		if (a ~= "buy" and a ~= "ride") or type(k) ~= "string" or not Data.Cities[tonumber(ci) or 0] then
+			return false, "Unknown item"
+		end
+		return LC.Veh(s, ci, a, k)
+	end
 	-- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
 	function handlers.lcoffice(player, s, ci, act, k, x, z)
 		local L = LC.Get(s, ci)
@@ -49694,7 +51028,7 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="99">
+      <Item class="ModuleScript" referent="101">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -49996,7 +51330,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="100">
+      <Item class="ModuleScript" referent="102">
         <Properties>
           <string name="Name">SpaceNet</string>
           <string name="Source"><![CDATA[-- Shared space world across every Roblox server (wave 10). Web systems (index.html):
@@ -50691,7 +52025,7 @@ return N
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="101">
+      <Item class="ModuleScript" referent="103">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -51047,7 +52381,9 @@ function S.Tick(s, log, ctx)
 	-- Trucking: 8% on top of delivered contracts
 	local le = type(s.logi) == "table" and tonumber(s.logi.earned) or 0 -- the logistics state is s.logi
 	if S.Has(s, "truck") and o.le and le > o.le then
-		s.cash += (le - o.le) * 0.08 * S.P(s, "truck")
+		local bonus = (le - o.le) * 0.08 * S.P(s, "truck")
+		s.cash += bonus
+		S.Sav(s, "truck", bonus, now) -- web ofSav("truck", pay - p0)
 	end
 	o.le = le
 	-- web fxMgr: the Depot head services every parked vehicle below 99.5% back to 100% at the normal fee, once a game day
@@ -51348,7 +52684,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="102">
+      <Item class="ModuleScript" referent="104">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -52102,7 +53438,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="103">
+      <Item class="ModuleScript" referent="105">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -52662,7 +53998,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="104">
+      <Item class="ModuleScript" referent="106">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -53038,7 +54374,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="105">
+      <Item class="ModuleScript" referent="107">
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
@@ -53645,7 +54981,7 @@ return WW
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="106">
+      <Item class="ModuleScript" referent="108">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -54272,10 +55608,16 @@ function War.WlDay(s, d, H, rnd)
 				w.bt = nil
 				w.fp = clampFp(w.fp + (sd == "a" and 6 or -6))
 				H.say(("%s %s %s"):format(w[sd], back and "recaptured" or "captured", c.name), true)
+				if H.st then -- web stBattle: a general's line (narration only)
+					H.st(w, w[sd], c, back and 2 or 1)
+				end
 			elseif bt["h" .. sd] <= 0 then
 				w.bt = nil
 				w.fp = clampFp(w.fp + (sd == "a" and -5 or 5))
 				H.say(("%s holds %s against %s"):format(w[o], c.name, w[sd]), H.rel(w))
+				if H.st then
+					H.st(w, w[o], c, 0)
+				end
 			end
 		end
 	end
@@ -54357,7 +55699,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="107">
+      <Item class="ModuleScript" referent="109">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -55225,7 +56567,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="108">
+      <Item class="ModuleScript" referent="110">
         <Properties>
           <string name="Name">Weekly</string>
           <string name="Source"><![CDATA[-- Shared weekly auction house and world-event leaderboard across every Roblox server (wave 10). Web systems (index.html):
@@ -55809,7 +57151,7 @@ return W
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="109">
+      <Item class="ModuleScript" referent="111">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -55920,7 +57262,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="110">
+      <Item class="ModuleScript" referent="112">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -56585,7 +57927,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="111">
+      <Item class="ModuleScript" referent="113">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -56777,11 +58119,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="112">
+  <Item class="ServerScriptService" referent="114">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="113">
+    <Item class="Script" referent="115">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -60546,7 +61888,7 @@ end })
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="114">
+    <Item class="ModuleScript" referent="116">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -61091,15 +62433,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="115">
+  <Item class="StarterPlayer" referent="117">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="116">
+    <Item class="StarterPlayerScripts" referent="118">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="117">
+      <Item class="LocalScript" referent="119">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -62732,8 +64074,18 @@ local function depotList(parent, cityIndex)
 					pill(ur, "✓ " .. u.n, "chipOn", function() end)
 				end
 			end
+			pcall(function() -- web LCVEH: ride-on vehicles for the walk-in center
+				local vr = buttonRow(parent, 5)
+				for _, v in ipairs(LC.VEH) do
+					local own = type(L.veh) == "table" and table.find(L.veh, v.k)
+					pill(vr, own and ((L.ride == v.k and "✓ " or "") .. v.e .. " " .. v.n) or (v.e .. " " .. v.n .. " · " .. money(LC.VehCost(cityIndex, v.k))), L.ride == v.k and "chipOn" or "chip", function()
+						act("lcveh", cityIndex, own and "ride" or "buy", (own and L.ride == v.k) and "" or v.k)
+					end)
+				end
+			end)
 			local n = 5
-			for g, q in pairs(L.inv) do
+			for _, g in ipairs(LC.Order(state, cityIndex)) do
+				local q = L.inv[g]
 				n += 1
 				local rr = row(parent, n)
 				text(rr, ("%s · %s in center"):format(Data.Goods[g] and Data.Goods[g].name or g, qty(q)), 14, T.ink, BOLD, 1)
@@ -62959,6 +64311,27 @@ local function officeBox(parent, n0, here)
 		text(r2, ("Needs net worth %s · campaign %s · salary %s/hr. Approval and controlling the government raise your odds."):format(money(O.nw), money(Office.Cost(r, n)), money(O.pay * Gov.SCALE[n])), 12, T.muted, SANS, 2)
 		pill(buttonRow(r2, 3), "Campaign · " .. money(Office.Cost(r, n)), "solid", function()
 			act("office", "run", n)
+		end)
+		pcall(function() -- web elHtml campaign card in the run-for-office box: ads, rallies, debates (server prices and rolls them)
+			local rr, rn = Office.Race(state)
+			if not (rr and rn) then
+				return
+			end
+			local c, E = Office.Camp(state, false), Office.EL
+			local hereOk = Office.Here(state) == rn and not state.trip
+			local full = (c.sup or 0) >= 100
+			n0 += 1
+			local r4 = row(parent, n0)
+			text(r4, ("🗳 Campaign support %d/100 · win chance +%d%%"):format(math.floor((c.sup or 0) + 0.5), math.floor(Office.ElBonus(state, rr, rn) * 100 + 0.5)), 13, T.ink, BOLD, 1)
+			text(r4, hereOk and "Support is spent when you run the race and resets if you switch to a different race." or ("Travel to %s to campaign."):format(rn), 12, T.muted, SANS, 2)
+			local b4 = buttonRow(r4, 3)
+			local now = os.time()
+			local rw, dw = math.max(0, (c.rcd or 0) - now), math.max(0, (c.dcd or 0) - now)
+			for _, x in ipairs({ { "ad", ("Ads %s · %d/%d"):format(money(Office.ElCost("ad", c)), c.ad or 0, E.ad.max), (c.ad or 0) >= E.ad.max }, { "ra", "Rally " .. money(Office.ElCost("ra", c)) .. (rw > 0 and (" · " .. math.ceil(rw / 60) .. " min") or ""), rw > 0 }, { "db", "Debate " .. money(Office.ElCost("db", c)) .. (dw > 0 and (" · " .. math.ceil(dw / 60) .. " min") or ""), dw > 0 } }) do
+				pill(b4, x[2], (hereOk and not full and not x[3]) and "chip" or "ghost", function()
+					act("office", "camp", x[1])
+				end)
+			end
 		end)
 	end
 	if Office.Leader(state) then
@@ -64825,6 +66198,9 @@ local function renderPhone(target, appKey, plain)
 					n += 1
 					text(body, "Put a spy satellite in orbit to see payloads and outcomes.", 12, T.muted, SANS, n)
 				end
+			pcall(function() -- web spDraw tabs: Overview / Fleet orbit table / Launch log (Shared/MissionCtl.lua)
+					n = require(Shared:WaitForChild("MissionCtl")).UI(state, { body = body, n = n, text = text, row = row, section = section, buttons = buttonRow, pill = pill, act = act, money = money, T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, render = render, Data = Data })
+				end)
 			end
 			n += 1
 			section(body, "🌙 Moon colonies", n)
@@ -65245,6 +66621,46 @@ local function renderPhone(target, appKey, plain)
 						pill(br, ("🎆 Barrage %s ×%d"):format(c.name, math.min(Army.BARRAGE.n, m.wpn.msl)), "solid", function()
 							act("army", "barrage", i)
 						end)
+					end
+				end
+			end
+		end
+		if ld then -- web Army app "Strike without war" (8392): pick a country, then fire at one of its cities (server checks wmdPeaceOk)
+			local ok = Army.PeaceList(state)
+			local hv = {}
+			for _, k in ipairs(Army.WORDER) do
+				if ((m.wpn or {})[k] or 0) >= 1 then
+					table.insert(hv, k)
+				end
+			end
+			n += 1
+			section(body, "🎯 Strike without war", n)
+			Army.pk = ok[Army.pk or 0] and Army.pk or nil
+			n += 1
+			local r = row(body, n)
+			text(r, #hv == 0 and "Build a missile, gas bomb, nuke or ICBM to strike any foreign country without declaring war." or Army.pk and (ok[Army.pk] .. ": tap a weapon on a city. No war starts; sanctions, approval and loyalty costs still apply.") or "Pick a country, then tap a weapon on one of its cities. No war starts.", 12, T.muted, SANS, 1)
+			local br = buttonRow(r, 2)
+			if #hv > 0 and #ok > 0 then
+				pill(br, "◀", "ghost", function()
+					Army.pk = ((Army.pk or 1) - 2) % #ok + 1
+					render()
+				end)
+				pill(br, Army.pk and ok[Army.pk] or "Pick a country…", "chip", function()
+					Army.pk = (Army.pk or 0) % #ok + 1
+					render()
+				end)
+				for i, c in ipairs(Army.pk and Data.Cities or {}) do
+					if c.country == ok[Army.pk] then
+						for _, k in ipairs(hv) do
+							pill(br, ("%s %s (%d)"):format(Army.W[k].i, c.name, m.wpn[k]), "solid", function()
+								act("army", "fire", k, i)
+							end)
+						end
+						if (m.wpn.msl or 0) >= 2 then
+							pill(br, ("🎆 %s ×%d"):format(c.name, math.min(Army.BARRAGE.n, m.wpn.msl)), "solid", function()
+								act("army", "barrage", i)
+							end)
+						end
 					end
 				end
 			end
@@ -67792,6 +69208,7 @@ local function enterStreets(i)
 		Action:InvokeServer("streets", i)
 	end)
 	task.spawn(buildStreetMeshes, i)
+	workspace:SetAttribute("StreetCity", i)
 	street = { pan = Vector3.zero, city = i, yaw = math.rad(35), pitch = math.rad(50), dist = 320, fly = { from = camera.CFrame, t0 = os.clock() } }
 	sheet.Visible = false
 	if backPill then
@@ -67810,6 +69227,7 @@ local function leaveStreets()
 	end
 	local i = street.city
 	street = nil
+	workspace:SetAttribute("StreetCity", nil)
 	if streetMeshes[i] then
 		streetMeshes[i].Parent = nil
 	end
@@ -68378,18 +69796,19 @@ end)
 task.spawn(function() -- shared strike feed + government announcements (Shared/Pulse.lua, web sfShow / gaShow)
 	require(Shared:WaitForChild("Pulse")).Client({ toast = showToast, state = function() return state end, seen = function(id) Action:InvokeServer("more", "cmn", "gaseen", id) end }) -- persisted gaSeen
 	require(Shared:WaitForChild("Commons")).Client({ toast = showToast, state = function() return state end }) -- launch warnings, shared terraforming
+	pcall(function() require(Shared:WaitForChild("GlobeFx")).Client({ state = function() return state end, Data = Data, Config = Config, GX = require(Shared:WaitForChild("WorldExtras")), Deep = require(Shared:WaitForChild("Deep")) }) end) -- storms, strike flights, war marks, rain, bunker pill
 end)
 ]]></string>
         </Properties>
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="118">
+  <Item class="Workspace" referent="120">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="119">
+    <Item class="Part" referent="121">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -68416,7 +69835,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="120">
+    <Item class="SpawnLocation" referent="122">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
