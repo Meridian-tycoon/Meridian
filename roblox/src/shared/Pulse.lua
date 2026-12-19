@@ -30,7 +30,7 @@ end
 P.clean = clean
 
 -- web sfPost: queue a strike for the shared feed. k weapon key, from country, ci city index, icpt intercepted, as display name, ai AI gov
-function P.Strike(s, k, from, ci, icpt, as, ai, now)
+function P.Strike(s, k, from, ci, icpt, as, ai, now, pd)
 	if type(s) ~= "table" or type(k) ~= "string" or type(ci) ~= "number" then
 		return false
 	end
@@ -43,7 +43,7 @@ function P.Strike(s, k, from, ci, icpt, as, ai, now)
 	if not ai then
 		s.sfl = now
 	end
-	table.insert(s.sfo, { k = clean(k, 12), f = clean(from), c = math.floor(ci), i = icpt and 1 or 0, nm = as and clean(as) or nil, ai = ai and 1 or nil, t = now })
+	table.insert(s.sfo, { k = clean(k, 12), f = clean(from), c = math.floor(ci), i = icpt and 1 or 0, nm = as and clean(as) or nil, ai = ai and 1 or nil, pd = tonumber(pd), t = now })
 	while #s.sfo > P.QMAX do
 		table.remove(s.sfo, 1)
 	end
@@ -65,7 +65,7 @@ end
 function P.Rec(kind, e, uid, name, n)
 	local id = ("%d_%d_%d"):format(math.floor(e.t or 0), uid, n or 0)
 	if kind == "s" then
-		return id, { id = id, u = uid, nm = e.nm or clean(name), k = e.k, f = e.f, c = e.c, i = e.i, ai = e.ai, t = e.t }
+		return id, { id = id, u = uid, nm = e.nm or clean(name), k = e.k, f = e.f, c = e.c, i = e.i, ai = e.ai, pd = e.pd, t = e.t }
 	end
 	return id, { id = id, u = uid, name = clean(name, 20), c = e.c, how = e.how, role = e.role, t = e.t }
 end
@@ -152,6 +152,7 @@ function P.Install(deps)
 		maps.g = MS:GetSortedMap("meridia_govann_v1")
 	end)
 	local cache = { s = {}, g = {} }
+	P.cache = cache -- Commons.lua reads it for adUse (pd = the player whose batteries stopped a strike)
 	local function mirror()
 		pcall(function()
 			RS:SetAttribute("SFEED", Http:JSONEncode(cache.s))

@@ -131,6 +131,9 @@ function WF.Allied(s, a, b)
 	if not a or not b or a == b then
 		return false
 	end
+	if WF.PAG and WF.PAG[WF.Pair(a, b)] then
+		return true -- web PAG: allied player governments (Shared/Commons.lua, from the shared player directory)
+	end
 	local c = pc(s)
 	if c and (a == c or b == c) then
 		return allySet(s)[a == c and b or a] == true
@@ -738,12 +741,28 @@ function WF.Act(s, ctx, a, x, y, z, v)
 		else
 			return false, "Unknown action"
 		end
+		-- web wpoTarget / wpoSend: funding for a country another player governs becomes a backer offer in their inbox (Commons.lua)
+		if WF.Wpo then
+			local okW, r1, r2 = pcall(WF.Wpo, s, o, amt, ctx and ctx.now or os.time())
+			if okW and r1 ~= nil then
+				if r1 then
+					table.insert(d.mine, 1, { t = os.time(), k = o.k, to = o.to, vs = o.vs, amt = amt, st = "offered" })
+					while #d.mine > C.mine do
+						table.remove(d.mine)
+					end
+				end
+				return r1, r2
+			end
+		end
 		local log = {}
 		if not WF.Apply(s, o, false, false, log) then
 			return false, "That target is no longer available"
 		end
 		s.cash -= amt
 		record(d, o, amt)
+		if WF.Push and o.to and o.vs then
+			WF.Push(s, o, os.time()) -- web wfPush: the shared war-funding board (Commons.lua)
+		end
 		return true, ("Sent %s anonymously to %s"):format(money(amt), o.to)
 	elseif a == "tens" then
 		if type(x) ~= "string" then
@@ -814,6 +833,9 @@ function WF.Act(s, ctx, a, x, y, z, v)
 		s.cash = (s.cash or 0) + o.amt
 		s.earned = (s.earned or 0) + o.amt -- money in, like any other income
 		WF.Apply(s, o)
+		if WF.Push and o.to and o.vs then
+			WF.Push(s, o, os.time())
+		end
 		return true, ("%s received from %s"):format(money(o.amt), o.fr)
 	end
 	return false, "Unknown action"

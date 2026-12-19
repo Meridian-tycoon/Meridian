@@ -1077,8 +1077,16 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		if n < 2 then
 			return false, "A barrage needs at least 2 missiles in stock"
 		end
+		if A.PreFire and not A.go then
+			local wait = A.PreFire(s, "msl", ci, isDev, now, n, false, true)
+			if wait then
+				return true, wait
+			end
+		end
 		local w = m.wars[c.country]
 		local e0, f0, fired, last = w.enemyStr, w.front, 0, nil
+		local g0 = A.go
+		A.go = true
 		for _ = 1, n do
 			if not ((m.wpn.msl or 0) > 0 and m.wars[c.country]) then
 				break
@@ -1090,6 +1098,7 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 			fired += 1
 			last = msg
 		end
+		A.go = g0
 		if fired == 0 then
 			return false, "No missiles fired"
 		end
@@ -1177,6 +1186,20 @@ function A.Act(s, a, x, y, city, hasRocketry, isDev)
 		end
 		if m.wpn[x] < 1 then
 			return false, ("No %s in stock"):format(string.lower(W.n))
+		end
+		-- wave 7 (Shared/Commons.lua): web lnStart (30 s countdown on a country another player governs) and adPeer (their batteries)
+		if A.PreFire then
+			local wait, pd = A.PreFire(s, x, ci, isDev, now, 1, A.go)
+			if wait then
+				return true, wait
+			end
+			if pd then
+				m.wpn[x] -= 1
+				pcall(function() require(Shared:WaitForChild("Pulse")).Strike(s, x, p.c, ci, true, nil, false, now, pd.u) end)
+				local t = ("🛡 Your %s was shot down over %s by %s's air defence"):format(string.lower(W.n), c.name, tostring(pd.n))
+				logm(m, t)
+				return true, t
+			end
 		end
 		m.wpn[x] -= 1
 		if x == "msl" and w.peace then

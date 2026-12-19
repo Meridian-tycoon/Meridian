@@ -511,14 +511,19 @@ local function ranksUI(body, kit)
 		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, n)
 	end
 	txt("🏆 Leaderboard", T.ink, 15, kit.BOLD)
-	txt("The 25 richest tycoons on Meridia, by net worth. Updated every few minutes.")
+	txt("The 25 richest tycoons on Meridia and the AI rival companies, by net worth. Updated every few minutes.")
 	local me
 	pcall(function()
 		me = game:GetService("Players").LocalPlayer.UserId
 	end)
-	local list = board()
+	-- web leaderboard: players and the AI rivals together (world rivals from the dev save, else your own; Shared/Commons.lua)
+	local CM = require(script.Parent:WaitForChild("Commons"))
+	local list = CM.Board(board(), CM.Attr("WRIV"), kit.state)
 	for i, e in ipairs(list) do
-		txt(("%d. %s · %s"):format(i, tostring(e.n), kit.money(tonumber(e.v) or 0)), e.u == me and T.accent or T.ink, 13, e.u == me and kit.BOLD or kit.SANS)
+		if i > 100 then
+			break
+		end
+		txt(("%d. %s%s · %s"):format(i, tostring(e.n), e.ai and (" · AI rival · " .. tostring(e.c or 0) .. " cities") or "", kit.money(tonumber(e.v) or 0)), e.u == me and T.accent or (e.ai and T.muted or T.ink), 13, e.u == me and kit.BOLD or kit.SANS)
 	end
 	if #list == 0 then
 		txt("No rankings yet. They appear a minute after the server starts.")

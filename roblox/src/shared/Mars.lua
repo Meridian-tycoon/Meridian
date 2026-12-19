@@ -137,8 +137,18 @@ function M.Eco(s)
 	local rov = (c.rover or 0) * M.C.rover
 	return { pw = pw, need = need, pr = pr, bonus = bonus, tax = tax, rov = rov, day = math.floor((tax * (1 + bonus) + rov) * pr), lab = math.min(0.9, c.labC * M.C.lab) }
 end
+-- web tfTot / tfPct: the shared meter (world/terra, M.TFW from Shared/Commons.lua) when online, else this save's own meter
+function M.Tot(tf)
+	local w = type(M.TFW) == "table" and tonumber(M.TFW.tot) or 0
+	return math.max(w, tonumber(tf) or 0)
+end
 function M.Pct(s)
-	return math.min(100, M.S(s).tf / M.TF.goal * 100)
+	return math.min(100, M.Tot(M.S(s).tf) / M.TF.goal * 100)
+end
+-- web mbLicOk: a company holding a Mars licence from a player government builds without a crew ship or office
+function M.LicOk(s)
+	local l = type(s.mb) == "table" and s.mb.lic
+	return type(l) == "table" and l.st == "ok"
 end
 function M.ShipWhy(s, hasMars, gov, inv)
 	local m = M.S(s)
@@ -187,6 +197,10 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		local before = M.Pct(s)
 		s.cash -= pay
 		m.tf += amt
+		if M.Queue then
+			-- web tfFund online: terra/{id} {c, amt} for the shared meter (governments fund as their country, companies as 🏢 name)
+			M.Queue(s, gov and s.pol and s.pol.c or ("🏢 " .. tostring(s.name or s.co or "A company")), amt, os.time())
+		end
 		local after = M.Pct(s)
 		local ms = ""
 		for _, v in ipairs(M.TF.ms) do
@@ -199,8 +213,8 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 	if not m.crew then
 		return false, "Mars is locked until your crew ship lands there"
 	end
-	if not gov then
-		return false, "Only a player government can build on Mars"
+	if not gov and not M.LicOk(s) then
+		return false, "Only a player government or a licensed company can build on Mars"
 	end
 	if a == "build" then
 		local K = M.K[x]

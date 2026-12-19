@@ -2653,6 +2653,8 @@ do
 			push(player)
 		end
 	end
+	require(Shared:WaitForChild("Commons")).Install({ states = states, joinOk = function(p) return not syncing(p) end, dev = Economy.IsDev, report = report, -- wave 7 part 2 shared world
+		save = function(p, s) return XF.ctx(p, s).save() end, army = function(p, s, ...) return handlers.army(p, s, ...) end })
 	-- retry my unsent transfers, then claim my inbox
 	local function sweep(player)
 		local s = states[player]

@@ -2007,7 +2007,7 @@ local function govPage(parent, ci)
 	local r3 = row(parent, n0)
 	text(r3, "Advanced research licence" .. (gs.rPermit and " · ACTIVE" or ""), 14, T.ink, BOLD, 1)
 	text(r3, ("Tier 3 and 4 research needs a government's approval. Fee %s, only charged if approved (%d%% chance here)."):format(money(Gov.RSQ), math.floor(Gov.AiOdds({ gov = { [n] = gs } }, n) * 100 + 0.5)), 12, T.muted, SANS, 2)
-	pill(buttonRow(r3, 3), gs.rPermit and "Give up licence" or ("Apply · " .. money(Gov.RSQ)), gs.rPermit and "ghost" or "solid", function()
+	pill(buttonRow(r3, 3), gs.rPermit and "Give up licence" or gs.rReq and ("Withdraw application (waiting for " .. tostring(gs.rReq.name) .. ")") or ("Apply · " .. money(Gov.RSQ)), (gs.rPermit or gs.rReq) and "ghost" or "solid", function()
 		act("gov", "rpermit", n)
 	end)
 	n0 += 1
@@ -7283,4 +7283,5 @@ game:GetService("Players").LocalPlayer:GetAttributeChangedSignal("OpenApp"):Conn
 end)
 task.spawn(function() -- shared strike feed + government announcements (Shared/Pulse.lua, web sfShow / gaShow)
 	require(Shared:WaitForChild("Pulse")).Client({ toast = showToast })
+	require(Shared:WaitForChild("Commons")).Client({ toast = showToast, state = function() return state end }) -- launch warnings, shared terraforming
 end)

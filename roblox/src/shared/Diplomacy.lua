@@ -493,6 +493,12 @@ function D.Day(s, log)
 			end
 		end
 	end
+	-- web paDefend: your army defends allied player governments' countries (Shared/Commons.lua, s.pal)
+	pcall(function()
+		require(Shared:WaitForChild("Commons")).PaDefend(s, ws, me, function(t)
+			say(s, t, log, true)
+		end)
+	end)
 	-- web wlDay: living wars (level 3+) fight a daily battle for a city, move the front, capture and hand back cities
 	do
 		local War = require(Shared:WaitForChild("War"))
