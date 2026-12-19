@@ -805,8 +805,14 @@ scyAct = function(s, ctx, a, x, y)
 		table.insert(z.q, { a = j.a, x = j.x, y = j.y, at = now + D.SCYQW[w], id = now * 100 + #z.q })
 		return true, ("⏰ Queued %s"):format(D.SCYQA[j.a])
 	elseif a == "sqx" then
-		local i = tonumber(x)
-		if not (i and type(z.q) == "table" and z.q[i]) then
+		-- web scyQDel: remove by job id (an index can point at the wrong job after the queue fired one)
+		local id, i = tonumber(x), nil
+		for k, j in ipairs(type(z.q) == "table" and z.q or {}) do
+			if j.id == id then
+				i = k
+			end
+		end
+		if not i then
 			return false, "No such job"
 		end
 		table.remove(z.q, i)
@@ -1691,7 +1697,7 @@ local function scytheUI(body, kit)
 		local cj = Data.Cities[tonumber(j.x) or 0]
 		kit.text(rj, ("%s on %s · %s"):format(D.SCYQA[j.a] or "?", cj and cj.name or tostring(j.x), j.at > now and ("in " .. left(j.at - now)) or "waiting to be ready"), 12, T.muted, kit.MONO, 1)
 		kit.pill(kit.buttons(rj, 2), "✕", "ghost", function()
-			act("sqx", i)
+			act("sqx", j.id)
 		end)
 	end
 	for _, l in ipairs(z.log or {}) do

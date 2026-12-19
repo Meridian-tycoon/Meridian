@@ -470,7 +470,8 @@ do
 		D.Act(s, dctx, "sq", { a = "bless", x = 1 }, 86400)
 	end
 	check("queue caps at 10", D.Act(s, dctx, "sq", { a = "bless", x = 1 }, 0) == false and #s.scy.q == 10)
-	check("remove a job", D.Act(s, dctx, "sqx", 10) == true and #s.scy.q == 9)
+	check("remove a job", D.Act(s, dctx, "sqx", s.scy.q[10].id) == true and #s.scy.q == 9)
+	check("remove by unknown id refused", D.Act(s, dctx, "sqx", -5) == false)
 	local log = {}
 	D.ScyQTick(s, { now = clock + 10, dev = true }, log)
 	check("not due: nothing fires", #s.scy.q == 9 and #log == 0)

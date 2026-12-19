@@ -6688,6 +6688,7 @@ local function enterStreets(i)
 		Action:InvokeServer("streets", i)
 	end)
 	task.spawn(buildStreetMeshes, i)
+	workspace:SetAttribute("StreetCity", i)
 	street = { pan = Vector3.zero, city = i, yaw = math.rad(35), pitch = math.rad(50), dist = 320, fly = { from = camera.CFrame, t0 = os.clock() } }
 	sheet.Visible = false
 	if backPill then
@@ -6706,6 +6707,7 @@ local function leaveStreets()
 	end
 	local i = street.city
 	street = nil
+	workspace:SetAttribute("StreetCity", nil)
 	if streetMeshes[i] then
 		streetMeshes[i].Parent = nil
 	end
@@ -7274,4 +7276,5 @@ end)
 task.spawn(function() -- shared strike feed + government announcements (Shared/Pulse.lua, web sfShow / gaShow)
 	require(Shared:WaitForChild("Pulse")).Client({ toast = showToast, state = function() return state end, seen = function(id) Action:InvokeServer("more", "cmn", "gaseen", id) end }) -- persisted gaSeen
 	require(Shared:WaitForChild("Commons")).Client({ toast = showToast, state = function() return state end }) -- launch warnings, shared terraforming
+	pcall(function() require(Shared:WaitForChild("GlobeFx")).Client({ state = function() return state end, Data = Data, Config = Config, GX = require(Shared:WaitForChild("WorldExtras")), Deep = require(Shared:WaitForChild("Deep")) }) end) -- storms, strike flights, war marks, rain, bunker pill
 end)
