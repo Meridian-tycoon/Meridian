@@ -242,15 +242,31 @@ function I.Build(key)
 	return model, ORIGIN + Vector3.new(D.spawn[1], 0, D.spawn[3]), D
 end
 
-function I.Active()
+-- The military base (BaseView) counts as a room for the client's checks (HUD hidden, globe camera paused, sounds);
+-- Enter("base", s) and Exit() pass through to it. InRoom is true only inside one of the rooms above.
+local baseMod = nil
+local function base()
+	baseMod = baseMod or require(script.Parent:WaitForChild("BaseView"))
+	return baseMod
+end
+function I.InRoom()
 	return cur ~= nil
 end
+function I.Active()
+	return cur ~= nil or base().Active()
+end
 function I.Key()
-	return cur and cur.key
+	return cur and cur.key or (base().Active() and "base" or nil)
 end
 
 -- enter: build the room, move the character in, normal follow camera
-function I.Enter(key)
+function I.Enter(key, s)
+	if key == "base" then
+		return base().Enter(s) -- refuses while one of the rooms above is open
+	end
+	if base().Active() then
+		return false, "Leave the base first"
+	end
 	if cur then
 		I.Exit()
 	end
@@ -298,6 +314,9 @@ end
 
 function I.Exit()
 	if not cur then
+		if base().Active() then
+			base().Exit()
+		end
 		return
 	end
 	local c = cur
