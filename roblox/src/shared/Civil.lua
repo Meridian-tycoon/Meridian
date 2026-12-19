@@ -251,6 +251,17 @@ function C.CityMult(s, ci)
 	end
 	return m
 end
+-- web pandShared/pandSync 12590-12598: the pandemic roll is the same for every player on a game day (seeded by the day number
+-- and the pandemic's index, like the Bazaar week), so players on every server agree; returns 0 <= x < 1
+function C.PandRoll(day, i)
+	local x = bit32.bxor(bit32.band(day * 2654435761, 0xFFFFFFFF), bit32.band(i * 40503 + 0x9E3779B9, 0xFFFFFFFF))
+	x = bit32.band(bit32.bxor(x, bit32.rshift(x, 16)) * 0x45d9f3b, 0xFFFFFFFF)
+	x = bit32.band(bit32.bxor(x, bit32.rshift(x, 16)) * 0x45d9f3b, 0xFFFFFFFF)
+	x = bit32.bxor(x, bit32.rshift(x, 16))
+	return x / 4294967296
+end
+-- web pandMult 12600: only RETAIL kinds (4391) get the retail factor, every other kind 1
+C.PAND_RET = { cart = true, coffeecart = true, icecream = true, taco = true, pretzel = true, noodle = true, smoothie = true, kiosk = true, shop = true, gasstation = true, rest = true }
 -- pandemic multiplier for a business type (used by Retail.Profit)
 function C.BizMult(s, k)
 	local cur = s and s.pand and s.pand.cur
@@ -258,7 +269,7 @@ function C.BizMult(s, k)
 	if not P then
 		return 1
 	end
-	return math.clamp(C.PAND_HOS[k] and P.hos or C.PAND_HL[k] and P.hl or k == "shop" and 1 + (P.hl - 1) / 3 or P.ret, 0.7, 1.2)
+	return math.clamp(C.PAND_HOS[k] and P.hos or C.PAND_HL[k] and P.hl or k == "shop" and 1 + (P.hl - 1) / 3 or C.PAND_RET[k] and P.ret or 1, 0.7, 1.2)
 end
 local RANK = { msl = 1, clu = 2, gas = 3, emp = 3, nuke = 4, hbomb = 5, icbm = 6 }
 -- dev = the dev account (no losses on its developments, web skyHit GOV_IMMUNE)
@@ -800,6 +811,9 @@ function C.ShMerge(s, unh, uid, now)
 			s.unh[key] = v.u
 			s.dmg = type(s.dmg) == "table" and s.dmg or {}
 			s.dmg[key] = { l0 = 1, t = math.min(v.at, now), k = "icbm" }
+			if type(s.trip) == "table" and tonumber(s.trip.to) == tonumber(ci) then -- web unhListen 7693: the trip into that city is off
+				s.trip = nil
+			end
 			ch = true
 		elseif v.u == 0 and mine > now and v.at > mine - C.UNH_DAYS * DAY + 60 then
 			s.unh[key] = now
@@ -859,8 +873,8 @@ function C.Tick(s, log, ctx)
 				table.insert(log, ("%s is over: trade is recovering"):format(d and d.n or "The pandemic"))
 			end
 		else
-			for _, d in ipairs(C.PANDS) do
-				if math.random() < 1 - (1 - d.p) ^ (1 / 365) then
+			for i, d in ipairs(C.PANDS) do
+				if C.PandRoll(math.floor(P.t / DAY), i) < 1 - (1 - d.p) ^ (1 / 365) then
 					P.cur = { k = d.k, left = d.d }
 					table.insert(log, ("%s declared: travel, hotels and shops slump, health firms gain (%d days)"):format(d.n, d.d))
 					break

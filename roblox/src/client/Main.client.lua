@@ -3675,7 +3675,11 @@ local function renderPhone(target, appKey, plain)
 				n += 1
 				local r = row(body, n)
 				text(r, ("#%d %s %s · health %d%%"):format(x.id, Space.T[x.t][2], Space.T[x.t][1], math.floor(Space.Hp(x))), 13, T.ink, SANS, 1)
-				pill(buttonRow(r, 2), "Deorbit", "ghost", function()
+				local br = buttonRow(r, 2)
+				pill(br, "Replace", "ghost", function()
+					act("space", "deorbit", x.id, "rep")
+				end)
+				pill(br, "Deorbit", "ghost", function()
 					act("space", "deorbit", x.id)
 				end)
 			end
@@ -3922,11 +3926,15 @@ local function renderPhone(target, appKey, plain)
 							pill(br, "Demolish (50%)", "ghost", function() act("mars", "demo", k) end)
 						end
 					end
-					n += 1
-					local rt = row(body, n)
-					text(rt, ("🌍 Terraforming %.2f%% · funded %s of %s%s"):format(Mars.Pct(state), money(mb.tf), money(Mars.TF.goal), e.lab > 0 and (" · " .. math.floor(e.lab * 100) .. "% lab discount") or ""), 12, T.ink, SANS, 1)
+				end
+				-- terraforming: any company can fund (web tfFund), the lab discount needs your base
+				n += 1
+				local rt = row(body, n)
+				local lab = mb.crew and Mars.Eco(state).lab or 0
+				text(rt, ("🌍 Terraforming %.2f%% · funded %s of %s%s"):format(Mars.Pct(state), money(mb.tf), money(Mars.TF.goal), lab > 0 and (" · " .. math.floor(lab * 100) .. "% lab discount") or ""), 12, T.ink, SANS, 1)
+				if Mars.Pct(state) < 100 then
 					local bt = buttonRow(rt, 2)
-					for _, v in ipairs({ 1e10, 1e11, 1e12, 1e13 }) do
+					for _, v in ipairs(Mars.TF.tiers) do
 						pill(bt, "Fund " .. money(v), "solid", function() act("mars", "tf", v) end)
 					end
 				end

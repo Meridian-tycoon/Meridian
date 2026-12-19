@@ -8348,6 +8348,17 @@ function C.CityMult(s, ci)
 	end
 	return m
 end
+-- web pandShared/pandSync 12590-12598: the pandemic roll is the same for every player on a game day (seeded by the day number
+-- and the pandemic's index, like the Bazaar week), so players on every server agree; returns 0 <= x < 1
+function C.PandRoll(day, i)
+	local x = bit32.bxor(bit32.band(day * 2654435761, 0xFFFFFFFF), bit32.band(i * 40503 + 0x9E3779B9, 0xFFFFFFFF))
+	x = bit32.band(bit32.bxor(x, bit32.rshift(x, 16)) * 0x45d9f3b, 0xFFFFFFFF)
+	x = bit32.band(bit32.bxor(x, bit32.rshift(x, 16)) * 0x45d9f3b, 0xFFFFFFFF)
+	x = bit32.bxor(x, bit32.rshift(x, 16))
+	return x / 4294967296
+end
+-- web pandMult 12600: only RETAIL kinds (4391) get the retail factor, every other kind 1
+C.PAND_RET = { cart = true, coffeecart = true, icecream = true, taco = true, pretzel = true, noodle = true, smoothie = true, kiosk = true, shop = true, gasstation = true, rest = true }
 -- pandemic multiplier for a business type (used by Retail.Profit)
 function C.BizMult(s, k)
 	local cur = s and s.pand and s.pand.cur
@@ -8355,7 +8366,7 @@ function C.BizMult(s, k)
 	if not P then
 		return 1
 	end
-	return math.clamp(C.PAND_HOS[k] and P.hos or C.PAND_HL[k] and P.hl or k == "shop" and 1 + (P.hl - 1) / 3 or P.ret, 0.7, 1.2)
+	return math.clamp(C.PAND_HOS[k] and P.hos or C.PAND_HL[k] and P.hl or k == "shop" and 1 + (P.hl - 1) / 3 or C.PAND_RET[k] and P.ret or 1, 0.7, 1.2)
 end
 local RANK = { msl = 1, clu = 2, gas = 3, emp = 3, nuke = 4, hbomb = 5, icbm = 6 }
 -- dev = the dev account (no losses on its developments, web skyHit GOV_IMMUNE)
@@ -8897,6 +8908,9 @@ function C.ShMerge(s, unh, uid, now)
 			s.unh[key] = v.u
 			s.dmg = type(s.dmg) == "table" and s.dmg or {}
 			s.dmg[key] = { l0 = 1, t = math.min(v.at, now), k = "icbm" }
+			if type(s.trip) == "table" and tonumber(s.trip.to) == tonumber(ci) then -- web unhListen 7693: the trip into that city is off
+				s.trip = nil
+			end
 			ch = true
 		elseif v.u == 0 and mine > now and v.at > mine - C.UNH_DAYS * DAY + 60 then
 			s.unh[key] = now
@@ -8956,8 +8970,8 @@ function C.Tick(s, log, ctx)
 				table.insert(log, ("%s is over: trade is recovering"):format(d and d.n or "The pandemic"))
 			end
 		else
-			for _, d in ipairs(C.PANDS) do
-				if math.random() < 1 - (1 - d.p) ^ (1 / 365) then
+			for i, d in ipairs(C.PANDS) do
+				if C.PandRoll(math.floor(P.t / DAY), i) < 1 - (1 - d.p) ^ (1 / 365) then
 					P.cur = { k = d.k, left = d.d }
 					table.insert(log, ("%s declared: travel, hotels and shops slump, health firms gain (%d days)"):format(d.n, d.d))
 					break
@@ -11514,7 +11528,7 @@ function D.exch(body, ctx)
 		lbl(fc, ("Base fees: %s/hr × market activity (busier on big-move days)."):format(money(Exchange.C.base)), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 		local mc = card(R, "Manager")
 		if st.mgr then
-			item(mc, "👔 On duty", ("+25%% fee income · salary %s/hr"):format(money(st.mgrSal)), "Let go", function()
+			item(mc, "👔 On duty", ("+%d%% fee income (level %d) · salary %s/hr"):format(math.floor((Exchange.Boost(s) - 1) * 100 + 0.5), Exchange.MgrLv(s), money(st.mgrSal)), "Let go", function()
 				ctx.act("exch", "fire")
 			end, "red")
 		else
@@ -12843,8 +12857,15 @@ function D.Act(s, ctx, a, x, y)
 		if not K then
 			return false, "Pick a ship"
 		end
-		if #g.ships >= g.lv * 2 then
-			return false, ("The station can dock %d ships (2 per level)"):format(g.lv * 2)
+		-- web shpWhy 16429: Deep Space research, Space Warfare for warships, berths = station level
+		if not (s.tech and s.tech.deepspace) then
+			return false, "Needs the Deep Space research"
+		end
+		if x == "w" and not (s.tech and s.tech.spacewar) then
+			return false, "Needs the Space Warfare research"
+		end
+		if #g.ships >= g.lv then
+			return false, ("All %d berths full (ships = station level)"):format(g.lv)
 		end
 		if s.cash < K.c then
 			return false, "Needs " .. money(K.c)
@@ -12936,6 +12957,9 @@ function D.Act(s, ctx, a, x, y)
 		if sh.k ~= "w" then
 			return false, "Only warships attack"
 		end
+		if not (s.tech and s.tech.spacewar) then -- web alAtk 16710
+			return false, "Needs the Space Warfare research"
+		end
 		bump(s, sy.sp, D.ALW.atk)
 		if math.random() < D.ALW.win then
 			g.sp[tostring(sy.sp)].calm = now + D.ALW.calm * DAY
@@ -13016,7 +13040,7 @@ function D.Act(s, ctx, a, x, y)
 		end
 		s.cash -= c
 		g.gate = { to = to, eta = now + math.floor(D.GATE.days * DAY / D.Spd(s)) }
-		return true, ("🌀 Gate expedition to %s: %d days"):format(D.GLXN[to], D.GATE.days)
+		return true, ("🌀 Gate expedition to %s: %s days"):format(D.GLXN[to], tostring(math.floor(D.GATE.days / D.Spd(s) * 10 + 0.5) / 10))
 	end
 	return false, "Unknown action"
 end
@@ -13071,7 +13095,7 @@ local function galaxyUI(body, kit)
 	local gx = g.gx or 1
 	if ui.tab == "st" then
 		txt(("🛰 Command Station · level %d/%d"):format(lv, D.ICS.lvMax), T.ink, 15, kit.BOLD)
-		txt(("Upkeep %s/day · outposts pay %s/day · probe slots %d · docks %d · outposts %d"):format(kit.money(D.ICS.upk * lv), kit.money(D.OpHr(s)), lv, lv * 2, lv * D.OP.per), T.good, 12, kit.MONO)
+		txt(("Upkeep %s/day · outposts pay %s/day · probe slots %d · docks %d · outposts %d"):format(kit.money(D.ICS.upk * lv), kit.money(D.OpHr(s)), lv, lv, lv * D.OP.per), T.good, 12, kit.MONO)
 		if lv < D.ICS.lvMax then
 			local c, ore = D.Cost(lv)
 			n += 1
@@ -13223,7 +13247,7 @@ local function galaxyUI(body, kit)
 		return
 	end
 	-- fleet
-	txt(("Docks %d/%d · fuel is paid at launch · freighters and scouts sell cargo to species you are Neutral or better with"):format(#ships, lv * 2))
+	txt(("Berths %d/%d · fuel is paid at launch · freighters and scouts sell cargo to species you are Neutral or better with"):format(#ships, lv))
 	n += 1
 	local r0 = kit.row(body, n)
 	local b0 = kit.buttons(r0, 1)
@@ -13664,6 +13688,9 @@ function D.Invade(s, w, by, log)
 	w.inv = 1
 	local t = ("WARNING: %s masses troops on %s's border. Invasion in %d days: fund talks, rally defences, build an army"):format(by, n, D.INV.warn)
 	say(s, t, log, true)
+	-- web dipInvade 5510: bunker hint
+	local lv = type(s.bunk) == "table" and tonumber(s.bunk.lv) or 0
+	table.insert(log, ("⚠ War is coming to %s: %s"):format(n, lv > 0 and "know the way to your bunker" or "consider building a bunker (Gov › Bunker)"))
 	return true
 end
 -- web dipFall: the invader takes your country. Cash levy, the country is ruled by the invader, you lose office (not the dev account).
@@ -16809,7 +16836,7 @@ function X.Act2(s, a, v, owner, uid, cityName)
 		s.cash -= X.C.mgrHire
 		x.mgr = 1
 		x.mat = os.time()
-		return true, "Exchange manager hired: +25% fees"
+		return true, "Exchange manager hired: +25% fees (up to +50% as they level up)"
 	elseif a == "fire" then
 		x.mgr = 0
 		x.mat = nil
@@ -18046,7 +18073,7 @@ Gov.LAWS = {
 	rent = { n = "Rent control", v = { "Off", "On" }, e = { "Landlords set any rent", "Rental income −15%" } },
 	casino = { n = "Gambling", v = { "Legal", "Banned" }, e = { "Casinos operate normally", "Casinos are shut: no income, can't open new ones" } },
 	tariff = { n = "Import tariffs", v = { "None", "Low", "High" }, e = { "Free trade", "Retail profit −3%, land output value +4%", "Retail profit −7%, land output value +9%" } },
-	police = { n = "Policing", v = { "Lenient", "Standard", "Strict" }, e = { "Private prisons earn −30%", "Normal", "Private prisons earn +40%" } },
+	police = { n = "Policing", v = { "Lenient", "Standard", "Strict" }, e = { "35% arrest chance, sentences ×0.6, private prisons earn −30%", "55% arrest chance, normal sentences", "80% arrest chance, sentences ×1.6, private prisons earn +40%" } },
 	grant = { n = "Small-business grants", v = { "Off", "On" }, e = { "No support", "Carts, kiosks, corner shops and gas stations earn +10%" } },
 }
 Gov.LORDER = { "tax", "wage", "rent", "casino", "tariff", "police", "grant" }
@@ -18215,7 +18242,7 @@ function Gov.Election(s, n, log)
 	end
 	g.favor = backed == win and math.min(0.25, math.log10(1 + bv / u) * 0.15) or 0
 	local was = g.ctrl
-	local ld = s.pol and s.pol.r == 3 and s.pol.c == n
+	local ld = s.pol and s.pol.r == 3 and s.pol.c == n and Gov.CanLead(s)
 	g.ctrl = (backed == win and bv >= Gov.CtrlNeed(n)) or ld or false
 	g.polCtrl = (not (backed == win and bv >= Gov.CtrlNeed(n)) and ld) or nil
 	if not g.ctrl then
@@ -18244,13 +18271,39 @@ function Gov.Election(s, n, log)
 		table.insert(log, ("Politics: %s %s %s%s with %d%%"):format(Gov.PARTIES[win].n, changed and "wins" or "re-elected in", n, changed and " election" or "", pct))
 	end
 end
-function Gov.Exposed(s, n, log)
+-- web cap(n) 4589: the biggest city of a country
+function Gov.Cap(n)
+	local best
+	for _, c in ipairs(Data.Cities) do
+		if c.country == n and (not best or c.size > best.size) then
+			best = c
+		end
+	end
+	return best
+end
+-- web exposed (4585): fine, lose control, 24 h before a Leader regains it (GOVCFG.exposeCd), arrest for corruption (48 h, pre-rolled)
+Gov.EXPOSECD = 24 * 3600
+function Gov.Exposed(s, n, log, dev)
 	local g = Gov.G(s, n)
 	local fine = Gov.DonUnit(n) * 30
+	if s.pol and s.pol.c == n and (s.pol.r or -1) >= 1 then
+		s.pol.exCd = os.time() + Gov.EXPOSECD
+	end
 	s.cash -= fine
-	g.ctrl, g.contract = false, false
+	g.ctrl, g.contract, g.polCtrl = false, false, nil
 	g.appr = math.max(5, g.appr - 25)
 	table.insert(log, ("Politics: a journalist exposes your puppet government in %s. Fined %s"):format(n, money(fine)))
+	local c = Gov.Cap(n)
+	if c then
+		local UG = require(Shared:WaitForChild("Underground"))
+		if UG.Arrest(s, "corruption", 48, c, true, dev) then
+			table.insert(log, "Justice: arrested for corruption in " .. c.name)
+		end
+	end
+end
+-- web ldC / polHour: a Leader regains control only once the exposure cooldown has passed
+function Gov.CanLead(s)
+	return os.time() >= ((s.pol and s.pol.exCd) or 0)
 end
 -- One real hour (web govHour).
 function Gov.Hour(s, log)
@@ -18284,7 +18337,9 @@ function Gov.Hour(s, log)
 			if g.contract then
 				s.cash += Gov.ContractPay(n)
 			end
-			if math.random() < 0.004 + (g.contract and 0.006 or 0) then
+			-- web govHour 4499: × lawRisk()
+			local AT = require(Shared:WaitForChild("Antitrust"))
+			if math.random() < (0.004 + (g.contract and 0.006 or 0)) * AT.LawRisk(s) then
 				Gov.Exposed(s, n, log)
 			end
 		end
@@ -18296,6 +18351,10 @@ end
 function Gov.AiOdds(s, n)
 	local g = Gov.G(s, n)
 	local x = 0.5 + (g.ctrl and 0.4 or 0) + (g.favor or 0)
+	local p = s.pol
+	if p and p.c == n and (p.r or -1) >= 1 then -- web uranAiOdds 4441: holding office there
+		x += 0.1 + ((p.appr or 50) - 50) / 200
+	end
 	if g.party == "lab" then
 		x -= 0.1
 	elseif g.party == "con" then
@@ -18344,7 +18403,10 @@ function Gov.Act(s, a, n, x, y, isDev)
 		if not isDev and math.random() < AT.LobbyScan(s, n) then
 			local fine = AT.Fine(s, cost * 2, n, false, isDev)
 			g.appr = math.max(5, g.appr - 6)
-			return false, ("Lobbying scandal in %s: fined %s"):format(n, money(fine))
+			-- web lobby 4520: arrest("bribing officials", 12, c, 0, 1)
+			local c = Gov.Cap(n)
+			local jail = c and require(Shared:WaitForChild("Underground")).Arrest(s, "bribing officials", 12, c, true, isDev)
+			return false, ("Lobbying scandal in %s: fined %s%s"):format(n, money(fine), jail and ". Arrested for bribing officials" or "")
 		end
 		if math.random() < ch then
 			g.laws[x] = nv
@@ -18390,14 +18452,18 @@ function Gov.Act(s, a, n, x, y, isDev)
 	end
 	return false, "Unknown action"
 end
--- Any advanced research licence (Roblox has no player location, so any country's licence counts).
-function Gov.RPermit(s)
-	for _, g in pairs(s.gov or {}) do
-		if g.rPermit then
-			return true
-		end
+-- web rsHere / rsPermit / rsOk (4474-4477): the licence of the country you are in (s.loc, else home); the dev is always approved
+function Gov.Here(s)
+	local ci = (s.loc and tonumber(s.loc.city)) or (s.home and tonumber(s.home.city)) or 1
+	local c = Data.Cities[ci] or Data.Cities[1]
+	return c and c.country
+end
+function Gov.RPermit(s, dev)
+	if dev or s.devp then
+		return true
 	end
-	return false
+	local g = s.gov and s.gov[Gov.Here(s) or ""]
+	return g ~= nil and g.rPermit == true
 end
 return Gov
 ]]></string>
@@ -19176,6 +19242,9 @@ function W.mba(body, ctx)
 			B.pk(right, z[2] .. " land", ("%d%s km → %d plots"):format(i > 1 and Office.MB.sz[i - 1][1] or Office.MB.minKm, z[1] < 1e8 and ("–" .. z[1]) or "+", z[3]))
 		end
 		B.pk(right, "Siting fee", money(Office.MB.fee))
+		if not lead(s) then
+			B.m(right, "Only a Leader can site the base.")
+		end
 		B.txt(right, "Country · " .. p.c, 13, C.ink, BOLD)
 		local sites = Office.Sites(p.c)
 		local byCity, order = {}, {}
@@ -19213,7 +19282,11 @@ function W.mba(body, ctx)
 	end
 	B.txt(right, ("🏰 %s base"):format(m.cty), 14, C.ink, BOLD)
 	B.m(right, p.c == m.cty and "Your base is active." or ("Inactive: you no longer govern %s."):format(m.cty))
-	B.pk(right, "Land", ("%s%s · %d/%d plots cleared · %d built"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or "", pl, cap, used))
+	B.pk(right, "Land", ("%s%s"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or ""))
+	B.pk(right, "Plots", ("%d built / %d cleared / %d max"):format(used, pl, cap)) -- web PCW.mba summary 15736
+	B.pk(right, "Research points", ("%d/day from the lab"):format(math.floor(Office.BaseRP(s))))
+	B.pk(right, "Treasury", money(s.cash or 0))
+	B.m(right, ("🏢 Command Post (free, does not use a plot). Each building takes one plot and levels 1–%d; cost ×%s per level."):format(Office.MB.lvMax, tostring(Office.MB.lvG)))
 	do -- web mbaView: go and see the base (client-side 3D view, nothing saved or sent)
 		local okB, BV = pcall(require, Shared:WaitForChild("BaseView"))
 		local can, why = false, nil
@@ -19241,14 +19314,24 @@ function W.mba(body, ctx)
 		local Bd, cur = Office.MB.b[k], m.b[k]
 		local lv = cur and cur.lv or 0
 		local it = B.it(right)
-		B.head(it, ("%s %s"):format(Bd.i, Bd.n), "L" .. lv)
-		B.txt(it, Bd.fx:format(Bd.k * math.max(1, lv), (Bd.k2 or 0) * math.max(1, lv)), 12, C.mut)
+		-- web PCW.mba card (15731-15734): Lv x/10, "Not built", Next, build countdown, Max level, Needs a free plot, build time
+		B.head(it, ("%s %s"):format(Bd.i, Bd.n), ("Lv %d/%d"):format(lv, Office.MB.lvMax))
+		B.txt(it, lv > 0 and Bd.fx:format(Bd.k * lv, (Bd.k2 or 0) * lv) or "Not built", 12, C.mut)
+		if lv < Office.MB.lvMax then
+			B.txt(it, "Next: " .. Bd.fx:format(Bd.k * (lv + 1), (Bd.k2 or 0) * (lv + 1)), 11, C.mut)
+		end
+		local need = not cur and used >= pl
 		if cur and cur.to then
-			B.tag(it, "building · " .. dur(cur.to - os.time()))
-		elseif lv < Office.MB.lvMax then
-			B.b(it, (lv == 0 and "Build · " or "Upgrade · ") .. money(Office.BCost(k, lv)), function()
+			B.tag(it, ("🏗 Level %d in %s"):format(lv + 1, dur(cur.to - os.time())))
+		elseif lv >= Office.MB.lvMax then
+			B.tag(it, "Max level", true)
+		else
+			B.b(it, ("%s · %s · %s"):format(lv == 0 and "🏗 Build" or "⬆ Upgrade", money(Office.BCost(k, lv)), dur(Office.BTime(k, lv))), function()
 				ctx.act("office", "mbuild", k)
-			end, nil, not lead(s) or s.cash < Office.BCost(k, lv) or (not cur and used >= pl))
+			end, nil, not lead(s) or p.c ~= m.cty or s.cash < Office.BCost(k, lv) or need)
+			if need then
+				B.m(it, "Needs a free plot")
+			end
 		end
 	end
 end
@@ -19497,6 +19580,12 @@ function W.ad(body, ctx)
 		return math.floor(x * 100 + 0.5) .. "%"
 	end
 	B.m(body, ("Patriot batteries shoot down cruise missiles and cluster barrages before they land. Weapons of mass destruction can't be intercepted. Cities covered: %d%s · intercepts %d/%d%s"):format(v.cov, v.abroad > 0 and (" (" .. v.abroad .. " abroad)") or "", v.adsH, v.adsN, v.adsN > 0 and (" (" .. pc(v.adsH / v.adsN) .. ")") or ""))
+	do -- web 10365: base radar line
+		local rl = Office.BLv(s, "rad")
+		if rl > 0 then
+			B.m(body, ("📡 Base radar L%d: incoming strikes are spotted %ds earlier"):format(rl, 3 * rl))
+		end
+	end
 	local it = B.it(body)
 	B.head(it, "🚀 Interceptor charges", v.adc .. "/" .. AD.chg.max, v.adc > 0 and C.ink or C.redl)
 	B.m(it, "Every intercept attempt uses one charge. With 0 charges your batteries can't fire.")
@@ -21870,6 +21959,17 @@ local function finalize(s, ctx, A, fid, op, e, l, log)
 		s.cash += n0(op.hold) + (e.a or 0) + n0(e.v)
 		local h = s.iph[fid] or { q = 0, avg = 0, px = 0, at = 0, d0 = 0, dq = 0, dv = 0, ct = 0, tt = 0 }
 		s.iph[fid] = h
+		-- web ipoDiv 14051 / ipoTrade 14090: dividends and sale profit score for the weekly world event "tech"
+		local okB, B = pcall(function()
+			return require(script.Parent:WaitForChild("Bazaar"))
+		end)
+		if okB and type(B) == "table" and B.Score then
+			B.Score(s, "tech", n0(e.v))
+			local q = tonumber(op.q) or 0
+			if k ~= "col" and q < 0 then
+				B.Score(s, "tech", (n0(e.x) - n0(h.avg)) * -q)
+			end
+		end
 		if k ~= "col" then
 			local oq = math.max(0, e.q - op.q)
 			h.avg = op.q > 0 and (oq * h.avg + e.x * op.q) / math.max(1, e.q) or (e.q > 0 and h.avg or 0)
@@ -23140,8 +23240,10 @@ function I.Tick(s, log, ctx)
 							local inj = ok and Civil.Inj(s, "gov:" .. att)
 							local dm = I.AIM.hit * (I.CiOn(s) and I.C.ciDmg or 1) * (inj and 0.5 or 1)
 							table.insert(a.h, { city = ci, t = now, ["until"] = now + I.AIM.hitDays * DAY, dmg = dm })
-							if ok then
-								Civil.Claim(s, { k = "msl", who = "gov", n = att, amt = math.max(2e4, (ctx.inc or 0) * 0.5), ev = 0.55, txt = ("its missile hit your businesses in %s"):format(Data.Cities[ci].name) })
+							-- web crtMsl 13664: none while you are at war with the attacker; 30k × city size × your businesses there; one per attacker a day
+							local mw = s.pol and s.pol.mil and s.pol.mil.wars
+							if ok and not (type(mw) == "table" and mw[att]) then
+								Civil.Claim(s, { k = "msl", who = "gov", n = att, amt = 30000 * math.max(1, Data.Cities[ci].size or 1) * math.max(1, mine), ev = 0.6, txt = ("%s's missile hit your businesses in %s"):format(att, Data.Cities[ci].name), key = "ms" .. att .. math.floor(now / 3600) })
 							end
 							table.insert(log, ("🚀 %s's missile hit %s: your businesses there lose %d%% demand for a day"):format(att, Data.Cities[ci].name, math.floor(dm * 100 + 0.5)))
 						end
@@ -29168,7 +29270,7 @@ M.K = {
 M.DUST = { loss = 0.25, full = 5, clean = 0.2 } -- web MBDUST 15341
 M.AI = { max = 4, every = 2, grow = 2, b0 = 3, bMax = 40 } -- web MBAICFG 16024
 M.KS = { "hab", "lander", "green", "solar", "ice", "lab", "mast", "oxy", "food", "rover" } -- web Object.keys(MBK) without "ics"
-M.TF = { goal = 5e14, min = 1e10, ms = { 25, 50, 75, 100 } }
+M.TF = { goal = 5e14, min = 1e10, tiers = { 1e10, 1e11, 1e12, 1e13 }, ms = { 25, 50, 75, 100 } }
 local function money(n)
 	n = math.floor(n or 0)
 	for _, u in ipairs({ { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" } }) do
@@ -29309,6 +29411,32 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		m.ship = { at = os.time(), eta = os.time() + M.C.ship.days * H, from = from }
 		return true, ("👩‍🚀 Crew ship launched to Mars from %s: lands in %d hours"):format(Data.Cities[from] and Data.Cities[from].name or "?", M.C.ship.days)
 	end
+	-- web tfFund 14719: fixed tiers, refused once Mars is fully terraformed; companies fund too (no crew or government needed);
+	-- the Research station discount applies to a government only
+	if a == "tf" then
+		local amt = tonumber(x) or 0
+		if not table.find(M.TF.tiers, amt) then
+			return false, "Pick a funding tier"
+		end
+		if M.Pct(s) >= 100 then
+			return false, "Mars is fully terraformed"
+		end
+		if s.cash < amt then
+			return false, "Not enough cash: need " .. money(amt)
+		end
+		local pay = math.floor(amt * (1 - (gov and m.crew and M.Eco(s).lab or 0)) + 0.5)
+		local before = M.Pct(s)
+		s.cash -= pay
+		m.tf += amt
+		local after = M.Pct(s)
+		local ms = ""
+		for _, v in ipairs(M.TF.ms) do
+			if before < v and after >= v then
+				ms = (" · Mars reaches %d%% terraformed!"):format(v)
+			end
+		end
+		return true, ("🌍 Funded %s of terraforming (paid %s) · %.2f%%%s"):format(money(amt), money(pay), after, ms)
+	end
 	if not m.crew then
 		return false, "Mars is locked until your crew ship lands there"
 	end
@@ -29356,26 +29484,6 @@ function M.Act(s, a, x, inv, hasMars, gov, from)
 		s.cash -= c
 		b.lv = (b.lv or 1) + 1
 		return true, ("%s %s upgraded to level %d"):format(M.K[x][2], M.K[x][1], b.lv)
-	elseif a == "tf" then
-		local amt = tonumber(x) or 0
-		if amt < M.TF.min then
-			return false, "Minimum funding is " .. money(M.TF.min)
-		end
-		local pay = math.floor(amt * (1 - M.Eco(s).lab))
-		if s.cash < pay then
-			return false, "You need " .. money(pay)
-		end
-		local before = M.Pct(s)
-		s.cash -= pay
-		m.tf += amt
-		local after = M.Pct(s)
-		local ms = ""
-		for _, v in ipairs(M.TF.ms) do
-			if before < v and after >= v then
-				ms = (" · Mars reaches %d%% terraformed!"):format(v)
-			end
-		end
-		return true, ("🌍 Funded %s of terraforming (paid %s) · %.2f%%%s"):format(money(amt), money(pay), after, ms)
 	end
 	return false, "Unknown action"
 end
@@ -30869,7 +30977,12 @@ Off.O = {
 	{ n = "Minister", nw = 15e6, cost = 250e3, win = 0.45, pay = 1200 },
 	{ n = "👑 Leader", nw = 75e6, cost = 1.5e6, win = 0.35, pay = 6000 },
 }
-Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600 }
+Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3 }
+-- web ELCFG.land / landWin (7186): 80+ campaign support is a landslide
+Off.LAND, Off.LANDWIN = 80, 0.85
+local function jailed(s)
+	return s.jail ~= nil and (tonumber(s.jail["until"]) or 0) > os.time()
+end
 Off.MB = {
 	fee = 500e6, lvMax = 10, lvG = 1.6,
 	order = { "bar", "air", "sil", "rad", "pat", "dep", "lab" },
@@ -30980,6 +31093,9 @@ function Off.Campaign(s, k, nw, now)
 	if not Off.O[r] then
 		return false, "You already hold the top office"
 	end
+	if jailed(s) then
+		return false, "You can't campaign from prison"
+	end
 	if s.trip then
 		return false, "Finish your trip first"
 	end
@@ -31073,11 +31189,13 @@ end
 -- One real hour: salary, approval drift, removal, Leaders run their government and keep their tax rate.
 function Off.Hour(s, log)
 	local p = s.pol
+	Off.BaseTick(s, log) -- web mbaTick runs every tick: a build finishes even out of office
 	if not p or p.r < 1 then
 		return
 	end
 	s.cash += Off.Pay(s)
-	p.appr = math.clamp(p.appr + Off.C.apprDrift + (math.random() - 0.5) * Off.C.apprNoise, 0, 95)
+	-- web polHour 7414: apprJail −3 an hour in prison
+	p.appr = math.clamp(p.appr + Off.C.apprDrift + (math.random() - 0.5) * Off.C.apprNoise + (jailed(s) and Off.C.apprJail or 0), 0, 95)
 	if s.devp then -- dev account: always 100% approval (web dev immunity)
 		p.appr = 100
 		G().G(s, p.c).appr = 100
@@ -31088,7 +31206,7 @@ function Off.Hour(s, log)
 		table.insert(log, "Politics: approval collapsed, you were removed as " .. o)
 	elseif Off.Leader(s) then
 		local g = G().G(s, p.c)
-		if not g.ctrl then
+		if not g.ctrl and G().CanLead(s) then -- web polHour 7417: not before the exposure cooldown (exCd)
 			g.ctrl, g.polCtrl = true, true
 			table.insert(log, "Politics: as Leader you now run the government of " .. p.c)
 		end
@@ -31096,7 +31214,6 @@ function Off.Hour(s, log)
 			g.laws.tax = p.tax
 		end
 	end
-	Off.BaseTick(s, log)
 end
 
 -- Military base ------------------------------------------------------------------
@@ -31279,6 +31396,9 @@ function Off.Act(s, a, x, nw, isDev)
 		if not Gov.SCALE[n or ""] then
 			return false, "Pick a country"
 		end
+		if jailed(s) then -- web polRun 7220
+			return false, "You can't campaign from prison"
+		end
 		if not isDev and now < p.cd then
 			return false, ("Campaign cooldown: %d min"):format(math.ceil((p.cd - now) / 60))
 		end
@@ -31289,22 +31409,27 @@ function Off.Act(s, a, x, nw, isDev)
 		if s.cash < cost then
 			return false, "Campaign costs " .. money(cost)
 		end
-		local ch = isDev and 1 or Off.Chance(s, r, n, nw)
-		s.cash -= cost
-		-- web polRun: campaign support is spent on the race (cleared on a win, zeroed on a loss)
+		-- web polRun 7229: campaign support is spent on the race (cleared on a win, zeroed on a loss);
+		-- a landslide (support >= ELCFG.land) wins at least landWin and a loss keeps half the support with no cooldown
 		local camp = type(p.camp) == "table" and p.camp.c == n and p.camp.r == r and p.camp or nil
+		local land = camp ~= nil and (tonumber(camp.sup) or 0) >= Off.LAND
+		local ch = isDev and 1 or (land and math.max(Off.LANDWIN, Off.Chance(s, r, n, nw)) or Off.Chance(s, r, n, nw))
+		s.cash -= cost
 		if math.random() < ch then
 			p.camp = nil
 			p.r, p.c, p.since = r, n, now
 			p.appr = math.max(r > 1 and p.appr or 0, Off.C.apprStart)
 			return true, ("You won! You are now %s of %s"):format(O.n, n)
 		end
-		if camp then
-			camp.sup = 0
-		end
-		if p.r < 1 then
-			p.cd = now + Off.C.loseCd
+		if land then
+			camp.sup = math.floor(camp.sup / 2 + 0.5)
 		else
+			p.cd = now + Off.C.loseCd
+			if camp then
+				camp.sup = 0
+			end
+		end
+		if p.r >= 1 then
 			p.appr = math.max(0, p.appr - 5)
 		end
 		return false, ("You lost the race for %s of %s (%d%% chance)"):format(O.n, n, math.floor(ch * 100 + 0.5))
@@ -33767,6 +33892,15 @@ function M.S(s)
 	s.pmk = a
 	return a
 end
+-- web oxLog (14814): the last 20 ore trades (sold / bought) for the Recent trades card
+function M.OxLog(s, d, g, q, v, who, now)
+	local A = M.S(s)
+	A.oxh = type(A.oxh) == "table" and A.oxh or {}
+	table.insert(A.oxh, 1, { d = d, g = g, q = math.floor(tonumber(q) or 0), v = math.floor((tonumber(v) or 0) + 0.5), n = string.sub(tostring(who or "a player"), 1, 20), t = now })
+	while #A.oxh > 20 do
+		table.remove(A.oxh)
+	end
+end
 function M.Key(kind, id)
 	return tostring(kind) .. ":" .. tostring(id)
 end
@@ -34433,6 +34567,9 @@ function M._got(s, ctx, st, A, sid)
 	if b.g == "fuel" or b.g == "oil" then
 		M.EvHook(s, "Bought", b.g, tonumber(b.amt) or 0)
 	end
+	if b.k == "ore" then
+		M.OxLog(s, "bought", b.g, b.q, b.amt, b.sn, ctx.now)
+	end
 	A.out[sid] = { id = sid, k = b.k, key = b.key, to = b.to, f = ctx.uid, fn = string.sub(tostring(ctx.name or "Tycoon"), 1, 20), c = b.c, g = b.g, q = b.q, px = b.px, amt = b.amt, t = ctx.now }
 	ctx.dirty = true
 	return msg
@@ -34513,6 +34650,9 @@ local function paySale(s, ctx, A, sid, key, q, amt, who, c, g, log, kind)
 		c, g = e.c, e.g
 	end
 	who = string.sub(tostring(who or "A player"), 1, 20)
+	if kind == "ore" then
+		M.OxLog(s, "sold", g, q, net, who, ctx.now)
+	end
 	local fee = M.FEES[kind] or 0
 	table.insert(log, ("%s %s bought %s %s from you%s: +%s%s"):format(M.ICON[kind] or "🛒", who, gq(q), lower(ctx, g), c and (" in " .. cname(ctx, c)) or "", money(net), fee > 0 and (" after the %d%% fee"):format(math.floor(fee * 100 + 0.5)) or ""))
 	return true
@@ -35281,6 +35421,15 @@ local function toTab(body, kit, n, s, me, D, kind)
 	end
 	if kind == "ore" then
 		listOreUI(body, kit, n, s, D, why)
+		-- web ore exchange card (14871): recent trades
+		local h = type(s.pmk) == "table" and type(s.pmk.oxh) == "table" and s.pmk.oxh or {}
+		kit.section(body, "Recent trades", n + 900)
+		if #h == 0 then
+			kit.text(body, "No ore trades yet.", 12, kit.T.muted, kit.SANS, n + 901)
+		end
+		for i, x in ipairs(h) do
+			kit.text(body, ("%s %s %s %s %s · %s"):format(x.d == "sold" and "📤 Sold" or "📥 Bought", gq(x.q), D.Goods[x.g] and string.lower(D.Goods[x.g].name) or tostring(x.g), x.d == "sold" and "to" or "from", esc(tostring(x.n)), money(x.v)), 12, kit.T.ink, kit.SANS, n + 901 + i)
+		end
 	else
 		listFuelUI(body, kit, n, s, D)
 	end
@@ -36577,6 +36726,14 @@ function P.Act(s, ctx, a, x, y)
 		local sold = round(P.Val(s, h) * (1 - FL.fee) - (h.owe or 0))
 		local pr = sold - h.paid
 		s.cash += sold
+		-- web 2706: a flip profit scores for the Construction Boom when the house was bought after the event started (wevFlipOK 13773)
+		if pr > 0 then
+			local okB, B = pcall(require, Shared:WaitForChild("Bazaar"))
+			local c = okB and B.EvCur and B.EvCur()
+			if c and c.e.k == "build" and (tonumber(h.at) or 0) >= c.t0 then
+				B.Score(s, "build", pr)
+			end
+		end
 		table.remove(f.own, i)
 		f.n += 1
 		f.pr += pr
@@ -37148,7 +37305,7 @@ function Research.State(s, t, dev)
 	if t.need and Research.Need(s, t.key) ~= "" then
 		return "need"
 	end
-	if (t.tier == 3 or t.tier == 4) and not (s.rpermit or require(script.Parent:WaitForChild("Gov")).RPermit(s)) then
+	if (t.tier == 3 or t.tier == 4) and not (s.rpermit or require(script.Parent:WaitForChild("Gov")).RPermit(s, dev)) then
 		return "lic"
 	end
 	return "open"
@@ -37415,6 +37572,21 @@ end
 function Retail.BuyoutCost(c, s)
 	return math.floor(30000 * Retail.PRICE[c.size or 3] * (1 + (s.days or 0) / 40) + 0.5)
 end
+-- web rivalSeed / rivalOld / rvk (730)
+function Retail.RivalSeed(i)
+	return math.floor(Retail.RIVALS[i].cap * 1e9 + 0.5)
+end
+function Retail.Rvk(i)
+	return Retail.RivalSeed(i) / math.floor(5000 * math.sqrt(Retail.RIVALS[i].cap) + 0.5)
+end
+-- web expansion cap (simDay 4078): min(RIVAL_MAXC, 5 + floor(nw / rvk / 120000)) cities
+function Retail.RivalCap(r, i)
+	return math.min(Retail.RIVAL_MAXC, 5 + math.floor(r.nw / Retail.Rvk(i) / 120000))
+end
+-- web buyout (1200): the rival's net worth drops by cost × 0.5 × rvk, never under 35% of its seed
+function Retail.RivalBuyout(r, i, k)
+	r.nw = math.max(Retail.RivalSeed(i) * 0.35, r.nw - k * 0.5 * Retail.Rvk(i))
+end
 function Retail.RivalHour(s)
 	local log = {}
 	local owned = {}
@@ -37422,8 +37594,8 @@ function Retail.RivalHour(s)
 		owned[x.city] = true
 	end
 	for i, r in ipairs(Retail.Rivals(s)) do
-		r.nw = math.min(1e14, r.nw * (1.001 + math.random() * 0.003))
-		if math.random() < 0.06 and #r.cities < Retail.RIVAL_MAXC then
+		r.nw = math.min(1e14, math.floor(r.nw * (1.001 + math.random() * 0.003) + 2000 * Retail.Rvk(i) + 0.5)) -- web simDay 4077
+		if math.random() < 0.06 and #r.cities < Retail.RivalCap(r, i) then
 			local has = {}
 			for _, x in ipairs(r.cities) do
 				has[x] = true
@@ -39855,6 +40027,7 @@ function Sites.Install(handlers)
 		end
 		s.cash -= k
 		table.remove(r.cities, at)
+		Retail.RivalBuyout(r, tonumber(idx), k)
 		return true, ("Bought out %s in %s"):format(Retail.RIVALS[tonumber(idx)].n, c.name)
 	end
 	function handlers.leaseland(player, s, cityIndex, zone, size)
@@ -40165,12 +40338,12 @@ return Sites
 -- Moon colonies and the Space manager live in Colony.lua, the Mars base in Mars.lua; the Space phone shows the mission
 -- control panel (launch rate, next launch ETA, AI program cadence, upcoming and recent AI launches).
 -- Not ported yet: the full mission control window (web spOpen/spDraw tabs, Fleet orbit table, Player space programs card),
--- the Mars civilisation −1% failure cut in SP.Fail, the spaceport power bonus (web s.pw, no power grid in Roblox).
+-- the spaceport power bonus (web s.pw, no power grid in Roblox).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 
 local SP = {}
-SP.C = { fail = 0.03, navCut = 0.005, navMax = 4, life = 200, comms = 2000, eo = 4, cap = 120 }
+SP.C = { fail = 0.03, navCut = 0.005, navMax = 4, marsCut = 0.01, life = 200, comms = 2000, eo = 4, cap = 120 }
 SP.T = {
 	comms = { "Comms", "📡", "+0.5% demand (like every satellite) and $2,000/hr data fees at full health" },
 	eo = { "Earth observation", "🌍", "+4 research points/hr at full health" },
@@ -40186,9 +40359,24 @@ local function money(n)
 	local s = tostring(math.abs(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
 	return (n < 0 and "-$" or "$") .. s
 end
+-- web SP() 14322: the fleet list matches s.sats (padded with old comms satellites, cut back when sats is lower)
 function SP.S(s)
 	s.space = s.space or { fl = {}, log = {}, seq = 0, inc = 0 }
-	return s.space
+	local sp = s.space
+	sp.fl = type(sp.fl) == "table" and sp.fl or {}
+	sp.seq = tonumber(sp.seq) or 0
+	local n = tonumber(s.sats) or 0
+	n = (n == n and n < math.huge) and math.clamp(math.floor(n), 0, SP.C.cap) or 0
+	while #sp.fl < n do
+		sp.seq += 1
+		table.insert(sp.fl, { id = sp.seq, t = "comms", at = os.time(), old = 1 })
+	end
+	if #sp.fl > n and n < SP.C.cap then
+		for i = #sp.fl, n + 1, -1 do
+			sp.fl[i] = nil
+		end
+	end
+	return sp
 end
 function SP.Hp(x, now)
 	return math.clamp(100 - ((now or os.time()) - (x.at or 0)) / 3600 * 100 / SP.C.life, 0, 100)
@@ -40203,7 +40391,10 @@ function SP.Cnt(s, t)
 	return n
 end
 function SP.Fail(s)
-	return math.max(0, SP.C.fail - SP.C.navCut * math.min(SP.C.navMax, SP.Cnt(s, "nav")))
+	-- web spFail 14329: −1% with Mars Civilization
+	local okR, R = pcall(require, Shared:WaitForChild("Research"))
+	local mars = okR and R.Has and R.Has(s, "marsciv")
+	return math.max(0, SP.C.fail - SP.C.navCut * math.min(SP.C.navMax, SP.Cnt(s, "nav")) - (mars and SP.C.marsCut or 0))
 end
 -- +0.5% demand per satellite, capped at +50% (web profit() bonus)
 function SP.Demand(s)
@@ -40265,10 +40456,28 @@ function SP.Launch(s, ci, ty, inv, hasTech, isDev)
 	end
 	return false, isDev and "💥 Launch failed (dev account: the rocket is refunded)" or ("💥 Launch failed over %s. The rocket and payload were lost"):format(c.name)
 end
-function SP.Deorbit(s, id)
+-- rep = Replace (web spDeorbit(id, 1) 14347): deorbit and launch the same type from the first spaceport with a launch ready
+function SP.Deorbit(s, id, rep, hasTech, isDev)
 	local sp = SP.S(s)
 	for i, x in ipairs(sp.fl) do
 		if x.id == tonumber(id) then
+			if rep then
+				if not hasTech then
+					return false, "Research Launch complex first"
+				end
+				local port
+				for _, p in ipairs(SP.Ports(s)) do
+					if p.st.launches >= 1 and not port then
+						port = p
+					end
+				end
+				if not port then
+					return false, "No spaceport has a launch ready to replace it"
+				end
+				table.remove(sp.fl, i)
+				s.sats = math.max(0, math.min(SP.C.cap, s.sats or 0) - 1)
+				return SP.Launch(s, port.c, x.t, s.inv[tostring(port.c)], hasTech, isDev)
+			end
 			table.remove(sp.fl, i)
 			s.sats = math.max(0, (s.sats or 0) - 1)
 			return true, ("🛰 %s satellite #%d deorbited"):format(SP.T[x.t][1], x.id)
@@ -42545,6 +42754,11 @@ return UG
 -- Not ported: the shared online tension board, the World War itself (web WWCFG/wwarDay), arrests, the living-war map drawing (wlDraw*, wlMarch).
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
+-- web lawRisk() (Underground.LawRisk), loaded lazily
+local function lawRisk(s)
+	local ok, UG = pcall(require, Shared:WaitForChild("Underground"))
+	return ok and UG.LawRisk and UG.LawRisk(s) or 1
+end
 
 local War = {}
 War.L = { [0] = "Calm", "Tension", "Sanctions", "Border clashes", "War" }
@@ -42828,7 +43042,7 @@ function War.SupDay(s, log)
 			ended = ("Peace between %s and %s: reconstruction bonus %s"):format(c.n, c.o, money(v))
 		else
 			v = math.floor(c.amt * (w.l >= 4 and War.SUP.r4 or w.l >= 3 and War.SUP.r3 or 0) + 0.5)
-			if w.l >= 4 and math.random() < War.SUP.risk then
+			if w.l >= 4 and math.random() < War.SUP.risk * lawRisk(s) then
 				local f = math.floor(c.amt * War.SUP.fine + 0.5)
 				s.cash -= f
 				table.insert(log, ("Politics: war profiteering probe: fined %s over your %s contract"):format(money(f), c.n))
@@ -43205,10 +43419,12 @@ function War.Act(s, a, id, side, isDev)
 			msg = "Talks collapsed"
 		end
 	elseif a == "arms" then
-		if not isDev and math.random() < 0.12 then
+		if not isDev and math.random() < 0.12 * lawRisk(s) then -- web warAct 4636: × lawRisk, arrest for arms trafficking (36 h)
 			local f = cst * 3
 			s.cash -= f
-			return false, ("Arms dealing exposed: fined %s"):format(money(f))
+			local c = require(Shared:WaitForChild("Gov")).Cap(w.a)
+			local jail = c and require(Shared:WaitForChild("Underground")).Arrest(s, "arms trafficking", 36, c, true, isDev)
+			return false, ("Arms dealing exposed: fined %s%s"):format(money(f), jail and ". Arrested for arms trafficking" or "")
 		end
 		s.cash += cst * 1.6
 		if w.l < 4 and math.random() < 0.6 then
@@ -45814,7 +46030,7 @@ function handlers.space(player, s, a, x, y)
 		local ci = tonumber(x)
 		return Space.Launch(s, ci, y, ci and Fleet.Inv(s, ci), Research.Has(s, "spaceport"), Economy.IsDev(player))
 	elseif a == "deorbit" then
-		return Space.Deorbit(s, x)
+		return Space.Deorbit(s, x, y == "rep", Research.Has(s, "spaceport"), Economy.IsDev(player))
 	end
 	return false, "Unknown action"
 end
@@ -49034,9 +49250,11 @@ function MapTiles.LandmarkPos(city, lm)
 	local x, z = (lx - cx) * metres, (ly - cy) * metres
 	local dx, dy = math.floor(lx) - math.floor(cx), math.floor(ly) - math.floor(cy)
 	if math.abs(dx) <= RADIUS and math.abs(dy) <= RADIUS then
-		-- inside the 3x3 tiles, away from the ground's edge
-		local half = metres * (2 * RADIUS + 1) / 2
-		return x, z, math.abs(x) < half - 60 and math.abs(z) < half - 60, nil
+		-- inside the 3x3 tiles, away from the ground's edge: the tiles run from floor(c) - RADIUS to floor(c) + RADIUS + 1,
+		-- so the ground is not centred on the city (TODO.md:197)
+		local x0, x1 = (math.floor(cx) - RADIUS - cx) * metres, (math.floor(cx) + RADIUS + 1 - cx) * metres
+		local z0, z1 = (math.floor(cy) - RADIUS - cy) * metres, (math.floor(cy) + RADIUS + 1 - cy) * metres
+		return x, z, x > x0 + 60 and x < x1 - 60 and z > z0 + 60 and z < z1 - 60, nil
 	end
 	if math.abs(dx) <= LM_RING and math.abs(dy) <= LM_RING then
 		return x, z, true, { dx, dy }
@@ -52959,7 +53177,11 @@ local function renderPhone(target, appKey, plain)
 				n += 1
 				local r = row(body, n)
 				text(r, ("#%d %s %s · health %d%%"):format(x.id, Space.T[x.t][2], Space.T[x.t][1], math.floor(Space.Hp(x))), 13, T.ink, SANS, 1)
-				pill(buttonRow(r, 2), "Deorbit", "ghost", function()
+				local br = buttonRow(r, 2)
+				pill(br, "Replace", "ghost", function()
+					act("space", "deorbit", x.id, "rep")
+				end)
+				pill(br, "Deorbit", "ghost", function()
 					act("space", "deorbit", x.id)
 				end)
 			end
@@ -53206,11 +53428,15 @@ local function renderPhone(target, appKey, plain)
 							pill(br, "Demolish (50%)", "ghost", function() act("mars", "demo", k) end)
 						end
 					end
-					n += 1
-					local rt = row(body, n)
-					text(rt, ("🌍 Terraforming %.2f%% · funded %s of %s%s"):format(Mars.Pct(state), money(mb.tf), money(Mars.TF.goal), e.lab > 0 and (" · " .. math.floor(e.lab * 100) .. "% lab discount") or ""), 12, T.ink, SANS, 1)
+				end
+				-- terraforming: any company can fund (web tfFund), the lab discount needs your base
+				n += 1
+				local rt = row(body, n)
+				local lab = mb.crew and Mars.Eco(state).lab or 0
+				text(rt, ("🌍 Terraforming %.2f%% · funded %s of %s%s"):format(Mars.Pct(state), money(mb.tf), money(Mars.TF.goal), lab > 0 and (" · " .. math.floor(lab * 100) .. "% lab discount") or ""), 12, T.ink, SANS, 1)
+				if Mars.Pct(state) < 100 then
 					local bt = buttonRow(rt, 2)
-					for _, v in ipairs({ 1e10, 1e11, 1e12, 1e13 }) do
+					for _, v in ipairs(Mars.TF.tiers) do
 						pill(bt, "Fund " .. money(v), "solid", function() act("mars", "tf", v) end)
 					end
 				end

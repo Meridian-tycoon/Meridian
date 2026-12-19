@@ -63,7 +63,7 @@ if type(D.TechGive) ~= "function" or type(D.RtMul) ~= "function" or type(D.Spd) 
 end
 
 local function save(cash)
-	local s = { cash = cash or 1e15, deep = { lv = 5, gx = 4, ut = clock, dt = clock, sys = {}, sp = {}, ships = {}, op = {}, pr = {}, pc = {}, sid = 0 } }
+	local s = { cash = cash or 1e15, tech = { deepspace = true, spacewar = true }, deep = { lv = 5, gx = 4, ut = clock, dt = clock, sys = {}, sp = {}, ships = {}, op = {}, pr = {}, pc = {}, sid = 0 } }
 	for id in pairs(D.BY) do
 		s.deep.sys[tostring(id)] = 1
 	end
@@ -327,6 +327,36 @@ do
 	hit(s, "gas")
 	check("gas: a doomsday vault holds (as a nuke), Air One not scrambled", #asked == 3)
 	Stubs.Travel = nil
+end
+
+-- wave 3: ship rules (web shpWhy 16429, alAtk 16710): Deep Space research, Space Warfare for warships and attacks, berths = station level
+do
+	local s = save()
+	s.tech = {}
+	local ok, msg = D.Act(s, ctx(), "ship", "s")
+	check("ship needs deepspace", not ok and msg == "Needs the Deep Space research", msg)
+	s.tech.deepspace = true
+	ok, msg = D.Act(s, ctx(), "ship", "w")
+	check("warship needs spacewar", not ok and msg == "Needs the Space Warfare research", msg)
+	ok = D.Act(s, ctx(), "ship", "s")
+	check("scout with deepspace", ok)
+	local g = D.S(s)
+	for i = #g.ships + 1, g.lv do
+		D.Act(s, ctx(), "ship", "f")
+	end
+	check("berths = station level", #g.ships == g.lv, #g.ships)
+	ok, msg = D.Act(s, ctx(), "ship", "s")
+	check("berths full", not ok and msg:find("berths full", 1, true) ~= nil, msg)
+	g.sp["1"] = { c = true, st = 0 }
+	table.insert(g.ships, { id = 99, k = "w", n = "War 99", loc = sysOf(1) })
+	ok, msg = D.Act(s, ctx(), "attack", 99)
+	check("attack needs spacewar", not ok and msg == "Needs the Space Warfare research", msg)
+end
+-- gate message shows the real days with the drive tech (TODO.md:144)
+do
+	local s = save()
+	D.S(s).tech = { wd = 2 }
+	check("gate days use D.Spd", D.Spd(s) == 1.5)
 end
 
 print(("deep: %d passed, %d failed"):format(pass, fail))

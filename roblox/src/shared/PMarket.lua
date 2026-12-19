@@ -149,6 +149,15 @@ function M.S(s)
 	s.pmk = a
 	return a
 end
+-- web oxLog (14814): the last 20 ore trades (sold / bought) for the Recent trades card
+function M.OxLog(s, d, g, q, v, who, now)
+	local A = M.S(s)
+	A.oxh = type(A.oxh) == "table" and A.oxh or {}
+	table.insert(A.oxh, 1, { d = d, g = g, q = math.floor(tonumber(q) or 0), v = math.floor((tonumber(v) or 0) + 0.5), n = string.sub(tostring(who or "a player"), 1, 20), t = now })
+	while #A.oxh > 20 do
+		table.remove(A.oxh)
+	end
+end
 function M.Key(kind, id)
 	return tostring(kind) .. ":" .. tostring(id)
 end
@@ -815,6 +824,9 @@ function M._got(s, ctx, st, A, sid)
 	if b.g == "fuel" or b.g == "oil" then
 		M.EvHook(s, "Bought", b.g, tonumber(b.amt) or 0)
 	end
+	if b.k == "ore" then
+		M.OxLog(s, "bought", b.g, b.q, b.amt, b.sn, ctx.now)
+	end
 	A.out[sid] = { id = sid, k = b.k, key = b.key, to = b.to, f = ctx.uid, fn = string.sub(tostring(ctx.name or "Tycoon"), 1, 20), c = b.c, g = b.g, q = b.q, px = b.px, amt = b.amt, t = ctx.now }
 	ctx.dirty = true
 	return msg
@@ -895,6 +907,9 @@ local function paySale(s, ctx, A, sid, key, q, amt, who, c, g, log, kind)
 		c, g = e.c, e.g
 	end
 	who = string.sub(tostring(who or "A player"), 1, 20)
+	if kind == "ore" then
+		M.OxLog(s, "sold", g, q, net, who, ctx.now)
+	end
 	local fee = M.FEES[kind] or 0
 	table.insert(log, ("%s %s bought %s %s from you%s: +%s%s"):format(M.ICON[kind] or "🛒", who, gq(q), lower(ctx, g), c and (" in " .. cname(ctx, c)) or "", money(net), fee > 0 and (" after the %d%% fee"):format(math.floor(fee * 100 + 0.5)) or ""))
 	return true
@@ -1663,6 +1678,15 @@ local function toTab(body, kit, n, s, me, D, kind)
 	end
 	if kind == "ore" then
 		listOreUI(body, kit, n, s, D, why)
+		-- web ore exchange card (14871): recent trades
+		local h = type(s.pmk) == "table" and type(s.pmk.oxh) == "table" and s.pmk.oxh or {}
+		kit.section(body, "Recent trades", n + 900)
+		if #h == 0 then
+			kit.text(body, "No ore trades yet.", 12, kit.T.muted, kit.SANS, n + 901)
+		end
+		for i, x in ipairs(h) do
+			kit.text(body, ("%s %s %s %s %s · %s"):format(x.d == "sold" and "📤 Sold" or "📥 Bought", gq(x.q), D.Goods[x.g] and string.lower(D.Goods[x.g].name) or tostring(x.g), x.d == "sold" and "to" or "from", esc(tostring(x.n)), money(x.v)), 12, kit.T.ink, kit.SANS, n + 901 + i)
+		end
 	else
 		listFuelUI(body, kit, n, s, D)
 	end

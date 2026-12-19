@@ -768,6 +768,9 @@ function W.mba(body, ctx)
 			B.pk(right, z[2] .. " land", ("%d%s km → %d plots"):format(i > 1 and Office.MB.sz[i - 1][1] or Office.MB.minKm, z[1] < 1e8 and ("–" .. z[1]) or "+", z[3]))
 		end
 		B.pk(right, "Siting fee", money(Office.MB.fee))
+		if not lead(s) then
+			B.m(right, "Only a Leader can site the base.")
+		end
 		B.txt(right, "Country · " .. p.c, 13, C.ink, BOLD)
 		local sites = Office.Sites(p.c)
 		local byCity, order = {}, {}
@@ -805,7 +808,11 @@ function W.mba(body, ctx)
 	end
 	B.txt(right, ("🏰 %s base"):format(m.cty), 14, C.ink, BOLD)
 	B.m(right, p.c == m.cty and "Your base is active." or ("Inactive: you no longer govern %s."):format(m.cty))
-	B.pk(right, "Land", ("%s%s · %d/%d plots cleared · %d built"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or "", pl, cap, used))
+	B.pk(right, "Land", ("%s%s"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or ""))
+	B.pk(right, "Plots", ("%d built / %d cleared / %d max"):format(used, pl, cap)) -- web PCW.mba summary 15736
+	B.pk(right, "Research points", ("%d/day from the lab"):format(math.floor(Office.BaseRP(s))))
+	B.pk(right, "Treasury", money(s.cash or 0))
+	B.m(right, ("🏢 Command Post (free, does not use a plot). Each building takes one plot and levels 1–%d; cost ×%s per level."):format(Office.MB.lvMax, tostring(Office.MB.lvG)))
 	do -- web mbaView: go and see the base (client-side 3D view, nothing saved or sent)
 		local okB, BV = pcall(require, Shared:WaitForChild("BaseView"))
 		local can, why = false, nil
@@ -833,14 +840,24 @@ function W.mba(body, ctx)
 		local Bd, cur = Office.MB.b[k], m.b[k]
 		local lv = cur and cur.lv or 0
 		local it = B.it(right)
-		B.head(it, ("%s %s"):format(Bd.i, Bd.n), "L" .. lv)
-		B.txt(it, Bd.fx:format(Bd.k * math.max(1, lv), (Bd.k2 or 0) * math.max(1, lv)), 12, C.mut)
+		-- web PCW.mba card (15731-15734): Lv x/10, "Not built", Next, build countdown, Max level, Needs a free plot, build time
+		B.head(it, ("%s %s"):format(Bd.i, Bd.n), ("Lv %d/%d"):format(lv, Office.MB.lvMax))
+		B.txt(it, lv > 0 and Bd.fx:format(Bd.k * lv, (Bd.k2 or 0) * lv) or "Not built", 12, C.mut)
+		if lv < Office.MB.lvMax then
+			B.txt(it, "Next: " .. Bd.fx:format(Bd.k * (lv + 1), (Bd.k2 or 0) * (lv + 1)), 11, C.mut)
+		end
+		local need = not cur and used >= pl
 		if cur and cur.to then
-			B.tag(it, "building · " .. dur(cur.to - os.time()))
-		elseif lv < Office.MB.lvMax then
-			B.b(it, (lv == 0 and "Build · " or "Upgrade · ") .. money(Office.BCost(k, lv)), function()
+			B.tag(it, ("🏗 Level %d in %s"):format(lv + 1, dur(cur.to - os.time())))
+		elseif lv >= Office.MB.lvMax then
+			B.tag(it, "Max level", true)
+		else
+			B.b(it, ("%s · %s · %s"):format(lv == 0 and "🏗 Build" or "⬆ Upgrade", money(Office.BCost(k, lv)), dur(Office.BTime(k, lv))), function()
 				ctx.act("office", "mbuild", k)
-			end, nil, not lead(s) or s.cash < Office.BCost(k, lv) or (not cur and used >= pl))
+			end, nil, not lead(s) or p.c ~= m.cty or s.cash < Office.BCost(k, lv) or need)
+			if need then
+				B.m(it, "Needs a free plot")
+			end
 		end
 	end
 end
@@ -1089,6 +1106,12 @@ function W.ad(body, ctx)
 		return math.floor(x * 100 + 0.5) .. "%"
 	end
 	B.m(body, ("Patriot batteries shoot down cruise missiles and cluster barrages before they land. Weapons of mass destruction can't be intercepted. Cities covered: %d%s · intercepts %d/%d%s"):format(v.cov, v.abroad > 0 and (" (" .. v.abroad .. " abroad)") or "", v.adsH, v.adsN, v.adsN > 0 and (" (" .. pc(v.adsH / v.adsN) .. ")") or ""))
+	do -- web 10365: base radar line
+		local rl = Office.BLv(s, "rad")
+		if rl > 0 then
+			B.m(body, ("📡 Base radar L%d: incoming strikes are spotted %ds earlier"):format(rl, 3 * rl))
+		end
+	end
 	local it = B.it(body)
 	B.head(it, "🚀 Interceptor charges", v.adc .. "/" .. AD.chg.max, v.adc > 0 and C.ink or C.redl)
 	B.m(it, "Every intercept attempt uses one charge. With 0 charges your batteries can't fire.")

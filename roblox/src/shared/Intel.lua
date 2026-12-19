@@ -433,8 +433,10 @@ function I.Tick(s, log, ctx)
 							local inj = ok and Civil.Inj(s, "gov:" .. att)
 							local dm = I.AIM.hit * (I.CiOn(s) and I.C.ciDmg or 1) * (inj and 0.5 or 1)
 							table.insert(a.h, { city = ci, t = now, ["until"] = now + I.AIM.hitDays * DAY, dmg = dm })
-							if ok then
-								Civil.Claim(s, { k = "msl", who = "gov", n = att, amt = math.max(2e4, (ctx.inc or 0) * 0.5), ev = 0.55, txt = ("its missile hit your businesses in %s"):format(Data.Cities[ci].name) })
+							-- web crtMsl 13664: none while you are at war with the attacker; 30k × city size × your businesses there; one per attacker a day
+							local mw = s.pol and s.pol.mil and s.pol.mil.wars
+							if ok and not (type(mw) == "table" and mw[att]) then
+								Civil.Claim(s, { k = "msl", who = "gov", n = att, amt = 30000 * math.max(1, Data.Cities[ci].size or 1) * math.max(1, mine), ev = 0.6, txt = ("%s's missile hit your businesses in %s"):format(att, Data.Cities[ci].name), key = "ms" .. att .. math.floor(now / 3600) })
 							end
 							table.insert(log, ("🚀 %s's missile hit %s: your businesses there lose %d%% demand for a day"):format(att, Data.Cities[ci].name, math.floor(dm * 100 + 0.5)))
 						end

@@ -204,6 +204,9 @@ function D.Invade(s, w, by, log)
 	w.inv = 1
 	local t = ("WARNING: %s masses troops on %s's border. Invasion in %d days: fund talks, rally defences, build an army"):format(by, n, D.INV.warn)
 	say(s, t, log, true)
+	-- web dipInvade 5510: bunker hint
+	local lv = type(s.bunk) == "table" and tonumber(s.bunk.lv) or 0
+	table.insert(log, ("⚠ War is coming to %s: %s"):format(n, lv > 0 and "know the way to your bunker" or "consider building a bunker (Gov › Bunker)"))
 	return true
 end
 -- web dipFall: the invader takes your country. Cash levy, the country is ruled by the invader, you lose office (not the dev account).

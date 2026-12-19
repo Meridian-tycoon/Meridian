@@ -867,7 +867,7 @@ function D.exch(body, ctx)
 		lbl(fc, ("Base fees: %s/hr × market activity (busier on big-move days)."):format(money(Exchange.C.base)), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 		local mc = card(R, "Manager")
 		if st.mgr then
-			item(mc, "👔 On duty", ("+25%% fee income · salary %s/hr"):format(money(st.mgrSal)), "Let go", function()
+			item(mc, "👔 On duty", ("+%d%% fee income (level %d) · salary %s/hr"):format(math.floor((Exchange.Boost(s) - 1) * 100 + 0.5), Exchange.MgrLv(s), money(st.mgrSal)), "Let go", function()
 				ctx.act("exch", "fire")
 			end, "red")
 		else

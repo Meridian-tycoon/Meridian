@@ -140,6 +140,21 @@ end
 function Retail.BuyoutCost(c, s)
 	return math.floor(30000 * Retail.PRICE[c.size or 3] * (1 + (s.days or 0) / 40) + 0.5)
 end
+-- web rivalSeed / rivalOld / rvk (730)
+function Retail.RivalSeed(i)
+	return math.floor(Retail.RIVALS[i].cap * 1e9 + 0.5)
+end
+function Retail.Rvk(i)
+	return Retail.RivalSeed(i) / math.floor(5000 * math.sqrt(Retail.RIVALS[i].cap) + 0.5)
+end
+-- web expansion cap (simDay 4078): min(RIVAL_MAXC, 5 + floor(nw / rvk / 120000)) cities
+function Retail.RivalCap(r, i)
+	return math.min(Retail.RIVAL_MAXC, 5 + math.floor(r.nw / Retail.Rvk(i) / 120000))
+end
+-- web buyout (1200): the rival's net worth drops by cost × 0.5 × rvk, never under 35% of its seed
+function Retail.RivalBuyout(r, i, k)
+	r.nw = math.max(Retail.RivalSeed(i) * 0.35, r.nw - k * 0.5 * Retail.Rvk(i))
+end
 function Retail.RivalHour(s)
 	local log = {}
 	local owned = {}
@@ -147,8 +162,8 @@ function Retail.RivalHour(s)
 		owned[x.city] = true
 	end
 	for i, r in ipairs(Retail.Rivals(s)) do
-		r.nw = math.min(1e14, r.nw * (1.001 + math.random() * 0.003))
-		if math.random() < 0.06 and #r.cities < Retail.RIVAL_MAXC then
+		r.nw = math.min(1e14, math.floor(r.nw * (1.001 + math.random() * 0.003) + 2000 * Retail.Rvk(i) + 0.5)) -- web simDay 4077
+		if math.random() < 0.06 and #r.cities < Retail.RivalCap(r, i) then
 			local has = {}
 			for _, x in ipairs(r.cities) do
 				has[x] = true
