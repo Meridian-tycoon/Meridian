@@ -253,4 +253,81 @@ do
 	ok = O.Grant({ cash = 1 }, { uid = 5, dev = false }, st, P, "Pat", "revive", "")
 	check("only the dev can send", not ok)
 end
+-- 12. presidential office tools (PRES_FX / presFx / presBuy) and their effects; missions; loyalty drift
+do
+	local SC = setmetatable({}, { __index = function() return 1 end })
+	local govs = {}
+	Mods.Gov = { SCALE = SC, G = function(_, n) govs[n] = govs[n] or { laws = {}, appr = 50 } return govs[n] end, CanLead = function() return true end, LAWS = { tax = { v = { "a", "b", "c", "d", "e" } } } }
+	Mods.Diplomacy = { S = function(s) s.dip = s.dip or { gdp = {} } return s.dip end }
+	local Off = load(offSrc, "Office")
+	local P = load(presSrc, "Pres")
+	local L = #Off.O
+	local s = player({ cash = 1e9, pol = { r = L, c = home, appr = 50, ctrl = {} } })
+	check("no tools: fx 0", P.Fx(s, "cd") == 0)
+	local ok = P.Buy(s, "briefing")
+	check("buy briefing", ok and s.cash == 1e9 - 2.4e6 and P.Fx(s, "cd") == 0.04)
+	check("bought once", not P.Buy(s, "briefing"))
+	P.Buy(s, "hotline")
+	P.Buy(s, "ledger")
+	P.Buy(s, "budgetseal")
+	check("cd 10%", math.abs(P.Fx(s, "cd") - 0.10) < 1e-9)
+	check("cost 8%", math.abs(P.Fx(s, "cost") - 0.08) < 1e-9)
+	s.pol.r = 1
+	check("only while Leader", P.Fx(s, "cd") == 0)
+	check("not Leader: can't buy", not P.Buy(s, "pollster"))
+	s.pol.r = L
+	P.Buy(s, "intel")
+	check("intel tool founds the agency", s.intel and s.intel.on == true and P.Owns(s, "intel"))
+	local s2 = player({ intel = { on = true }, pol = { r = L, c = home, appr = 50 } })
+	check("agency founded earlier counts as the tool", P.Owns(s2, "intel") and not P.Buy(s2, "intel"))
+	local g0, c0 = Off.PRq({ r = L, c = home, appr = 50 })
+	local g1, c1 = Off.PRq({ r = L, c = home, appr = 50 }, s)
+	check("PR cost −8% with tools", math.abs(c1 - c0 * 0.92) <= 1, c1)
+	check("PR gain unchanged without pollster", g1 == g0)
+	P.Buy(s, "pollster")
+	local g2 = Off.PRq({ r = L, c = home, appr = 50 }, s)
+	check("PR gain +7%", math.abs(g2 - g0 * 1.07) < 1e-9, g2)
+	Mods.Pres = P
+	local s3 = player({ cash = 1e12, pol = { r = L, c = home, appr = 50, ctrl = {} } })
+	local m3 = A.M(s3)
+	m3.units.inf = 1000
+	local u0, a0 = A.Upkeep(s3), A.AnnexCost(s3, foe)
+	s3.poff = { tools = { quarter = 1, logmap = 1, ledger = 1 } }
+	check("upkeep −10%", math.abs(A.Upkeep(s3) - u0 * 0.9) < 1e-6, A.Upkeep(s3) .. " vs " .. u0)
+	check("annex cost −5%", math.abs(A.AnnexCost(s3, foe) - a0 * 0.95) <= 1)
+	local s4 = player({ pol = { r = L, c = home, appr = 50, ctrl = { [foe] = { loy = 50 } } } })
+	force(0.5, 0.5)
+	Off.Hour(s4, {})
+	check("loyalty −0.4/h as Leader", math.abs(s4.pol.ctrl[foe].loy - 49.6) < 1e-9, s4.pol.ctrl[foe].loy)
+	s4.pol.appr = 30
+	s4.pol.ctrl[foe].loy = 10
+	force(0.1)
+	Off.Hour(s4, {})
+	check("under 12 with 25% odds: broke away", s4.pol.ctrl[foe] == nil)
+	local s5 = player({ pol = { r = -1, c = home, ctrl = { [foe] = { loy = 50 } } } })
+	force(0.9)
+	Off.Hour(s5, {})
+	check("out of office: −1.9/h", math.abs(s5.pol.ctrl[foe].loy - 48.1) < 1e-9, s5.pol.ctrl[foe].loy)
+	s5.poff = { tools = { giftcase = 1 } }
+	check("gift cabinet only counts as Leader", P.Fx(s5, "loy") == 0)
+	local s6 = player({ cash = 1e12, pol = { r = L, c = home, appr = 50, ctrl = {} } })
+	local m6 = A.M(s6)
+	m6.units.inf = 5000
+	local e = A.Enemy(foe)
+	m6.wars[foe] = { since = clock, front = 40, enemyStr = e, enemyMax = e, terrain = 1, weariness = 0, battles = {}, pcd = 0 }
+	local okm, msg = A.Act(s6, "mis", "recon", foe)
+	check("missions locked without milint", not okm and msg:find("Military Intelligence", 1, true), msg)
+	s6.poff = { tools = { milint = 1 } }
+	local cash0 = s6.cash
+	okm, msg = A.MisRun(s6, "recon", foe, function() return 0 end)
+	check("recon success +3 front", okm and m6.wars[foe].front == 43 and s6.cash == cash0 - A.MisCost("recon", foe), msg)
+	okm, msg = A.MisRun(s6, "recon", foe, function() return 0 end)
+	check("recon cooldown 3 min", not okm and msg:find("ready in", 1, true), msg)
+	okm = A.MisRun(s6, "sab", foe, function() return 0 end)
+	check("sabotage −12% max strength", okm and m6.wars[foe].enemyStr == e - math.floor(e * 0.12 + 0.5))
+	local inf0 = m6.units.inf
+	okm, msg = A.MisRun(s6, "air", foe, function() return 0.999 end)
+	check("failed airstrike: troops and approval lost", okm and m6.units.inf < inf0 and s6.pol.appr == 49 and msg:find("failed", 1, true), msg)
+	check("odds clamp", A.MisOdds(s6, "recon", foe) <= 0.95 and A.MisOdds(s6, "air", foe) >= 0.1)
+end
 print(("%d passed, %d failed"):format(pass, fail))

@@ -16,7 +16,7 @@ Off.O = {
 	{ n = "Minister", nw = 15e6, cost = 250e3, win = 0.45, pay = 1200 },
 	{ n = "👑 Leader", nw = 75e6, cost = 1.5e6, win = 0.35, pay = 6000 },
 }
-Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3 }
+Off.C = { apprStart = 60, apprDrift = -0.2, apprNoise = 2, apprOut = 15, prCost = 0.04, prGain = 10, taxCd = 3600, taxAppr = { [0] = 3, 1, 0, -3, -6 }, ctrlWin = 0.15, loseCd = 3 * 3600, apprJail = -3, loyDrift = -0.4, loyLowAppr = -1.5, loyLose = 12 }
 -- web ELCFG.land / landWin (7186): 80+ campaign support is a landslide
 Off.LAND, Off.LANDWIN = 80, 0.85
 local function jailed(s)
@@ -196,9 +196,21 @@ function Off.Pay(s)
 	end
 	return Off.O[p.r].pay * G().SCALE[p.c]
 end
-function Off.PRq(p)
+-- web polPRq: gain ×(1 + presFx pr) and cost ×(1 − presFx cost) with presidential office tools (pass s)
+local function fx(s, k)
+	if not s then
+		return 0
+	end
+	local ok, v = pcall(function()
+		return require(Shared:WaitForChild("Pres")).Fx(s, k)
+	end)
+	return ok and tonumber(v) or 0
+end
+Off.Fx = fx
+function Off.PRq(p, s)
 	local gb = math.max(0, math.min(Off.C.prGain, 95 - p.appr))
-	return gb, math.floor(Off.Cost(p.r, p.c) * Off.C.prCost * gb / Off.C.prGain + 0.5)
+	local g = math.max(0, math.min(95 - p.appr, gb * (1 + fx(s, "pr"))))
+	return g, math.floor(Off.Cost(p.r, p.c) * Off.C.prCost * gb / Off.C.prGain * (1 - fx(s, "cost")) + 0.5)
 end
 -- web polFall (also on the fall of your country, Diplomacy.Fall / web dipFall); a fallen Leader's controlled countries drop to loyalty 40.
 -- Returns true when the office was lost (never for the dev account, web polImmune).
@@ -229,12 +241,24 @@ end
 function Off.Hour(s, log)
 	local p = s.pol
 	Off.BaseTick(s, log) -- web mbaTick runs every tick: a build finishes even out of office
+	-- web polHour 7418: controlled countries lose loyalty every hour (faster out of office or under 35% approval) and may break away
+	if p and type(p.ctrl) == "table" then
+		for n, c in pairs(p.ctrl) do
+			if type(c) == "table" and tonumber(c.loy) then
+				c.loy = math.clamp(c.loy + Off.C.loyDrift * (1 - fx(s, "loy")) + ((not Off.Leader(s) or (p.appr or 0) < 35) and Off.C.loyLowAppr or 0), 0, 100)
+				if c.loy < Off.C.loyLose and math.random() < 0.25 then
+					p.ctrl[n] = nil
+					table.insert(log, ("Politics: %s broke away from your influence"):format(n))
+				end
+			end
+		end
+	end
 	if not p or p.r < 1 then
 		return
 	end
 	s.cash += Off.Pay(s)
-	-- web polHour 7414: apprJail −3 an hour in prison
-	p.appr = math.clamp(p.appr + Off.C.apprDrift + (math.random() - 0.5) * Off.C.apprNoise + (jailed(s) and Off.C.apprJail or 0), 0, 95)
+	-- web polHour 7414: apprJail −3 an hour in prison; approval decay ×(1 − presFx drift)
+	p.appr = math.clamp(p.appr + Off.C.apprDrift * (1 - fx(s, "drift")) + (math.random() - 0.5) * Off.C.apprNoise + (jailed(s) and Off.C.apprJail or 0), 0, 95)
 	if s.devp then -- dev account: always 100% approval (web dev immunity)
 		p.appr = 100
 		G().G(s, p.c).appr = 100
@@ -481,7 +505,7 @@ function Off.Act(s, a, x, nw, isDev)
 		if p.appr >= 95 then
 			return false, "Approval is already maxed"
 		end
-		local g, c = Off.PRq(p)
+		local g, c = Off.PRq(p, s)
 		if s.cash < c then
 			return false, "PR campaign costs " .. money(c)
 		end
@@ -509,7 +533,7 @@ function Off.Act(s, a, x, nw, isDev)
 			return false, "Already " .. Gov.LAWS.tax.v[t + 1]
 		end
 		g.laws.tax, p.tax = t, t
-		p.taxCd = isDev and 0 or now + Off.C.taxCd
+		p.taxCd = isDev and 0 or now + Off.C.taxCd * (1 - fx(s, "cd"))
 		p.appr = math.clamp(p.appr + Off.C.taxAppr[t], 0, 95)
 		return true, ("%s corporate tax set to %s"):format(p.c, Gov.LAWS.tax.v[t + 1])
 	elseif a == "mbase" then
