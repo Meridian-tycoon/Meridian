@@ -35044,6 +35044,7 @@ S.STALE = 180 -- a follower with no good read for this long steps the market its
 S.RETRY = 300 -- a server that never reached the store retries this often
 S.BAND = { 0.05, 1e6 } -- prices read back are clamped to p0 x this band (the walk floors at 5%; RPL rallies reach 1000x)
 S.NEWS = 10 -- news lines carried to followers per write
+S.SKEW = 600 -- a lease renewal up to this far ahead of our clock is held (clamped to now); further ahead is junk (free)
 
 local function fin(x)
 	return type(x) == "number" and x == x and x > -math.huge and x < math.huge
@@ -35080,9 +35081,10 @@ function S.Clean(raw, now)
 	end
 	r.stale = r.day == nil or r.day < today - 1 or now - r.ut > 86400 or r.ut > now + 3600
 	local l = raw.lease
-	-- a renewal time ahead of our clock (the holder's clock runs fast) counts as renewed now: the lease is held, not free, so two
-	-- servers with skewed clocks don't take the market from each other in turn. Over an hour ahead is junk and dropped.
-	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + 3600 then
+	-- a renewal time up to S.SKEW s ahead of our clock (the holder's clock runs fast) counts as renewed now: the lease is held, not
+	-- free, so two servers with skewed clocks don't take the market from each other in turn. Further ahead is junk and dropped (the
+	-- lease is free), so a crashed runner with a far-fast clock can't block a takeover for skew + LEASE s.
+	if type(l) == "table" and type(l.id) == "string" and #l.id > 0 and #l.id <= 100 and fin(l.t) and l.t <= now + S.SKEW then
 		r.lease = { id = l.id, t = math.min(l.t, now) }
 	end
 	local px, op, dd, dk = type(raw.px) == "table" and raw.px or {}, type(raw.open) == "table" and raw.open or {}, type(raw.dd) == "table" and raw.dd or {}, type(raw.dk) == "table" and raw.dk or {}
@@ -35264,6 +35266,9 @@ function SM:adopt(rec, now, force)
 	end
 	if not keep then
 		MK.xb2 = rb and { t0 = rb.t0, lf = rb.lf, ["end"] = rb["end"] } or nil
+	else
+		-- the prices just copied don't carry our rally factor: the next RplStep must apply all of it, not divide ours out
+		mine.lf = 1
 	end
 	MK.noFill, MK.filled, self.filled = true, nil, nil
 	self.rseq = rec.seq
@@ -35304,9 +35309,9 @@ function SM:claim(now)
 		end)
 	end)
 	self.lastW = now
-	if self.closing then -- the claim landed just before Release: free the lease again
+	if self.closing then -- the claim landed just before Release: free the lease again, keeping the stored market (not our MKT)
 		if ok and type(res) == "table" and type(res.lease) == "table" and res.lease.id == self.id then
-			pcall(self.write, self, now, nil)
+			pcall(self.free, self)
 		end
 		self.mode = "follow"
 		return false, {}
@@ -35339,6 +35344,30 @@ function SM:claim(now)
 	self.wday = self.MKT.day
 	self.news = {}
 	return ch, {}
+end
+
+-- drops this server's lease from the record and keeps everything else as stored (prices, candles, day, seq). Used when a claim
+-- commits after Release: this server's MKT may be its boot state (p0 prices, no day), so it must never be packed over the record.
+-- The transform only reads its argument; another server's lease (or no lease) cancels it.
+function SM:free()
+	if not self:hasBudget("UpdateAsync") then
+		return false
+	end
+	local id = self.id
+	local ok, err = pcall(function()
+		self.ds:UpdateAsync(S.KEY, function(old)
+			if type(old) ~= "table" or type(old.lease) ~= "table" or old.lease.id ~= id then
+				return nil
+			end
+			local rec = table.clone(old)
+			rec.lease = nil
+			return rec
+		end)
+	end)
+	if not ok then
+		self.warn("market lease release failed: " .. tostring(err))
+	end
+	return ok
 end
 
 -- runner: stores MKT (renewing the lease). Gives up the market if someone else holds a fresh lease or the stored day is later.
