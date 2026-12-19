@@ -313,3 +313,5 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-tester] (high, roblox/wave8) Studio check country sales with 2 accounts: AI buy/sell, offer -> buy (money and country move once), decline, cancel vs accept race, Leader salary per owned country, gov announcement close persists
 - [ ] [meridian-roblox-porter] WWar.Install setWW/docOk loop (nil = unknown, false = no war) has no unit test (needs DataStore stub); only Market.WwStep nil/false is tested.
 - [ ] [meridian-roblox-porter] Cabinet doc.ops now kept 400 days (CB.C.opKeep): watch the "c<country>" doc size on busy countries; cap the ops count if it nears the 4 MB DataStore limit.
+- [ ] [meridian-tester] (medium, roblox/wwar) Studio check: master leaves mid-war and lease server hands over; stocks must not bounce or crash a second time; armistice bounces once
+- [ ] [meridian-tester] (high, roblox/cabinet) Studio check cabinet across two servers: seats, bills, votes, veto, fund deposit/withdraw, Leader withdraw after switching country only gets own deposit

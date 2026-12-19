@@ -380,7 +380,7 @@ end
 -- re-check the Leader right of a withdrawal on this server's own save at apply time: a player who lost the Leader seat after queueing
 -- only takes back what they deposited (op.lead cleared before CB.TOp)
 function CB.Recheck(s, op)
-	if type(op) == "table" and op.t == "wd" and op.lead and not leader(s) then
+	if type(op) == "table" and op.t == "wd" and op.lead and not (leader(s) and type(s.pol) == "table" and s.pol.c == op.c) then
 		op.lead = false
 	end
 	return op
