@@ -393,8 +393,8 @@ local function notice(player, text)
 	NoticeEvent:FireClient(player, text)
 end
 
-local function sellGood(s, good, qty, ci)
-	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci)
+local function sellGood(s, good, qty, ci, st)
+	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci, st)
 end
 
 -- Actions from the phone UI ----------------------------------------------------
@@ -742,7 +742,7 @@ function handlers.sell(player, s, good, qty, ci)
 	if type(qty) ~= "number" or qty ~= qty or not Data.Cities[ci] then
 		return false, "Bad amount"
 	end
-	local money = sellGood(s, good, qty, ci)
+	local money = sellGood(s, good, qty, ci, not HQ.Has(s, Data.Cities[ci])) -- web: street sale without an HQ (20 at 70%)
 	if money <= 0 then
 		return false, require(Shared:WaitForChild("Sites")).GovWhy(s, good, ci) or "Nothing to sell"
 	end
@@ -953,7 +953,12 @@ function handlers.buy(player, s, good, qty, ci)
 			return false, why
 		end
 	end
-	local cost = Economy.BuyPrice(good) * qty
+	if not Data.Cities[ci] then
+		return false, "Pick a city"
+	end
+	local Sites = require(Shared:WaitForChild("Sites"))
+	local avg, m1, px = Sites.PxMove(s, ci, good, qty, 1) -- web buyGood: depth moves the city price up
+	local cost = Economy.BuyPrice(good) * avg * qty
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end
@@ -970,6 +975,7 @@ function handlers.buy(player, s, good, qty, ci)
 		return false, ("Not enough depot space: %d t free"):format(math.floor(Fleet.Room(s, ci)))
 	end
 	s.cash -= cost
+	px[good] = m1
 	More.mods.baz.Bought(s, good, cost)
 	local inv = Fleet.Inv(s, ci)
 	inv[good] = (inv[good] or 0) + qty

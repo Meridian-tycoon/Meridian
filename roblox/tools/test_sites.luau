@@ -239,7 +239,10 @@ do
 	s.inv = { [tostring(C3)] = { steel = 10 } }
 	SITELAW = 1.09
 	local v = Sites.SellGood(s, "steel", 10, C3)
-	check("siteLaw on the sale price", math.abs(v - E.SellPrice("steel", Data.Cities[C3]) * 10 * 1.09) < 1e-6)
+	local d0 = (0.5 + 0.3 * (Data.Cities[C3].size or 3)) * 800
+	local m1 = math.exp(-10 / d0)
+	check("siteLaw on the sale price (depth average)", math.abs(v - E.SellPrice("steel", Data.Cities[C3]) * 10 * 1.09 * (1 + m1) / 2) < 1e-6, v)
+	check("depth: city price factor drops", math.abs(s.px[tostring(C3)].steel - m1) < 1e-12)
 	SITELAW = 1
 	local g = st(0)
 	g.inv = { [tostring(C3)] = { armored = 2 } }
@@ -259,6 +262,32 @@ do
 	check("gov goods sell at the fixed price", Sites.SellGood(g, "armored", 1, big) == Data.Goods.armored.price)
 	check("launches never sell", Sites.GovWhy(g, "launches", big) ~= nil)
 	GOVLIC = false
+end
+
+-- 6. wave 4: market depth (web depth / sellGood / buyGood / driftPrices) and the street sale (web action sell without an HQ)
+do
+	local s = st(0)
+	s.inv = { [tostring(C3)] = { wheat = 100000 } }
+	local c = Data.Cities[C3]
+	check("depth by tier and size", Sites.Depth(c, "wheat") == 3000 * (0.5 + 0.3 * c.size) and Sites.Depth(c, "bread") == 400 * (0.5 + 0.3 * c.size))
+	local v1 = Sites.SellGood(s, "wheat", 50000, C3)
+	local f = s.px[tostring(C3)].wheat
+	check("big sale floors at 0.4", f >= 0.4 and f < 0.5, f)
+	local v2 = Sites.SellGood(s, "wheat", 10, C3)
+	check("next sale cheaper", v2 / 10 < v1 / 50000)
+	local avg, m1 = Sites.PxMove(s, C3, "wheat", 1e7, 1)
+	check("buying pushes up, capped 1.6", m1 == 1.6 and avg > f)
+	s.pxH = 0
+	local before = s.px[tostring(C3)].wheat
+	Sites.Drift(s, 3600, function() return 0.5 end)
+	check("drift 12% toward 1 a game day", math.abs(s.px[tostring(C3)].wheat - (before + (1 - before) * 0.12)) < 1e-9)
+	Sites.Drift(s, 3600 + 10, function() return 0.5 end)
+	check("drift once per game hour", math.abs(s.px[tostring(C3)].wheat - (before + (1 - before) * 0.12)) < 1e-9)
+	local t = st(0)
+	t.inv = { [tostring(C3)] = { steel = 100 } }
+	local d0 = (0.5 + 0.3 * c.size) * 800
+	local vs, q = Sites.SellGood(t, "steel", 100, C3, true)
+	check("street sale: 20 units at 70%", q == 20 and t.inv[tostring(C3)].steel == 80 and math.abs(vs - E.SellPrice("steel", c) * 20 * 0.7 * (1 + math.exp(-20 / d0)) / 2) < 1e-6, vs)
 end
 
 -- 6. retail: gas stations pay the market fuel price; self-run only while present
