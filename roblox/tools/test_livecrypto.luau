@@ -33,6 +33,7 @@ local body = { bitcoin = { usd = 87000 }, ethereum = { usd = 2900 }, ripple = { 
 -- fetch success on a local-fallback runner
 local MK = newMKT(T0)
 local calls = 0
+MK.px.MRC, MK.px.ETR = 86900, 2899.5 -- within one step: lands on the quote
 local sm = SMod.new({ MKT = MK, ds = nil, id = "A", http = function(u) calls += 1; return "B" end, decode = function() return body end })
 sm:Tick(T0)
 sm:Run(T0)
@@ -46,8 +47,25 @@ check("live coin not walked", MK.px.MRC == 87000 and MK.hist.MRC[#MK.hist.MRC] =
 check("unmapped coin walks", MK.px.SUNC ~= nil)
 -- RPL rally multiplies the live quote
 MK.xb2 = { t0 = T0, lf = 10 }
+MK.px.RPL = 19.99
 SMod.LiveFix(MK, T0 + 20)
 check("rally x live", MK.px.RPL == 20, MK.px.RPL)
+-- sanity clamp: quotes outside [1/3, 3]x the current price are rejected; NaN / inf rejected
+do
+	local M3 = newMKT(T0)
+	M3.px.MRC, M3.px.ETR, M3.px.RPL, M3.px.PUP = 90000, 3000, 2, 0.2
+	local n = SMod.LiveSet(M3, { bitcoin = { usd = 90000 * 3.5 }, ethereum = { usd = 0 / 0 }, ripple = { usd = math.huge }, dogecoin = { usd = 0.2 / 3.2 } }, T0)
+	check("clamp: wild quotes rejected", n == 0 and M3.lraw == nil and M3.px.MRC == 90000, n)
+	-- in band but far: moves at most vol*0.25 (log) per tick, toward the quote, never past it
+	local k = SMod.VOL.MRC * 0.25
+	SMod.LiveSet(M3, { bitcoin = { usd = 150000 } }, T0)
+	local p1 = M3.px.MRC
+	check("clamp: one step only", math.abs(p1 - 90000 * math.exp(k)) < 1e-6, p1)
+	SMod.LiveFix(M3, T0)
+	check("clamp: once per tick", M3.px.MRC == p1)
+	for i = 1, 400 do SMod.LiveFix(M3, T0 + i * 0.5) end
+	check("clamp: converges, no overshoot", M3.px.MRC == 150000, M3.px.MRC)
+end
 MK.xb2 = nil
 -- published in the shared record for followers
 local rec = SMod.Pack(MK, nil, 1, T0 + 20, {})

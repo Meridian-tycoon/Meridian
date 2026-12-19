@@ -62,8 +62,10 @@ local function tidy(book, now)
 	for id, o in pairs(book.o) do
 		if type(o) ~= "table" then
 			book.o[id] = nil
-		elseif o.st == "open" or o.st == "filled" or o.st == "declined" then
-			open += 1
+		elseif o.st == "open" then
+			open += 1 -- only open orders count toward FO.BOOK
+		elseif o.st == "filled" or o.st == "declined" then
+			-- kept until the buyer's sweep marks it done (pruning it would let the buyer's sweep void + refund a filled order)
 		elseif now - (tonumber(o.t) or 0) > FO.KEEP then
 			book.o[id] = nil
 		end
@@ -186,30 +188,29 @@ function FO._fill(s, ctx, st, id, ok)
 		if ctx.rigFuel() < q then
 			return false, ("You need %s fuel on your rigs (you have %s)"):format(units(q), units(ctx.rigFuel()))
 		end
+		ctx.rigTake(q) -- taken before the (yielding) book write; put back below if the fill doesn't happen
 	end
 	local got
 	local okU = st.bupd(ctx.uid, function(old)
 		local b = cleanBook(old)
 		local x = b.o[id]
 		got = nil
-		if type(x) ~= "table" or x.st ~= "open" then
+		if type(x) ~= "table" or x.st ~= "open" or math.floor(tonumber(x.q) or 0) ~= q then
 			return nil
 		end
 		x.st, x.t = ok and "filled" or "declined", ctx.now
 		got = x
 		return b
 	end)
-	if not okU then
-		return false, FO.DOWN
-	end
-	if not got then
-		return false, "That order is no longer open"
+	if not okU or not got then
+		if ok then
+			ctx.rigTake(-q)
+		end
+		return false, okU and "That order is no longer open" or FO.DOWN
 	end
 	FO.S(s)
 	if ok then
-		q = math.floor(tonumber(got.q) or 0)
 		local v = math.floor(q * (tonumber(got.px) or 0) + 0.5)
-		ctx.rigTake(math.min(q, ctx.rigFuel()))
 		s.cash += v
 		s.earned = (s.earned or 0) + v
 		FO.Hook(s, "Sale", v)
@@ -251,7 +252,7 @@ function FO._cancel(s, ctx, st, id)
 	end
 	if why == "gone" then
 		local log = {}
-		FO._one(s, ctx, st, id, e, nil, log) -- never reached the book: voided and refunded there
+		FO._commit(ctx, FO._one(s, ctx, st, id, e, nil, log)) -- never reached the book: voided and refunded there
 		return true, log[1] or "Order cancelled"
 	end
 	f.ord[id] = nil
@@ -260,8 +261,27 @@ function FO._cancel(s, ctx, st, id)
 	return true, "Order cancelled: " .. money(e.cost) .. " refunded"
 end
 
+-- one save for a batch of settles: bt.undo runs (newest first) if the save fails, bt.after (log lines, hooks, "done"
+-- writes) only once it is stored
+function FO._commit(ctx, bt)
+	if #bt.undo == 0 then
+		return true
+	end
+	if ctx.save() then
+		for _, g in ipairs(bt.after) do
+			g()
+		end
+		return true
+	end
+	for i = #bt.undo, 1, -1 do
+		bt.undo[i]()
+	end
+	return false
+end
 -- settle one of my orders given its book entry (nil = not in the book). Local first (guard), then the book.
-function FO._one(s, ctx, st, id, e, o, log)
+-- Adds to the batch bt (made if nil) and returns it; the caller saves it with FO._commit.
+function FO._one(s, ctx, st, id, e, o, log, bt)
+	bt = bt or { undo = {}, after = {} }
 	local f = FO.S(s)
 	if o == nil then
 		-- never landed (or lost): tombstone it so it can never be filled, then refund
@@ -277,26 +297,31 @@ function FO._one(s, ctx, st, id, e, o, log)
 			return b
 		end)
 		if not okU then
-			return
+			return bt
 		end
 		if not wrote then
 			e.lost = nil
 			if type(there) == "table" then
-				return FO._one(s, ctx, st, id, e, there, log)
+				return FO._one(s, ctx, st, id, e, there, log, bt)
 			end
-			return
+			return bt
 		end
 		f.ord[id] = nil
 		s.cash += e.cost
-		ctx.save()
-		table.insert(log, ("Your fuel order to %s didn't go through: %s refunded"):format(e.tn, money(e.cost)))
-		return
+		table.insert(bt.undo, function()
+			s.cash -= e.cost
+			f.ord[id] = e
+		end)
+		table.insert(bt.after, function()
+			table.insert(log, ("Your fuel order to %s didn't go through: %s refunded"):format(e.tn, money(e.cost)))
+		end)
+		return bt
 	end
 	e.lost = nil
 	local st0 = o.st
 	if st0 == "open" then
 		e.st = "open"
-		return
+		return bt
 	end
 	if st0 == "filled" or st0 == "declined" then
 		f.ord[id] = nil
@@ -309,41 +334,50 @@ function FO._one(s, ctx, st, id, e, o, log)
 			s.cash += e.cost
 			line = ("%s declined your fuel order: %s refunded"):format(e.tn, money(e.cost))
 		end
-		if not ctx.save() then -- not stored: undo, try again next sweep
+		table.insert(bt.undo, function() -- not stored: undo, try again next sweep
 			if st0 == "filled" then
 				ctx.toWh(e.c, "fuel", -e.q)
 			else
 				s.cash -= e.cost
 			end
 			f.ord[id] = e
-			return
-		end
-		table.insert(log, line)
-		if st0 == "filled" then
-			FO.Hook(s, "Bought", e.cost)
-		end
-		st.bupd(e.to, function(old)
-			local b = cleanBook(old)
-			local x = b.o[id]
-			if type(x) ~= "table" or x.st ~= st0 then
-				return nil
-			end
-			x.st, x.t = "done", ctx.now
-			return b
 		end)
-		return
+		table.insert(bt.after, function()
+			table.insert(log, line)
+			if st0 == "filled" then
+				FO.Hook(s, "Bought", e.cost)
+			end
+			st.bupd(e.to, function(old)
+				local b = cleanBook(old)
+				local x = b.o[id]
+				if type(x) ~= "table" or x.st ~= st0 then
+					return nil
+				end
+				x.st, x.t = "done", ctx.now
+				return b
+			end)
+		end)
+		return bt
 	end
 	-- cancel (my answer was lost) / void: refund once
 	if st0 == "cancel" or st0 == "void" then
 		f.ord[id] = nil
 		s.cash += e.cost
-		ctx.save()
-		table.insert(log, ("Fuel order to %s cancelled: %s refunded"):format(e.tn, money(e.cost)))
-		return
+		table.insert(bt.undo, function()
+			s.cash -= e.cost
+			f.ord[id] = e
+		end)
+		table.insert(bt.after, function()
+			table.insert(log, ("Fuel order to %s cancelled: %s refunded"):format(e.tn, money(e.cost)))
+		end)
+		return bt
 	end
 	-- done with a local entry left (an old copy of the save): already settled, pay nothing
 	f.ord[id] = nil
-	ctx.save()
+	table.insert(bt.undo, function()
+		f.ord[id] = e
+	end)
+	return bt
 end
 
 -- web foSettle + foEnsure (advert, incoming orders snapshot for the UI in s.fx.inb). Returns log lines.
@@ -358,7 +392,7 @@ function FO._sweep(s, ctx, st, log)
 			f.ord[id] = nil
 		end
 	end
-	local n = 0
+	local n, bt = 0, { undo = {}, after = {} }
 	for to, list in pairs(byTo) do
 		n += 1
 		if n > FO.READ then
@@ -368,10 +402,11 @@ function FO._sweep(s, ctx, st, log)
 		if ok then
 			book = cleanBook(book)
 			for id, e in pairs(list) do
-				FO._one(s, ctx, st, id, e, book.o[id], log)
+				FO._one(s, ctx, st, id, e, book.o[id], log, bt)
 			end
 		end
 	end
+	FO._commit(ctx, bt) -- one player save for every order settled in this sweep
 	-- seller side
 	if ctx.rigs() > 0 then
 		local ok, book = st.bget(ctx.uid)

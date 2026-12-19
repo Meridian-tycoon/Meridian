@@ -600,6 +600,10 @@ function S.LiveURL()
 	end
 	return "https://api.coingecko.com/api/v3/simple/price?ids=" .. table.concat(ids, ",") .. "&vs_currencies=usd"
 end
+S.VOL = {}
+for _, a in ipairs(Market.ASSETS) do
+	S.VOL[a.s] = a.vol
+end
 -- j = decoded CoinGecko body. Stores the raw USD quotes (MK.lraw) and the time (MK.live); returns how many coins were set.
 function S.LiveSet(MK, j, now)
 	if type(j) ~= "table" then
@@ -608,7 +612,9 @@ function S.LiveSet(MK, j, now)
 	local raw, n = {}, 0
 	for sym, id in pairs(S.CG) do
 		local q = type(j[id]) == "table" and j[id].usd
-		if fin(q) and q > 0 and q < 1e12 then
+		local cur = MK.px and MK.px[sym]
+		-- sanity: a quote more than 3x away from the current price is a bad feed, not a move
+		if fin(q) and q > 0 and q < 1e12 and not (fin(cur) and cur > 0 and (q > cur * 3 or q < cur / 3)) then
 			raw[sym] = q
 			n += 1
 		end
@@ -628,6 +634,10 @@ function S.LiveFix(MK, now)
 		MK.lraw, MK.live = nil, nil
 		return
 	end
+	if MK.lfx == now then
+		return -- at most one move toward the live price per tick
+	end
+	MK.lfx = now
 	local rb, dv = MK.xb2, MK.dv
 	for sym, q in pairs(MK.lraw) do
 		local p = q
@@ -636,6 +646,11 @@ function S.LiveFix(MK, now)
 		end
 		if type(dv) == "table" and (dv.s == "*" or dv.s == sym) and fin(dv.lf) and dv.lf > 0 then
 			p *= dv.lf
+		end
+		-- no one-step jumps: move at most the random walk's largest normal step (web mktStep vol * 0.25) toward it
+		local cur, k = MK.px[sym], (S.VOL[sym] or 0.05) * 0.25
+		if fin(cur) and cur > 0 then
+			p = math.clamp(p, cur * math.exp(-k), cur * math.exp(k))
 		end
 		MK.px[sym] = p
 		local h = MK.hist and MK.hist[sym]

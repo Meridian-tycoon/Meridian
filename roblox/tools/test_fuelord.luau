@@ -151,6 +151,81 @@ check("save ok: refunded once", BY.s.cash == c4 + 14850, BY.s.cash - c4)
 -- client cannot pick price: px comes from the board
 check("price from board", B.books[1].o[id].px == 49.5)
 
+-- fix 1: rig fuel taken BEFORE the yielding book write; put back if the write fails / loses; never created
+do
+	local S9, B9 = player(91, 0, 1, 5000), player(92, 1e6)
+	sweep(S9)
+	local okO = FO.Act(B9.s, B9.ctx(), st, board, "fo", 91, 1000, 1)
+	local oid = next(B9.s.fx.ord)
+	check("f1 order", okO and oid)
+	-- rigs drained during the yield (another action): the fuel was already reserved, so nothing goes negative
+	local real = st.bupd
+	local seen
+	st.bupd = function(u, fn) seen = S9.rig return real(u, fn) end
+	check("f1 fill ok", (act(S9, "ff", oid)))
+	st.bupd = real
+	check("f1 taken before write", seen == 4000 and S9.rig == 4000, seen)
+	-- write fails: fuel back
+	local okO2 = FO.Act(B9.s, B9.ctx(), st, board, "fo", 91, 1000, 1)
+	local oid2
+	for k, e in pairs(B9.s.fx.ord) do if k ~= oid then oid2 = k end end
+	B.down = false
+	local realG = st.bget
+	st.bget = function(u) local a1, a2 = realG(u) B.down = true return a1, a2 end
+	local okF = act(S9, "ff", oid2)
+	st.bget = realG
+	B.down = false
+	check("f1 down: refused, fuel back, unpaid", okO2 and not okF and S9.rig == 4000 and S9.s.cash == 45000 and B.books[91].o[oid2].st == "open", S9.rig)
+	-- answered elsewhere between the read and the write (declined by another server): fuel back
+	st.bget = function(u) local a1, a2 = realG(u) B.books[91].o[oid2].st = "declined" return a1, a2 end
+	local okF2 = act(S9, "ff", oid2)
+	st.bget = realG
+	check("f1 raced: refused, fuel back", not okF2 and S9.rig == 4000 and S9.s.cash == 45000, S9.rig)
+	-- buyer gets exactly what left the rigs
+	sweep(B9)
+	check("f1 conserved", B9.wh[1].fuel == 1000 and S9.rig + B9.wh[1].fuel == 5000, B9.wh[1].fuel)
+end
+-- fix 2: only open orders count toward FO.BOOK; filled/declined entries never pruned before the buyer settles
+do
+	local bk = { o = {} }
+	for i = 1, FO.BOOK do bk.o["x" .. i] = { by = 5, st = i % 2 == 0 and "filled" or "declined", t = clock - 400 * 86400, q = 100, px = 1 } end
+	B.books[93] = bk
+	B.ads[93] = { uid = 93, name = "P93", fuel = 1e6, px = 10, at = clock }
+	local B3 = player(94, 1e6)
+	local okO = FO.Act(B3.s, B3.ctx(), st, board, "fo", 93, 100, 1)
+	check("f2 closed entries don't fill the cap", okO and FO.Count(B.books[93].o) == FO.BOOK + 1)
+	check("f2 old filled entry kept", B.books[93].o.x2 and B.books[93].o.x2.st == "filled")
+	local bk2 = { o = {} }
+	for i = 1, FO.BOOK do bk2.o["y" .. i] = { by = 5, st = "open", t = clock, q = 100, px = 1 } end
+	B.books[95] = bk2
+	B.ads[95] = { uid = 95, name = "P95", fuel = 1e6, px = 10, at = clock }
+	local okO2 = FO.Act(B3.s, B3.ctx(), st, board, "fo", 95, 100, 1)
+	check("f2 open cap still holds", not okO2)
+end
+-- fix 3: one player save per sweep for every settled order; a failed save undoes the whole batch
+do
+	local S7, B7 = player(96, 0, 1, 1e5), player(97, 1e6)
+	sweep(S7)
+	for i = 1, 3 do FO.Act(B7.s, B7.ctx(), st, board, "fo", 96, 100, 1) end
+	local ids = {}
+	for k in pairs(B7.s.fx.ord) do table.insert(ids, k) end
+	act(S7, "ff", ids[1]); act(S7, "fd", ids[2]); act(S7, "fc", ids[3]) -- fc by seller is refused; cancel it as buyer
+	FO.Act(B7.s, B7.ctx(), st, board, "fc", ids[3])
+	local c0, w0, dc = B7.s.cash, B7.wh[1].fuel or 0, B7.s.fx.ord[ids[2]].cost
+	B7.saveOk = false
+	sweep(B7)
+	check("f3 batch undone", B7.s.cash == c0 and (B7.wh[1].fuel or 0) == w0 and B7.s.fx.ord[ids[1]] and B7.s.fx.ord[ids[2]], B7.s.cash - c0)
+	check("f3 book not marked done", B.books[96].o[ids[1]].st == "filled" and B.books[96].o[ids[2]].st == "declined")
+	B7.saveOk = true
+	local n0 = B7.saves
+	local log = sweep(B7)
+	check("f3 one save for the batch", B7.saves == n0 + 1 and #log == 2, B7.saves - n0)
+	check("f3 settled", B7.wh[1].fuel == w0 + 100 and B7.s.cash == c0 + dc and next(B7.s.fx.ord) == nil, B7.s.cash - c0)
+	check("f3 book done", B.books[96].o[ids[1]].st == "done" and B.books[96].o[ids[2]].st == "done")
+	sweep(B7)
+	check("f3 once", B7.wh[1].fuel == w0 + 100 and B7.s.cash == c0 + dc)
+end
+
 -- MIGRATION: an old escrow fuel lot in a save is cancelled once, fuel back to the rigs
 local map = { ["fu:1-old"] = { id = "fu:1-old", k = "fu", uid = 9, name = "Old", g = "fuel", q = 400, px = 45, at = 1, st = "open", sold = {} } }
 local pst = {
