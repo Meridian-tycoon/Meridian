@@ -1337,7 +1337,7 @@ task.spawn(function()
 				OB.Tick(s, obLog)
 				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), px = MKT.px, inc = Bank.IncomeHr(s) })
 				UG.Tick(s, obLog)
-				require(Shared:WaitForChild("Sites")).Tick(s, obLog)
+				require(Shared:WaitForChild("Sites")).Tick(s, obLog, Economy.IsDev(player))
 				for _, line in ipairs(obLog) do
 					logLine(s, line)
 					notice(player, line)

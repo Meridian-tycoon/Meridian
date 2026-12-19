@@ -14,6 +14,10 @@ LC.UPG = {
 	{ k = "rack", n = "High-bay racking", d = "Every bay holds 25% more per tier.", max = 3, p = 150000 },
 	{ k = "cold", n = "Cold storage", d = "Food and other perishables stop spoiling.", max = 1, p = 120000 },
 	{ k = "sec", n = "Security", d = "Tier 1: CCTV halves night thefts and what they take. Tier 2: night guards stop thefts.", max = 2, p = 80000 },
+	-- web LCUPG brk / conv / robo: they feed the crew (Shared/LcOps.lua: fatigue, morale, order speed, wages)
+	{ k = "brk", n = "Break room", d = "Each tier: the crew tires 7% slower and morale rises (3 + tier) points a day. Tier 10: morale is always 100% and the crew never tires.", max = 10, p = 150000, pp = { 15e4, 75e4, 25e5, 75e5, 2e7, 5e7, 1e8, 2e8, 35e7, 5e8 } },
+	{ k = "conv", n = "Overhead conveyors", d = "Orders turn around 10% faster and the crew tires half as fast.", max = 1, p = 400000 },
+	{ k = "robo", n = "Robot pickers", d = "Each tier: +8% order speed (and +5% to the speed cap) and worker wages 10% lower.", max = 3, p = 600000 },
 }
 LC.UPGK = {}
 for _, u in ipairs(LC.UPG) do
@@ -34,6 +38,10 @@ function LC.UpCost(ci, lv)
 	return math.floor(60000 * price(ci) * lv ^ 1.2 + 0.5)
 end
 function LC.UpgCost(ci, k, tier)
+	local u = LC.UPGK[k]
+	if u.pp then -- web lcUpgP: a price list, no tier multiplier
+		return math.floor(u.pp[math.min(tier, #u.pp - 1) + 1] * price(ci) + 0.5)
+	end
 	return math.floor(LC.UPGK[k].p * price(ci) * (tier + 1) + 0.5)
 end
 function LC.Cap(s, ci)
@@ -50,6 +58,10 @@ end
 function LC.Room(s, ci)
 	return math.max(0, LC.Cap(s, ci) - LC.Used(s, ci))
 end
+local function lg(L, t) -- web lcLog
+	require(Shared:WaitForChild("LcOps")).Log(L, t)
+end
+LC.Log = lg
 local function sub(L, g, q)
 	L.inv[g] = (L.inv[g] or 0) - q
 	if not (L.inv[g] >= 0.01) then
@@ -76,6 +88,7 @@ function LC.Take(s, ci, g, q)
 	local fit = math.min(q, math.floor(LC.Room(s, ci) / w * 100) / 100)
 	if fit > 0 then
 		L.inv[g] = (L.inv[g] or 0) + fit
+		lg(L, ("%d %s delivered"):format(math.floor(fit + 0.5), string.lower(Data.Goods[g] and Data.Goods[g].name or g)))
 	end
 	return q - math.max(0, fit)
 end
@@ -116,6 +129,7 @@ function LC.Sell(s, ci, g, q)
 	sub(L, g, q)
 	s.cash = (s.cash or 0) + v
 	LC.Rep(s, L).sold += v
+	lg(L, ("Sold %d %s for $%d"):format(math.floor(q + 0.5), G.name, math.floor(v)))
 	return v, ("Sold for $%d"):format(math.floor(v))
 end
 
@@ -149,8 +163,10 @@ function LC.JobDone(s, ci, g, day)
 		local q = math.min(L.inv[g], LC.BAY * (1 + 0.25 * (L.upg.rack or 0)) / 4 / Fleet.Tpu(g))
 		v = LC.Sell(s, ci, g, q)
 		R.ship += v
+		lg(L, ("Forklift job: shipped %d %s for $%d + $%d pay"):format(math.floor(q), Data.Goods[g].name, math.floor(v), p))
 		return p + v, ("Forklift job: shipped %d %s for $%d + $%d pay"):format(math.floor(q), Data.Goods[g].name, math.floor(v), p)
 	end
+	lg(L, ("Forklift job done: +$%d"):format(p))
 	return p, ("Forklift job done: +$%d"):format(p)
 end
 -- web lcSellV: half of the build price, the expansions and what was spent on upgrades (L.spent)
@@ -184,6 +200,7 @@ function LC.KeepTick(s, log)
 							D[g] = nil
 						end
 						L.inv[g] = (L.inv[g] or 0) + fit
+						lg(L, ("Warehouse Manager: refilled %d %s from the %s depot"):format(math.floor(fit), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
 						table.insert(log, ("Warehouse Manager: refilled %d %s from the %s depot"):format(math.floor(fit), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
 					end
 				end
@@ -210,6 +227,7 @@ function LC.SmUnload(s, log)
 					if want >= 1 and q >= 0.01 then
 						sub(L, g, q)
 						inv[g] = (inv[g] or 0) + q
+						lg(L, ("Warehouse Manager: moved %d %s from the logistics center to the %s depot for the supermarket"):format(math.floor(q), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
 						table.insert(log, ("Warehouse Manager: moved %d %s to the %s depot for the supermarket"):format(math.floor(q), string.lower(Data.Goods[g].name), Data.Cities[ci].name))
 					end
 				end
@@ -237,8 +255,12 @@ end
 function LC.Day(s, log, day)
 	day = day or (s.days or 0) + 1
 	local wk = require(Shared:WaitForChild("Staff")).WhK(s)
+	local Ops = require(Shared:WaitForChild("LcOps"))
 	for ci, L in pairs(s.lc or {}) do
 		local c = Data.Cities[tonumber(ci)]
+		if not c or require(Shared:WaitForChild("Civil")).Unh(s, tonumber(ci)) then
+			continue -- web lcDay: uninhabitable cities are skipped (no wages, spoilage or theft)
+		end
 		-- web lcDay: yesterday's report moves to prev / hist (14 kept), a new one starts
 		if type(L.rep) == "table" then
 			L.prev = L.rep
@@ -250,11 +272,13 @@ function LC.Day(s, log, day)
 		end
 		L.rep = nil
 		local R = LC.Rep(s, L, day)
+		local sm, wage = Ops.Day(s, tonumber(ci), L, day, log, wk) -- staff wages, fatigue, morale, quits
+		R.wg = wage
 		if (L.upg.cold or 0) == 0 then
 			local lost = 0
 			for g, r in pairs(LC.SPOIL) do
 				if (L.inv[g] or 0) > 0 then
-					local q = L.inv[g] * r * wk
+					local q = L.inv[g] * r * sm * wk
 					lost += q * Economy.SellPrice(g, c)
 					sub(L, g, q)
 				end
@@ -262,19 +286,27 @@ function LC.Day(s, log, day)
 			R.sp += lost
 			if lost >= 1 then
 				table.insert(log, ("Food spoiled in your %s logistics center: $%d lost. Cold storage stops this"):format(c.name, math.floor(lost)))
+				lg(L, ("Food spoiled: $%d lost%s. Cold storage stops this"):format(math.floor(lost), L.staff > 0 and (" (staff saved %d%%)"):format(math.floor((1 - sm) * 100 + 0.5)) or ""))
 			end
 		end
 		local sec = L.upg.sec or 0
 		if math.random() < (sec >= 2 and 0 or sec == 1 and 0.01 or 0.02) * wk then
 			local gs = {}
-			for g in pairs(L.inv) do
-				table.insert(gs, g)
+			if L.mgr and math.random() < 0.4 then
+				lg(L, "Night break-in stopped: your manager caught the thieves")
+			else
+				for g in pairs(L.inv) do
+					if Data.Goods[g] and not Data.Goods[g].gov then -- web: government goods are never taken
+						table.insert(gs, g)
+					end
+				end
 			end
 			if #gs > 0 then
 				local g = gs[math.random(#gs)]
 				local q = L.inv[g] * (0.02 + math.random() * 0.04) * (sec > 0 and 0.5 or 1)
 				sub(L, g, q)
 				R.th += q * Economy.SellPrice(g, c)
+				lg(L, ("Night theft: %d %s stolen ($%d)%s"):format(math.floor(q), Data.Goods[g].name, math.floor(q * Economy.SellPrice(g, c)), sec > 0 and "" or ". Buy security to stop it"))
 				table.insert(log, ("🚨 Thieves broke into your %s logistics center and took %d %s"):format(c.name, math.floor(q), Data.Goods[g] and Data.Goods[g].name or g))
 			end
 		end

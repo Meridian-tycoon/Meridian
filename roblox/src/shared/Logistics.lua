@@ -227,6 +227,64 @@ end
 function L.JobSec(s, o)
 	return math.max(480, o.km / (L.LEGSPD.truck * Research.VehSpd(s, "truck")) * 3600 / 4 / 1.15 ^ lvl(s, "engine") * 0.95 ^ (L.HB(s, o.from).drv or 0) / Fleet.ShopSpd(s))
 end
+-- web trReserved 6425: trucks reserved by the current hubs (except skip), never above the fleet
+function L.Reserved(s, skip)
+	local l, r = L.LG(s), 0
+	for _, ci in ipairs(L.Hubs(s)) do
+		if ci ~= skip then
+			r += math.floor(tonumber(L.HB(s, ci).res) or 0)
+		end
+	end
+	return math.min(r, l.trucks)
+end
+-- web hubRoom 6427: contracts hub ci may still start: its own reserved trucks first, then the shared pool, within its cap
+function L.Room(s, ci)
+	local l = L.LG(s)
+	local hs = L.Hubs(s)
+	local by, R, over = {}, 0, 0
+	for _, j in ipairs(l.jobs) do
+		by[j.from] = (by[j.from] or 0) + 1
+	end
+	for _, x in ipairs(hs) do
+		R += math.floor(tonumber(L.HB(s, x).res) or 0)
+	end
+	R = math.min(R, l.trucks)
+	for k, n in pairs(by) do
+		local r = table.find(hs, k) and math.floor(tonumber(L.HB(s, k).res) or 0) or 0
+		over += math.max(0, n - r)
+	end
+	local h = L.HB(s, ci)
+	local res, cap = math.min(math.floor(tonumber(h.res) or 0), l.trucks), math.floor(tonumber(h.cap) or 0)
+	local b = by[ci] or 0
+	local room = math.max(0, res - b) + math.max(0, l.trucks - R - over)
+	if cap > 0 then
+		room = math.min(room, cap - b)
+	end
+	return math.max(0, math.min(room, l.trucks - #l.jobs))
+end
+-- web data-tx res / cap 12185: reserve trucks for a hub (total reserved never above the fleet) and its "most at once" limit
+function L.SetRes(s, ci, k, d)
+	ci, d = tonumber(ci), tonumber(d)
+	if not (ci and table.find(L.Hubs(s), ci)) then
+		return false, "Own a Trucking company here first"
+	end
+	if d ~= 1 and d ~= -1 then
+		return false, "Bad step"
+	end
+	local l, h = L.LG(s), L.HB(s, ci)
+	if k == "res" then
+		h.res = math.floor(tonumber(h.res) or 0)
+		if d > 0 and L.Reserved(s, ci) + h.res + 1 > l.trucks then
+			return false, "Every truck is already reserved"
+		end
+		h.res = math.max(0, h.res + d)
+		return true, ("%d truck%s reserved for this hub"):format(h.res, h.res == 1 and "" or "s")
+	elseif k == "cap" then
+		h.cap = math.clamp(math.floor(tonumber(h.cap) or 0) + d, 0, l.trucks)
+		return true, h.cap > 0 and ("Most at once: %d"):format(h.cap) or "No limit (shared pool)"
+	end
+	return false, "Unknown setting"
+end
 function L.Accept(s, id)
 	local l = L.LG(s)
 	if #l.jobs >= l.trucks then
@@ -234,6 +292,9 @@ function L.Accept(s, id)
 	end
 	for i, o in ipairs(l.offers) do
 		if o.id == id then
+			if L.Room(s, o.from) < 1 then -- web acceptOffer: hubRoom
+				return false, "This hub has no free truck (reservations or its limit)"
+			end
 			table.remove(l.offers, i)
 			local late = math.random() < math.max(0.01, 0.08 - 0.015 * (L.HB(s, o.from).drv or 0) - 0.015 * lvl(s, "gps"))
 			o.dep = os.time()
@@ -336,7 +397,7 @@ function L.Run(s)
 			local pol = L.HubPol(s, ci)
 			if pol ~= "off" then
 				local guard = 0
-				while #l.jobs < l.trucks and guard < 100 do
+				while L.Room(s, ci) > 0 and guard < 100 do
 					guard += 1
 					local o = L.Pick(s, ci, pol)
 					if not (o and L.Accept(s, o.id)) then

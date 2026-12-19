@@ -1670,6 +1670,8 @@ local function depotList(parent, cityIndex)
 					text(parent, R[1] .. " · no data yet", 12, T.muted, SANS, n)
 				end
 			end
+			-- web staff, contracts, docks, center orders and lcLog activity (Shared/LcUI.lua, lazily required)
+			require(Shared:WaitForChild("LcUI")).Render(parent, cityIndex, n, { state = state, act = act, text = text, pill = pill, section = section, buttons = buttonRow, money = money, T = T, SANS = SANS, BOLD = BOLD, MONO = MONO, repaint = render })
 		end
 	elseif depotMode == "Hire" then
 		-- web TPOL / txHubCard: this city's hub picks which contract offers auto-dispatch takes (never changes their pay)
@@ -1685,6 +1687,16 @@ local function depotList(parent, cityIndex)
 						act("hubpol", cityIndex, p[1])
 					end
 				end)
+			end
+			do -- web txHubCard: trucks reserved for this hub and its "most at once" limit (Logistics.SetRes)
+				local h = Logistics.HB(state, cityIndex)
+				local rr = buttonRow(parent, 993)
+				pill(rr, ("Reserved for this hub: %d · room now %d"):format(h.res or 0, Logistics.Room(state, cityIndex)), "ghost", nil)
+				pill(rr, "−", "chip", function() act("hubres", cityIndex, "res", -1) end)
+				pill(rr, "+", "chip", function() act("hubres", cityIndex, "res", 1) end)
+				pill(rr, (h.cap or 0) > 0 and ("Most at once: %d"):format(h.cap) or "Most at once: no limit", "ghost", nil)
+				pill(rr, "−", "chip", function() act("hubres", cityIndex, "cap", -1) end)
+				pill(rr, "+", "chip", function() act("hubres", cityIndex, "cap", 1) end)
 			end
 		end
 		section(parent, "Hire a logistics company", 3)

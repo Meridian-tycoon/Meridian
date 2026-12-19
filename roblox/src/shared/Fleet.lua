@@ -714,7 +714,10 @@ function Fleet.Run(s)
 		end
 		if v.arr and now >= v.arr then
 			local d = v.dest
-			if v.cargo then
+			if v.cargo and v.cargo.lco and Fleet.OnLco then
+				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
+				Fleet.OnLco(s, v, d, log) -- web lcoDrop: a center-to-center order load (Shared/LcOps.lua)
+			elseif v.cargo then
 				Fleet.Ton(s, v.cargo.g, v.cargo.q, log)
 				local left = Fleet.OnDeliver and Fleet.OnDeliver(s, d, v.cargo.g, v.cargo.q) or v.cargo.q
 				if left > 0 then

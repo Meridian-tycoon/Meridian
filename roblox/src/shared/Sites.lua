@@ -120,8 +120,9 @@ function Sites.SellGood(s, good, qty, ci, street)
 end
 
 -- every 5 s from Main (web: every shop tick / every second): store managers and the Warehouse Manager head
-function Sites.Tick(s, log)
+function Sites.Tick(s, log, isDev)
 	Sites.Drift(s)
+	require(Shared:WaitForChild("LcOps")).Tick(s, log, isDev) -- contracts, docks, center orders (web lcctTick)
 	require(Shared:WaitForChild("Supermarket")).MgrPull(s)
 	LC.KeepTick(s, log)
 	LC.SmUnload(s, log)
@@ -129,6 +130,13 @@ end
 Sites.JOB_GAP = 20 -- seconds between forklift jobs (server check: the web job is a hands-on minigame that takes time)
 
 function Sites.Install(handlers)
+	do
+		local Ops = require(Shared:WaitForChild("LcOps"))
+		Ops.Install(handlers, function(p)
+			return Economy.IsDev(p)
+		end)
+		Fleet.OnLco = Ops.Drop
+	end
 	-- web lcJobDone: "Take a forklift job" at the center's job board; ships a pallet of the fullest product
 	function handlers.lcjob(player, s, ci)
 		ci = tonumber(ci)
@@ -592,6 +600,7 @@ function Sites.Install(handlers)
 		end
 		s.cash -= p
 		L.lv += 1
+		LC.Log(L, ("Expanded to level %d"):format(L.lv))
 		return true, ("Expanded to level %d"):format(L.lv)
 	end
 	function handlers.lcupg(player, s, ci, k)
@@ -610,6 +619,10 @@ function Sites.Install(handlers)
 		s.cash -= p
 		L.spent = (L.spent or 0) + p -- web L.spent (counted in lcSellV)
 		L.upg[k] = t + 1
+		LC.Log(L, ("Installed %s%s"):format(string.lower(u.n), u.max > 1 and (" tier " .. (t + 1)) or ""))
+		if k == "brk" and t + 1 >= 10 then -- web lcBuy: tier 10 break room
+			L.mor, L.fat = 100, 0
+		end
 		return true, "Installed " .. string.lower(u.n)
 	end
 	-- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
