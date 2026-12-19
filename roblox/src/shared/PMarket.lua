@@ -637,6 +637,69 @@ function M.Buy(s, ctx, st, key, q, vid)
 	end
 	return locked(ctx.uid, M._buy, s, ctx, st, key, a, q, px, amt, veh, nil)
 end
+-- web gxRestock (RSG / REALPX): a manager's auto-restock from player lots, before the game supplier. RSG maps a business's supply
+-- to a market good and how much of that good one supply unit holds; REALPX is a real-world price per market unit; a manager buys
+-- only lots priced up to REALPX x 1.1, never its own, cheapest first, in the business's own city.
+M.RSG = { gasstation = { "fuel", 1 }, cart = { "beef", 0.00025 }, taco = { "beef", 0.0002 }, rest = { "beef", 0.000625 }, noodle = { "flour", 0.0001 }, pretzel = { "flour", 0.0001 }, shop = { "flour", 0.002 }, coffeecart = { "plastics", 0.00002 }, kiosk = { "plastics", 0.00002 }, smoothie = { "plastics", 0.00002 }, icecream = { "plastics", 0.00002 } }
+M.REALPX = { wheat = 250, corn = 200, flour = 500, beef = 2400, ore = 110, coal = 130, oil = 550, fuel = 800, plastics = 800 }
+-- pure pick (web gxRestock lot filter): lots = board rows {id, uid, c, g, q, px}; q = supply units wanted. Returns lot, n, amt or nil
+function M.PickRestock(lots, k, c, uid, q, cash, skip)
+	local m = M.RSG[k]
+	if not m or not (q and q >= 1) then
+		return nil
+	end
+	local g, per = m[1], m[2]
+	local cap = M.REALPX[g] * 1.1
+	local best
+	for _, a in ipairs(lots or {}) do
+		local px = tonumber(a.px)
+		if type(a) == "table" and tonumber(a.c) == tonumber(c) and a.g == g and tostring(a.uid) ~= tostring(uid) and px and px > 0 and px <= cap and math.floor(tonumber(a.q) or 0) >= 1 and not (skip and skip[a.id]) then
+			if not best or px < tonumber(best.px) then
+				best = a
+			end
+		end
+	end
+	if not best then
+		return nil
+	end
+	local n = math.min(math.max(1, math.ceil(q * per - 1e-9)), math.floor(best.q))
+	local amt = math.floor(n * tonumber(best.px) * 100 + 0.5) / 100
+	if n < 1 or not ((cash or 0) >= amt) then
+		return nil
+	end
+	return best, n, amt
+end
+-- the buy itself (server, async): re-checks the lot on the shared map, then the same settle-once path as M.Buy (M._buy);
+-- dest = { c = city, r = business kind, nm = its name }. On any refusal nothing is charged
+function M.Restock(s, ctx, st, key, n, dest)
+	if ctx.syncing then
+		return false, M.SYNC
+	end
+	local m = type(dest) == "table" and M.RSG[dest.r]
+	if not m or M.Kind(key) ~= "gd" then
+		return false, "That listing is gone"
+	end
+	local okG, a = st.get(key)
+	if not okG then
+		return false, M.BUSY
+	end
+	if type(a) ~= "table" or a.st ~= "open" or tostring(a.uid) == tostring(ctx.uid) or tonumber(a.c) ~= tonumber(dest.c) or a.g ~= m[1] then
+		return false, "That listing is gone"
+	end
+	local px = tonumber(a.px)
+	if not (px and px > 0 and px <= M.REALPX[m[1]] * 1.1) then
+		return false, "the listing changed"
+	end
+	n = math.min(math.floor(num(n) or 0), math.floor(tonumber(a.q) or 0))
+	if n < 1 then
+		return false, "That listing is gone"
+	end
+	local amt = math.floor(n * px * 100 + 0.5) / 100
+	if not (finite(amt) and amt > 0 and amt <= M.AMTMAX) or not ((s.cash or 0) >= amt) then
+		return false, "That costs " .. money(amt)
+	end
+	return locked(ctx.uid, M._buy, s, ctx, st, key, a, n, px, amt, nil, { c = tonumber(dest.c), r = dest.r, per = m[2], nm = string.sub(tostring(dest.nm or dest.r), 1, 40) })
+end
 -- an amount of fuel a buyer may take from a lot of aq units (M._buyTo): q itself, or the nearest that leaves 0 or at least
 -- M.FU.min behind; other kinds: q unchanged
 function M.FuQ(kind, q, aq)
@@ -806,7 +869,15 @@ function M._got(s, ctx, st, A, sid)
 		end
 	end
 	local d = tonumber(b.d)
-	if d and ctx.city(d) then
+	if type(b.d) == "table" then
+		-- web gxRestock: a manager's buy goes straight into the business's stock (n units = n / per supply units)
+		local r = b.d
+		local where = ctx.toShop and ctx.toShop(tonumber(r.c), r.r, b.q / (tonumber(r.per) or 1)) or nil
+		if not where and tonumber(r.c) and ctx.city(tonumber(r.c)) then
+			ctx.toWh(tonumber(r.c), b.g, b.q) -- the business is gone: into the warehouse of that city
+		end
+		msg = ("Manager bought %s %s from %s for %s in %s: %s"):format(gq(b.q), lower(ctx, b.g), string.sub(tostring(b.sn or "a player"), 1, 20), tostring(r.nm or where or "a business"), cname(ctx, tonumber(r.c)), money(b.amt))
+	elseif d and ctx.city(d) then
 		-- ore / fuel: straight into the depot I picked (web oxBuy "delivered to", foSettle "arrived in")
 		ctx.toWh(d, b.g, b.q)
 		msg = ("%s Bought %s %s from %s for %s: delivered to %s"):format(M.ICON[b.k] or "🛒", gq(b.q), lower(ctx, b.g), string.sub(tostring(b.sn or "a player"), 1, 20), money(b.amt), cname(ctx, d))
@@ -1228,21 +1299,6 @@ local function lotRow(body, kit, n, a, s, me, D, F, E)
 	end)
 end
 -- web gxHtml (city sheet): "From other players in <city>": the open goods lots in this city, with the same buy row as the app
-function M.CityRows(body, kit, n, s, ci)
-	local D, F, E = deps()
-	local me = game:GetService("Players").LocalPlayer.UserId
-	kit.section(body, ("From other players in %s"):format(esc(D.Cities[ci].name)), n)
-	local k = 0
-	for _, a in ipairs(board("gd")) do
-		if type(a) == "table" and a.c == ci and D.Goods[a.g] and (tonumber(a.q) or 0) > 0 then
-			k += 1
-			lotRow(body, kit, n + k, a, s, me, D, F, E)
-		end
-	end
-	if k == 0 then
-		kit.text(body, "Nothing listed here right now. Open the Player Market app to list goods from your logistics center.", 12, kit.T.muted, kit.SANS, n + 1)
-	end
-end
 local function mineUI(body, kit, n, s, D)
 	local A = type(s.pmk) == "table" and s.pmk or {}
 	local T = kit.T
@@ -1299,10 +1355,12 @@ local function mineUI(body, kit, n, s, D)
 	end
 	return n
 end
-local function listUI(body, kit, n, s, D, E)
+local function listUI(body, kit, n, s, D, E, only)
 	local T = kit.T
 	n += 1
-	kit.section(body, "List for other players", n)
+	if not only then
+		kit.section(body, "List for other players", n)
+	end
 	if countK(type(s.pmk) == "table" and s.pmk.esc, "gd") >= M.CAP.gd then
 		n += 1
 		kit.text(body, capMsg("gd") .. ".", 12, T.muted, kit.SANS, n)
@@ -1315,9 +1373,12 @@ local function listUI(body, kit, n, s, D, E)
 		end
 	end
 	table.sort(cities)
+	if only then
+		cities = table.find(cities, only) and { only } or {}
+	end
 	if #cities == 0 then
 		n += 1
-		kit.text(body, "Listings ship out of your logistics center, so every sale can be tracked there. Open one in a city first.", 12, T.muted, kit.SANS, n)
+		kit.text(body, only and ("Listings ship out of your logistics center, so every sale can be tracked there. Open one in %s from the Depot tab first."):format(D.Cities[only].name) or "Listings ship out of your logistics center, so every sale can be tracked there. Open one in a city first.", 12, T.muted, kit.SANS, n)
 		return n
 	end
 	if not table.find(cities, ui.lc) then
@@ -1376,6 +1437,33 @@ local function listUI(body, kit, n, s, D, E)
 		kit.repaint()
 	end)
 	return n
+end
+-- web marketHtml (city Industry tab, player-market part) + gxHtml: list from this city's logistics center (needs an HQ here),
+-- then the lots other players list in this city. Managers with auto-restock buy the cheapest of these first (web gxRestock)
+function M.CityRows(body, kit, n, s, ci)
+	local D, F, E = deps()
+	local T = kit.T
+	local me = game:GetService("Players").LocalPlayer.UserId
+	kit.section(body, ("Player market · %d%% fee"):format(math.floor(M.FEE * 100 + 0.5)), n)
+	local okH, HQ = pcall(require, script.Parent:WaitForChild("HQ"))
+	if okH and not HQ.Has(s, D.Cities[ci]) then
+		kit.text(body, ("Open an HQ in %s to post listings."):format(esc(D.Cities[ci].name)), 12, T.muted, kit.SANS, n + 1)
+	else
+		listUI(body, kit, n, s, D, E, ci)
+	end
+	n += 40
+	kit.section(body, ("From other players in %s"):format(esc(D.Cities[ci].name)), n)
+	local k = 0
+	for _, a in ipairs(board("gd")) do
+		if type(a) == "table" and a.c == ci and D.Goods[a.g] and (tonumber(a.q) or 0) > 0 then
+			k += 1
+			lotRow(body, kit, n + k, a, s, me, D, F, E)
+		end
+	end
+	if k == 0 then
+		kit.text(body, ("No player listings in %s right now."):format(esc(D.Cities[ci].name)), 12, T.muted, kit.SANS, n + 1)
+	end
+	kit.text(body, "City managers with auto-restock buy the cheapest lots here first (beef, flour, fuel, plastics; at most 10% over a real-world price), straight into the business's stock.", 11, T.muted, kit.SANS, n + 60)
 end
 -- my depots (warehouse cities), sorted by name
 local function depots(s, D)

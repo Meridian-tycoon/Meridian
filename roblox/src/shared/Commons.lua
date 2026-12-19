@@ -1401,6 +1401,9 @@ end
 -- ===== Server =====
 -- deps = { states, joinOk(player), dev(player), save(player, s) -> ok, report(player, s, log), army(player, s, ...) }
 function CM.Install(deps)
+	pcall(function()
+		require(Shared:WaitForChild("Royo")).Install(deps) -- royalty offers between players (web royoffer)
+	end)
 	local RS = game:GetService("ReplicatedStorage")
 	local Http = game:GetService("HttpService")
 	local Players = game:GetService("Players")

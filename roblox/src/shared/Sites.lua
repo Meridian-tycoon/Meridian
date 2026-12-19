@@ -412,6 +412,59 @@ function Sites.Install(handlers)
 		end
 		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. %s in %s min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), own and "Your trucks deliver" or "Carrier delivers", ("%g"):format(Retail.ORDER_S / 60 * (own and 0.5 or 1)))
 	end
+	-- web bzdAct (Business dashboard, one row per type in a city): up = upgrade every unit of the type while cash lasts
+	-- (lowest level first, each priced like upshop), s1 = sell one (the lowest level), sall = sell all but the best unit;
+	-- stock = a restock order for every unit of the type (Roblox: each unit holds its own stock; priced like restock)
+	local function ofType(s, key, ci)
+		local out = {}
+		for _, x in ipairs(s.shops or {}) do
+			if x.k == key and x.city == ci then
+				table.insert(out, x)
+			end
+		end
+		table.sort(out, function(a, b)
+			return (a.level or 1) < (b.level or 1) or ((a.level or 1) == (b.level or 1) and (a.id or 0) > (b.id or 0))
+		end)
+		return out
+	end
+	function handlers.bzd(player, s, a, key, ci)
+		ci = tonumber(ci)
+		local b = Retail.ByKey[key]
+		local xs = (b and ci and Data.Cities[ci]) and ofType(s, key, ci) or {}
+		if #xs == 0 then
+			return false, "Business not found"
+		end
+		local n, t = 0, 0
+		if a == "up" then
+			for _, x in ipairs(xs) do
+				local c0 = s.cash
+				if x.level < Retail.MAXLV and handlers.upshop(player, s, x.id) then
+					n += 1
+					t += c0 - s.cash
+				end
+			end
+			return n > 0, n > 0 and ("%d × %s upgraded for $%d"):format(n, b.name, math.floor(t + 0.5)) or "Not enough cash to upgrade"
+		elseif a == "s1" or a == "sall" then
+			local last = a == "s1" and 1 or #xs - 1
+			for i = 1, last do
+				local c0 = s.cash
+				if handlers.sellshop(player, s, xs[i].id) then
+					n += 1
+					t += s.cash - c0
+				end
+			end
+			return n > 0, n > 0 and ("Sold %d × %s for $%d"):format(n, b.name, math.floor(t + 0.5)) or "Nothing to sell"
+		elseif a == "stock" then
+			local msg = "Nothing to stock"
+			for _, x in ipairs(xs) do
+				local ok, m = handlers.restock(player, s, x.id, 12)
+				n += ok and 1 or 0
+				msg = m
+			end
+			return n > 0, n > 1 and ("Ordered stock for %d × %s"):format(n, b.name) or msg
+		end
+		return false, "Unknown action"
+	end
 	-- web data-supm: switch supplier deliveries between a hired carrier (6% fee) and your own trucking network
 	function handlers.supmode(player, s)
 		s.supMode = s.supMode == "own" and "hire" or "own"

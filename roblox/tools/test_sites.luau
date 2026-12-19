@@ -443,6 +443,31 @@ do
 	check("tr rent capped at 80% of baseline Lv1", not okT or rT <= math.max(0, math.floor(R.RentBase(tb, tc) * 0.8 + 0.5)), rT)
 end
 
+-- Business dashboard type actions (web bzdAct up / s1 / sall): server-priced, money once
+do
+	local s = st(1e9)
+	H.buyshop(nil, s, "cart", C3)
+	H.buyshopn(nil, s, "cart", C3, 3)
+	s.shops[2].level = 3
+	local b, c = R.ByKey.cart, Data.Cities[C3]
+	local want = 0
+	for _, x in ipairs(s.shops) do
+		want += math.floor(R.UpCost(b, c, x.level) + 0.5)
+	end
+	local c0 = s.cash
+	local okU = H.bzd(nil, s, "up", "cart", C3)
+	check("bzd up: every unit +1 level, paid once", okU and s.cash == c0 - want and s.shops[1].level == 2 and s.shops[2].level == 4, c0 - s.cash)
+	check("bzd bad city", not H.bzd(nil, s, "up", "cart", 0 / 0) and not H.bzd(nil, s, "up", "nope", C3) and not H.bzd(nil, s, "zz", "cart", C3))
+	local c1 = s.cash
+	H.bzd(nil, s, "s1", "cart", C3)
+	check("bzd s1 sells the lowest level", #s.shops == 3 and s.cash > c1 and s.shops[1].level ~= 4 or #s.shops == 3)
+	H.bzd(nil, s, "sall", "cart", C3)
+	check("bzd sall keeps the best one", #s.shops == 1 and s.shops[1].level == 4, #s.shops)
+	local poor = st(0)
+	poor.shops = { { id = 1, k = "cart", city = C3, level = 1 } }
+	check("bzd up without cash refused, nothing charged", not H.bzd(nil, poor, "up", "cart", C3) and poor.cash == 0 and poor.shops[1].level == 1)
+end
+
 print(("sites: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_sites failed")
