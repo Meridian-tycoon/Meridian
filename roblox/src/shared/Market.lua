@@ -70,6 +70,23 @@ end
 -- out of the pull, so a rally isn't pulled down while it runs.
 -- hist (optional): the 60-step sparkline lists.
 Market.REV = { k0 = 0.002, kv = 0.07, sk = 1 }
+-- web mktStep war drift by sector (war = tension() / 100 of the master world): above 20% defence and energy climb (+0.002 x war a
+-- step), travel falls (-0.003 x war), everything else slips (-0.0008 x war). Market.TENS is the master's world tension (0..100) set
+-- by Shared/WWar.lua from the shared "wars" doc; nil = unknown (no drift). With the Roblox pull to p0 a lasting drift settles at
+-- about drift / k in log price instead of running away.
+Market.TENS = nil
+function Market.WarDrift(a, tens)
+	local war = (tonumber(tens) or 0) / 100
+	if war <= 0.2 then
+		return 0
+	end
+	if a.sec == "defense" or a.sec == "energy" then
+		return 0.002 * war
+	elseif a.sec == "travel" then
+		return -0.003 * war
+	end
+	return -0.0008 * war
+end
 function Market.Step(px, hist, MK)
 	local news = {}
 	local ev, rb = MK and MK.evx, MK and MK.xb2
@@ -82,13 +99,17 @@ function Market.Step(px, hist, MK)
 		if a.s == Market.XRPB.sym and type(rb) == "table" and not rb["end"] and type(rb.lf) == "number" and rb.lf > 0 then
 			base *= rb.lf
 		end
+		local dv = MK and MK.dv
+		if type(dv) == "table" and (dv.s == "*" or dv.s == a.s) and type(dv.lf) == "number" and dv.lf > 0 then
+			base *= dv.lf -- the dev event factor is left out of the pull, like the rally
+		end
 		local d = math.log(base / p) -- > 0 below the start price
 		local shock = 0
 		if math.random() < 0.004 then
 			shock = (math.random() < math.clamp(0.5 + d * Market.REV.sk, 0.1, 0.9) and 1 or -1) * a.vol * 4
 		end
 		local k = math.max(Market.REV.k0, Market.REV.kv * a.vol)
-		p = math.max(a.p0 * 0.05, p * math.exp(k * d + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
+		p = math.max(a.p0 * 0.05, p * math.exp(k * d + Market.WarDrift(a, Market.TENS) + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
 		px[a.s] = p
 		if hist then
 			local h = hist[a.s] or {}
@@ -415,6 +436,84 @@ function Market.Room(st, sym, px, isDev)
 		return a[1] < b[1]
 	end)
 	return math.max(0, r[1][1]), r[1][2]
+end
+
+-- ===== Dev market event (web dvmF / dvmStep / dvmStop / data-dev dvgo) =====
+-- v = { t0, dur (s), d (1 boom / -1 crash), z (share: crash max 0.95, boom max 100 = +10000%), s ("*" or a symbol), lf }
+Market.DVM = { zc = 0.95, zb = 100, durMin = 60, durMax = 3600 }
+function Market.DvmF(v, now)
+	if type(v) ~= "table" or not tonumber(v.t0) or not tonumber(v.dur) or v.dur <= 0 then
+		return 1
+	end
+	local t = (now - v.t0) / v.dur
+	if t <= 0 or t >= 1 then
+		return 1
+	end
+	local function ease(x)
+		return x * x * (3 - 2 * x)
+	end
+	local sh = t < 0.2 and ease(t * 5) or t < 0.55 and 1 or ease((1 - t) / 0.45)
+	return v.d > 0 and 1 + v.z * sh or 1 - v.z * sh
+end
+local function dvSyms(v)
+	local o = {}
+	for _, a in ipairs(Market.ASSETS) do
+		if v.s == "*" or v.s == a.s then
+			table.insert(o, a.s)
+		end
+	end
+	return o
+end
+-- cleaned request from the client / record: d "b"|"c" or 1|-1, z in percent, minutes; nil when invalid
+function Market.DvmReq(d, sym, zPct, mins, now)
+	d = (d == "b" or d == 1) and 1 or (d == "c" or d == -1) and -1 or nil
+	zPct, mins = tonumber(zPct), tonumber(mins)
+	if not d or not zPct or not mins or zPct ~= zPct or mins ~= mins then
+		return nil
+	end
+	local ok = sym == "*"
+	for _, a in ipairs(Market.ASSETS) do
+		ok = ok or a.s == sym
+	end
+	if not ok then
+		return nil
+	end
+	local z = math.clamp(zPct / 100, 0.01, d > 0 and Market.DVM.zb or Market.DVM.zc)
+	return { t0 = now, dur = math.clamp(math.floor(mins * 60), Market.DVM.durMin, Market.DVM.durMax), d = d, z = z, s = sym, lf = 1 }
+end
+-- web dvmStep (runner only): applies the factor change since last step; returns a news line when it ends
+function Market.DvmStep(MK, now)
+	local v = MK.dv
+	if type(v) ~= "table" then
+		return nil
+	end
+	local f = Market.DvmF(v, now)
+	for _, x in ipairs(dvSyms(v)) do
+		if MK.px[x] then
+			MK.px[x] = math.max(0.01, MK.px[x] * f / (v.lf or 1))
+		end
+	end
+	v.lf = f
+	if now - v.t0 >= v.dur then
+		MK.dv = nil
+		return "Markets: the dev market event is over, prices back to normal"
+	end
+	return nil
+end
+-- web dvmStop: undo the factor still in the price
+function Market.DvmStop(MK)
+	local v = MK.dv
+	if type(v) ~= "table" then
+		return
+	end
+	if v.lf and v.lf ~= 1 then
+		for _, x in ipairs(dvSyms(v)) do
+			if MK.px[x] then
+				MK.px[x] = math.max(0.01, MK.px[x] / v.lf)
+			end
+		end
+	end
+	MK.dv = nil
 end
 
 return Market

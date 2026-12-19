@@ -213,6 +213,46 @@ function Sites.Install(handlers)
 		s.nextId += 1
 		return true, ("Opened %s in %s"):format(b.name, c.name)
 	end
+	-- web data-rent (index.html:1189): open the first unit of a type here on rented premises, paying the 20% fit-out now and
+	-- Retail.Rent every hour (Economy.LandRent); data-own: pay the other 80% to own the premises
+	function handlers.rentshop(player, s, key, ci)
+		ci = tonumber(ci)
+		local b, c = Retail.ByKey[key], ci and Data.Cities[ci]
+		if not (b and c) then
+			return false, "Unknown business"
+		end
+		local why = Travel.Here(s, ci) or Retail.Block(b, c, ci, s)
+		if why ~= "" then
+			return false, why
+		end
+		if Retail.Count(s, ci, key) > 0 then
+			return false, "You already run one here: buy more units instead"
+		end
+		local p = Retail.Cost(b, c) * Retail.FIT
+		if (s.cash or 0) < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		s.shops = s.shops or {}
+		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1, ls = true })
+		s.nextId += 1
+		return true, ("Renting premises for %s in %s"):format(b.name, c.name)
+	end
+	function handlers.ownshop(player, s, key, ci)
+		ci = tonumber(ci)
+		local b, c = Retail.ByKey[key], ci and Data.Cities[ci]
+		local x = b and c and Retail.Leased(s, ci, key)
+		if not x then
+			return false, "Nothing rented here"
+		end
+		local p = Retail.Cost(b, c) * (1 - Retail.FIT)
+		if (s.cash or 0) < p then
+			return false, "Not enough cash"
+		end
+		s.cash -= p
+		x.ls = nil
+		return true, ("You now own the %s premises. No more rent."):format(string.lower(b.name))
+	end
 	-- web buyN (index.html:1275): open 5/10/15/20/25 more of a type you already own here, same price and rules as one at a time
 	function handlers.buyshopn(player, s, key, ci, n)
 		ci, n = tonumber(ci), tonumber(n)
@@ -265,7 +305,7 @@ function Sites.Install(handlers)
 		for i = #(s.shops or {}), 1, -1 do
 			local x = s.shops[i]
 			if x.city == ci and Retail.ByKey[x.k] then
-				v += Retail.Value(Retail.ByKey[x.k], c, x.level) * (x.cm or 1)
+				v += Retail.Value(Retail.ByKey[x.k], c, x.level, x.ls) * (x.cm or 1)
 				table.remove(s.shops, i)
 				n += 1
 			end
@@ -303,7 +343,7 @@ function Sites.Install(handlers)
 	function handlers.sellshop(player, s, id)
 		for i, x in ipairs(s.shops or {}) do
 			if x.id == id then
-				local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) * (x.cm or 1) + 0.5)
+				local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level, x.ls) * (x.cm or 1) + 0.5)
 				s.cash += v
 				table.remove(s.shops, i)
 				return true, ("Sold %s for $%d"):format(Retail.ByKey[x.k].name, v)
@@ -354,9 +394,10 @@ function Sites.Install(handlers)
 			inv = (s.inv or {})[tostring(x.city)]
 			dep = math.min(q, math.floor(inv and inv.fuel or 0))
 		end
-		local cost = (q - dep) * Retail.UnitCost(x, c)
+		local own = Retail.OwnSup(s, x.city)
+		local cost = (q - dep) * Retail.UnitCost(x, c) * (own and 1 or Retail.CARRIER_FEE) -- web orderStock (own ? 1 : 1.06)
 		if s.cash < cost then
-			return false, "Not enough cash"
+			return false, ("That order costs $%d"):format(math.ceil(cost))
 		end
 		s.cash -= cost
 		if dep > 0 then
@@ -367,9 +408,14 @@ function Sites.Install(handlers)
 			x.stock = (x.stock or 0) + dep
 		end
 		if q - dep > 0 then
-			Retail.Order(x, q - dep, os.time())
+			Retail.Order(x, q - dep, os.time(), own)
 		end
-		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. Carrier delivers in %d min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), Retail.ORDER_S / 60)
+		return true, dep >= q and ("Restocked %d %s from your depot"):format(q, Retail.SUP[x.k].u) or ("Ordered %d %s for $%d. %s in %s min."):format(q - dep, Retail.SUP[x.k].u, math.floor(cost), own and "Your trucks deliver" or "Carrier delivers", ("%g"):format(Retail.ORDER_S / 60 * (own and 0.5 or 1)))
+	end
+	-- web data-supm: switch supplier deliveries between a hired carrier (6% fee) and your own trucking network
+	function handlers.supmode(player, s)
+		s.supMode = s.supMode == "own" and "hire" or "own"
+		return true, s.supMode == "own" and "Using your own logistics network" or "Using a hired carrier"
 	end
 	function handlers.autostock(player, s, id)
 		local x = shopById(s, id)

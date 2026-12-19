@@ -184,7 +184,7 @@ for _, k in ipairs({ "deliv", "prod" }) do
 end
 
 -- MARKET DASHBOARD (web mkdOpen) ------------------------------------------------
-local MK = { days = 7, sort = "ch", tab = "all", own = false, find = "", q = "" } -- web MKD filters (tab, own only, search) and mkCQ
+local MK = { days = 7, sort = "name", tab = "all", own = false, find = "", q = "" } -- web MKD filters (tab, own only, search) and mkCQ
 -- a text box in the dashboard style (keeps focus across live repaints only until the next action)
 local function box(p, ph, val, cb)
 	local b = rnd(mk("TextBox", { Text = val, PlaceholderText = ph, ClearTextOnFocus = false, TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), PlaceholderColor3 = H("64748b"), BackgroundColor3 = H("0b1220"), TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = nx() }, p), 8)
@@ -255,7 +255,7 @@ function D.stocks(body, ctx)
 		ctx.repaint()
 	end)
 	local c = card(body, "All assets", "fee 1% per trade · tap Buy to invest")
-	pills(c, { { "ch", "Sort: change" }, { "px", "Sort: price" }, { "hold", "Sort: my holdings" } }, MK.sort, function(v)
+	pills(c, { { "name", "A–Z" }, { "ch", "Top gainers" }, { "loss", "Top losers" }, { "px", "Price" }, { "hold", "My holdings" } }, MK.sort, function(v) -- web MKD sort (name/gain/loss/price) + holdings
 		MK.sort = v
 		ctx.repaint()
 	end)
@@ -291,6 +291,10 @@ function D.stocks(body, ctx)
 		elseif MK.sort == "hold" then
 			local ha, hb = hold[a.s] and px[a.s] * hold[a.s].q or 0, hold[b.s] and px[b.s] * hold[b.s].q or 0
 			return ha > hb
+		elseif MK.sort == "loss" then
+			return chg[a.s] < chg[b.s]
+		elseif MK.sort == "name" then
+			return a.s < b.s
 		end
 		return chg[a.s] > chg[b.s]
 	end)
@@ -343,6 +347,15 @@ function D.stocks(body, ctx)
 		end, "red")
 		item(dc, "End the crash", "Prices recover", "End", function()
 			ctx.act("mktdev", "end")
+		end)
+		-- web dvmHtml: crash or boom every server's shared market (target, hold, back to normal by the end)
+		for _, pr in ipairs({ { "c", 50, "Crash all -50% (5 min)" }, { "b", 100, "Boom all +100% (5 min)" }, { "c", 95, "Crash all -95% (10 min)", 10 }, { "b", 1000, "Boom all +1000% (10 min)", 10 } }) do
+			item(dc, pr[3], "Every player sees it", "Start", function()
+				ctx.act("mktdev", "dvgo", pr[1], "*", pr[2], pr[4] or 5)
+			end, pr[1] == "c" and "red" or nil)
+		end
+		item(dc, "Stop the market event", "Prices go straight back", "Stop", function()
+			ctx.act("mktdev", "dvstop")
 		end)
 	end
 end

@@ -217,7 +217,7 @@ function Economy.LandRent(s)
 			end
 		end
 	end
-	return r
+	return r + require(script.Parent:WaitForChild("Retail")).RentTotal(s) -- web rentTotal: rented shops too
 end
 
 -- What the business (and its plot) is worth at cost.

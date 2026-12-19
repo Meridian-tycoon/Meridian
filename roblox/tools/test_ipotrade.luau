@@ -657,6 +657,33 @@ do
 	check("MoodNow outside Roblox = 1", T.MoodNow(5) == 1)
 end
 
+
+-- wave 17: sector mix (web ipoMx / ipoM mx) and the per-device price history (web ipoMirror / IPO.hist)
+do
+	check("mx: no businesses = 1", I.MxOf({}) == 1)
+	check("mx: retail only = 0.85", math.abs(I.MxOf({ { k = "cart", p = 100 }, { k = "rest", p = 300 } }) - 0.85) < 1e-12)
+	check("mx: airline 1.25, transport 1.1", math.abs(I.MxOf({ { k = "airline", p = 100 }, { k = "rail", p = 100 } }) - 1.175) < 1e-12)
+	check("mx: losses ignored", I.MxOf({ { k = "airport", p = 100 }, { k = "cart", p = -500 } }) == 1.25)
+	local base = { tk = "ABC", N = 1e6, E = 1000, E72 = 1000, bk = 0 }
+	local hi = table.clone(base)
+	hi.mx = 1.25
+	check("ipoM x mx", math.abs(I.M(hi) / I.M(base) - 1.25) < 1e-12)
+	local c = T.Clean({ tk = "ABC", N = 1e6, mx = 9 }, "ipo:1-x")
+	check("Clean caps mx at 1.3", c and c.mx == 1.3)
+	local c2 = T.Clean({ tk = "ABC", N = 1e6 }, "ipo:1-x")
+	check("old listing: mx 1", c2 and c2.mx == 1)
+	local x = T.Clean({ tk = "ABC", N = 1e6, pub = 1e5, pool = 1e5, E = 5000, E72 = 5000, bk = 1e6, fAt = 1.8e9, sent = 1, sentAt = 1.8e9 }, "ipo:1-x")
+	local H = {}
+	local p = T.Hist(H, "a", x, 1.8e9)
+	check("hist: 30 back-filled + now", #p == 31)
+	T.Hist(H, "a", x, 1.8e9 + 10)
+	check("hist: no point under 25 s", #H.a.p == 31)
+	for k = 1, 100 do
+		T.Hist(H, "a", x, 1.8e9 + k * 30)
+	end
+	check("hist: capped at 90", #H.a.p == 90)
+end
+
 print(("test_ipotrade: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failures")

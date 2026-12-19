@@ -121,6 +121,7 @@ function T.Clean(v, id)
 		pool = math.floor(n0(v.pool)),
 		E = n0(v.E),
 		E72 = n0(v.E72),
+		mx = finite(tonumber(v.mx)) and cl(tonumber(v.mx), 0.8, 1.3) or 1, -- web ipoSync mx (sector mix), old listings 1
 		bk = n0(v.bk),
 		ref = n0(v.ref),
 		fAt = n0(v.fAt),
@@ -913,6 +914,7 @@ local function newDoc(s, ctx, o, now, pool, dps, sent, rq)
 		pool = pool,
 		E = E,
 		E72 = math.floor((o.E72 or 0) + 0.5),
+		mx = math.floor(cl(tonumber(o.mx) or 1, 0.8, 1.3) * 1000 + 0.5) / 1000,
 		bk = bk,
 		ref = math.max(1e-6, math.min(I.Px(o, now), (E * 440 + bk) / o.N * 0.99)),
 		fAt = now,
@@ -1034,6 +1036,7 @@ local function founder(s, ctx, st, A, log)
 			local mx = math.min(l.E + 990 + l.E * sec / 36000 * 0.98, l.E * 1.5 + 990)
 			l.E = math.floor(math.max(0, math.min(o.E or 0, mx)) * 100 + 0.5) / 100
 			l.E72 = math.floor((o.E72 or 0) + 0.5)
+			l.mx = math.floor(cl(tonumber(o.mx) or 1, 0.8, 1.3) * 1000 + 0.5) / 1000
 			l.bk = math.floor(math.min(o.bk or 0, l.bk * 1.5 + 1e6) + 0.5)
 			l.ref = math.floor(cl(I.Px(o, now), l.ref * 0.71, l.ref * 1.29) * 1e6 + 0.5) / 1e6
 			local dv = math.min(o.dps or 0, T.DpsCap(l, now))
@@ -1204,7 +1207,7 @@ function T.Board(all, now, keep)
 		for _, e in pairs(x.h or {}) do
 			nh += (e.q or 0) > 0 and 1 or 0
 		end
-		table.insert(out, { id = id, u = x.u, tk = x.tk, name = x.name, N = x.N, pub = x.pub, pool = x.pool, E = x.E, E72 = x.E72, bk = x.bk, ref = x.ref, fAt = x.fAt, sent = x.sent, sentAt = x.sentAt, soAt = x.soAt, st = x.st, outPx = x.outPx, at = x.at, dps = x.dps, dpsAt = x.dpsAt, nh = nh, cap = T.Px(x, now) * x.N })
+		table.insert(out, { id = id, u = x.u, tk = x.tk, name = x.name, N = x.N, pub = x.pub, pool = x.pool, E = x.E, E72 = x.E72, mx = x.mx, bk = x.bk, ref = x.ref, fAt = x.fAt, sent = x.sent, sentAt = x.sentAt, soAt = x.soAt, st = x.st, outPx = x.outPx, at = x.at, dps = x.dps, dpsAt = x.dpsAt, nh = nh, cap = T.Px(x, now) * x.N })
 	end
 	table.sort(out, function(a, b)
 		return a.cap > b.cap
@@ -1221,6 +1224,52 @@ function T.Board(all, now, keep)
 	return out
 end
 
+-- web ipoMirror / IPO.hist: a per-device price history of each listing. First sight back-fills 30 game days of ipoBase x today's
+-- sentiment, then one point per mirror (the board refresh, at most every 25 s), 90 kept. H = the cache table (client only).
+T.HKEEP_PTS, T.HGAP = 90, 25
+function T.Hist(H, id, x, now)
+	local a = H[id]
+	if not a then
+		a = { t = now, p = {} }
+		local sn = I.Sent(x, now)
+		for i = 30, 1, -1 do
+			table.insert(a.p, T.Base(x, now - i * DAY) * sn)
+		end
+		table.insert(a.p, T.Px(x, now))
+		H[id] = a
+	elseif now - a.t >= T.HGAP then
+		a.t = now
+		table.insert(a.p, T.Px(x, now))
+		while #a.p > T.HKEEP_PTS do
+			table.remove(a.p, 1)
+		end
+	end
+	return a.p
+end
+-- web ipoSpark: a small line of the last n points (bars here), green when up over the window, red when down
+function T.Spark(parent, pts, n, order, h)
+	local f = Instance.new("Frame")
+	f.BackgroundTransparency, f.Size, f.LayoutOrder = 1, UDim2.new(1, 0, 0, h or 36), order or 0
+	local from = math.max(1, #pts - (n or 48) + 1)
+	local lo, hi = math.huge, -math.huge
+	for i = from, #pts do
+		lo, hi = math.min(lo, pts[i]), math.max(hi, pts[i])
+	end
+	local cnt = #pts - from + 1
+	local col = (pts[#pts] or 0) >= (pts[from] or 0) and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(220, 38, 38)
+	for i = from, #pts do
+		local k = hi > lo and (pts[i] - lo) / (hi - lo) or 0.5
+		local b = Instance.new("Frame")
+		b.BorderSizePixel, b.BackgroundColor3 = 0, col
+		b.AnchorPoint = Vector2.new(0, 1)
+		b.Position = UDim2.new((i - from) / cnt, 0, 1, 0)
+		b.Size = UDim2.new(1 / cnt, -1, 0.1 + 0.9 * k, 0)
+		b.Parent = f
+	end
+	f.Parent = parent
+	return f
+end
+local HIST = {}
 -- phone app: Player Stocks (web Stocks › Players tab + the portfolio's "Player companies" block)
 local ui = { sel = nil, tk = "" }
 local function board()
@@ -1261,6 +1310,8 @@ local function detail(body, kit, n, x, me)
 	local st, bid = T.Stat(x, now), T.Bid(x, now)
 	n += 1
 	kit.text(body, fp(p), 26, K.ink, kit.BOLD, n)
+	n += 1
+	pcall(T.Spark, body, T.Hist(HIST, x.id, x, now), 48, n, 48)
 	note(("%s · %s %s%.1f%% vs fair"):format(x.tk, x.name, pr >= 0 and "+" or "", pr * 100), pr >= 0 and K.good or K.bad)
 	local idle = now - x.fAt
 	note(T.STAT[st] .. ((st == "live" and idle > T.C.keep) and (" · founder away %dd: value decaying 2%%/day"):format(math.floor(idle / (24 * DAY))) or ""), st == "live" and K.good or K.accent)
@@ -1274,6 +1325,7 @@ local function detail(body, kit, n, x, me)
 	line("Bid / ask", fp(bid) .. " / " .. fp(T.Ask(x, now)))
 	line("Market cap", kit.money(p * x.N))
 	line("Earnings (24 h avg)", kit.money(x.E) .. "/hr")
+	line("Sector mix (price multiple)", ("×%.2f"):format(x.mx or 1))
 	line("Shares in the pool", sh(x.pool) .. " of " .. sh(x.pub))
 	if hd and (hd.dv or 0) > 0 then
 		line("Dividends received", kit.money(hd.dv), K.good)
@@ -1381,6 +1433,7 @@ local function appUI(body, kit)
 			local r = kit.row(body, n)
 			kit.text(r, ("%s%s%s · %s"):format(x.tk, x.u == me and " (you)" or "", st ~= "live" and (" · " .. st) or "", (hd and (hd.q or 0) > 0) and (kit.money(hd.q * (hd.px or 0)) .. " held") or (kit.money(p * x.N) .. " cap")), 12, K.ink, kit.SANS, 1)
 			kit.text(r, ("%s %s%.1f%%"):format(fp(p), pr >= 0 and "+" or "", pr * 100), 13, pr >= 0 and K.good or K.bad, kit.MONO, 2)
+			pcall(T.Spark, r, T.Hist(HIST, x.id, x, now), 30, 3, 20)
 			n += 1
 			kit.pill(kit.buttons(body, n), "Open " .. x.tk, "chip", function()
 				ui.sel = x.id

@@ -366,6 +366,23 @@ function G.Stop()
 end
 
 -- ctx = { state = fn, Data, Config, GX (WorldExtras), Deep }
+-- web tripPos (Travel): where your trip is now, {a = from lat/lon, b = to lat/lon, u = 0..1}; nil when not travelling
+function G.TripPos(Data, s, now)
+	local t = type(s) == "table" and s.trip
+	if type(t) ~= "table" then
+		return nil
+	end
+	local fc, tc = Data.Cities[tonumber(t.from) or 0], Data.Cities[tonumber(t.to) or 0]
+	if not (fc and tc) then
+		return nil
+	end
+	local dep, arr = tonumber(t.dep) or now, tonumber(t.arr) or now
+	local u = arr > dep and math.clamp((now - dep) / (arr - dep), 0, 1) or 1
+	if t.lcl then
+		return { a = { tonumber(t.flat) or fc.lat, tonumber(t.flon) or fc.lon }, b = { tonumber(t.lat) or tc.lat, tonumber(t.lon) or tc.lon }, u = u, lcl = true }
+	end
+	return { a = { fc.lat, fc.lon }, b = { tc.lat, tc.lon }, u = u }
+end
 function G.Client(ctx)
 	G.Stop()
 	local RS = game:GetService("ReplicatedStorage")
@@ -419,6 +436,7 @@ function G.Client(ctx)
 		trails[i] = tr
 	end
 	-- the God's Scythe (wave 15 orbit view): a dark body with a spinning cyan ring, hidden until G.ScyAt says it is up
+	local tripM = part(Color3.fromRGB(110, 231, 200), Vector3.new(0.7, 0.7, 0.7)) -- web trip marker (tripPos), one pooled part
 	local scyM = { b = part(Color3.fromRGB(30, 41, 59), Vector3.new(0.9, 0.5, 0.5), Enum.PartType.Block), r = part(Color3.fromRGB(103, 232, 249), Vector3.new(0.08, 1.6, 1.6), Enum.PartType.Cylinder), at = nil }
 	scyM.b.Material = Enum.Material.Metal
 	-- interception rings (wave 15): pooled flat blue rings with a pooled "🛡 INTERCEPTED" label
@@ -705,6 +723,16 @@ function G.Client(ctx)
 					p.Transparency = 0
 				else
 					p.Transparency = 1
+				end
+			end
+			do -- your trip on the globe (web tripPos): a mint dot moving along the arc between the two cities
+				local tp = G.TripPos(Data, s, os.time())
+				if tp then
+					local a, b = G.Unit(tp.a[1], tp.a[2]), G.Unit(tp.b[1], tp.b[2])
+					tripM.Position = C + G.Arc(a, b, tp.u, R).Unit * (R + 0.5)
+					tripM.Transparency = 0
+				else
+					tripM.Transparency = 1
 				end
 			end
 			-- helicopter shuttles from each rig to its nearest habitable city (hub cached per rig for 60 s)

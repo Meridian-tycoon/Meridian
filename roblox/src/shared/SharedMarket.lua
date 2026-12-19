@@ -105,6 +105,17 @@ function S.Clean(raw, now)
 	if fin(raw.wwx) then
 		r.wwx = raw.wwx
 	end
+	for _, k in ipairs({ "dv", "dvq" }) do -- dev market event (web m.dv) and a pending start / stop from a non-runner (dvq)
+		local v = raw[k]
+		if type(v) == "table" and fin(v.t0) and (v.stop == true or (fin(v.dur) and fin(v.z) and (v.d == 1 or v.d == -1) and type(v.s) == "string")) then
+			local q = v.stop == true and { stop = true, t0 = v.t0 } or Market.DvmReq(v.d, v.s, v.z * 100, v.dur / 60, v.t0)
+			if q then
+				q.lf = k == "dv" and fin(v.lf) and v.lf > 0 and v.lf or 1
+				q.id = type(v.id) == "string" and v.id:sub(1, 64) or nil
+				r[k] = q
+			end
+		end
+	end
 	local b = raw.xb2
 	if type(b) == "table" and fin(b.t0) and b.t0 <= now + 30 and fin(b.lf) and b.lf >= 1 and b.lf <= Market.XRPB.peak + 1 then
 		r.xb2 = { t0 = b.t0, lf = b.lf, ["end"] = b.e == true or nil }
@@ -135,6 +146,9 @@ function S.Pack(MK, lease, seq, now, news)
 		rec.evx = { sec = MK.evx.sec, lf = MK.evx.lf }
 	end
 	rec.wwx = tonumber(MK.wwx) -- World War crash applied (Shared/WWar.lua, Market.WwStep)
+	if type(MK.dv) == "table" then
+		rec.dv = { t0 = MK.dv.t0, dur = MK.dv.dur, d = MK.dv.d, z = MK.dv.z, s = MK.dv.s, lf = MK.dv.lf or 1 }
+	end
 	if type(MK.xb2) == "table" then
 		rec.xb2 = { t0 = MK.xb2.t0, lf = MK.xb2.lf or 1, e = MK.xb2["end"] == true }
 	end
@@ -253,6 +267,7 @@ function SM:adopt(rec, now, force)
 	end
 	MK.evx = rec.evx and { sec = rec.evx.sec, lf = rec.evx.lf } or nil
 	MK.wwx = rec.wwx
+	MK.dv = rec.dv and table.clone(rec.dv) or nil
 	-- a rally this server just started (WMD here) is kept until the runner's record carries it (MessagingService "meridia_rpl"),
 	-- also when the record still holds an older, ended rally; for a minute at most, and never against a rally running there
 	local mine, rb = MK.xb2, rec.xb2
@@ -391,6 +406,9 @@ function SM:write(now, lease)
 			if o and o.day and MK.day and o.day > MK.day then
 				other = o
 				return nil
+			end
+			if o and o.dvq then
+				self:dvApply(o.dvq)
 			end
 			seq = (o and o.seq or self.rseq) + 1
 			return S.Pack(MK, lease, seq, now, self.news)
@@ -535,6 +553,10 @@ function SM:Run(now, wev)
 		news = Market.Step(MK.px, MK.hist, MK) -- MK: the pull to p0 leaves the event / rally factor out
 		Market.WevStep(MK, now, wev and wev(now)) -- web wevMk, before the RPL step like web mktStep
 		Market.WwStep(MK, Market.WW) -- web wwarStocks: the shared World War crash / armistice bounce, once each
+		local dvEnd = Market.DvmStep(MK, now) -- web dvmStep, after the rally like web mktStep
+		if dvEnd then
+			table.insert(news, dvEnd)
+		end
 		local cool = Market.RplStep(MK, now)
 		local h = MK.hist[Market.XRPB.sym]
 		if h and #h > 0 then
@@ -552,6 +574,40 @@ function SM:Run(now, wev)
 		table.insert(news, line)
 	end
 	return news, all or sa
+end
+
+-- the dev market event (web data-dev dvgo / dvstop). q = Market.DvmReq(...) or { stop = true }, with a unique id. Applied once per id.
+function SM:dvApply(q)
+	local MK = self.MKT
+	if type(q) ~= "table" or (q.id and q.id == self.dvDone) then
+		return false
+	end
+	self.dvDone = q.id
+	Market.DvmStop(MK)
+	if not q.stop then
+		MK.dv = { t0 = q.t0, dur = q.dur, d = q.d, z = q.z, s = q.s, lf = 1 }
+	end
+	return true
+end
+-- from the dev's server: the runner applies it now; any other server leaves it in the record for the runner's next write (dvq)
+function SM:DevMkt(q)
+	if self:Steps() then
+		return self:dvApply(q), "now"
+	end
+	if not self.ds or not self:hasBudget("UpdateAsync") then
+		return false, "The shared market can't be reached right now"
+	end
+	local ok = pcall(function()
+		self.ds:UpdateAsync(S.KEY, function(old)
+			if type(old) ~= "table" then
+				return nil
+			end
+			local rec = table.clone(old)
+			rec.dvq = q.stop and { stop = true, t0 = q.t0, id = q.id } or { t0 = q.t0, dur = q.dur, d = q.d, z = q.z, s = q.s, id = q.id }
+			return rec
+		end)
+	end)
+	return ok, ok and "queued" or "The shared market can't be reached right now"
 end
 
 -- BindToClose: the runner stores the market one last time and frees the lease so another server takes over at once. From here on

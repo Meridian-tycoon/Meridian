@@ -39,7 +39,7 @@ function Bank.BizAssets(s)
 	local a = 0
 	local Retail = require(script.Parent:WaitForChild("Retail"))
 	for _, x in ipairs(s.shops or {}) do
-		a += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) / 0.75
+		a += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1, x.ls) / 0.75
 	end
 	for _, b in ipairs(s.biz or {}) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]

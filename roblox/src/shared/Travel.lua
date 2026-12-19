@@ -87,15 +87,22 @@ T.S1 = { base = 800, perKm = 8, drive = { [0] = 0, 4, 3.5, 3, 2.5, 2 }, atk = 0.
 } }
 -- Private jets and boats kept for your own use (web LUX jet/boat rows). Upkeep per game day (1 real hour).
 T.LUX = {
-	{ k = "jet", n = "Light jet", cost = 2.5e6, up = 6000, spd = 0.7 },
-	{ k = "bizjet", n = "Long-range business jet", cost = 20e6, up = 40000, spd = 0.6 },
-	{ k = "sonic", n = "Supersonic jet", cost = 90e6, up = 160000, spd = 0.4 },
-	{ k = "hsonic", n = "Supersonic flagship jet", cost = 150e9, up = 250e6, spd = 0.2 },
-	{ k = "speed", n = "Speedboat", cost = 120000, up = 250, sea = 60, max = 1500 },
-	{ k = "yacht", n = "Motor yacht", cost = 4e6, up = 9000, sea = 90 },
-	{ k = "superyacht", n = "Superyacht", cost = 30e6, up = 60000, sea = 130 },
-	{ k = "hydro", n = "Hydrofoil superyacht", cost = 65e6, up = 120000, sea = 200 },
+	{ k = "condo", g = "Homes", n = "Beach condo", cost = 250000, up = 300, gr = 3800, vac = 25 },
+	{ k = "pent", g = "Homes", n = "City penthouse", cost = 900000, up = 1200, gr = 13700, vac = 35 },
+	{ k = "mansion", g = "Homes", n = "Hillside mansion", cost = 3000000, up = 5000, gr = 40000, vac = 50 },
+	{ k = "estate", g = "Homes", n = "Private island estate", cost = 12000000, up = 20000, gr = 145000, vac = 70 },
+	{ k = "jet", g = "Planes", n = "Light jet", cost = 2.5e6, up = 6000, gr = 40000, vac = 40, spd = 0.7 },
+	{ k = "bizjet", g = "Planes", n = "Long-range business jet", cost = 20e6, up = 40000, gr = 290000, vac = 60, spd = 0.6 },
+	{ k = "sonic", g = "Planes", n = "Supersonic jet", cost = 90e6, up = 160000, gr = 1150000, vac = 80, spd = 0.4 },
+	{ k = "hsonic", g = "Planes", n = "Supersonic flagship jet", cost = 150e9, up = 250e6, gr = 1.7e9, vac = 100, spd = 0.2 },
+	{ k = "heli", g = "Planes", n = "Private helicopter", cost = 1500000, up = 3500, gr = 24000, vac = 30, heli = true },
+	{ k = "speed", g = "Boats", n = "Speedboat", cost = 120000, up = 250, gr = 1900, vac = 20, sea = 60, max = 1500 },
+	{ k = "yacht", g = "Boats", n = "Motor yacht", cost = 4e6, up = 9000, gr = 61000, vac = 55, sea = 90 },
+	{ k = "superyacht", g = "Boats", n = "Superyacht", cost = 30e6, up = 60000, gr = 420000, vac = 75, sea = 130 },
+	{ k = "hydro", g = "Boats", n = "Hydrofoil superyacht", cost = 65e6, up = 120000, gr = 830000, vac = 80, sea = 200 },
+	{ k = "cruise", g = "Ships", n = "Cruise ship", cost = 150e6, up = 400000, gr = 2300000, vac = 90 },
 }
+T.LUXVAC = 12 * 3600 -- web luxvac: 12 game days (DAYMS = 1 real hour) between vacations on one item
 T.LK = {}
 for _, x in ipairs(T.LUX) do
 	T.LK[x.k] = x
@@ -129,6 +136,8 @@ function T.GovSt(s)
 	s.g1 = s.g1 or { lv = 0 }
 	s.s1 = s.s1 or { lv = 0 }
 	s.luxv = s.luxv or {}
+	s.luxb = type(s.luxb) == "table" and s.luxb or {} -- chartered items (web S.lux[i].biz); s.luxv = kept for yourself
+	s.luxvac = type(s.luxvac) == "table" and s.luxvac or {}
 	return s
 end
 local function jetSpd(s)
@@ -411,8 +420,13 @@ function T.Tick(s, log)
 	if not t or os.time() < t.arr then
 		return
 	end
-	s.loc = { city = t.to }
 	s.trip = nil
+	if t.lcl then -- web runTrip, local ride: "Arrived at <spot>"
+		s.loc = { city = t.to, lat = tonumber(t.lat), lon = tonumber(t.lon), spot = t.lbl }
+		table.insert(log, "Arrived at " .. tostring(t.lbl))
+		return
+	end
+	s.loc = { city = t.to }
 	table.insert(log, ("%s in %s · Welcome to %s"):format(t.mode == "plane" and "Landed" or "Arrived", Data.Cities[t.to].name, Data.Cities[t.to].name))
 end
 function T.Car(s, a, k)
@@ -446,29 +460,8 @@ function T.GovAct(s, a, k)
 		s.cash -= c
 		return true
 	end
-	if a == "luxbuy" or a == "luxsell" then
-		local x = T.LK[k]
-		if not x then
-			return false, "Pick one"
-		end
-		local at = table.find(s.luxv, k)
-		if a == "luxsell" then
-			if not at then
-				return false, "You don't own that"
-			end
-			table.remove(s.luxv, at)
-			s.cash += x.cost * 0.8
-			return true, x.n .. " sold for " .. money(x.cost * 0.8)
-		end
-		if at then
-			return false, "You already own one"
-		end
-		local ok, e = pay(x.cost, x.n)
-		if not ok then
-			return false, e
-		end
-		table.insert(s.luxv, k)
-		return true, "The " .. string.lower(x.n) .. " is yours"
+	if a == "luxbuy" or a == "luxsell" or a == "luxmode" or a == "luxvac" then
+		return T.LuxAct(s, a, k, os.time())
 	end
 	if not T.Gov(s) then
 		return false, "Government transport is for office holders: win an office first"
@@ -548,7 +541,172 @@ function T.Day(s, log)
 	for _, k in ipairs(s.luxv) do
 		cost += T.LK[k] and T.LK[k].up or 0
 	end
+	cost -= T.LuxNet(s) -- web luxIncome: chartered items earn gr - up
 	s.cash -= cost
 	return cost
 end
+-- web luxIncome, charter half: what chartered items net (gr - up). Roblox pays it with the other luxury upkeep in T.Day.
+function T.LuxNet(s)
+	local v = 0
+	for _, k in ipairs(type(s.luxb) == "table" and s.luxb or {}) do
+		local x = T.LK[k]
+		if x then
+			v += x.gr - x.up
+		end
+	end
+	return v
+end
+-- web life luxbuy / luxsell / luxmode / luxvac (2071-2075)
+function T.LuxAct(s, a, k, now)
+	T.GovSt(s)
+	local x = T.LK[k]
+	if not x then
+		return false, "Pick one"
+	end
+	local pv, pb = table.find(s.luxv, k), table.find(s.luxb, k)
+	if a == "luxbuy" then
+		if pv or pb then
+			return false, "You already own one"
+		end
+		if s.cash < x.cost then
+			return false, x.n .. " costs " .. money(x.cost)
+		end
+		s.cash -= x.cost
+		table.insert(s.luxv, k)
+		return true, "Bought: " .. x.n
+	end
+	if not (pv or pb) then
+		return false, "You don't own that"
+	end
+	if a == "luxsell" then
+		if pv then
+			table.remove(s.luxv, pv)
+		else
+			table.remove(s.luxb, pb)
+		end
+		s.cash += x.cost * 0.8
+		return true, ("Sold %s for %s"):format(x.n, money(x.cost * 0.8))
+	elseif a == "luxmode" then
+		if pv then
+			table.remove(s.luxv, pv)
+			table.insert(s.luxb, k)
+			return true, x.n .. " now runs as a charter business"
+		end
+		table.remove(s.luxb, pb)
+		table.insert(s.luxv, k)
+		return true, x.n .. " is kept for you"
+	elseif a == "luxvac" then
+		if pb then
+			return false, "It's chartered out: keep it for yourself first"
+		end
+		local at = tonumber(s.luxvac[k]) or 0
+		if now < at + T.LUXVAC then
+			return false, ("Next vacation in %d h"):format(math.ceil((at + T.LUXVAC - now) / 3600))
+		end
+		s.need = s.need or { h = 100, f = 100, m = 100 }
+		s.luxvac[k] = now
+		s.need.m = math.min(100, (s.need.m or 0) + x.vac)
+		s.need.f = math.min(100, (s.need.f or 0) + math.floor(x.vac / 2 + 0.5))
+		return true, ("Vacation on your %s: mood %d%%"):format(string.lower(x.n), math.floor(s.need.m + 0.5))
+	end
+	return false, "Unknown action"
+end
+-- web rideOptions (17153): rides inside the city you're in. Spots = web airportPos / stationPos (autoPos with hash01) and the centre.
+local function fnv01(str)
+	local h = 2166136261
+	for i = 1, #str do
+		h = bit32.bxor(h, string.byte(str, i))
+		h = (bit32.band(h, 0xffff) * 16777619 + (bit32.rshift(h, 16) * 16777619) % 65536 * 65536) % 4294967296
+	end
+	return (h % 100000) / 100000
+end
+T.Hash01 = fnv01
+local function autoPos(key, c, rmin, rmax)
+	local a, r = fnv01(key .. "a") * math.pi * 2, rmin + fnv01(key .. "r") * (rmax - rmin)
+	return c.lat + math.sin(a) * r / 111, c.lon + math.cos(a) * r / 111 / math.cos(math.rad(c.lat))
+end
+function T.Spots(ci)
+	local c = Data.Cities[ci]
+	local o = {}
+	if T.Airport(ci) then
+		local la, lo = autoPos("airport:" .. (ci - 1), c, 14, 24) -- web city ids are 0-based
+		table.insert(o, { id = "air", label = "Airport", lat = la, lon = lo })
+	end
+	local la, lo = autoPos("station:" .. (ci - 1), c, 0.3, 1.2)
+	table.insert(o, { id = "stn", label = "Central station", lat = la, lon = lo })
+	table.insert(o, { id = "ctr", label = "City centre", lat = c.lat, lon = c.lon })
+	return o
+end
+function T.Pos(s)
+	local ci = T.Loc(s)
+	local c = Data.Cities[ci]
+	return tonumber(s.loc.lat) or c.lat, tonumber(s.loc.lon) or c.lon
+end
+function T.Rides(s, spot)
+	local la, lo = T.Pos(s)
+	local km = math.sqrt(((spot.lat - la) * 111) ^ 2 + ((spot.lon - lo) * 111 * math.cos(math.rad(la))) ^ 2)
+	local o = {}
+	if km < 4 then
+		table.insert(o, { m = "walk", n = "Walk", price = 0, sec = km * 60 })
+	end
+	table.insert(o, { m = "cbus", n = "City bus", price = 3.25, sec = 30 + km * 15 })
+	table.insert(o, { m = "taxi", n = "Taxi", price = math.floor((4 + 1.9 * km) * 100 + 0.5) / 100, sec = 15 + km * 8 })
+	if table.find(type(s.luxv) == "table" and s.luxv or {}, "heli") then -- web luxHeli: a kept (not chartered) helicopter
+		table.insert(o, { m = "heli", n = "Your helicopter", price = math.floor((20 + km * 6) * 100 + 0.5) / 100, sec = 8 + km * 1.5 })
+	end
+	local car = s.car and T.CK[s.car.k]
+	if car then
+		table.insert(o, { m = "drive", n = "Your car", price = math.floor(km * car.fuel * 100 + 0.5) / 100, sec = 10 + km * 7 / car.f })
+	end
+	return km, o
+end
+-- web startTrip(dest, opt, local=true): owner discounts (bus line on the city bus, taxi company on taxis), cash, a local trip
+function T.Ride(s, spotId, m, jailed, now)
+	if jailed then
+		return false, "You can't travel from prison"
+	end
+	if s.trip then
+		return false, "You're already travelling"
+	end
+	local ci = T.Loc(s)
+	local spot
+	for _, x in ipairs(T.Spots(ci)) do
+		if x.id == spotId then
+			spot = x
+		end
+	end
+	if not spot then
+		return false, "Pick a place"
+	end
+	local _, o = T.Rides(s, spot)
+	local opt
+	for _, x in ipairs(o) do
+		if x.m == m then
+			opt = x
+		end
+	end
+	if not opt then
+		return false, "No such ride"
+	end
+	local f, why, price = 1, "", opt.price
+	if m == "cbus" and ownIn(s, ci, "busline") then
+		f, why = 0.5, "your bus line"
+	elseif m == "taxi" and ownIn(s, ci, "taxico") then
+		f, why = 0.5, "your taxi company"
+	end
+	if f < 1 then
+		price = math.floor(price * f * 100 + 0.5) / 100
+	end
+	if (s.cash or 0) < price then
+		return false, "You need " .. money(price) .. " for that"
+	end
+	s.cash -= price
+	if type(s.bunk) == "table" and s.bunk.inb then
+		s.bunk.inb = false
+	end
+	s.trip = { mode = m, n = opt.n, from = ci, to = ci, dep = now, arr = now + math.max(1, opt.sec), lcl = true, lbl = spot.label, lat = spot.lat, lon = spot.lon,
+		flat = (T.Pos(s)), flon = select(2, T.Pos(s)) }
+	return true, ("%s to %s%s"):format(opt.n, spot.label, f < 1 and (" · %d%% off with %s"):format(math.floor((1 - f) * 100 + 0.5), why) or "")
+end
+
 return T

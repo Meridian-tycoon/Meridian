@@ -155,6 +155,13 @@ end
 function Retail.RivalBuyout(r, i, k)
 	r.nw = math.max(Retail.RivalSeed(i) * 0.35, r.nw - k * 0.5 * Retail.Rvk(i))
 end
+-- web hire (6483) / lxExec (11708): a carrier fee paid to rival i adds fee x rvk to its net worth (cap NWCAP 1e14)
+function Retail.RivalFee(s, i, fee)
+	local r = Retail.Rivals(s)[i]
+	if r and Retail.RIVALS[i] and (tonumber(fee) or 0) > 0 then
+		r.nw = math.min(1e14, (tonumber(r.nw) or Retail.RivalSeed(i)) + fee * Retail.Rvk(i))
+	end
+end
 function Retail.RivalHour(s)
 	local log = {}
 	local owned = {}
@@ -295,9 +302,27 @@ function Retail.Alerts(s, now, out)
 	end
 end
 -- web supplier order: stock arrives after ORDER_MIN real minutes
-function Retail.Order(x, q, now)
+-- half: own trucks deliver in half the time (web ORDER_MIN*60000*(own?.5:1))
+function Retail.Order(x, q, now, half)
 	x.ord = type(x.ord) == "table" and x.ord or {}
-	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S })
+	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S * (half and 0.5 or 1) })
+end
+-- web supMode / supHtml: "hire" (default) = a carrier delivers stock orders for a 6% fee; "own" with your own trucking
+-- company in that city = free and half the time (no trucking there falls back to the hired carrier)
+Retail.CARRIER_FEE = 1.06
+function Retail.OwnSup(s, ci)
+	if not (s and s.supMode == "own") then
+		return false
+	end
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "trucking" and x.city == ci then
+			return true
+		end
+	end
+	return false
+end
+function Retail.SupFee(s, ci)
+	return Retail.OwnSup(s, ci) and 1 or Retail.CARRIER_FEE
 end
 -- web shopStep manager half: a city manager AND the business's auto switch; under 2 h of stock buy 6 h as a supplier order
 -- (+10% fee, Staff.Fee); gas stations take free depot fuel first and buy at the market only after MGR_WAIT empty;
@@ -461,9 +486,47 @@ Retail.XFREE = 20
 function Retail.XCost(b, c, s, ci)
 	return math.floor(Retail.Cost(b, c) * (1 + math.max(0, Retail.Count(s, ci, b.key) - Retail.XFREE) * 0.03) + 0.5)
 end
--- Resale value: 75% of everything paid in.
-function Retail.Value(b, c, lv)
-	local x = Retail.Cost(b, c)
+-- web renting (index.html ~791): RENT = value / 60 per hour, FIT = 20% fit-out paid up front; transport hubs (tr) pay at most 80%
+-- of baseline Lv1 profit. x.ls marks a rented unit (web S.lease[city][k]); one lease per type per city, like the web.
+Retail.RENT, Retail.FIT = 1 / 60, 0.2
+Retail.TR = { taxico = true, busline = true, trucking = true, rail = true, port = true, airline = true, airport = true } -- web BIZ tr:1
+-- web rentBase
+function Retail.RentBase(b, c)
+	local sz = c.size or 3
+	local f = (b.key == "airport" or b.key == "airline") and (sz >= 5 and 1.25 or sz <= 2 and 0.8 or 1) or 1
+	return math.floor(b.gross * 0.85 * f * Retail.DEMAND[sz] - b.up * 1.15 * Retail.PRICE[sz] + 0.5)
+end
+-- web bizRent; potential(b,c,1) = this city's Lv1 profit (Retail.Profit of a fresh unit)
+function Retail.Rent(b, c, ci, s)
+	local r = math.floor(Retail.Cost(b, c) * Retail.RENT + 0.5)
+	if not Retail.TR[b.key] then
+		return r
+	end
+	local pot = Retail.Profit({ k = b.key, city = ci, level = 1 }, s, 1)
+	return math.max(0, math.min(r, math.floor(math.min(Retail.RentBase(b, c), pot) * 0.8 + 0.5)))
+end
+-- web rentTotal (shop half): rented units pay rent, not in an uninhabitable city
+function Retail.RentTotal(s)
+	local r = 0
+	for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+		if x.ls and b and c and not (s.unh and require(Shared:WaitForChild("Civil")).Unh(s, x.city)) then
+			r += Retail.Rent(b, c, x.city, s)
+		end
+	end
+	return r
+end
+function Retail.Leased(s, ci, k)
+	for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+		if x.ls and x.city == ci and x.k == k then
+			return x
+		end
+	end
+	return nil
+end
+-- Resale value: 75% of everything paid in (web uVal: a rented unit counts only its fit-out).
+function Retail.Value(b, c, lv, ls)
+	local x = Retail.Cost(b, c) * (ls and Retail.FIT or 1)
 	for l = 1, lv - 1 do
 		x += Retail.UpCost(b, c, l)
 	end

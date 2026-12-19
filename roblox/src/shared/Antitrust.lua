@@ -374,7 +374,7 @@ local function answer(s, a, auto, dev, log)
 			local x = s.shops[i]
 			if x.city == ci and AT.Kind(x) == k then
 				-- same sale price as the Business tab's Sell button
-				s.cash += math.floor(Retail.Value(Retail.ByKey[x.k], c, x.level or 1) * (x.cm or 1) + 0.5)
+				s.cash += math.floor(Retail.Value(Retail.ByKey[x.k], c, x.level or 1, x.ls) * (x.cm or 1) + 0.5)
 				table.remove(s.shops, i)
 			end
 		end

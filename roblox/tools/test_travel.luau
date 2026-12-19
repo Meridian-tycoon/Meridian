@@ -391,6 +391,89 @@ if type(lifeSrc) == "string" then
 	check("jail at simulated time", not Life.AtWork(s, clock - 20))
 end
 
+
+-- wave 17: in-city rides (web rideOptions / startTrip local) and the full LUX list (luxbuy / luxmode / luxvac / luxsell, luxIncome)
+do
+	check("hash01 matches web FNV (empty key)", math.abs(T.Hash01("") - (2166136261 % 100000) / 100000) < 1e-12)
+	local s = save()
+	local sp = T.Spots(NY)
+	check("spots: airport, station, centre", #sp == 3 and sp[1].id == "air" and sp[3].id == "ctr", #sp)
+	local akm = select(1, T.Rides(s, sp[1]))
+	check("airport 14-24 km out", akm >= 13.9 and akm <= 24.5, akm)
+	local km, o = T.Rides(s, sp[2])
+	local ms = {}
+	for _, x in ipairs(o) do
+		ms[x.m] = x
+	end
+	check("station: walk under 4 km", km < 4 and ms.walk and ms.walk.price == 0 and math.abs(ms.walk.sec - km * 60) < 1e-9, km)
+	check("city bus 3.25, 30 + 15/km s", ms.cbus.price == 3.25 and math.abs(ms.cbus.sec - (30 + km * 15)) < 1e-9)
+	check("taxi 4 + 1.9/km", math.abs(ms.taxi.price - math.floor((4 + 1.9 * km) * 100 + 0.5) / 100) < 1e-9)
+	check("no heli, no car", ms.heli == nil and ms.drive == nil)
+	local _, oa = T.Rides(s, sp[1])
+	local walk = false
+	for _, x in ipairs(oa) do
+		walk = walk or x.m == "walk"
+	end
+	check("no walking to the airport", not walk)
+	local c0 = s.cash
+	local ok, msg = T.Ride(s, "air", "taxi", false, clock)
+	check("taxi ride paid and local trip set", ok and s.trip and s.trip.lcl and s.trip.lbl == "Airport" and c0 - s.cash > 4, msg)
+	check("no second ride while travelling", not T.Ride(s, "ctr", "cbus", false, clock))
+	s.trip.arr = clock - 1
+	local log = {}
+	T.Tick(s, log)
+	check("arrive at the spot, same city", s.loc.city == NY and s.loc.spot == "Airport" and log[1] == "Arrived at Airport", log[1])
+	check("jailed refused", not T.Ride(save(), "ctr", "cbus", true, clock))
+	check("bad spot / mode refused", not T.Ride(save(), "moon", "cbus", false, clock) and not T.Ride(save(), "ctr", "rocket", false, clock))
+	local s2 = save({ shops = { { k = "taxico", city = NY } } })
+	local _, o2 = T.Rides(s2, T.Spots(NY)[1])
+	local full
+	for _, x in ipairs(o2) do
+		if x.m == "taxi" then
+			full = x.price
+		end
+	end
+	local c1 = s2.cash
+	local ok2, msg2 = T.Ride(s2, "air", "taxi", false, clock)
+	check("taxi company -50%", ok2 and math.abs((c1 - s2.cash) - math.floor(full * 0.5 * 100 + 0.5) / 100) < 1e-9 and msg2:find("taxi company") ~= nil, msg2)
+	local s3 = save({ cash = 1 })
+	check("can't afford a taxi", not T.Ride(s3, "air", "taxi", false, clock) and s3.cash == 1)
+	-- LUX
+	local L = save({ cash = 5e6 })
+	check("14 LUX rows", #T.LUX == 14 and T.LK.cruise.gr == 2300000 and T.LK.condo.cost == 250000)
+	check("buy condo", T.LuxAct(L, "luxbuy", "condo", clock) and L.cash == 5e6 - 250000 and table.find(L.luxv, "condo"))
+	check("no second condo", not T.LuxAct(L, "luxbuy", "condo", clock))
+	check("unknown item", not T.LuxAct(L, "luxbuy", "castle", clock))
+	L.need = { h = 50, f = 50, m = 50 }
+	check("vacation +25 mood, +13 food", T.LuxAct(L, "luxvac", "condo", clock) and L.need.m == 75 and L.need.f == 63, L.need.f)
+	check("vacation cooldown 12 h", not T.LuxAct(L, "luxvac", "condo", clock + 3600) and T.LuxAct(L, "luxvac", "condo", clock + 12 * 3600))
+	check("charter it", T.LuxAct(L, "luxmode", "condo", clock) and table.find(L.luxb, "condo") and not table.find(L.luxv, "condo"))
+	check("no vacation while chartered", not T.LuxAct(L, "luxvac", "condo", clock + 99 * 3600))
+	check("charter net gr - up", T.LuxNet(L) == 3800 - 300)
+	local c2 = L.cash
+	local cost = T.Day(L, {})
+	check("day pays the charter net", cost == -(3800 - 300) and L.cash == c2 + 3500, cost)
+	check("sell chartered 80%", T.LuxAct(L, "luxsell", "condo", clock) and L.cash == c2 + 3500 + 200000 and #L.luxb == 0)
+	local H = save({ cash = 2e6 })
+	T.LuxAct(H, "luxbuy", "heli", clock)
+	local _, oh = T.Rides(H, T.Spots(NY)[1])
+	local heli
+	for _, x in ipairs(oh) do
+		heli = heli or (x.m == "heli" and x)
+	end
+	check("kept helicopter adds a heli ride", heli and heli.sec < 50, heli and heli.sec)
+	T.LuxAct(H, "luxmode", "heli", clock)
+	local _, oh2 = T.Rides(H, T.Spots(NY)[1])
+	local h2 = false
+	for _, x in ipairs(oh2) do
+		h2 = h2 or x.m == "heli"
+	end
+	check("chartered helicopter: no heli ride", not h2)
+	local old = { cash = 0, luxv = { "jet" } }
+	T.GovSt(old)
+	check("old save: luxb / luxvac defaulted", type(old.luxb) == "table" and type(old.luxvac) == "table" and old.luxv[1] == "jet")
+end
+
 print(("travel: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

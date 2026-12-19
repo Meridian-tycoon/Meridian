@@ -493,8 +493,11 @@ function WW.Install(deps)
 			end
 			if master then
 				setWW(master.wwar)
+				req("Market").TENS = req("War").Tension(master) -- web tension() of the master world: sector war drift
 			elseif docOk then
 				setWW(doc and doc.ww)
+				local okT, tv = pcall(req("War").Tension, { wars = type(doc) == "table" and type(doc.list) == "table" and doc.list or {} })
+				req("Market").TENS = okT and tv or nil
 			end -- else unknown: Market.WW stays as it was (nil before the first good read)
 			for p, s in pairs(deps.states) do
 				if deps.joinOk == nil or deps.joinOk(p) then

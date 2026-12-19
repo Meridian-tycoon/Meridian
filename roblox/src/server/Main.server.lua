@@ -362,7 +362,7 @@ local function netWorth(s)
 	end
 	w += Companies.Total(s)
 	for _, x in ipairs(s.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1, x.ls) * (x.cm or 1)
 	end
 	for _, pl in ipairs(s.plots or {}) do
 		w += pl.lease and 0 or Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
@@ -759,7 +759,7 @@ function handlers.sell(player, s, good, qty, ci)
 	return true, ("Sold for $%d"):format(money)
 end
 
-function handlers.mktdev(player, s, kind)
+function handlers.mktdev(player, s, kind, ...)
 	if not Economy.IsDev(player) then
 		return false, "Dev only"
 	end
@@ -773,7 +773,7 @@ function handlers.mktdev(player, s, kind)
 		MKT.crash = nil
 		return true, "Dev: crash ended"
 	end
-	return false, "Unknown"
+	return require(Shared:WaitForChild("MktDev")).Act(MKT, kind, ...)
 end
 function handlers.sky(player, s, a, x, y)
 	return RealEstate.Act(s, a, x, y)
@@ -828,6 +828,9 @@ function handlers.travel(player, s, a, x, m)
 		return Travel.Go(s, tonumber(x), m, UG.Jailed(s), function(n)
 			return War.Lvl(s, n)
 		end)
+	end
+	if a == "ride" then
+		return Travel.Ride(s, x, m, UG.Jailed(s), os.time())
 	end
 	if a == "buy" or a == "sell" then
 		return Travel.Car(s, a, x)
@@ -2160,7 +2163,7 @@ do
 			end,
 			value = function(x)
 				local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
-				return (b and c) and Retail.Value(b, c, x.level or 1) * (x.cm or 1) or 0
+				return (b and c) and Retail.Value(b, c, x.level or 1, x.ls) * (x.cm or 1) or 0
 			end,
 			block = function(k, ci)
 				local b, c = Retail.ByKey[k], Data.Cities[ci]
