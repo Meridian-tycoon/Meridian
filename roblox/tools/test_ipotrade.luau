@@ -646,6 +646,17 @@ do
 	check("rst after the end refused with NORST", okR == false and whyR == T.NORST)
 end
 
+-- market mood (web ipoMood 13923): 1 + 0.3 x clamp(avg stock move vs open, +-10%); coins are ignored
+do
+	local A = { { s = "AA", t = "s" }, { s = "BB", t = "s" }, { s = "CC", t = "c" } }
+	check("mood flat market = 1", T.Mood({ AA = 100, BB = 50, CC = 9 }, { AA = 100, BB = 50, CC = 3 }, A) == 1)
+	check("mood +4% avg", math.abs(T.Mood({ AA = 106, BB = 51 }, { AA = 100, BB = 50 }, A) - (1 + 0.3 * 0.04)) < 1e-9)
+	check("mood capped at +10%", math.abs(T.Mood({ AA = 200, BB = 100 }, { AA = 100, BB = 50 }, A) - 1.03) < 1e-9)
+	check("mood floored at -10%", math.abs(T.Mood({ AA = 10, BB = 5 }, { AA = 100, BB = 50 }, A) - 0.97) < 1e-9)
+	check("mood with no open prices = 1", T.Mood({ AA = 10 }, {}, A) == 1)
+	check("MoodNow outside Roblox = 1", T.MoodNow(5) == 1)
+end
+
 print(("test_ipotrade: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failures")

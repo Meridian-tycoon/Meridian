@@ -59,7 +59,8 @@ O.Fmt = fmtMoney
 
 -- d seconds away (from O.Span). ctx: inc(s) personal cash per hour (may be negative); shops(s, h); bal(s) company balances;
 -- space(s, h); upk(s) HQ upkeep per hour; tax(s, h); hour(s) -> log lines (Bank.Hour); yield() called every O.YIELD simulated
--- hours (task.wait on the server; tests leave it out). Missing callbacks are skipped.
+-- hours (task.wait on the server; tests leave it out); t0 = start of the window (os.time() - d): inc then gets the simulated
+-- time of each hour so a trip that lands while away starts paying wages from its arrival. Missing callbacks are skipped.
 -- Returns { got, cost, hrs, stopped, log }: got = income (cash + company accounts), cost = upkeep and bank charges.
 function O.Run(s, d, ctx)
 	ctx = ctx or {}
@@ -79,7 +80,7 @@ function O.Run(s, d, ctx)
 		local c0, b0 = s.cash, bal(s)
 		-- income first (web saleTick), then upkeep and tax
 		if ctx.inc then
-			local v = tonumber(ctx.inc(s)) or 0
+			local v = tonumber(ctx.inc(s, ctx.t0 and ctx.t0 + done * 3600)) or 0
 			if v == v then
 				s.cash += v * h
 			end

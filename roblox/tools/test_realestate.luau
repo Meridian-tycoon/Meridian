@@ -45,6 +45,17 @@ local Mods = {
 		DmgLvl = function(_, ci)
 			return W.dmg[ci] or 0
 		end,
+		DmgMult = function(_, ci)
+			return W.dm and W.dm[ci] or 1
+		end,
+		PopDem = function()
+			return W.pd or 1
+		end,
+	},
+	Props = {
+		Mk = function()
+			return W.mk or 1
+		end,
 	},
 	WorldExtras = {
 		StormAt = function(c)
@@ -80,7 +91,36 @@ end
 check("RE.Hit exists", type(RE.Hit) == "function")
 check("RE.Left exists", type(RE.Left) == "function")
 if type(RE.Hit) ~= "function" then
-	print(("realestate: %d passed, %d failed"):format(pass, fail))
+	-- rent and value rules (web skyRent 2326, skyVal 2328): uninhabitable -> 0, popDem for shop types, dmgMult, value x flipMk
+do
+	local shopK, offK
+	for _, t in ipairs(RE.T) do
+		if t.shop and not shopK then
+			shopK = t.k
+		elseif not t.shop and not offK then
+			offK = t.k
+		end
+	end
+	local a = { k = shopK, city = 1, done = true, u = 0 }
+	local b = { k = offK, city = 1, done = true, u = 0 }
+	local s = { sky = { l = { a, b } } }
+	local ra, rb = RE.Rent(a), RE.Rent(b)
+	check("no save: plain rent", ra > 0 and RE.Rent(a, s) == ra)
+	W.pd = 0.8
+	check("popDem on shop types", math.abs(RE.Rent(a, s) - ra * 0.8) < 1e-6 and RE.Rent(b, s) == rb)
+	W.pd, W.dm = nil, { [1] = 0.5 }
+	check("dmgMult on rent", math.abs(RE.Rent(b, s) - rb * 0.5) < 1e-6)
+	W.dm = nil
+	W.unh[1] = true
+	check("uninhabitable: no rent", RE.Rent(a, s) == 0 and RE.Income(s) == 0)
+	W.unh[1] = nil
+	local v = RE.Val(b)
+	W.mk = 1.2
+	check("value x flipMk", RE.Val(b, s) == math.floor(v * 1.2) or math.abs(RE.Val(b, s) - v * 1.2) <= 1, RE.Val(b, s))
+	W.mk = nil
+end
+
+print(("realestate: %d passed, %d failed"):format(pass, fail))
 	return
 end
 

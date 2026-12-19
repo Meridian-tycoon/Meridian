@@ -100,6 +100,12 @@ local Stubs = {
 		SecK = function(_, v)
 			return v
 		end,
+		Has = function(s, k)
+			return s.ofh ~= nil and s.ofh[k] ~= nil
+		end,
+		P = function(s, k)
+			return s.ofh and s.ofh[k] or 0
+		end,
 	},
 }
 local Shared = {
@@ -517,6 +523,20 @@ do
 	base.popT = clock - 24 * DAY
 	C.Tick(base, {}, { now = clock })
 	check("storm: other countries unaffected", other.popn.Japan.c[3] == base.popn.Japan.c[3])
+end
+
+-- web dmgMult (11452) and popDem (2027), used by rent (Props.Income, RealEstate.Rent)
+do
+	local s = { dmg = { ["5"] = { l0 = 0.5, t = clock + 100 } } }
+	check("DmgMult no damage", C.DmgMult(s, 6) == 1)
+	check("DmgMult 1 - 0.9 x l", math.abs(C.DmgMult(s, 5) - (1 - 0.9 * 0.5)) < 1e-9, C.DmgMult(s, 5))
+	s.dmg["5"].own = true
+	check("DmgMult own strike x0.5", math.abs(C.DmgMult(s, 5) - (1 - 0.9 * 0.5 * 0.5)) < 1e-9)
+	s.dmg["5"].own, s.ofh = nil, { sec = 2 }
+	check("DmgMult Security head level 2", math.abs(C.DmgMult(s, 5) - (1 - 0.9 * 0.5 * 0.4)) < 1e-9, C.DmgMult(s, 5))
+	s.dmg["5"].l0, s.ofh = 1, nil
+	check("DmgMult floor 0.05", math.abs(C.DmgMult(s, 5) - 0.1) < 1e-9 and C.DmgMult({ dmg = { ["5"] = { l0 = 2, t = clock + 9 } }, ofh = nil }, 5) >= 0.05)
+	check("PopDem clamps", C.PopDem({ popn = { X = { p = 50, p0 = 100 } } }, "X") == 0.8 and C.PopDem({ popn = { X = { p = 102, p0 = 100 } } }, "X") == 1.04 and C.PopDem({}, "X") == 1)
 end
 
 print(("civil: %d passed, %d failed"):format(pass, fail))

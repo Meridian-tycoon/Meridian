@@ -500,11 +500,24 @@ function Fleet.LegSec(v, from, to, s)
 	end
 	return Fleet.Km(Data.Cities[from], Data.Cities[to]) / (V.spd * Research.VehSpd(s or {}, V.cls) * Fleet.M(v, "spd")) * 3600 * k
 end
+-- web embWhy (4406): the destination country has an embargo on goods from the origin country ("" when none)
+function Fleet.EmbWhy(s, from, to)
+	local c, d = Data.Cities[from], Data.Cities[to]
+	if c and d and require(Shared:WaitForChild("Diplomacy")).EmbOn(s, d.country, c.country) then
+		return ("%s has an embargo on goods from %s"):format(d.country, c.country)
+	end
+	return ""
+end
 -- Send a vehicle; g loads up to capacity from the depot (and at most qmax units when given: Auto-line loads). Returns ok, message.
-function Fleet.Depart(s, v, to, g, qmax)
+-- emb: a manual dispatch with goods (web dvGo 13546) is refused by an embargo of the destination on the origin.
+function Fleet.Depart(s, v, to, g, qmax, emb)
 	local from = v.city
 	if not from or v.arr then
 		return false, "That vehicle is busy"
+	end
+	local ew = emb and g and Fleet.EmbWhy(s, from, to) or ""
+	if ew ~= "" then
+		return false, ew
 	end
 	if not Fleet.CanGo(v, from, to) then
 		return false, "Trucks can't cross oceans"

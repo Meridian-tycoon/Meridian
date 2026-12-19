@@ -78,7 +78,7 @@ T.G1 = { base = 500, perKm = 8, atk = 0.25, escP = 0.08, maxP = 0.95, lv = {
 	{ n = "War-zone convoy", cost = 2e9, up = 7e6, esc = 9, kpm = 540, fer = 4, war = true },
 	{ n = "The Beast", cost = 4e9, up = 12e6, esc = 12, kpm = 620, fer = 3, war = true },
 } }
-T.S1 = { base = 800, perKm = 8, atk = 0.25, escP = 0.12, maxP = 0.95, lv = {
+T.S1 = { base = 800, perKm = 8, drive = { [0] = 0, 4, 3.5, 3, 2.5, 2 }, atk = 0.25, escP = 0.12, maxP = 0.95, lv = {
 	{ n = "Patrol yacht", cost = 400e6, up = 1.5e6, esc = 1, kpm = 240 },
 	{ n = "Presidential yacht", cost = 800e6, up = 3e6, esc = 2, kpm = 290 },
 	{ n = "Escorted flagship", cost = 1.6e9, up = 6e6, esc = 3, kpm = 340 },
@@ -151,6 +151,29 @@ local function bestBoat(s, km)
 	end
 	return b
 end
+-- web s1Coast (8012): Great Lakes / St Lawrence ports count as coastal; otherwise any of 16 points 50 or 100 km around the city
+-- is open ocean (here the globe map, Rigs.IsSea). Cached per city.
+local COAST = {}
+function T.Coast(ci)
+	local c = Data.Cities[tonumber(ci) or 0]
+	if not c then
+		return false
+	end
+	if COAST[ci] == nil then
+		local r = (c.country == "USA" or c.country == "Canada") and c.lat >= 41 and c.lat <= 49.5 and c.lon >= -92.5 and c.lon <= -66.5
+		local sea = require(Shared:WaitForChild("Rigs")).IsSea
+		for _, km in ipairs({ 50, 100 }) do
+			for i = 0, 7 do
+				local b = i * math.pi / 4
+				if not r and sea(c.lat + km / 111 * math.cos(b), c.lon + km / (111 * math.max(0.2, math.cos(math.rad(c.lat)))) * math.sin(b)) then
+					r = true
+				end
+			end
+		end
+		COAST[ci] = r
+	end
+	return COAST[ci]
+end
 local function govOpts(s, from, to, km, same, o)
 	T.GovSt(s)
 	if T.Gov(s) and s.a1.own then
@@ -163,11 +186,13 @@ local function govOpts(s, from, to, km, same, o)
 	end
 	local y = T.S1.lv[s.s1.lv]
 	if T.Gov(s) and y then
-		table.insert(o, { m = "s1", n = "🛥 Sea One", price = math.floor(T.S1.base + T.S1.perKm * km + 0.5), min = 1 + km / y.kpm, note = y.n .. " · " .. y.esc .. " escort ships" .. (y.war and " · can enter war zones" or ""), war = y.war, esc = y.esc })
+		local inl, dr = (T.Coast(from) and 0 or 1) + (T.Coast(to) and 0 or 1), T.S1.drive[s.s1.lv] or 4 -- web s1Opt 8019: drive to the coast
+		table.insert(o, { m = "s1", n = "🛥 Sea One", price = math.floor(T.S1.base + T.S1.perKm * km + 0.5), min = 1 + km / y.kpm + inl * dr, note = y.n .. " · " .. y.esc .. " escort ships" .. (y.war and " · can enter war zones" or "") .. (inl > 0 and (" · incl. %g min drive to the coast"):format(inl * dr) or ""), war = y.war, esc = y.esc })
 	end
-	local b = bestBoat(s, km)
+	-- web luxBoatOpt (1968): both ends coastal, marina fees km × 0.4, 0.5 + km / speed minutes
+	local b = T.Coast(from) and T.Coast(to) and bestBoat(s, km)
 	if b then
-		table.insert(o, { m = "boat", n = "Sail your " .. string.lower(b.n), price = 0, min = km / b.sea, note = "Your own boat · port to port" })
+		table.insert(o, { m = "boat", n = "⛵ Sail your " .. string.lower(b.n), price = math.floor(km * 0.4 + 0.5), min = 0.5 + km / b.sea, note = "Private boat · marina fees only" })
 	end
 end
 function T.Options(s, from, to)

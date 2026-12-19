@@ -423,8 +423,9 @@ local function adMine(s, c)
 	return c ~= nil and p ~= nil and (p.r or -1) >= 0 and p.c ~= nil and (c.country == p.c or (p.ctrl ~= nil and p.ctrl[c.country] ~= nil))
 end
 -- web adCover: chance your batteries over city ci shoot down weapon k (levels stack as independent rolls);
--- a Military-base Patriot Site adds 3% per level to Patriot batteries over your own cities (web mbaLv("pat"))
-function A.ADCover(s, k, ci)
+-- a Military-base Patriot Site adds 3% per level to Patriot batteries over your own cities (web mbaLv("pat"));
+-- dev-only batteries (THAAD, GMD) roll only for the dev account (web adOk: !y.dev || devGod())
+function A.ADCover(s, k, ci, dev)
 	local p = s.pol
 	if not p or (p.r or -1) < 0 or not p.c then
 		return 0
@@ -435,7 +436,7 @@ function A.ADCover(s, k, ci)
 	end
 	local q = 1
 	for key, y in pairs(A.AD.s) do
-		if y.k[k] and (b[key] or 0) > 0 then
+		if y.k[k] and (b[key] or 0) > 0 and (not y.dev or dev == true or s.devp == true) then
 			q *= (1 - y.p) ^ math.min(A.AD.max, b[key])
 		end
 	end
@@ -446,8 +447,8 @@ function A.ADCover(s, k, ci)
 	return 1 - q
 end
 -- web adRoll: one interceptor charge per attempt (none used when nothing covers the city)
-function A.ADRoll(s, k, ci, rnd)
-	local pr = A.ADCover(s, k, ci)
+function A.ADRoll(s, k, ci, rnd, dev)
+	local pr = A.ADCover(s, k, ci, dev)
 	if pr <= 0 then
 		return false
 	end
@@ -474,7 +475,7 @@ function A.Intercept(s, k, ci, dev, rnd)
 	if A.IronDome(s, ci, dev) then
 		return "dome"
 	end
-	if A.ADRoll(s, k, ci, rnd) then
+	if A.ADRoll(s, k, ci, rnd, dev) then
 		return "ad"
 	end
 	local ok, Deep = pcall(require, Shared:WaitForChild("Deep"))

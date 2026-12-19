@@ -1133,7 +1133,7 @@ local function shopPage(parent, ci)
 				local r = row(parent, n)
 				local why = RE.Why(state, pj)
 				if pj.done then
-					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Rent(pj))), 14, T.own, BOLD, 1)
+					text(r, ("%s %s · level %d · %s/hr rent"):format(Tt.i, Tt.n, pj.u or 0, money(RE.Paid(pj, state))), 14, T.own, BOLD, 1)
 				else
 					local st = RE.Stages(pj)[pj.s]
 					local extra = ""
@@ -1162,7 +1162,7 @@ local function shopPage(parent, ci)
 						act("sky", "settle", pj.id)
 					end)
 				end
-				pill(br, "Sell · " .. money(RE.Val(pj)), "ghost", function()
+				pill(br, "Sell · " .. money(RE.Val(pj, state)), "ghost", function()
 					act("sky", "sell", pj.id)
 				end)
 			end
@@ -2558,6 +2558,9 @@ local function lifePage(parent, ci)
 		local r = row(parent, 201)
 		text(r, ("%s · %s"):format(j.name, jc.name), 14, T.ink, BOLD, 1)
 		text(r, ("Earning %s/hr"):format(money(Life.Wage(j, jc) * Life.WageMult(s))), 12, T.good, SANS, 2)
+		if Life.AwayLine(s) then
+			text(parent, Life.AwayLine(s), 13, T.bad or T.muted, SANS, 201)
+		end
 		pill(buttonRow(r, 3), "Quit", "chip", function()
 			act("quit")
 		end)
@@ -3016,7 +3019,7 @@ local function renderPhone(target, appKey, plain)
 			return Economy.CrewF(b, state)
 		end)
 		text(body, ("%d RP · earning %.1f RP/day · %d / %d researched"):format(math.floor(state.rp or 0), rate, done, #Research.TECH), 13, T.ink, MONO, 1)
-		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need an advanced research licence (any city's Gov tab). Government techs need you to hold office (coming to Roblox).", 12, T.muted, SANS, 2)
+		text(body, "Build research labs on industrial land to earn points faster. Tiers 3-4 need an advanced research licence (any city's Gov tab). Government techs need you to hold an office (any country).", 12, T.muted, SANS, 2)
 		local n = 2
 		for ti, tn in ipairs(Research.TIERS) do
 			n += 1
@@ -3024,14 +3027,14 @@ local function renderPhone(target, appKey, plain)
 			for _, t in ipairs(Research.TECH) do
 				if t.tier == ti - 1 then
 					n += 1
-					local st = Research.State(state, t)
+					local st = Research.State(state, t, isDev)
 					local r = row(body, n)
 					text(r, (st == "done" and "✓ " or "") .. t.name, 14, st == "done" and T.good or T.ink, BOLD, 1)
 					text(r, t.desc, 12, T.muted, SANS, 2)
 					if st ~= "done" then
 						local ok = st == "open" and (state.rp or 0) >= t.rp and state.cash >= t.cash
 						local lbl = st == "open" and ("Research · %d RP + %s"):format(t.rp, money(t.cash))
-							or ({ locked = "Locked: research earlier steps", lic = "Needs research permit", gov = "Needs a government" })[st]
+							or st == "locked" and "Locked: research earlier steps" or Research.Why(state, t, st)
 						pill(buttonRow(r, 3), lbl, ok and "solid" or "ghost", function()
 							act("research", t.key)
 						end)
@@ -3451,16 +3454,23 @@ local function renderPhone(target, appKey, plain)
 	elseif app == "ug" then
 		local u = state.ug or { heat = 0, rep = 0, cd = {}, turf = {}, earned = 0 }
 		local c, ci = UG.City(state)
-		local heat = math.max(0, u.heat - (os.time() - (u.t or os.time())) / 3600 * 50)
-		text(body, ("%s · street rep %d · heat %d%% (cools 50%% an hour)"):format(c.name, u.rep, math.floor(heat + 0.5)), 13, heat > 66 and T.bad or T.ink, MONO, 1)
+		local htx, heat = UG.HeatTxt(u, os.time())
+		text(body, ("%s · street rep %d · %s"):format(c.name, u.rep, htx), 13, heat > 66 and T.bad or T.ink, MONO, 1)
 		local n = 1
 		if state.jail and state.jail["until"] > os.time() then
 			n += 1
 			local r = row(body, n)
 			text(r, ("⛓ In prison for %s · %d h %d m left"):format(state.jail.reason, (state.jail["until"] - os.time()) // 3600, ((state.jail["until"] - os.time()) % 3600) // 60), 14, T.bad, BOLD, 1)
-			pill(buttonRow(r, 2), "Pay bail · " .. money(state.jail.bail), "solid", function()
+			local bl, lc = UG.Fees(state)
+			local br = buttonRow(r, 2)
+			pill(br, "Post bail · " .. money(bl), "solid", function()
 				act("ug", "bail")
 			end)
+			if (state.jail.lawyer or 0) == 0 then
+				pill(br, "Hire lawyer · " .. money(lc), "ghost", function()
+					act("ug", "lawyer")
+				end)
+			end
 		end
 		if u.gang then
 			local ok, ht = UG.Cover(u)
