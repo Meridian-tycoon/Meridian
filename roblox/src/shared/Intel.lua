@@ -463,7 +463,7 @@ function I.Tick(s, log, ctx)
 				local fail = math.random() < (I.WT.fail[k] or 0.08)
 				local A = require(Shared:WaitForChild("Army"))
 				local t = fail and ("%s's %s test failed over the open sea"):format(by, A.W[k].n:lower()) or ("%s tested a %s over the open sea"):format(by, A.W[k].n:lower())
-				table.insert(W.l, 1, { k = k, by = by, t = now, fail = fail or nil, txt = t })
+				table.insert(W.l, 1, { k = k, by = by, t = now, fail = fail or nil, txt = t, ai = 1 })
 				while #W.l > I.WT.keep do
 					table.remove(W.l)
 				end

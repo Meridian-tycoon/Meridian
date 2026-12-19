@@ -165,6 +165,26 @@ do -- failed read between good reads: nil keeps state, the war re-reads without 
 	check("ww: unknown before first read, no state", not Market.WwStep(MK2, nil) and MK2.wwx == nil)
 end
 
+do -- web wwPubData tl / wwMirror WW.tl: the master's AI weapon tests reach every save once
+	mods.Army.W = { nuke = { n = "Nuclear warhead" }, msl = { n = "Missile" } }
+	mods.Intel = { WT = { keep = 8 } }
+	local now = os.time()
+	local Mx = { wtest = { l = { { k = "nuke", by = cA, t = now - 10, ai = 1, txt = "x" }, { k = "msl", by = cB, t = now - 20, txt = "mine" }, { k = "msl", by = cB, t = now - 7200, ai = 1 } } } }
+	local dd = WW.PubData(Mx, now)
+	check("tl: AI tests of the last day only", #dd.tl == 1 and dd.tl[1].by == cA and dd.tl[1].k == "nuke")
+	local Px = { wars = {}, wtest = { l = { { k = "msl", by = cD, t = now - 50 } } } }
+	local lg = {}
+	WW.Mirror(Px, dd, false, lg)
+	check("tl: mirrored with g", #Px.wtest.l == 2 and Px.wtest.l[1].by == cA and Px.wtest.l[1].g == 1)
+	check("tl: fresh test news", #lg >= 1 and lg[#lg]:find("tested a nuclear warhead") ~= nil, lg[#lg])
+	WW.Mirror(Px, dd, false, {})
+	check("tl: not added twice", #Px.wtest.l == 2)
+	local Py = { wars = {} }
+	dd.tl[1].k = "laser"
+	WW.Mirror(Py, dd, true, {})
+	check("tl: unknown weapon ignored", #Py.wtest.l == 0)
+	check("tl: mirrored entries not republished", #WW.PubData(Px, now).tl == 0)
+end
 print(("wwar: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("wwar tests failed")
