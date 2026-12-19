@@ -1132,6 +1132,33 @@ do
 	Case.SV[B], Case.PS[B] = nil, nil
 end
 
+-- ---------- 18. credited / ruled ids: 120 kept, none older than a case can live (reviewer nit) ----------
+do
+	local now = clock
+	local rl, cr = {}, {}
+	for i = 1, 130 do
+		rl["1:1:" .. i] = { fine = 10, bribe = 4, t = now - i }
+		cr["1:1:" .. i] = now - i
+	end
+	rl.old = { fine = 10, bribe = 4, t = now - Case.KEEP - Case.SKEW - 1 }
+	cr.old = now - Case.KEEP - Case.SKEW - 1
+	Case.Prune(rl, now)
+	Case.Prune(cr, now)
+	local n1, n2 = 0, 0
+	for _ in pairs(rl) do
+		n1 += 1
+	end
+	for _ in pairs(cr) do
+		n2 += 1
+	end
+	check("18: 120 newest kept", n1 == 120 and n2 == 120 and Case.KMAX == 120, n1 .. " " .. n2)
+	check("18: the 50th oldest unpaid ruling still kept", rl["1:1:50"] ~= nil and rl["1:1:120"] ~= nil and rl["1:1:121"] == nil)
+	check("18: older than a case can live: dropped", rl.old == nil and cr.old == nil)
+	local few = { a = now - 5, b = now - Case.KEEP - Case.SKEW - 1 }
+	Case.Prune(few, now)
+	check("18: aged out even under the cap", few.a ~= nil and few.b == nil)
+end
+
 print(("atcase: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("atcase tests failed")

@@ -42,7 +42,8 @@ C.BEAT = 600 -- a Leader's heartbeat is rewritten this often
 C.KEEP = 7 * 86400 -- any case older than this is dropped (the accused's sweep then hands it to the AI)
 C.GONE = 120 -- web mlSweep: a sent case missing from the record for 2 min goes to the AI
 C.SKEW = 600 -- times up to this far ahead of our clock are held (clamped), further is junk
-C.KMAX = 40 -- web mlLeadSweep: credited / ruled ids kept
+C.KMAX = 120 -- credited / ruled ids kept (web mlLeadSweep keeps 40): 120 so >40 unpaid rulings never drop a credit; worst
+-- case ~9 KB (m.rl) + ~5 KB (m.cr) of the Leader's save, and entries older than a case can live (KEEP) are dropped first
 C.ST = { p = true, o = true, w = true, d = true, paid = true, bribed = true }
 C.UMAXID = 2 ^ 53 - 1
 C.RCD = 2 -- seconds between one Leader's rulings
@@ -569,7 +570,7 @@ function C.Sweep(s, ctx, st)
 	end
 	m.ib = ib
 	for _, o in ipairs({ m.cr, m.rl }) do
-		C.Prune(o)
+		C.Prune(o, now)
 	end
 	-- the settled cases leave the record only once the credit (and m.cr) is saved; until then m.cr stops a second credit here
 	if #done > 0 and put(ctx) then
@@ -592,11 +593,17 @@ function C.Sweep(s, ctx, st)
 	return log, ch
 end
 
--- keep the KMAX newest entries of an id -> (time | {t}) map
-function C.Prune(o)
+-- keep the KMAX newest entries of an id -> (time | {t}) map, none older than a case can stay in the record (C.KEEP from its
+-- opening, which is before any ruling or credit, plus clock skew): such a case can never be credited or show up again
+function C.Prune(o, now)
 	local ks = {}
 	for k, v in pairs(o) do
-		table.insert(ks, { k = k, t = tonumber(type(v) == "table" and v.t or v) or 0 })
+		local t = tonumber(type(v) == "table" and v.t or v) or 0
+		if fin(now) and now - t > C.KEEP + C.SKEW then
+			o[k] = nil
+		else
+			table.insert(ks, { k = k, t = t })
+		end
 	end
 	if #ks <= C.KMAX then
 		return
@@ -685,7 +692,7 @@ function C.Rule(s, ctx, st, id, v, log)
 	local m = AT.S(s)
 	m.rl = type(m.rl) == "table" and m.rl or {}
 	m.rl[id] = { fine = got.fine, bribe = got.bribe or 0, t = now }
-	C.Prune(m.rl)
+	C.Prune(m.rl, now)
 	for i, x in ipairs(type(m.ib) == "table" and m.ib or {}) do
 		if x.id == id then
 			table.remove(m.ib, i)
