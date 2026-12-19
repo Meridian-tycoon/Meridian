@@ -410,7 +410,9 @@ BV.PADH, BV.MARKH = 0.15, 0.03 -- helipad slab and H marking thickness
 -- ("inf", "arm", "jet", "heli") and the group rects { k, x0, x1, z0, z1 }. Spots: the web's (infantry -0.45H, armour 0,
 -- helicopter 0.3H, all at z -0.5H; jet 0.3H, -0.7H), moved to the nearest free ground inside the ring road, clear of the
 -- buildings (BaseModels pads), the Command Post block, the access road and each other. The jet parks on the airfield's
--- runway when the airfield stands (left end of the strip). Units face +X like the web models; squads stand side by side.
+-- runway when the airfield stands (left end of the strip). Models keep the web's orientation (vehicles face +X, the
+-- soldiers face +/-Z); the armour stands side by side along z, the infantry squad in a row along x 2.2 m apart (web
+-- milUnitsInto: -0.45H + i * 2.2), shoulder to shoulder.
 -- Heights: open-ground units, the helipad and its marking stand on the grass top (BV.GROUND, BV.Layout's ground slab);
 -- the jet on the runway stands on the tarmac top.
 function BV.UnitLayout(m, set, H, now, low, getModel)
@@ -493,19 +495,21 @@ function BV.UnitLayout(m, set, H, now, low, getModel)
 			end
 		end
 	end
-	-- a line of armour side by side, then the infantry squad
-	for _, g in ipairs({ { "arm", "armored", set.narm, 4.5, 0 }, { "inf", "infantry", set.ninf, 1.2, -0.45 } }) do
+	-- a line of armour side by side along z (the tanks face +X), then the infantry squad in a row along x (the soldiers
+	-- face +/-Z with their shoulders along X, so a row along x puts them shoulder to shoulder, not in single file)
+	-- { owner, model, count, step x, step z, web spot x / H }
+	for _, g in ipairs({ { "arm", "armored", set.narm, 0, 4.5, 0 }, { "inf", "infantry", set.ninf, 2.2, 0, -0.45 } }) do
 		local n = g[3]
 		if n > 0 then
 			local M = getModel(g[2])
-			local r = { M.box[1], M.box[2], M.box[3], M.box[4] + (n - 1) * g[4] }
-			local x, z = findSpot(r, g[5] * H, -0.5 * H, B, obs, 1.5)
+			local r = { M.box[1], M.box[2] + (n - 1) * g[4], M.box[3], M.box[4] + (n - 1) * g[5] }
+			local x, z = findSpot(r, g[6] * H, -0.5 * H, B, obs, 1.5)
 			if x then
 				for i = 0, n - 1 do
-					put(g[1], M, x, BV.GROUND, z + i * g[4])
+					put(g[1], M, x + i * g[4], BV.GROUND, z + i * g[5])
 				end
 				place(g[1], r, x, z)
-				table.insert(L, { g[1], x + (M.box[1] + M.box[2]) / 2, BV.GROUND + M.box[5] + 2.5, z + (r[3] + r[4]) / 2 })
+				table.insert(L, { g[1], x + (r[1] + r[2]) / 2, BV.GROUND + M.box[5] + 2.5, z + (r[3] + r[4]) / 2 })
 			end
 		end
 	end

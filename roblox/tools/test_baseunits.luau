@@ -652,6 +652,42 @@ do
 	end
 	check("airfield under construction: jet on open ground, inside the ring road", j2 ~= nil and j2[2] >= -(H - 10.5) and j2[5] <= H - 10.5)
 end
+-- the infantry squad stands in a row along x, 2.2 m apart (web milUnitsInto), not in single file along z; the armour
+-- stays side by side along z (4.5 m); the group rects cover the whole row
+do
+	local I = require("../src/shared/BaseUnits/infantry")
+	local Ar = require("../src/shared/BaseUnits/armored")
+	for _, z in ipairs(SIZES) do
+		local s = base(z, all(10))
+		local P, _, own, g = BV.UnitLayout(s.mbase, BV.UnitSet(s, false, true), BV.Half(z), NOW, false)
+		local hb = { inf = {}, arm = {} }
+		for i, p in ipairs(P) do
+			if p[9] == "wall" and hb[own[i]] then
+				table.insert(hb[own[i]], p)
+			end
+		end
+		local gi, ga
+		for _, x in ipairs(g) do
+			if x[1] == "inf" then
+				gi = x
+			elseif x[1] == "arm" then
+				ga = x
+			end
+		end
+		local h = hb.inf
+		check("squad of 3 " .. z, #h == 3)
+		local row = #h == 3
+		for i = 2, #h do
+			row = row and math.abs(h[i][4] - h[i - 1][4] - 2.2) < 1e-9 and math.abs(h[i][6] - h[1][6]) < 1e-9
+		end
+		check("squad in a row along x, 2.2 m apart " .. z, row)
+		check("squad rect: model footprint + 4.4 m along x " .. z, gi and math.abs((gi[3] - gi[2]) - (I.box[2] - I.box[1] + 4.4)) < 1e-9
+			and math.abs((gi[5] - gi[4]) - (I.box[4] - I.box[3])) < 1e-9)
+		local a = hb.arm
+		check("armour side by side along z, 4.5 m apart " .. z, #a == 2 and math.abs(a[2][6] - a[1][6] - 4.5) < 1e-9 and math.abs(a[2][4] - a[1][4]) < 1e-9)
+		check("armour rect: model footprint + 4.5 m along z " .. z, ga and math.abs((ga[5] - ga[4]) - (Ar.box[4] - Ar.box[3] + 4.5)) < 1e-9)
+	end
+end
 -- deterministic: same input, same spots
 do
 	local s = base("Medium", all(6))
