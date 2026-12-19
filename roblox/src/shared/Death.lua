@@ -15,7 +15,7 @@ D.FATAL = { msl = false, clu = false, gas = false, emp = false, nuke = true, hbo
 -- kept by Start a new game: money already in flight between players and shared-world ownership the other servers still know about
 -- pmk/pauc (wave 6): player-market and business-auction lots, escrow, unsettled buys, payouts owed and paid-sale ids live in the
 -- shared DataStores too (web: the Firestore listings outlive startNewGame); wiping them could pay a sale twice or lose a refund
-D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf", "pmk", "pauc" }
+D.KEEP = { "xf", "xfo", "xfd", "exch", "exb", "exfd", "exlg", "exo", "exoff", "exlf", "pmk", "pauc", "dout", "dpaid", "csb" }
 -- actions allowed while dead
 D.ALLOW = { death = true }
 

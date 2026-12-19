@@ -308,3 +308,5 @@ Format: `- [ ] [agent-name] (priority, area) task`
 - [ ] [meridian-tester] (normal, roblox) wave 6 playtest: typed-amount partial sells, offline catch-up with Auto-line / delivery lines, center-to-center orders, supermarket keep-stocked
 - [ ] [meridian-builder] (low, roblox-commons) roblox/src/shared/Commons.lua dpaid forget step uses the locally dropped view; if the inbox write keeps failing for 30 days a gp+sd entry could be credited again; build the in-box set from the stored box
 - [ ] [meridian-tester] (medium, roblox-commons) add test: cancelling an undelivered rp application (rec.w ~= 1) gives a full refund with no rDen
+- [ ] [meridian-builder] (low, roblox/tkcfg) roblox/src/shared/Commons.lua CM.TkBuy: refuse a country with a pending s.csb purchase (buyer otherwise pays twice for one country)
+- [ ] [meridian-tester] (high, roblox/wave8) Studio check country sales with 2 accounts: AI buy/sell, offer -> buy (money and country move once), decline, cancel vs accept race, Leader salary per owned country, gov announcement close persists

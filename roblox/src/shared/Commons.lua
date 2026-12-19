@@ -853,7 +853,7 @@ function CM.TkSellAi(s, n, log)
 	if o.hold then
 		return false, "Cancel the player offer first"
 	end
-	local v = math.floor(CM.TkPrice(s, n) * CM.TK.ai + 0.5)
+	local v = math.floor(math.min(CM.TkPrice(s, n), tonumber(o.buy) or math.huge) * CM.TK.ai + 0.5) -- capped at the price paid: no buy-big-then-stack profit loop
 	s.cash += v
 	CM.TkOwn(s)[n] = nil
 	table.insert(log, ("Politics: You sold %s to the AI for %s"):format(n, money(v)))
