@@ -436,10 +436,10 @@ function G.Client(ctx)
 		trails[i] = tr
 	end
 	-- the God's Scythe (wave 15 orbit view): a dark body with a spinning cyan ring, hidden until G.ScyAt says it is up
-	local tripM = part(Color3.fromRGB(110, 231, 200), Vector3.new(2.2, 2.2, 2.2)) -- web trip marker (tripPos), one pooled part
-	tripM.Material = Enum.Material.Neon -- glowing and big enough to spot at the normal globe zoom (Mark 12-20: 0.7 was invisible)
+	local tripM = part(Color3.fromRGB(110, 231, 200), Vector3.new(1.1, 1.1, 1.1)) -- web trip marker (tripPos), one pooled part
+	tripM.Material = Enum.Material.SmoothPlastic -- solid mint, no bloom glow (Mark 12-20: 0.7 invisible, 2.2 neon too big and glowy)
 	local tripL = Instance.new("BillboardGui")
-	tripL.Size, tripL.StudsOffset, tripL.AlwaysOnTop, tripL.LightInfluence, tripL.Enabled = UDim2.fromOffset(84, 22), Vector3.new(0, 2.4, 0), true, 0, false
+	tripL.Size, tripL.StudsOffset, tripL.AlwaysOnTop, tripL.LightInfluence, tripL.Enabled = UDim2.fromOffset(84, 22), Vector3.new(0, 1.6, 0), true, 0, false
 	tripL.Adornee, tripL.Parent = tripM, tripM
 	do
 		local l = Instance.new("TextLabel")
