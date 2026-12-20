@@ -314,6 +314,17 @@ function I.Enter(key, s)
 		Lighting.Ambient = Color3.fromRGB(120, 120, 125)
 		Lighting.OutdoorAmbient = Color3.fromRGB(130, 130, 135)
 	end
+	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
+	if key == "hq" then -- Mark 12-20 "hq office too bright": white walls/ceiling bloomed into a glow; softer, warmer light
+		Lighting.Brightness = 0.8
+		Lighting.Ambient = Color3.fromRGB(105, 102, 98)
+		Lighting.OutdoorAmbient = Color3.fromRGB(115, 112, 108)
+		if bloom then
+			cur.bloom = { bloom, bloom.Intensity, bloom.Threshold }
+			bloom.Intensity = 0.25
+			bloom.Threshold = 1.6
+		end
+	end
 	plr.CameraMaxZoomDistance = 14
 	plr.CameraMinZoomDistance = 0.5
 	hrp.AssemblyLinearVelocity = Vector3.zero
@@ -373,6 +384,9 @@ function I.Exit()
 		hrp.CFrame = c.back
 	end
 	Lighting.Ambient, Lighting.OutdoorAmbient, Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd = table.unpack(c.light)
+	if c.bloom and c.bloom[1].Parent then
+		c.bloom[1].Intensity, c.bloom[1].Threshold = c.bloom[2], c.bloom[3]
+	end
 	plr.CameraMaxZoomDistance, plr.CameraMinZoomDistance = c.zoom[1], c.zoom[2]
 	c.model:Destroy()
 	workspace.CurrentCamera.CameraType = Enum.CameraType.Scriptable
