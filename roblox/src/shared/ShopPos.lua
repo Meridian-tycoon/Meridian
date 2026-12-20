@@ -203,10 +203,94 @@ function SP.Start(x, act, toast)
 end
 
 -- pins over your shops in the district you are standing in (called on every state render; rebuilt only on change)
+
+-- web makeModelLayer shop(m): your shop as its own building over the street building at its spot (floors 1-3 by level,
+-- colour by key hash, awning, lit sign, windows, roof sign). The street building under it is hidden while the model stands.
+local PAL = { "c2410c", "2563eb", "16a34a", "9333ea", "d97706", "db2777", "0891b2" }
+local hidden = {}
+local function unhide()
+	for p, t in pairs(hidden) do
+		if p.Parent then
+			p.Transparency = t
+		end
+	end
+	hidden = {}
+end
+local function hideUnder(pos)
+	for _, f in ipairs(workspace:GetChildren()) do
+		if f.Name == "StreetBuildings" then
+			for _, p in ipairs(f:GetChildren()) do
+				if p:IsA("BasePart") and p.Size.Y > 1 and not hidden[p] then
+					local q = p.CFrame:PointToObjectSpace(pos)
+					if math.abs(q.X) <= p.Size.X / 2 + 4 and math.abs(q.Z) <= p.Size.Z / 2 + 4 then
+						hidden[p] = p.Transparency
+						p.Transparency = 1
+						for _, t in ipairs(p:GetChildren()) do
+							if t:IsA("Texture") then
+								hidden[t] = t.Transparency
+								t.Transparency = 1
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+local function hashKey(str)
+	local h = 0
+	for i = 1, #str do
+		h = (h * 31 + string.byte(str, i)) % 4294967296
+	end
+	return h
+end
+local function shopModel(parent, pos, key, lv)
+	local m = Instance.new("Model")
+	m.Name = "ShopBuilding"
+	local fl = math.min(3, 1 + math.floor((lv or 1) / 4))
+	local h = 4.4 * fl + 0.6
+	local c = Color3.fromHex(PAL[hashKey(key) % #PAL + 1])
+	local night = (game:GetService("Lighting").ClockTime < 6.5 or game:GetService("Lighting").ClockTime > 18.5)
+	local function b(sx, sy, sz, x, y, z, col, neon)
+		local p = Instance.new("Part")
+		p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, true, false, false, true
+		p.Material = neon and Enum.Material.Neon or Enum.Material.SmoothPlastic
+		p.Size = Vector3.new(sx, sy, sz)
+		p.CFrame = CFrame.new(pos + Vector3.new(x, y + sy / 2, z))
+		p.Color = col
+		p.Parent = m
+		return p
+	end
+	b(14, h, 10, 0, 0, 0, night and Color3.fromHex("3a3f48") or Color3.fromHex("d9cfc0"))
+	b(14.8, 0.7, 10.8, 0, h, 0, c)
+	for i = 0, 6 do -- striped awning
+		local a = b(2, 0.25, 2.6, -6 + i * 2, 3, 5.9, i % 2 == 1 and Color3.new(1, 1, 1) or c)
+		a.CFrame = a.CFrame * CFrame.Angles(0.25, 0, 0)
+	end
+	b(10.4, 1.5, 0.5, 0, 3.7, 5.2, c, night)
+	local win = night and Color3.fromHex("ffe7a8") or Color3.fromHex("5d7a96")
+	for f = 0, fl - 1 do
+		for j = 0, 2 do
+			b(2.6, 1.7, 0.2, -4.4 + j * 4.4, f * 4.4 + (f > 0 and 1.7 or 0.9), 5.05, win, night)
+		end
+	end
+	b(2, 2.6, 0.2, 0, 0, 5.05, night and Color3.fromHex("ffe7a8") or Color3.fromHex("3b2a1e"), night)
+	b(0.5, 2.4, 0.5, 6.4, h - 0.4, 5.9, Color3.fromHex("444a52"))
+	b(0.3, 1.8, 2.6, 6.4, h + 2, 5.9, c, true)
+	m.Parent = parent
+	return m
+end
 local lastS
 workspace:GetAttributeChangedSignal("StreetCity"):Connect(function() -- entering or leaving street view redraws the pins
 	if lastS then
+		sig = nil
 		task.defer(SP.Sync, lastS)
+		task.delay(8, function() -- street buildings load a few seconds later: hide the ones under your shops then
+			if lastS then
+				sig = nil
+				SP.Sync(lastS)
+			end
+		end)
 	end
 end)
 function SP.Sync(s)
@@ -242,6 +326,7 @@ function SP.Sync(s)
 		e:Destroy()
 	end
 	pins = {}
+	unhide()
 	if not ci then
 		return
 	end
@@ -259,8 +344,13 @@ function SP.Sync(s)
 			a.Anchored, a.CanCollide, a.CanQuery, a.CanTouch, a.CastShadow = true, false, false, false, false
 			a.Transparency = 1
 			a.Size = Vector3.new(0.2, 0.2, 0.2)
-			a.Position = o + Vector3.new(dx, 6, dz)
+			a.Position = o + Vector3.new(dx, 6 + 4.4 * math.min(3, 1 + math.floor((x.level or 1) / 4)) + 4, dz)
 			a.Parent = folder
+			if not x.lc then -- web shop model over the street building (the LC keeps its own pin only)
+				local base = Vector3.new(o.X + dx, 0, o.Z + dz) -- street ground is y = 0 (Main.client buildStreetMeshes)
+				hideUnder(base)
+				table.insert(pins, shopModel(folder, base, SP.Key(x), x.level))
+			end
 			local bb = Instance.new("BillboardGui")
 			bb.Size = UDim2.fromOffset(150, 24)
 			bb.SizeOffset = Vector2.new(0, 0.5)
