@@ -7259,6 +7259,17 @@ render()
 -- Test hook: setting the local player's attribute "OpenApp" opens that phone app (used for Studio checks; UI only).
 game:GetService("Players").LocalPlayer:GetAttributeChangedSignal("OpenApp"):Connect(function()
 	local k = game:GetService("Players").LocalPlayer:GetAttribute("OpenApp")
+	-- dev test kit (Studio checks): "desk:<tab>" opens a Desk dashboard tab, "galaxy" the 3D galaxy map, "mars" the Mars globe
+	if type(k) == "string" and k:sub(1, 5) == "desk:" then
+		openBizDash(k)
+		return
+	elseif k == "galaxy" then
+		pcall(function() require(Shared:WaitForChild("GalaxyMap")).Open({ state = state, act = act, money = money, T = T, repaint = render }) end)
+		return
+	elseif k == "mars" then
+		pcall(function() require(Shared:WaitForChild("MarsGlobe")).Open({ get = function() return state end, act = act, money = money }) end)
+		return
+	end
 	if type(k) == "string" and APP_BY_KEY[k] then
 		desk.Visible = false
 		phone.Visible = true
