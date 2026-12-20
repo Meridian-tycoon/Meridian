@@ -386,6 +386,11 @@ local function push(player, light)
 		ls.Cash.Value = math.floor(s.cash)
 		ls["Net worth"].Value = netWorth(s)
 	end
+	for _, x in ipairs(s.shops or {}) do -- a new supermarket gets its store (walk-in, shelves) at once, not at the next game hour
+		if x.k == "smkt" and not (s.smkt and s.smkt[tostring(x.city)]) then
+			Supermarket.S(s, x.city)
+		end
+	end
 	StateEvent:FireClient(player, s, Economy.IsDev(player), light)
 end
 
