@@ -157,9 +157,14 @@ function SP.Start(x, act, toast)
 	local p = charPos()
 	local ci = p and cityAt(p)
 	local c = Data.Cities[x.city]
-	if ci ~= x.city then
-		toast(("Walk the streets of %s first, then tap 📍 Place on map and click where the shop should go."):format(c and c.name or "its city"))
-		return
+	if ci ~= x.city and workspace:GetAttribute("StreetCity") ~= x.city then
+		-- not there yet: open that city's street view (camera only) and place from it
+		if SP.Enter then
+			SP.Enter(x.city)
+		else
+			toast(("Open the streets of %s first, then tap 📍 Place on map."):format(c and c.name or "its city"))
+			return
+		end
 	end
 	if placing then
 		placing:Disconnect()
