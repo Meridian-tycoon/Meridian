@@ -4220,13 +4220,14 @@ function renderSaves(){save();let h=`<div class="shead"><div><h2>Save slots</h2>
     if(act&&renaming)h+=`<div style="display:flex;gap:8px;padding:8px 0 12px"><input id="svname" maxlength="24" value="${devEsc(S.name||"")}" placeholder="Name this game" style="flex:1;min-width:0;font:inherit;padding:8px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--ink)"><button class="buy" data-sv="setname">Save</button></div>`}
   /* desktop app installer (Mark, 2026-12-12): files come from the "Desktop app build" workflow's GitHub Release */
   {const mac=/Mac|iPhone|iPad/.test(navigator.userAgent);h+=`<div class="row"><div class="n">💻 Download Meridian for Mac or PC</div><div class="d">Install the desktop app and play outside the browser. Same online world and saves.</div><span style="display:flex;flex-direction:column;gap:6px;grid-row:1/3;grid-column:2"><a class="buy" href="https://github.com/Meridian-tycoon/Meridian/releases/latest/download/Meridian-mac.dmg" download style="text-align:center;text-decoration:none">${mac?"⬇ Mac":"Mac"}</a><a class="buy up" href="https://github.com/Meridian-tycoon/Meridian/releases/latest/download/Meridian-Setup.exe" download style="text-align:center;text-decoration:none">${mac?"Windows":"⬇ Windows"}</a></span></div>`}
-  h+=`</div><div class="row"><div class="n">Theme</div><div class="d">Light or dark look for the game and dashboard (default dark).</div><span style="display:flex;gap:6px;grid-row:1/3;grid-column:2"><button class="buy${themeGet()==="dark"?"":" up"}" data-sv="theme" data-t="dark">Dark</button><button class="buy${themeGet()==="light"?"":" up"}" data-sv="theme" data-t="light">Light</button></span></div><div class="row"><div class="n">Share progress</div><div class="d">Send this game's numbers to the developer for playtesting${PTP.name?` as ${ptEsc(PTP.name)}`:""}.</div><button class="buy" data-sv="share">Share progress</button></div>${delAccHtml()}<p class="d" style="font-size:12px;color:var(--muted);padding:8px 0">Every slot keeps earning while you play another one, up to the usual 30 days of offline income when you come back to it.</p>`+ptHtml()+devHtml()+onlineHtml();
+  h+=`</div><div class="row"><div class="n">Theme</div><div class="d">Light or dark look for the game and dashboard (default dark).</div><span style="display:flex;gap:6px;grid-row:1/3;grid-column:2"><button class="buy${themeGet()==="dark"?"":" up"}" data-sv="theme" data-t="dark">Dark</button><button class="buy${themeGet()==="light"?"":" up"}" data-sv="theme" data-t="light">Light</button></span></div><div class="row"><div class="n">HQ dashboard theme</div><div class="d">Look of the HQ dashboard's main page. VANZ.CORP is a dark sidebar layout with your HQ name.</div><span style="display:flex;gap:6px;grid-row:1/3;grid-column:2"><button class="buy${S.hqTheme==="vz"?" up":""}" data-sv="hqth" data-t="classic">Classic</button><button class="buy${S.hqTheme==="vz"?"":" up"}" data-sv="hqth" data-t="vz">VANZ.CORP</button></span></div><div class="row"><div class="n">Share progress</div><div class="d">Send this game's numbers to the developer for playtesting${PTP.name?` as ${ptEsc(PTP.name)}`:""}.</div><button class="buy" data-sv="share">Share progress</button></div>${delAccHtml()}<p class="d" style="font-size:12px;color:var(--muted);padding:8px 0">Every slot keeps earning while you play another one, up to the usual 30 days of offline income when you come back to it.</p>`+ptHtml()+devHtml()+onlineHtml();
   sheet.innerHTML=h;$("#cls").onclick=closeSheet;ptWire();onlineWire()}
 /* re-render the open sheet; the Saves screen is skipped by renderSheet, so redraw it here keeping the scroll spot */
 function reSheet(){if(mode==="sv"){if(sheet.classList.contains("open")){const y=sheet.scrollTop;renderSaves();sheet.scrollTop=y}}else renderSheet()}
 let renaming=false;
 sheet.addEventListener("click",e=>{const b=e.target.closest("[data-sv]");if(!b)return;const n=+b.dataset.n,a=b.dataset.sv;
   if(a==="theme"){themeSet(b.dataset.t);renderSaves();return}
+  if(a==="hqth"){S.hqTheme=b.dataset.t==="vz"?"vz":"classic";save();renderSaves();try{if(DX.open)dxRender()}catch(e){}return}
   if(a==="load"){save();try{localStorage.setItem(SLOTKEY,String(n))}catch(e){}location.reload()}
   else if(a==="del"){if(!b.dataset.arm){b.dataset.arm=1;b.textContent="Confirm";return}try{localStorage.removeItem(slotKey(n))}catch(e){}toast(`Slot ${n} deleted`);renderSaves()}
   else if(a==="rename"){renaming=!renaming;renderSaves();const i=$("#svname");if(i)i.focus()}
@@ -8743,6 +8744,8 @@ function dxWire(el){let g=null;
   const up=e=>{if(!g)return;g=null;dxSavePos()};el.addEventListener("pointerup",up);el.addEventListener("pointercancel",up);
   el.addEventListener("click",e=>{const b=e.target.closest("[data-dx]");if(!b)return;const a=b.dataset.dx;
     if(a==="close"){dxClose();return}
+    if(a==="vzname"){vzRename();return}
+    if(a==="vzdaily"){const db=$("#daily");if(db&&!db.hidden)db.click();dxRender();return}
     if(a==="theme"){themeSet(themeGet()==="dark"?"light":"dark");b.innerHTML=themeIco();return}
     if(a==="reg"){DX.reg=b.dataset.v==="1";DX.sig=null;DX.el.querySelector(".mdx-body").innerHTML=dxBody();dxRender();return}
     if(a==="view"){DX.view=b.value||b.dataset.v;DX.sig=null;dxRender();return}
@@ -9206,7 +9209,7 @@ function dxTipShow(el){const box=DX.el&&DX.el.querySelector("#mdx-bars");if(!box
   const br=box.getBoundingClientRect(),r=el.getBoundingClientRect(),w=t.offsetWidth;let x=r.right-br.left+6;if(x+w>br.width)x=r.left-br.left-w-6;if(x<0)x=Math.max(0,Math.min(br.width-w,r.left-br.left+r.width/2-w/2));t.style.left=x+"px"}
 const dxAgo=t=>{const s=Math.max(0,(Date.now()-t)/1000);return s<60?"just now":s<3600?Math.round(s/60)+" min ago":(s/3600).toFixed(1)+" days ago"};
 const dxIn=ms=>ms<=0?"now":ms<60000?Math.ceil(ms/1000)+"s":ms<DAYMS?Math.ceil(ms/60000)+" min":(ms/DAYMS).toFixed(1)+" days";
-function dxRender(){if(!DX.open||!DX.el)return;if(DX.page==="log"){lxRender();return}if(DX.page==="truck"){txRender();return}if(DX.page==="air"){axRender();return}if(DX.page==="off"){ofRender();return}if(DX.page==="mny"){mnyRender();return}if(DX.page==="mcl"){mclRender();return}if(DX.page==="frn"){frnRender();return}if(DX.page==="ind"){isRender();return}const reg=!!DX.reg,T=dxData(reg),main=DX.el.querySelector("#mdx-main");if(!main)return;
+function dxRender(){if(!DX.open||!DX.el)return;{const vz=vzOn()&&!(dxPageOk(DX.page)&&DX.page!=="fin");DX.el.classList.toggle("vz",vz);if(vz){vzRender();return}const m0=DX.el.querySelector("#mdx-main");if(m0&&m0.dataset.mode==="vz"){m0.dataset.mode="";m0._vz=""}}if(DX.page==="log"){lxRender();return}if(DX.page==="truck"){txRender();return}if(DX.page==="air"){axRender();return}if(DX.page==="off"){ofRender();return}if(DX.page==="mny"){mnyRender();return}if(DX.page==="mcl"){mclRender();return}if(DX.page==="frn"){frnRender();return}if(DX.page==="ind"){isRender();return}const reg=!!DX.reg,T=dxData(reg),main=DX.el.querySelector("#mdx-main");if(!main)return;
   const dt=DX.el.querySelector("#mdx-dt");if(dt)dt.textContent=`Day ${S.day||1} · next day at midnight, in ${dxIn(nextDayMs())}`;
   DX.el.querySelectorAll("[data-dx=reg]").forEach(b=>b.classList.toggle("on",(b.dataset.v==="1")===reg));
   if(!T.n){if(main.dataset.mode!=="empty"){main.dataset.mode="empty";DX.sig=null}const any=dxData(false).n;
@@ -16888,6 +16891,105 @@ function mlPhone(){if(!ML.inbox.some(x=>x.st==="p"))return "";return `<div class
   return `<div style="background:#1f2937;color:#f3f4f6;border-radius:10px;padding:8px;margin-bottom:8px"><b style="color:#fff">${onEsc(String(x.name||"A tycoon").slice(0,20))}</b> owns ${Math.max(0,Math.min(100,x.share|0))}% of business types in ${onEsc(c.name)} (${fmt(+x.inc||0)}/hr). <span style="color:#fbbf24">${fmtDur(left)} to rule</span>, then the AI decides.
     <div style="display:flex;gap:6px;margin-top:6px">${bt("o","Open probe<br><small>fine "+fmt(fine)+"</small>","#b91c1c")}${bt("w","Wave through<br><small>approval −"+MLD.wave+"</small>","#374151")}${bt("d","Take a deal<br><small>"+fmt(fine*MLD.bribe)+", scandal risk</small>","#a16207")}</div></div>`}).join("")}
 setTimeout(()=>{PH.el.addEventListener("click",e=>{const b=e.target.closest("[data-ph=mlrule]");if(!b)return;e.stopPropagation();mlRule(b.dataset.k,b.dataset.v)},true)},0);
+/* ---------- HQ dashboard "VANZ.CORP" theme (Mark, 2026-12-20, desk hqdash-web-1220): opt-in look for the Finance page of the HQ dashboard.
+   Picked in Settings (S.hqTheme "classic" default | "vz"); the sidebar shows the player's own HQ name (S.hqName, max 32 chars, escaped).
+   Every number comes from existing state: totals(), dxData(), S.daily, TECH/TIERS, GOALS, dxS().h, wrSeg(), OFD/ofS(), dxS().tx, mcLive(). */
+const vzOn=()=>!!S&&S.hqTheme==="vz";
+const VZMAX=32;
+const vzName=()=>{const n=typeof S.hqName==="string"?S.hqName.trim().slice(0,VZMAX):"";return n||((S.name||"Your")+" Holdings").slice(0,VZMAX)};
+function vzRename(){const v=prompt(`Name your HQ (up to ${VZMAX} characters)`,vzName());if(v==null)return;const t=String(v).replace(/[\u0000-\u001f]/g,"").trim().slice(0,VZMAX);S.hqName=t;save();if(DX.el){const m=DX.el.querySelector("#mdx-main");if(m)m._vz=""}dxRender()}
+function vzCss(){if(document.getElementById("vz-css"))return;const st=document.createElement("style");st.id="vz-css";st.textContent=`
+.mdx-win.vz{--vbg:#0b1118;--vcard:#111a24;--vline:#1e2a38;--vink:#e5edf5;--vmut:#8b9bb0;background:var(--vbg);color:var(--vink)}
+.mdx-win.vz .mdx-bar{background:#0f1720;border-color:var(--vline);color:var(--vink)}
+.mdx-win.vz .mdx-in>.lx-pg,.mdx-win.vz .mdx-in>.mdx-hd{display:none}
+.mdx-win.vz .mdx-in{padding:0}
+.vz-wrap{display:grid;grid-template-columns:220px 1fr;min-height:100%}
+.vz-side{background:#0d141c;border-right:1px solid var(--vline);padding:16px 12px;display:flex;flex-direction:column;gap:4px}
+.vz-brand{display:flex;gap:10px;align-items:center;margin-bottom:14px}
+.vz-logo{width:40px;height:40px;border-radius:10px;background:linear-gradient(135deg,#22c55e,#14b8a6);display:grid;place-items:center;font-weight:800;color:#052e16;flex:none}
+.vz-brand b{display:block;font-size:14px;letter-spacing:.04em;text-transform:uppercase;word-break:break-word;color:var(--vink)}
+.vz-ren{background:none;border:0;color:#4ade80;font:600 12px Figtree,sans-serif;padding:0;cursor:pointer}
+.vz-mh{font:700 11px Figtree,sans-serif;color:var(--vmut);letter-spacing:.1em;margin:6px 6px}
+.vz-side button.vz-m{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:none;border:0;border-radius:10px;padding:9px 10px;color:#cbd5e1;font:500 14px Figtree,sans-serif;cursor:pointer}
+.vz-side button.vz-m:hover,.vz-side button.vz-m.on{background:#162131;color:#fff}.vz-side button.vz-m.on{box-shadow:inset 3px 0 0 #22c55e}
+.vz-foot{margin-top:auto;padding-top:12px;font-size:13px;color:var(--vmut)}.vz-foot b{color:var(--vink);display:block}
+.vz-main{padding:16px 20px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.vz-top{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+.vz-top h2{margin:0;font-size:22px;color:var(--vink)}.vz-top small{color:var(--vmut)}
+.vz-stats{display:flex;flex-wrap:wrap;gap:18px;margin-left:auto}
+.vz-st span{display:block;font-size:12px;color:var(--vmut)}.vz-st b{font-size:18px;color:var(--vink)}
+.vz-card{background:var(--vcard);border:1px solid var(--vline);border-radius:14px;padding:14px 16px;min-width:0}
+.vz-card h3{margin:0;font-size:16px;color:var(--vink)}.vz-sub{font-size:12px;color:var(--vmut);margin:2px 0 10px}
+.vz-ban{display:flex;align-items:center;gap:14px}
+.vz-ban .vz-ic{font-size:22px;width:44px;height:44px;border-radius:10px;background:#2a1a0a;display:grid;place-items:center;flex:none}
+.vz-btn{margin-left:auto;background:#fbbf24;color:#1c1200;border:0;border-radius:10px;padding:9px 16px;font:700 14px Figtree,sans-serif;cursor:pointer;white-space:nowrap}
+.vz-btn.g{background:#22c55e;color:#052e16;width:100%;margin:10px 0 0}.vz-btn:disabled{opacity:.45;cursor:default}
+.vz-g4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.vz-g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.vz-g2{display:grid;grid-template-columns:3fr 2fr;gap:14px}
+.vz-kpi span{font-size:12px;color:var(--vmut)}.vz-kpi b{display:block;font-size:24px;margin:2px 0;color:var(--vink)}.vz-kpi small{color:var(--vmut);font-size:12px}
+.vz-pos{color:#4ade80!important}.vz-neg{color:#f87171!important}
+.vz-days{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.vz-days i{font-style:normal;text-align:center;border-radius:8px;padding:8px 0;font-size:12px;background:#0d141c;color:var(--vmut)}.vz-days i.d{background:#14321f;color:#86efac}.vz-days i.n{background:#16a34a;color:#fff;font-weight:700}
+.vz-segs{display:flex;gap:5px;margin:4px 0 10px}.vz-segs i{flex:1;height:7px;border-radius:4px;background:#243244;overflow:hidden}.vz-segs i em{display:block;height:100%;background:#22c55e}
+.vz-gl{display:grid;grid-template-columns:1fr 90px 54px;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--vline);font-size:13px}
+.vz-pb{height:6px;border-radius:3px;background:#243244;overflow:hidden}.vz-pb em{display:block;height:100%;background:#22c55e}
+.vz-gl small{text-align:right;color:var(--vmut)}
+.vz-chart{display:flex;align-items:flex-end;gap:3px;height:170px}.vz-chart i{flex:1;min-width:2px;background:#22c55e;border-radius:3px 3px 0 0}.vz-chart i.neg{background:#ef4444}
+.vz-mix{display:flex;height:12px;border-radius:6px;overflow:hidden;background:#243244;margin-bottom:10px}
+.vz-leg{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:13px}.vz-leg span{display:flex;gap:6px;align-items:center;min-width:0}.vz-leg i{width:9px;height:9px;border-radius:3px;flex:none}
+.vz-heads{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.vz-heads div{border:1px solid var(--vline);border-radius:10px;padding:8px 10px;font-size:13px}.vz-heads small{display:block;color:#4ade80;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vz-act div{display:flex;gap:8px;justify-content:space-between;padding:7px 0;border-top:1px solid var(--vline);font-size:13px}.vz-act small{color:var(--vmut);white-space:nowrap}
+.vz-empty{color:var(--vmut);font-size:13px}
+@media (max-width:1100px){.vz-g4{grid-template-columns:repeat(2,minmax(0,1fr))}.vz-g3,.vz-g2{grid-template-columns:1fr}}
+@media (max-width:700px){.vz-wrap{grid-template-columns:1fr}.vz-side{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;border-right:0;border-bottom:1px solid var(--vline);padding:10px}.vz-side .vz-mh,.vz-side .vz-foot{display:none}.vz-brand{margin:0 8px 0 0;flex:none}.vz-side button.vz-m{width:auto;white-space:nowrap;flex:none}.vz-main{padding:12px}.vz-stats{margin-left:0}.vz-heads{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.vz-ban{flex-wrap:wrap}}`;document.head.appendChild(st)}
+function vzHtml(){const E=dxE,T=dxData(false),tt=totals(),d=dxS(),now=Date.now(),sg=v=>(v<0?"−":"+")+dxM(Math.abs(v));
+  const hq=ofHq(),hqs=Object.keys(S.hq||{}).filter(k=>S.hq[k]).length;
+  /* sidebar: existing dashboard pages and actions only */
+  const pg=(v,ic,t)=>dxPageOk(v)?`<button class="vz-m${v==="fin"?" on":""}" data-lx="page" data-v="${v}">${ic} ${t}</button>`:"";
+  const D=S.daily||{last:0,streak:0},ready=(D.last||0)<dayN(),nst=D.last===dayN()-1?(D.streak||0)+1:ready?1:(D.streak||0);
+  const side=`<nav class="vz-side" aria-label="HQ menu"><div class="vz-brand"><span class="vz-logo">${E(([...vzName()][0]||"").toUpperCase()||"H")}</span><div><b>${E(vzName())}</b><button class="vz-ren" data-dx="vzname">✎ Rename your HQ</button></div></div>
+    <div class="vz-mh">MENU</div>${pg("fin","▦","Dashboard")}<button class="vz-m" data-co-open="1">🏛 Companies</button>${pg("off","👔","Office")}${pg("mny","💵","Money")}${pg("frn","🏪","Franchises")}${pg("log","🚚","Logistics")}${pg("mcl","📋","Contracts log")}${pg("truck","🚛","Trucking")}${pg("air","✈️","Airline")}${pg("ind","🏭","Industrial Shop")}
+    <button class="vz-m" data-dx="bank">🏦 Bank</button><button class="vz-m" data-dx="empire">🌍 Empire</button>
+    <div class="vz-foot">${ready?`<button class="vz-btn g" data-dx="vzdaily" style="margin:0 0 10px">🎁 Daily bonus ready</button>`:""}<b>${E(S.name||"Tycoon")}</b>Day ${S.day||1}</div></nav>`;
+  /* top stat bar */
+  const top=`<div class="vz-top"><div><h2>${E(vzName())}</h2><small>${hq?`HQ ${E(hq.name)} · ${hqs} HQ${hqs===1?"":"s"}`:"No HQ yet"} · Day ${S.day||1}</small></div>
+    <div class="vz-stats"><div class="vz-st"><span>Cash</span><b>${dxM(S.cash)}</b></div><div class="vz-st"><span>Net worth</span><b>${dxM(tt.nw)}</b></div><div class="vz-st"><span>Profit / hr</span><b class="${tt.inc<0?"vz-neg":"vz-pos"}">${sg(tt.inc)}</b></div><div class="vz-st"><span>Next day in</span><b>${dxIn(nextDayMs())}</b></div></div></div>`;
+  /* campaign banner: running marketing campaigns, else point at the HQ city's Marketing */
+  let ban;try{const lv=mcLive();if(lv.length){const x=lv.slice().sort((a,b)=>a.end-b.end)[0],t=MKTK[x.k]||{n:"Campaign",e:"📣"};
+    ban=`<span class="vz-ic">${t.e||"📣"}</span><div><b>${E(t.n)}: +${Math.round((x.b||0)*100)}% sales${x.city!=null&&CITIES[x.city]?" in "+E(CITIES[x.city].name):" everywhere"}</b><div class="vz-sub" style="margin:2px 0 0">${lv.length} campaign${lv.length>1?"s":""} running · ends in ${dxIn(x.end-now)}</div></div><button class="vz-btn" data-dx="hqcity">More campaigns</button>`}}catch(e){}
+  if(!ban)ban=`<span class="vz-ic">🔥</span><div><b>No marketing campaign running</b><div class="vz-sub" style="margin:2px 0 0">Flyers, radio, TV and billboard blitzes boost sales in a city for a while</div></div><button class="vz-btn" data-dx="hqcity">Launch campaign</button>`;
+  /* KPIs: same hourly figures the Classic finance page uses */
+  const margin=T.rev>0?Math.round(T.net/T.rev*1000)/10:0,heads=OFD.filter(x=>x[4]>0&&ofHas(x[0]));
+  const kp=(l,v,s,c)=>`<div class="vz-card vz-kpi"><span>${l}</span><b class="${c||""}">${v}</b><small>${s}</small></div>`;
+  const kpis=`<div class="vz-g4">${kp("Revenue / hr",dxM(T.rev),`${T.n} business${T.n===1?"":"es"}`)}${kp("Costs / hr",dxM(T.exp),"Wages, stock, rent, tax")}${kp("Net profit / hr",sg(T.net),Math.abs(margin)>999?"Margin n/a":`Margin ${margin}%`,T.net<0?"vz-neg":"vz-pos")}${kp("Businesses",String(T.n),`Office heads ${heads.length} · ${dxM(ofUpk())}/day upkeep`)}</div>`;
+  /* daily bonus: same formula as the #daily button */
+  const base=Math.min(1500,Math.max(100,tt.inc*.05)),pay=s=>Math.min(10000,Math.round(base*Math.min(7,s)));
+  const cur=ready?nst-1:(D.streak||0),days=[1,2,3,4,5,6,7].map(i=>`<i class="${i<=cur?"d":ready&&i===nst?"n":""}">${i<=cur?"✓":ready&&i===nst?"$":"·"}<br>D${i}</i>`).join("");
+  const daily=`<div class="vz-card"><h3>🎁 Daily bonus</h3><div class="vz-sub">${ready?`Day ${nst} streak · pays ${dxM(pay(nst))} now`:`Day ${D.streak||0} streak · tomorrow pays ${dxM(pay((D.streak||0)+1))}`}</div><div class="vz-days">${days}</div>${ready?`<button class="vz-btn g" data-dx="vzdaily">Claim ${dxM(pay(nst))}</button>`:`<div class="vz-sub" style="margin:10px 0 0">Claimed today. Next bonus in ${dxIn(nextDayMs())}</div>`}</div>`;
+  /* tech era: TIERS reached by research */
+  const have=k=>!!(S.tech||{})[k],tN=TIERS.map((_,i)=>TECH.filter(t=>t.t===i)),done=tN.map(a=>a.filter(t=>have(t.k)).length);
+  let era=0;for(let i=0;i<TIERS.length;i++)if(done[i]>0)era=i;const nxE=Math.min(TIERS.length-1,era+1),pct=tN[nxE].length?Math.round(done[nxE]/tN[nxE].length*100):100;
+  const nxt=TECH.filter(t=>!have(t.k)&&(!t.req||t.req.every(have))).sort((a,b)=>a.t-b.t||a.rp-b.rp)[0];
+  const tech=`<div class="vz-card"><h3>🔬 Tech era</h3><div class="vz-sub">Era ${era+1} · ${E(TIERS[era])}${nxE>era?` · ${pct}% of ${E(TIERS[nxE])} researched`:""}</div><div class="vz-segs">${TIERS.map((_,i)=>`<i><em style="width:${tN[i].length?Math.round(done[i]/tN[i].length*100):0}%"></em></i>`).join("")}</div>
+    <div style="font-size:13px;line-height:1.9">Researched: <b>${Object.keys(S.tech||{}).length} / ${TECH.length}</b><br>Next unlock: <b>${nxt?E(nxt.n)+` · ${nxt.rp} RP`:"Everything researched"}</b><br><span style="color:var(--vmut)">${Math.floor(S.rp||0)} research points banked</span></div></div>`;
+  /* goals: the next four unfinished game goals */
+  const gl=GOALS.filter(g=>!(S.goals||[]).includes(g.id)).slice(0,4);
+  const goals=`<div class="vz-card"><h3>🎯 Goals</h3><div class="vz-sub">${(S.goals||[]).length}/${GOALS.length} done · finish goals for cash</div>${gl.map(g=>{let v=0;try{v=+g.v()||0}catch(e){}const p=Math.min(1,Math.max(0,v/g.t));return `<div class="vz-gl"><span>${E(g.d)}</span><span class="vz-pb"><em style="width:${Math.round(p*100)}%"></em></span><small>${g.t<=100?`${Math.floor(Math.min(v,g.t))}/${g.t}`:Math.round(p*100)+"%"}</small></div>`}).join("")||`<div class="vz-empty">Every goal reached.</div>`}</div>`;
+  /* profit chart: hourly records the dashboard already keeps (one per game day, up to 48) */
+  const hs=d.h.slice(-30),mx=Math.max(1,...hs.map(h=>Math.abs((h.a||[])[2]||0)));
+  const chart=`<div class="vz-card"><h3>📊 Net profit / hr by game day</h3><div class="vz-sub">${hs.length?`Last ${hs.length} game day${hs.length>1?"s":""} · all businesses, per hour`:"Fills in as game days pass"}</div><div class="vz-chart">${hs.map(h=>{const v=(h.a||[])[2]||0;return `<i class="${v<0?"neg":""}" style="height:${Math.max(2,Math.abs(v)/mx*100)}%" title="Day ${h.day||"?"}: ${E(sg(v))}/hr"></i>`}).join("")}</div></div>`;
+  /* business mix: weekly-report profit by business type */
+  let seg={};try{seg=wrSeg()}catch(e){}const pos=Object.entries(seg).filter(x=>x[1]>0).sort((a,b)=>b[1]-a[1]),sum=pos.reduce((a,x)=>a+x[1],0),COL=["#22c55e","#14b8a6","#3b82f6","#a855f7","#f59e0b","#64748b"];
+  const parts=pos.slice(0,5);if(pos.length>5)parts.push(["Other",pos.slice(5).reduce((a,x)=>a+x[1],0)]);
+  const mix=`<div class="vz-card"><h3>🧩 Business mix</h3><div class="vz-sub">Share of hourly profit</div>${sum>0?`<div class="vz-mix">${parts.map((x,i)=>`<i style="width:${x[1]/sum*100}%;background:${COL[i]}"></i>`).join("")}</div><div class="vz-leg">${parts.map((x,i)=>`<span><i style="background:${COL[i]}"></i>${E(x[0])} ${Math.round(x[1]/sum*100)}%</span>`).join("")}</div>`:`<div class="vz-empty">No profitable businesses yet.</div>`}</div>`;
+  /* head office */
+  const off=`<div class="vz-card"><h3>👔 Head office</h3><div class="vz-sub">${hq?`${heads.length} department head${heads.length===1?"":"s"} · perks active`:"Open an HQ to hire department heads"}</div>${heads.length?`<div class="vz-heads">${heads.map(x=>{const h=ofS().d[x[0]];return `<div>${x[1]} ${E(x[2])} · Lv ${ofLv(h)}<small title="${E(x[5])}">${E(x[5])}</small></div>`}).join("")}</div>`:`<button class="vz-btn" data-lx="page" data-v="off" style="margin:0">Open Office</button>`}</div>`;
+  /* activity: the dashboard's live ledger, then the news feed */
+  const act=d.tx.slice(0,6).map(x=>`<div><span>${E(x.d)} · ${E(x.s||"")} <b class="${x.a<0?"vz-neg":"vz-pos"}">${E(sg(x.a||0))}</b></span><small>${dxAgo(x.t)}</small></div>`).join("")||(Array.isArray(S.news)?S.news.slice(0,6).map(n=>`<div><span>${E(n.t)}</span><small>${dxAgo(n.at)}</small></div>`).join(""):"");
+  const actC=`<div class="vz-card vz-act"><h3>⚡ Activity</h3>${act||`<div class="vz-empty" style="margin-top:8px">Nothing yet.</div>`}</div>`;
+  return `<div class="vz-wrap">${side}<div class="vz-main">${top}<div class="vz-card vz-ban">${ban}</div>${kpis}<div class="vz-g3">${daily}${tech}${goals}</div><div class="vz-g2">${chart}${mix}</div><div class="vz-g2">${off}${actC}</div></div></div>`}
+function vzRender(){vzCss();const main=DX.el.querySelector("#mdx-main");if(!main)return;if(main.dataset.mode!=="vz")main._vz="";main.dataset.mode="vz";let h;try{h=vzHtml()}catch(e){console.warn("vz",e);h=`<div class="vz-card">Dashboard theme failed to draw. Switch back to Classic in Settings.</div>`}if(main._vz!==h){const sd=main.querySelector(".vz-side"),sl=sd?sd.scrollLeft:0;main._vz=h;main.innerHTML=h;const s2=main.querySelector(".vz-side");if(s2&&sl)s2.scrollLeft=sl}}
 let saveT=0;
 every(1000,()=>{if(S.dead)return;if(saveT%10===0)accrue();else{const n=Date.now();if(S.shopT)runShops(Math.max(0,n-S.shopT)/DAYMS);saleTick(n)}checkApp();ptTick();try{colTick(Date.now())}catch(e){console.warn("col",e)}try{airTick(Date.now())}catch(e){console.warn("air",e)}try{lcctTick()}catch(e){console.warn("lcct",e)}if(++saveT%5===0){saveIdle();checkGoals()}mbaSync();if(document.hidden)return;hud();
   const sec=Math.max(0,Math.ceil(((S.hour+1)*DAYMS-Date.now())/1000));
