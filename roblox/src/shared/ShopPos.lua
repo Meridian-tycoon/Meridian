@@ -203,12 +203,23 @@ function SP.Start(x, act, toast)
 end
 
 -- pins over your shops in the district you are standing in (called on every state render; rebuilt only on change)
+local lastS
+workspace:GetAttributeChangedSignal("StreetCity"):Connect(function() -- entering or leaving street view redraws the pins
+	if lastS then
+		task.defer(SP.Sync, lastS)
+	end
+end)
 function SP.Sync(s)
 	local p = charPos()
 	local ci, o = nil, nil
 	if p then
 		ci, o = cityAt(p)
 	end
+	local sc = workspace:GetAttribute("StreetCity") -- street view (camera only, the character stays put) shows that city's pins too
+	if type(sc) == "number" and Data.Cities[sc] and sc ~= ci then
+		ci, o = sc, require(Shared:WaitForChild("CityWorld")).Origin(sc)
+	end
+	lastS = s
 	local parts = {}
 	if ci then
 		for _, x in ipairs(SP.Items(s)) do
@@ -254,6 +265,7 @@ function SP.Sync(s)
 			bb.Size = UDim2.fromOffset(150, 24)
 			bb.SizeOffset = Vector2.new(0, 0.5)
 			bb.MaxDistance = 2500
+			bb.AlwaysOnTop = true -- not hidden inside the 3D buildings
 			bb.LightInfluence = 0
 			bb.Adornee = a
 			bb.Parent = a
