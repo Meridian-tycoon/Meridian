@@ -182,8 +182,8 @@ function M.Draw(kit)
 		("👩‍🚀 Colonists %d"):format(L.pop),
 		("💰 Income %s/day"):format(kit.money(e.day)),
 		("🔆 Power %d / %d"):format(e.pw, e.need),
-		("🫧 Habitability %s"):format(L.hab > 0 and (math.floor(100 * L.ok / L.hab) .. "%") or "–"),
-		("🫁 Air %d/%d · 🥫 Food %d/%d · 🧊 Water %d/%d"):format(math.floor(L.cap.air), math.floor(L.hab), math.floor(L.cap.food), math.floor(L.hab), math.floor(L.cap.water), math.floor(L.hab)),
+		("🏠 Habitability %s"):format(L.hab > 0 and (math.floor(100 * L.ok / L.hab) .. "%") or "–"),
+		("💨 Air %d/%d · 🥫 Food %d/%d · 🧊 Water %d/%d"):format(math.floor(L.cap.air), math.floor(L.hab), math.floor(L.cap.food), math.floor(L.hab), math.floor(L.cap.water), math.floor(L.hab)),
 		("🌱 Terraformed %d%%"):format(math.floor(tf)),
 		(math.cos(math.rad(math.deg(V.yaw) - M.SunLng(now))) > -0.05 and "☀️ Daytime" or "🌙 Night") .. " · " .. (st > 0.15 and ("🌪️ Dust storm " .. math.floor(st * 100 + 0.5) .. "%") or "Clear sky"),
 	}
@@ -340,7 +340,7 @@ function M.Open(kit)
 		V.zoom = math.min(5, V.zoom * 1.25)
 		M.Draw(kit)
 	end)
-	btn(top, "✕ Close", "374151", function()
+	btn(top, "× Close", "374151", function()
 		M.Close()
 	end)
 	V.hud = mk("TextLabel", { BackgroundColor3 = Color3.fromHex("120c10"), BackgroundTransparency = 0.38, Position = UDim2.new(0, 8, 0, 86), Size = UDim2.new(0, 260, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextColor3 = Color3.fromHex("fde68a"), TextSize = 12, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, Text = "" }, gui)

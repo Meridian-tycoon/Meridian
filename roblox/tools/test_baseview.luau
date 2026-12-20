@@ -395,7 +395,7 @@ do
 	check("double Exit harmless", created - c0 == destroyed - d0)
 end
 
--- through Interior (what the client's enterRoom calls): Enter("base", s) and the room's ✕ Exit
+-- through Interior (what the client's enterRoom calls): Enter("base", s) and the room's × Exit
 do
 	local s = save()
 	local c0, d0 = created, destroyed

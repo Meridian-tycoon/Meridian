@@ -293,7 +293,7 @@ local function card(kit)
 		local op = (g.op or {})[tostring(id)]
 		if flying then
 			t(("🛰 Probe arrives in %.1f days"):format(math.max(0, (flying.due - os.time()) / 86400)), Color3.fromHex("a5b4fc"))
-		elseif st < 2 then
+		elseif st < 2 and (tonumber(g.lv) or 0) > 0 then
 			b(("🛰 Send probe · %s"):format(kit.money(D.PrbCost())), "4338ca", function()
 				act("probe", id)
 			end)
@@ -359,10 +359,10 @@ function M.Open(kit)
 				ch:Destroy()
 			end
 		end
-		btn("✕ Close", function()
+		btn("× Close", function()
 			M.Close()
 		end)
-		btn("⌖ Recenter", function()
+		btn("Recenter", function()
 			V.yaw, V.pitch, V.zoom = 0.6, 0.55, 1
 			M.Draw(kit)
 		end)

@@ -30,7 +30,7 @@ CO.C = {
 }
 CO.T = { found = { "Found colony", "🏗" }, supply = { "Supply run", "📦" }, expand = { "Expand", "🏙" }, garrison = { "Garrison", "🛡" }, assault = { "Assault", "⚔" }, build = { "Build upgrade", "🔧" }, crew = { "Crew rotation", "👩‍🚀" }, tour = { "Tourist flight", "🎢" } }
 CO.TORDER = { "found", "supply", "expand", "garrison", "build", "crew", "tour", "assault" }
-CO.UP = { dome = { "Habitat dome", "🫧", "−30% supply use per level" }, driver = { "Mass driver", "🧲", "+50% ore per return ship per level" }, lab = { "Research lab", "🔬", "+100% research per level" }, turret = { "Defence turret", "🗼", "+20 defence per level" } }
+CO.UP = { dome = { "Habitat dome", "🏠", "−30% supply use per level" }, driver = { "Mass driver", "🧲", "+50% ore per return ship per level" }, lab = { "Research lab", "🔬", "+100% research per level" }, turret = { "Defence turret", "🗼", "+20 defence per level" } }
 CO.UORDER = { "dome", "driver", "lab", "turret" }
 CO.SITES = { { "Shackleton Crater", "lice" }, { "Mare Tranquillitatis", "ilm" }, { "Oceanus Procellarum", "kreep" }, { "Tycho", "anor" }, { "Copernicus", "rglass" }, { "Mare Imbrium", "kreep" }, { "Aristarchus", "he3" }, { "South Pole–Aitken", "lice" }, { "Mare Serenitatis", "he3" }, { "Mare Crisium", "ilm" }, { "Grimaldi", "rglass" }, { "Clavius", "anor" } }
 -- web COLP.mars: Mars colony sites {name, ore}. Sites 13-16 (web 12-15) open with terraforming (web TFCFG.site, 0-based there).

@@ -2171,7 +2171,7 @@ local function scytheUI(body, kit)
 		local rj = kit.row(body, n)
 		local cj = Data.Cities[tonumber(j.x) or 0]
 		kit.text(rj, ("%s on %s · %s"):format(D.SCYQA[j.a] or "?", cj and cj.name or tostring(j.x), j.at > now and ("in " .. left(j.at - now)) or "waiting to be ready"), 12, T.muted, kit.MONO, 1)
-		kit.pill(kit.buttons(rj, 2), "✕", "ghost", function()
+		kit.pill(kit.buttons(rj, 2), "×", "ghost", function()
 			act("sqx", j.id)
 		end)
 	end

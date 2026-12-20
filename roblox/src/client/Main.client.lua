@@ -418,7 +418,7 @@ local function enterRoom(key, title)
 		pad(bar, 16, 0)
 		hlist(bar, 12)
 		roomUI.title = make("TextLabel", { BackgroundTransparency = 1, Font = BOLD, TextSize = 15, TextColor3 = T.ink, Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1 }, bar)
-		local ex = pill(bar, "✕ Exit", "solid", function()
+		local ex = pill(bar, "× Exit", "solid", function()
 			Interior.Exit()
 			roomUI.gui.Enabled = false
 			gui.Enabled = true
@@ -684,7 +684,7 @@ local sheetHead = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1
 vlist(sheetHead, 6)
 local sheetBody = scroller(sheet, UDim2.new(1, -32, 1, -150), UDim2.new(0, 16, 0, 146))
 local sheetClose = corner(make("TextButton", {
-	Text = "✕",
+	Text = "×",
 	Font = BOLD,
 	TextSize = 16,
 	TextColor3 = T.ink,
@@ -1274,7 +1274,7 @@ roomUI.smPage = function(parent, ci) -- city sheet "Supermarket" tab: the whole 
 			local rr = buttonRow(parent, 158)
 			pill(rr, ("%s %s #%d"):format(SM.FX[f.k].ic, SM.FX[f.k].n, f.i), "ghost", nil)
 			for j, g in ipairs(f.g) do
-				pill(rr, g and (Data.Goods[g].name .. ((SM.COLD[g] and SM.FX[f.k].cold ~= SM.COLD[g]) and (" ⚠ needs " .. (SM.COLD[g] == "f" and "fridge" or "freezer")) or "") .. " ✕") or "empty", g and "chipOn" or "ghost", g and sm("slot", f.i, j) or nil)
+				pill(rr, g and (Data.Goods[g].name .. ((SM.COLD[g] and SM.FX[f.k].cold ~= SM.COLD[g]) and (" ⚠ needs " .. (SM.COLD[g] == "f" and "fridge" or "freezer")) or "") .. " ×") or "empty", g and "chipOn" or "ghost", g and sm("slot", f.i, j) or nil)
 			end
 			pill(rr, ("Sell · %s"):format(money(math.floor(SM.FxCost(ci, f.k) * SM.FX_REFUND + 0.5))), "ghost", sm("fxsell", f.i))
 		end
@@ -1696,7 +1696,7 @@ local function depotList(parent, cityIndex)
 					act("lcmove", cityIndex, g, "out")
 				end)
 				-- web Warehouse Manager keep-at target: tap keeps today's amount, tap again clears it
-				pill(b2, (L.keep or {})[g] and ("Keep " .. qty(L.keep[g]) .. " ✕") or "Keep at this level", (L.keep or {})[g] and "chipOn" or "chip", function()
+				pill(b2, (L.keep or {})[g] and ("Keep " .. qty(L.keep[g]) .. " ×") or "Keep at this level", (L.keep or {})[g] and "chipOn" or "chip", function()
 					act("lckeep", cityIndex, g, (L.keep or {})[g] and 0 or math.floor(q))
 				end)
 				if Data.Goods[g] and not Data.Goods[g].gov then -- web lcSell: 25% or all, at the live price
@@ -5326,7 +5326,7 @@ PC.apps = {
 }
 PC.flags = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Flags"))
 PC.gov = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("GovApps"))
--- web-style government window (PCW): dark #0b1220 body, #141d30 header with – and ✕
+-- web-style government window (PCW): dark #0b1220 body, #141d30 header with – and ×
 PC.govWin = function(g, a, sy)
 	local k = a[1]
 	local sz = PC.gov.SIZE[k] or Vector2.new(440, 640)
@@ -5337,7 +5337,7 @@ PC.govWin = function(g, a, sy)
 	make("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.88, Thickness = 1 }, w)
 	local hd = make("Frame", { BackgroundColor3 = C.hd, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 44), ZIndex = 5 }, w)
 	PC.text(hd, PC.gov.MX[k] and ("🎯  " .. PC.country() .. " Military Command") or (a[2] .. "  " .. (PC.gov.TITLE[k] or a[3])), 15, C.ink, BOLD, { Position = UDim2.new(0, 14, 0, 12), ZIndex = 6 })
-	for _, bt in ipairs({ { "–", 64 }, { "✕", 34 } }) do
+	for _, bt in ipairs({ { "–", 64 }, { "×", 34 } }) do
 		local b = corner(make("TextButton", { Text = bt[1], Font = BOLD, TextSize = 15, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hdb, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -(bt[2] - 28), 0, 9), Size = UDim2.new(0, 28, 0, 26), ZIndex = 6 }, hd), 7)
 		b.Activated:Connect(function()
 			PC.win = nil
@@ -5497,7 +5497,7 @@ PC.paint = function()
 		stroke(w, D.line)
 		local tb = corner(make("Frame", { BackgroundColor3 = D.card, Size = UDim2.new(1, 0, 0, 40), ZIndex = 5 }, w), 12)
 		PC.text(tb, a[2] .. "  " .. a[3], 15, D.ink, BOLD, { Position = UDim2.new(0, 14, 0, 8), ZIndex = 6 })
-		local x = corner(make("TextButton", { Text = "✕", Font = BOLD, TextSize = 16, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.fromHex("dc2626"), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6), Size = UDim2.new(0, 28, 0, 28), ZIndex = 6 }, tb), 14)
+		local x = corner(make("TextButton", { Text = "×", Font = BOLD, TextSize = 16, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = Color3.fromHex("dc2626"), AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6), Size = UDim2.new(0, 28, 0, 28), ZIndex = 6 }, tb), 14)
 		x.Activated:Connect(function()
 			PC.win = nil
 			PC.paint()

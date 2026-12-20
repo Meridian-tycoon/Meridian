@@ -510,7 +510,7 @@ do
 	first.fn()
 	check("stale timer keeps the newer offer", o.f.Visible == true)
 	o.x.Activated:Fire()
-	check("✕ closes the offer", o.f.Visible == false)
+	check("× closes the offer", o.f.Visible == false)
 	-- Visit pressed: ok
 	BP.Tap(tap, nil, cam)
 	o.go.Activated:Fire()

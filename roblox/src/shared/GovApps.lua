@@ -1796,7 +1796,7 @@ local function wfOffers(body, ctx, s)
 				B.b(r, "✓ Take the money", function()
 					ctx.act("more", "wf", "offer", o.id, true)
 				end, "on")
-				B.b(r, "✕ Decline", function()
+				B.b(r, "× Decline", function()
 					ctx.act("more", "wf", "offer", o.id, false)
 				end)
 			end
