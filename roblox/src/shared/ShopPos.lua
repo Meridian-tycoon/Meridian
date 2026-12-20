@@ -225,7 +225,7 @@ function SP.Sync(s)
 		for _, x in ipairs(SP.Items(s)) do
 			if x.city == ci then
 				local la, lo = SP.Get(s, x)
-				table.insert(parts, ("%s:%s:%s:%s:%s"):format(x.id, x.k, x.level or 1, la, lo))
+				table.insert(parts, ("%s:%s:%s:%s:%s"):format(x.id, tostring(x.k), x.level or 1, la, lo))
 			end
 		end
 	end
