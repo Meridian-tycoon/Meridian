@@ -78,7 +78,7 @@ T.G1 = { base = 500, perKm = 8, atk = 0.25, escP = 0.08, maxP = 0.95, lv = {
 	{ n = "War-zone convoy", cost = 2e9, up = 7e6, esc = 9, kpm = 540, fer = 4, war = true },
 	{ n = "The Beast", cost = 4e9, up = 12e6, esc = 12, kpm = 620, fer = 3, war = true },
 } }
-T.S1 = { base = 800, perKm = 8, atk = 0.25, escP = 0.12, maxP = 0.95, lv = {
+T.S1 = { base = 800, perKm = 8, drive = { [0] = 0, 4, 3.5, 3, 2.5, 2 }, atk = 0.25, escP = 0.12, maxP = 0.95, lv = {
 	{ n = "Patrol yacht", cost = 400e6, up = 1.5e6, esc = 1, kpm = 240 },
 	{ n = "Presidential yacht", cost = 800e6, up = 3e6, esc = 2, kpm = 290 },
 	{ n = "Escorted flagship", cost = 1.6e9, up = 6e6, esc = 3, kpm = 340 },
@@ -87,15 +87,22 @@ T.S1 = { base = 800, perKm = 8, atk = 0.25, escP = 0.12, maxP = 0.95, lv = {
 } }
 -- Private jets and boats kept for your own use (web LUX jet/boat rows). Upkeep per game day (1 real hour).
 T.LUX = {
-	{ k = "jet", n = "Light jet", cost = 2.5e6, up = 6000, spd = 0.7 },
-	{ k = "bizjet", n = "Long-range business jet", cost = 20e6, up = 40000, spd = 0.6 },
-	{ k = "sonic", n = "Supersonic jet", cost = 90e6, up = 160000, spd = 0.4 },
-	{ k = "hsonic", n = "Supersonic flagship jet", cost = 150e9, up = 250e6, spd = 0.2 },
-	{ k = "speed", n = "Speedboat", cost = 120000, up = 250, sea = 60, max = 1500 },
-	{ k = "yacht", n = "Motor yacht", cost = 4e6, up = 9000, sea = 90 },
-	{ k = "superyacht", n = "Superyacht", cost = 30e6, up = 60000, sea = 130 },
-	{ k = "hydro", n = "Hydrofoil superyacht", cost = 65e6, up = 120000, sea = 200 },
+	{ k = "condo", g = "Homes", n = "Beach condo", cost = 250000, up = 300, gr = 3800, vac = 25 },
+	{ k = "pent", g = "Homes", n = "City penthouse", cost = 900000, up = 1200, gr = 13700, vac = 35 },
+	{ k = "mansion", g = "Homes", n = "Hillside mansion", cost = 3000000, up = 5000, gr = 40000, vac = 50 },
+	{ k = "estate", g = "Homes", n = "Private island estate", cost = 12000000, up = 20000, gr = 145000, vac = 70 },
+	{ k = "jet", g = "Planes", n = "Light jet", cost = 2.5e6, up = 6000, gr = 40000, vac = 40, spd = 0.7 },
+	{ k = "bizjet", g = "Planes", n = "Long-range business jet", cost = 20e6, up = 40000, gr = 290000, vac = 60, spd = 0.6 },
+	{ k = "sonic", g = "Planes", n = "Supersonic jet", cost = 90e6, up = 160000, gr = 1150000, vac = 80, spd = 0.4 },
+	{ k = "hsonic", g = "Planes", n = "Supersonic flagship jet", cost = 150e9, up = 250e6, gr = 1.7e9, vac = 100, spd = 0.2 },
+	{ k = "heli", g = "Planes", n = "Private helicopter", cost = 1500000, up = 3500, gr = 24000, vac = 30, heli = true },
+	{ k = "speed", g = "Boats", n = "Speedboat", cost = 120000, up = 250, gr = 1900, vac = 20, sea = 60, max = 1500 },
+	{ k = "yacht", g = "Boats", n = "Motor yacht", cost = 4e6, up = 9000, gr = 61000, vac = 55, sea = 90 },
+	{ k = "superyacht", g = "Boats", n = "Superyacht", cost = 30e6, up = 60000, gr = 420000, vac = 75, sea = 130 },
+	{ k = "hydro", g = "Boats", n = "Hydrofoil superyacht", cost = 65e6, up = 120000, gr = 830000, vac = 80, sea = 200 },
+	{ k = "cruise", g = "Ships", n = "Cruise ship", cost = 150e6, up = 400000, gr = 2300000, vac = 90 },
 }
+T.LUXVAC = 12 * 3600 -- web luxvac: 12 game days (DAYMS = 1 real hour) between vacations on one item
 T.LK = {}
 for _, x in ipairs(T.LUX) do
 	T.LK[x.k] = x
@@ -126,9 +133,16 @@ function T.GovSt(s)
 	end
 	a.cd = (tonumber(a.cd) or 0) > 0 and a.cd or 0
 	a.n = tonumber(a.n) or 0
+	-- web air1(): a.fl = live evacuation {city, to, at, t0, clr, off, j, ok, up, arr}; dropped if malformed (old saves have none)
+	if a.fl ~= nil and (type(a.fl) ~= "table" or not Data.Cities[tonumber(a.fl.city) or 0] or not Data.Cities[tonumber(a.fl.to) or 0]) then
+		a.fl = nil
+	end
+	a.al = type(a.al) == "table" and a.al or nil -- {city, till, id}: an evacuation alert was shown for this city (no automatic evacuation then)
 	s.g1 = s.g1 or { lv = 0 }
 	s.s1 = s.s1 or { lv = 0 }
 	s.luxv = s.luxv or {}
+	s.luxb = type(s.luxb) == "table" and s.luxb or {} -- chartered items (web S.lux[i].biz); s.luxv = kept for yourself
+	s.luxvac = type(s.luxvac) == "table" and s.luxvac or {}
 	return s
 end
 local function jetSpd(s)
@@ -151,6 +165,29 @@ local function bestBoat(s, km)
 	end
 	return b
 end
+-- web s1Coast (8012): Great Lakes / St Lawrence ports count as coastal; otherwise any of 16 points 50 or 100 km around the city
+-- is open ocean (here the globe map, Rigs.IsSea). Cached per city.
+local COAST = {}
+function T.Coast(ci)
+	local c = Data.Cities[tonumber(ci) or 0]
+	if not c then
+		return false
+	end
+	if COAST[ci] == nil then
+		local r = (c.country == "USA" or c.country == "Canada") and c.lat >= 41 and c.lat <= 49.5 and c.lon >= -92.5 and c.lon <= -66.5
+		local sea = require(Shared:WaitForChild("Rigs")).IsSea
+		for _, km in ipairs({ 50, 100 }) do
+			for i = 0, 7 do
+				local b = i * math.pi / 4
+				if not r and sea(c.lat + km / 111 * math.cos(b), c.lon + km / (111 * math.max(0.2, math.cos(math.rad(c.lat)))) * math.sin(b)) then
+					r = true
+				end
+			end
+		end
+		COAST[ci] = r
+	end
+	return COAST[ci]
+end
 local function govOpts(s, from, to, km, same, o)
 	T.GovSt(s)
 	if T.Gov(s) and s.a1.own then
@@ -163,11 +200,13 @@ local function govOpts(s, from, to, km, same, o)
 	end
 	local y = T.S1.lv[s.s1.lv]
 	if T.Gov(s) and y then
-		table.insert(o, { m = "s1", n = "🛥 Sea One", price = math.floor(T.S1.base + T.S1.perKm * km + 0.5), min = 1 + km / y.kpm, note = y.n .. " · " .. y.esc .. " escort ships" .. (y.war and " · can enter war zones" or ""), war = y.war, esc = y.esc })
+		local inl, dr = (T.Coast(from) and 0 or 1) + (T.Coast(to) and 0 or 1), T.S1.drive[s.s1.lv] or 4 -- web s1Opt 8019: drive to the coast
+		table.insert(o, { m = "s1", n = "🛥 Sea One", price = math.floor(T.S1.base + T.S1.perKm * km + 0.5), min = 1 + km / y.kpm + inl * dr, note = y.n .. " · " .. y.esc .. " escort ships" .. (y.war and " · can enter war zones" or "") .. (inl > 0 and (" · incl. %g min drive to the coast"):format(inl * dr) or ""), war = y.war, esc = y.esc })
 	end
-	local b = bestBoat(s, km)
+	-- web luxBoatOpt (1968): both ends coastal, marina fees km × 0.4, 0.5 + km / speed minutes
+	local b = T.Coast(from) and T.Coast(to) and bestBoat(s, km)
 	if b then
-		table.insert(o, { m = "boat", n = "Sail your " .. string.lower(b.n), price = 0, min = km / b.sea, note = "Your own boat · port to port" })
+		table.insert(o, { m = "boat", n = "⛵ Sail your " .. string.lower(b.n), price = math.floor(km * 0.4 + 0.5), min = 0.5 + km / b.sea, note = "Private boat · marina fees only" })
 	end
 end
 function T.Options(s, from, to)
@@ -278,7 +317,7 @@ function T.Go(s, to, m, jailed, warLvl)
 		s.bunk.inb = false
 	end
 	local dur = opt.min * 60
-	s.trip = { mode = m, n = opt.n, from = from, to = to, dep = now, arr = now + dur }
+	s.trip = { mode = m, n = opt.n, from = from, to = to, dep = now, arr = now + dur, esc = opt.esc } -- esc: web g1Trip t.esc (shared motorcade)
 	local amb = ""
 	if (m == "g1" or m == "s1") and s.pol and s.pol.mil and s.pol.mil.wars and s.pol.mil.wars[dc.country] then
 		local C = m == "g1" and T.G1 or T.S1
@@ -288,6 +327,7 @@ function T.Go(s, to, m, jailed, warLvl)
 				amb = (" · ambushed on the way into %s: your escort fought them off"):format(dc.country)
 			else
 				st.lv -= 1
+				s.trip.esc = st.lv > 0 and C.lv[st.lv].esc or 0 -- web g1Trip: t.esc drops with the level
 				amb = st.lv > 0 and (" · ambushed in %s: you're unhurt but it drops to Level %d (%s)"):format(dc.country, st.lv, C.lv[st.lv].n)
 					or (" · ambushed in %s: you're unhurt but it's written off"):format(dc.country)
 			end
@@ -331,9 +371,109 @@ function T.EvSafe(s, from, now)
 	end
 	return best, bd
 end
+-- web evSafe(from, n): up to n habitable cities that aren't the target and have no strike incoming, nearest first
+function T.EvSafeN(s, from, now, n)
+	local Civil = require(Shared:WaitForChild("Civil"))
+	local inc = {}
+	local m = type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil
+	for _, x in ipairs(m and type(m.inc) == "table" and m.inc or {}) do
+		if type(x) == "table" and T.EV.k[x.k] then
+			inc[tonumber(x.city) or 0] = true
+		end
+	end
+	local L = {}
+	for i in ipairs(Data.Cities) do
+		if i ~= from and not inc[i] and not Civil.Unh(s, i, now) then
+			table.insert(L, { i, T.Km(from, i) })
+		end
+	end
+	table.sort(L, function(a, b)
+		return a[2] < b[2]
+	end)
+	local o = {}
+	for j = 1, math.min(n or 6, #L) do
+		o[j] = L[j][1]
+	end
+	return o
+end
+-- web evStart(x, to): the player pressed "Evacuate on Air One" on the alert for the incoming strike x = {k, city, at, n, t}.
+-- to must be one of the 6 offered safe cities (else the nearest). Takeoff in prep s, clear of the blast zone in prep + clr s.
+function T.EvStart(s, x, to, now)
+	now = now or os.time()
+	local E = T.EV
+	local Tr = T.EvTier(s)
+	local ci = type(x) == "table" and tonumber(x.city)
+	local c = ci and Data.Cities[ci]
+	if not Tr or not c then
+		return false, "You don't have Air One Evacuation"
+	end
+	local a = s.a1
+	if a.fl then
+		return false, "Air One is already flying"
+	end
+	if (a.cd or 0) > now then
+		return false, ("Air One is on cooldown for %dh"):format(math.ceil((a.cd - now) / 3600))
+	end
+	if s.trip ~= nil or T.Loc(s) ~= ci then
+		return false, "You're no longer in the target city"
+	end
+	local safe = T.EvSafeN(s, ci, now, 6)
+	local d = table.find(safe, tonumber(to)) and tonumber(to) or safe[1]
+	if not d then
+		return false, "No safe city to fly to"
+	end
+	if type(s.bunk) == "table" then
+		s.bunk.inb = false -- web bunkExit(1)
+	end
+	local at = tonumber(x.at) or now
+	a.fl = { city = ci, to = d, at = at, t0 = now, clr = now + Tr.prep + E.clr, off = now + Tr.prep, j = Tr.jets, ok = now + Tr.prep + E.clr <= at and 1 or 0 }
+	a.cd = now + Tr.cd * GDAY
+	a.n += 1
+	return true, ("✈ Your security detail is moving you to Air One in %s: takeoff in %ds, clear of the blast zone in %ds, bound for %s%s"):format(c.name, Tr.prep, Tr.prep + E.clr, Data.Cities[d].name, a.fl.ok == 1 and "" or " · the warning is short, you may not make it")
+end
+-- web evClear: Air One clears the blast zone, the player is airborne (an ordinary plane trip flagged a1/ev); escort jets vs fighters
+local function evClear(s, now, log, rnd)
+	local a, E = s.a1, T.EV
+	local f = a.fl
+	local c, d = Data.Cities[f.city], Data.Cities[f.to]
+	f.up = 1
+	local dur = math.max(E.flyS[1], math.min(E.flyS[2], T.Km(f.city, f.to) / E.kmS))
+	s.trip = { mode = "plane", n = "Air One", from = f.city, to = f.to, dep = now, arr = now + dur, a1 = true, ev = true }
+	f.arr = now + dur
+	table.insert(log, ("Government: ✈ Air One is clear of the blast zone over %s, bound for %s"):format(c.name, d.name))
+	local m = s.pol and s.pol.mil
+	if type(m) == "table" and type(m.wars) == "table" and next(m.wars) ~= nil and rnd() < E.atk then
+		if rnd() < math.min(E.maxP, (tonumber(f.j) or 0) * E.jetP) then
+			f.esc = 1
+			table.insert(log, ("Government: ✈ Enemy fighters went after Air One: your %d escort jets drove them off"):format(f.j))
+		else
+			f.hit = 1
+			a.own = false
+			airLose(s, "Air One was shot up by enemy fighters", log)
+			table.insert(log, ("Government: ✈ Enemy fighters hit Air One: it limps on to %s and is written off. You survived."):format(d.name))
+		end
+	end
+end
+-- web evTick (the flight part): clear the blast zone on time, drop a flight you walked away from or that has landed
+function T.EvFly(s, log, now, rnd)
+	T.GovSt(s)
+	local a = s.a1
+	local f = a.fl
+	if not f then
+		return
+	end
+	local here = s.trip == nil and T.Loc(s) == f.city
+	if not f.up and now >= f.clr and here then
+		evClear(s, now, log, rnd or math.random)
+	elseif not f.up and not here and now >= f.clr then
+		a.fl = nil
+	elseif f.up and not (type(s.trip) == "table" and s.trip.a1) then
+		a.fl = nil
+	end
+end
 -- web evStart + evLand + evClear in one step (Roblox strikes land at once, so your detail reacts the moment it is launched):
 -- k lands on city ci while you are there. Returns true if Air One got you out, so the strike's losses are skipped (web bunkPlayer).
-function T.Evac(s, k, ci, now, log, rnd)
+function T.Evac(s, k, ci, now, log, rnd, sid)
 	rnd = rnd or math.random
 	now = now or os.time()
 	local E = T.EV
@@ -343,6 +483,27 @@ function T.Evac(s, k, ci, now, log, rnd)
 		return false
 	end
 	local a = s.a1
+	-- web evLand: a flight started from the alert (evStart) decides it; an alert you didn't act on means no evacuation
+	local f = a.fl
+	if f and f.city == ci and not f.up then
+		if now >= f.clr then
+			evClear(s, now, log, rnd)
+			return true
+		end
+		local prog = math.clamp((now - f.t0) / math.max(1, f.clr - f.t0), 0, 1)
+		if rnd() < E.short + (1 - E.short) * prog then
+			evClear(s, now, log, rnd)
+			table.insert(log, ("Government: ✈ Air One got airborne just ahead of the blast over %s"):format(c.name))
+			return true
+		end
+		f.lost = 1
+		a.fl = nil
+		return false
+	end
+	-- only the alerted strike (a.al.id; old alerts without an id: any strike on that city) skips the automatic evacuation
+	if type(a.al) == "table" and a.al.city == ci and now <= (tonumber(a.al.till) or 0) and (a.al.id == nil or a.al.id == sid) then
+		return false
+	end
 	if (a.cd or 0) > now then
 		table.insert(log, ("Government: ✈ Air One is on cooldown for %dh: it could not get you out of %s"):format(math.ceil((a.cd - now) / 3600), c.name))
 		return false
@@ -382,12 +543,18 @@ function T.Evac(s, k, ci, now, log, rnd)
 end
 function T.Tick(s, log)
 	T.EvTick(s, log)
+	T.EvFly(s, log, os.time())
 	local t = s.trip
 	if not t or os.time() < t.arr then
 		return
 	end
-	s.loc = { city = t.to }
 	s.trip = nil
+	if t.lcl then -- web runTrip, local ride: "Arrived at <spot>"
+		s.loc = { city = t.to, lat = tonumber(t.lat), lon = tonumber(t.lon), spot = t.lbl }
+		table.insert(log, "Arrived at " .. tostring(t.lbl))
+		return
+	end
+	s.loc = { city = t.to }
 	table.insert(log, ("%s in %s · Welcome to %s"):format(t.mode == "plane" and "Landed" or "Arrived", Data.Cities[t.to].name, Data.Cities[t.to].name))
 end
 function T.Car(s, a, k)
@@ -421,29 +588,8 @@ function T.GovAct(s, a, k)
 		s.cash -= c
 		return true
 	end
-	if a == "luxbuy" or a == "luxsell" then
-		local x = T.LK[k]
-		if not x then
-			return false, "Pick one"
-		end
-		local at = table.find(s.luxv, k)
-		if a == "luxsell" then
-			if not at then
-				return false, "You don't own that"
-			end
-			table.remove(s.luxv, at)
-			s.cash += x.cost * 0.8
-			return true, x.n .. " sold for " .. money(x.cost * 0.8)
-		end
-		if at then
-			return false, "You already own one"
-		end
-		local ok, e = pay(x.cost, x.n)
-		if not ok then
-			return false, e
-		end
-		table.insert(s.luxv, k)
-		return true, "The " .. string.lower(x.n) .. " is yours"
+	if a == "luxbuy" or a == "luxsell" or a == "luxmode" or a == "luxvac" then
+		return T.LuxAct(s, a, k, os.time())
 	end
 	if not T.Gov(s) then
 		return false, "Government transport is for office holders: win an office first"
@@ -523,7 +669,172 @@ function T.Day(s, log)
 	for _, k in ipairs(s.luxv) do
 		cost += T.LK[k] and T.LK[k].up or 0
 	end
+	cost -= T.LuxNet(s) -- web luxIncome: chartered items earn gr - up
 	s.cash -= cost
 	return cost
 end
+-- web luxIncome, charter half: what chartered items net (gr - up). Roblox pays it with the other luxury upkeep in T.Day.
+function T.LuxNet(s)
+	local v = 0
+	for _, k in ipairs(type(s.luxb) == "table" and s.luxb or {}) do
+		local x = T.LK[k]
+		if x then
+			v += x.gr - x.up
+		end
+	end
+	return v
+end
+-- web life luxbuy / luxsell / luxmode / luxvac (2071-2075)
+function T.LuxAct(s, a, k, now)
+	T.GovSt(s)
+	local x = T.LK[k]
+	if not x then
+		return false, "Pick one"
+	end
+	local pv, pb = table.find(s.luxv, k), table.find(s.luxb, k)
+	if a == "luxbuy" then
+		if pv or pb then
+			return false, "You already own one"
+		end
+		if s.cash < x.cost then
+			return false, x.n .. " costs " .. money(x.cost)
+		end
+		s.cash -= x.cost
+		table.insert(s.luxv, k)
+		return true, "Bought: " .. x.n
+	end
+	if not (pv or pb) then
+		return false, "You don't own that"
+	end
+	if a == "luxsell" then
+		if pv then
+			table.remove(s.luxv, pv)
+		else
+			table.remove(s.luxb, pb)
+		end
+		s.cash += x.cost * 0.8
+		return true, ("Sold %s for %s"):format(x.n, money(x.cost * 0.8))
+	elseif a == "luxmode" then
+		if pv then
+			table.remove(s.luxv, pv)
+			table.insert(s.luxb, k)
+			return true, x.n .. " now runs as a charter business"
+		end
+		table.remove(s.luxb, pb)
+		table.insert(s.luxv, k)
+		return true, x.n .. " is kept for you"
+	elseif a == "luxvac" then
+		if pb then
+			return false, "It's chartered out: keep it for yourself first"
+		end
+		local at = tonumber(s.luxvac[k]) or 0
+		if now < at + T.LUXVAC then
+			return false, ("Next vacation in %d h"):format(math.ceil((at + T.LUXVAC - now) / 3600))
+		end
+		s.need = s.need or { h = 100, f = 100, m = 100 }
+		s.luxvac[k] = now
+		s.need.m = math.min(100, (s.need.m or 0) + x.vac)
+		s.need.f = math.min(100, (s.need.f or 0) + math.floor(x.vac / 2 + 0.5))
+		return true, ("Vacation on your %s: mood %d%%"):format(string.lower(x.n), math.floor(s.need.m + 0.5))
+	end
+	return false, "Unknown action"
+end
+-- web rideOptions (17153): rides inside the city you're in. Spots = web airportPos / stationPos (autoPos with hash01) and the centre.
+local function fnv01(str)
+	local h = 2166136261
+	for i = 1, #str do
+		h = bit32.bxor(h, string.byte(str, i))
+		h = (bit32.band(h, 0xffff) * 16777619 + (bit32.rshift(h, 16) * 16777619) % 65536 * 65536) % 4294967296
+	end
+	return (h % 100000) / 100000
+end
+T.Hash01 = fnv01
+local function autoPos(key, c, rmin, rmax)
+	local a, r = fnv01(key .. "a") * math.pi * 2, rmin + fnv01(key .. "r") * (rmax - rmin)
+	return c.lat + math.sin(a) * r / 111, c.lon + math.cos(a) * r / 111 / math.cos(math.rad(c.lat))
+end
+function T.Spots(ci)
+	local c = Data.Cities[ci]
+	local o = {}
+	if T.Airport(ci) then
+		local la, lo = autoPos("airport:" .. (ci - 1), c, 14, 24) -- web city ids are 0-based
+		table.insert(o, { id = "air", label = "Airport", lat = la, lon = lo })
+	end
+	local la, lo = autoPos("station:" .. (ci - 1), c, 0.3, 1.2)
+	table.insert(o, { id = "stn", label = "Central station", lat = la, lon = lo })
+	table.insert(o, { id = "ctr", label = "City centre", lat = c.lat, lon = c.lon })
+	return o
+end
+function T.Pos(s)
+	local ci = T.Loc(s)
+	local c = Data.Cities[ci]
+	return tonumber(s.loc.lat) or c.lat, tonumber(s.loc.lon) or c.lon
+end
+function T.Rides(s, spot)
+	local la, lo = T.Pos(s)
+	local km = math.sqrt(((spot.lat - la) * 111) ^ 2 + ((spot.lon - lo) * 111 * math.cos(math.rad(la))) ^ 2)
+	local o = {}
+	if km < 4 then
+		table.insert(o, { m = "walk", n = "Walk", price = 0, sec = km * 60 })
+	end
+	table.insert(o, { m = "cbus", n = "City bus", price = 3.25, sec = 30 + km * 15 })
+	table.insert(o, { m = "taxi", n = "Taxi", price = math.floor((4 + 1.9 * km) * 100 + 0.5) / 100, sec = 15 + km * 8 })
+	if table.find(type(s.luxv) == "table" and s.luxv or {}, "heli") then -- web luxHeli: a kept (not chartered) helicopter
+		table.insert(o, { m = "heli", n = "Your helicopter", price = math.floor((20 + km * 6) * 100 + 0.5) / 100, sec = 8 + km * 1.5 })
+	end
+	local car = s.car and T.CK[s.car.k]
+	if car then
+		table.insert(o, { m = "drive", n = "Your car", price = math.floor(km * car.fuel * 100 + 0.5) / 100, sec = 10 + km * 7 / car.f })
+	end
+	return km, o
+end
+-- web startTrip(dest, opt, local=true): owner discounts (bus line on the city bus, taxi company on taxis), cash, a local trip
+function T.Ride(s, spotId, m, jailed, now)
+	if jailed then
+		return false, "You can't travel from prison"
+	end
+	if s.trip then
+		return false, "You're already travelling"
+	end
+	local ci = T.Loc(s)
+	local spot
+	for _, x in ipairs(T.Spots(ci)) do
+		if x.id == spotId then
+			spot = x
+		end
+	end
+	if not spot then
+		return false, "Pick a place"
+	end
+	local _, o = T.Rides(s, spot)
+	local opt
+	for _, x in ipairs(o) do
+		if x.m == m then
+			opt = x
+		end
+	end
+	if not opt then
+		return false, "No such ride"
+	end
+	local f, why, price = 1, "", opt.price
+	if m == "cbus" and ownIn(s, ci, "busline") then
+		f, why = 0.5, "your bus line"
+	elseif m == "taxi" and ownIn(s, ci, "taxico") then
+		f, why = 0.5, "your taxi company"
+	end
+	if f < 1 then
+		price = math.floor(price * f * 100 + 0.5) / 100
+	end
+	if (s.cash or 0) < price then
+		return false, "You need " .. money(price) .. " for that"
+	end
+	s.cash -= price
+	if type(s.bunk) == "table" and s.bunk.inb then
+		s.bunk.inb = false
+	end
+	s.trip = { mode = m, n = opt.n, from = ci, to = ci, dep = now, arr = now + math.max(1, opt.sec), lcl = true, lbl = spot.label, lat = spot.lat, lon = spot.lon,
+		flat = (T.Pos(s)), flon = select(2, T.Pos(s)) }
+	return true, ("%s to %s%s"):format(opt.n, spot.label, f < 1 and (" · %d%% off with %s"):format(math.floor((1 - f) * 100 + 0.5), why) or "")
+end
+
 return T

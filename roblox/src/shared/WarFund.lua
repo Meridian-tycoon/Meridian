@@ -131,6 +131,9 @@ function WF.Allied(s, a, b)
 	if not a or not b or a == b then
 		return false
 	end
+	if WF.PAG and WF.PAG[WF.Pair(a, b)] then
+		return true -- web PAG: allied player governments (Shared/Commons.lua, from the shared player directory)
+	end
 	local c = pc(s)
 	if c and (a == c or b == c) then
 		return allySet(s)[a == c and b or a] == true
@@ -384,8 +387,14 @@ function WF.AI(s, quiet, log)
 	if not WF.Apply(s, o, quiet, true, log) then
 		return nil
 	end
+	if fp and o.k == "e" and o.to == fp[1] and o.vs == fp[2] and type(s.story) == "table" and type(s.story.rv) == "table" then -- web stNeedle
+		s.story.rv.nd = type(s.story.rv.nd) == "table" and s.story.rv.nd or {}
+		s.story.rv.nd[tostring(i)] = s.days or 0
+	end
 	local seed = round(((req("Retail").RIVALS[i] or {}).cap or 0) * 1e9) -- web rivalSeed
-	r.nw = math.max(seed * 0.35, r.nw - amt)
+	if not (req("Retail").Shared or {})[s] then -- web wfApply: no local cut while the world rivals are mirrored
+		r.nw = math.max(seed * 0.35, r.nw - amt)
+	end
 	return o
 end
 
@@ -642,8 +651,13 @@ function WF.Back(s, quiet, log)
 	d.oid = (d.oid or 0) + 1
 	o.id, o.fr, o.ty, o.amt, o.exp = tostring(d.oid), fr, ty, amt, os.time() + B.exp * WF.DAY
 	table.insert(off, o)
-	if log and not quiet then -- web stOffer (story layer) shows a news item; here a plain log line
-		table.insert(log, ("Politics: %s offers %s %s"):format(fr, money(amt), o.k == "w" and ("to fight on against " .. o.vs) or ("to raise tension with " .. o.vs)))
+	if log and not quiet then -- web stOffer: Mr Gray brings the offer as a phone message (story journal + log)
+		local ok = pcall(function()
+			require(script.Parent:WaitForChild("Bazaar")).StOffer(s, o, log)
+		end)
+		if not ok then
+			table.insert(log, ("Politics: %s offers %s %s"):format(fr, money(amt), o.k == "w" and ("to fight on against " .. o.vs) or ("to raise tension with " .. o.vs)))
+		end
 	end
 	return o
 end
@@ -651,6 +665,13 @@ end
 function WF.LocalHour(s, quiet, log)
 	pcall(WF.Feud, s, quiet, log)
 	pcall(WF.Back, s, quiet, log)
+	if not quiet then -- web stRvHour B3/B4 echoes of taken offers
+		pcall(function()
+			require(script.Parent:WaitForChild("Bazaar")).StEcho(s, log, function(a, b)
+				return WF.AtWar(s, a, b)
+			end)
+		end)
+	end
 end
 
 -- web tensCost / tensAmt / TENSX
@@ -738,12 +759,28 @@ function WF.Act(s, ctx, a, x, y, z, v)
 		else
 			return false, "Unknown action"
 		end
+		-- web wpoTarget / wpoSend: funding for a country another player governs becomes a backer offer in their inbox (Commons.lua)
+		if WF.Wpo then
+			local okW, r1, r2 = pcall(WF.Wpo, s, o, amt, ctx and ctx.now or os.time())
+			if okW and r1 ~= nil then
+				if r1 then
+					table.insert(d.mine, 1, { t = os.time(), k = o.k, to = o.to, vs = o.vs, amt = amt, st = "offered" })
+					while #d.mine > C.mine do
+						table.remove(d.mine)
+					end
+				end
+				return r1, r2
+			end
+		end
 		local log = {}
 		if not WF.Apply(s, o, false, false, log) then
 			return false, "That target is no longer available"
 		end
 		s.cash -= amt
 		record(d, o, amt)
+		if WF.Push and o.to and o.vs then
+			WF.Push(s, o, os.time()) -- web wfPush: the shared war-funding board (Commons.lua)
+		end
 		return true, ("Sent %s anonymously to %s"):format(money(amt), o.to)
 	elseif a == "tens" then
 		if type(x) ~= "string" then
@@ -802,8 +839,15 @@ function WF.Act(s, ctx, a, x, y, z, v)
 			return false, "That offer has expired"
 		end
 		local o = table.remove(off, i)
+		local function story(yes) -- web stOfferDone
+			local lg = {}
+			pcall(function()
+				require(script.Parent:WaitForChild("Bazaar")).StOfferDone(s, o, yes, lg)
+			end)
+			return #lg > 0 and (" · " .. table.concat(lg, " · ")) or ""
+		end
 		if y ~= true then
-			return true, ("Declined %s's money"):format(o.fr)
+			return true, ("Declined %s's money"):format(o.fr) .. story(false)
 		end
 		if o.k == "w" and not findActive(s, o.w) then
 			return false, "That war is over"
@@ -814,7 +858,10 @@ function WF.Act(s, ctx, a, x, y, z, v)
 		s.cash = (s.cash or 0) + o.amt
 		s.earned = (s.earned or 0) + o.amt -- money in, like any other income
 		WF.Apply(s, o)
-		return true, ("%s received from %s"):format(money(o.amt), o.fr)
+		if WF.Push and o.to and o.vs then
+			WF.Push(s, o, os.time())
+		end
+		return true, ("%s received from %s"):format(money(o.amt), o.fr) .. story(true)
 	end
 	return false, "Unknown action"
 end

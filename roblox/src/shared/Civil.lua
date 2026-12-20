@@ -12,8 +12,9 @@
 --   Main.server.lua; this module only builds the writes (ShWrite), validates what is read (ShRead) and applies it (ShMerge, Rbj*).
 --   No money moves through it: a write is queued by the server from its own state (own ICBM, own won/cancelled/finished job), never
 --   from a client value; reads are checked (known city, finite times within the fallout/rebuild window) before they touch a save.
--- Not ported: royalty offers between players (royoffer), court claims from the online player freight board (crtFrMiss, crtFrLost:
--- Roblox has no player freight board), the news feed lines (stNews) and the cancelled trip into a city that a shared ICBM hits.
+-- Royalty offers between players: Shared/Royo.lua. Not ported: court claims from the online player freight board (crtFrMiss, crtFrLost:
+-- Roblox has no player freight board), the offline verdict summary (crtOffNote) and the cancelled trip into a city that a shared ICBM hits.
+-- Court news (web stNews in crtFile/crtVerdict) goes to the story journal through Bazaar.StNews.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local C = { KEY = "civil" }
@@ -24,7 +25,7 @@ C.POP = {
 }
 C.CAUSE = { "Natural / old age", "Sickness", "Accidents", "War" }
 C.WPN = { msl = { 0.05, 0.01, 1 }, clu = { 0.8, 0.03, 0.4 }, gas = { 2, 0.02, 0.3 }, nuke = { 50, 0.45, 1 }, hbomb = { 200, 0.5, 1 }, emp = { 0, 0, 0 }, icbm = { 500, 0.6, 1 } } -- area km2, mortality, structures wrecked
-C.DEATH = { mult = { msl = 1.5, gas = 2, nuke = 6, icbm = 12 }, cap = { msl = 0.02, gas = 0.1, nuke = 0.6, icbm = 0.9 } }
+C.DEATH = { mult = { msl = 1.5, gas = 2, nuke = 6, icbm = 12 }, cap = { msl = 0.02, gas = 0.1, nuke = 0.6, icbm = 0.9 }, wound = { msl = 3, gas = 4, nuke = 2, icbm = 1.5 } }
 C.DMG = { core = { 10, 25, 60, 120, 250 }, k = 1.5, rep = { 7, 113 }, out = 0.9, dead = 0.9, ownHit = 0.5 }
 C.UNH_DAYS = 180
 C.UNHB = { min = 800e9, perBn = 10e9 }
@@ -205,6 +206,22 @@ end
 function C.DmgWord(l)
 	return l >= C.DMG.dead and "destroyed" or l >= 0.4 and "devastated" or l >= 0.1 and "heavily damaged" or l >= 0.02 and "damaged" or "lightly damaged"
 end
+-- web dmgMult (11452): rent/demand cut by lasting city damage; a Security head softens it (×max(.1, 1 − .3 × level))
+function C.DmgMult(s, ci, now)
+	local l = C.DmgLvl(s, ci, now)
+	if l <= 0 then
+		return 1
+	end
+	local St, sc = require(Shared:WaitForChild("Staff")), 1
+	if St.Has(s, "sec") then
+		sc = math.max(0.1, 1 - 0.3 * St.P(s, "sec"))
+	end
+	return math.max(0.05, 1 - C.DMG.out * l * sc * (s.dmg[tostring(ci)].own and C.DMG.ownHit or 1))
+end
+-- web popDem (2027): shopper demand from the country's population vs its start
+function C.PopDem(s, n)
+	return math.clamp(1 + 2 * (C.PopRatio(s, n) - 1), 0.8, 1.1)
+end
 -- demand multiplier for a city: population, damage, fallout (used by World.EvMult)
 function C.CityMult(s, ci)
 	if not s then
@@ -228,13 +245,21 @@ function C.CityMult(s, ci)
 		m *= math.clamp(1 + 2 * (C.PopRatio(s, c.country) - 1), 0.8, 1.1)
 	end
 	if s.dmg and s.dmg[tostring(ci)] then
-		local l = C.DmgLvl(s, ci)
-		if l > 0 then
-			m *= require(Shared:WaitForChild("Staff")).SecK(s, math.max(0.05, 1 - C.DMG.out * l * (s.dmg[tostring(ci)].own and C.DMG.ownHit or 1)))
-		end
+		m *= C.DmgMult(s, ci) -- web dmgMult: the Security head cuts the damage level (max(.1, 1 - .3 x level))
 	end
 	return m
 end
+-- web pandShared/pandSync 12590-12598: the pandemic roll is the same for every player on a game day (seeded by the day number
+-- and the pandemic's index, like the Bazaar week), so players on every server agree; returns 0 <= x < 1
+function C.PandRoll(day, i)
+	local x = bit32.bxor(bit32.band(day * 2654435761, 0xFFFFFFFF), bit32.band(i * 40503 + 0x9E3779B9, 0xFFFFFFFF))
+	x = bit32.band(bit32.bxor(x, bit32.rshift(x, 16)) * 0x45d9f3b, 0xFFFFFFFF)
+	x = bit32.band(bit32.bxor(x, bit32.rshift(x, 16)) * 0x45d9f3b, 0xFFFFFFFF)
+	x = bit32.bxor(x, bit32.rshift(x, 16))
+	return x / 4294967296
+end
+-- web pandMult 12600: only RETAIL kinds (4391) get the retail factor, every other kind 1
+C.PAND_RET = { cart = true, coffeecart = true, icecream = true, taco = true, pretzel = true, noodle = true, smoothie = true, kiosk = true, shop = true, gasstation = true, rest = true }
 -- pandemic multiplier for a business type (used by Retail.Profit)
 function C.BizMult(s, k)
 	local cur = s and s.pand and s.pand.cur
@@ -242,7 +267,7 @@ function C.BizMult(s, k)
 	if not P then
 		return 1
 	end
-	return math.clamp(C.PAND_HOS[k] and P.hos or C.PAND_HL[k] and P.hl or k == "shop" and 1 + (P.hl - 1) / 3 or P.ret, 0.7, 1.2)
+	return math.clamp(C.PAND_HOS[k] and P.hos or C.PAND_HL[k] and P.hl or k == "shop" and 1 + (P.hl - 1) / 3 or C.PAND_RET[k] and P.ret or 1, 0.7, 1.2)
 end
 local RANK = { msl = 1, clu = 2, gas = 3, emp = 3, nuke = 4, hbomb = 5, icbm = 6 }
 -- dev = the dev account (no losses on its developments, web skyHit GOV_IMMUNE)
@@ -283,7 +308,11 @@ local function strike(s, x, now, log, dev)
 	local dead = popKill(s, c.country, 4, math.min(pop * (C.DEATH.cap[k] or 1), pop * dmgHit(k, c) * C.WPN[k][2] * (C.DEATH.mult[k] or 1) * (0.8 + math.random() * 0.4)), now, true)
 	wdLog(s, { k = k, city = ci, c = c.country, n = dead }, now)
 	if dead > 0 then
-		table.insert(log, ("☠ Strike on %s, %s: %s killed"):format(c.name, c.country, fmtPop(dead)))
+		-- web deathPop card: Killed / Wounded (DEATHCFG.wound) / Death rate, as one log line
+		local inj = math.floor(dead * (C.DEATH.wound[k] or 2) + 0.5)
+		local r = dead / math.max(1, pop)
+		local rate = r < 1e-4 and "<0.01" or (r < 0.01 and ("%.2f"):format(r * 100) or ("%.1f"):format(r * 100))
+		table.insert(log, ("☠ Strike on %s, %s: %s killed · %s wounded · death rate %s%%"):format(c.name, c.country, fmtPop(dead), fmtPop(inj), rate))
 	end
 	-- an enemy strike on a city where you run businesses gives grounds to sue that government
 	if x.foe and x.from then
@@ -530,6 +559,19 @@ local function money(v)
 	end
 	return ("$%d"):format(math.floor(a + 0.5))
 end
+-- web crtBy / crtMe: who you are in court
+function C.CrtBy(s, c)
+	if c.court == "int" then
+		return (s.pol and s.pol.c) or "your government"
+	end
+	return string.sub(tostring(s.name or "Meridian Holdings"), 1, 24)
+end
+-- web stNews: a journal line in the story app (Bazaar.StNews); the court's own log line is written separately
+function C.News(s, t)
+	pcall(function()
+		require(Shared:WaitForChild("Bazaar")).StNews(s, {}, t)
+	end)
+end
 local function verdict(s, c, log, now)
 	local x, K = C.Court(s), C.CRT
 	local win = math.random() < C.Odds(c)
@@ -571,6 +613,17 @@ local function verdict(s, c, log, now)
 	end
 	s.cash += cash
 	crtEnd(s, c, win and "won" or "lost", cash - c.spent, txt, log)
+	-- web crtVerdict stNews lines (journal)
+	local cn = c.court == "int" and "International Court" or "National Court"
+	local by = C.CrtBy(s, c)
+	local t
+	if not c.def then
+		t = win and ("%s fines %s %s%s, ruling for %s"):format(cn, c.n, money(math.floor(c.amt * (c.rem == "inj" and K.injCut or 1) + 0.5)), c.rem == "inj" and " and grants an injunction" or "", by)
+			or ("%s throws out the case against %s brought by %s"):format(cn, c.n, by)
+	else
+		t = win and ("%s dismisses %s's case against %s"):format(cn, c.n, by) or ("%s orders %s to pay %s %s"):format(cn, by, c.n, money(c.amt))
+	end
+	C.News(s, "⚖️ " .. t)
 end
 function C.Inj(s, key)
 	local j = s.court and s.court.inj
@@ -784,6 +837,9 @@ function C.ShMerge(s, unh, uid, now)
 			s.unh[key] = v.u
 			s.dmg = type(s.dmg) == "table" and s.dmg or {}
 			s.dmg[key] = { l0 = 1, t = math.min(v.at, now), k = "icbm" }
+			if type(s.trip) == "table" and tonumber(s.trip.to) == tonumber(ci) then -- web unhListen 7693: the trip into that city is off
+				s.trip = nil
+			end
 			ch = true
 		elseif v.u == 0 and mine > now and v.at > mine - C.UNH_DAYS * DAY + 60 then
 			s.unh[key] = now
@@ -843,8 +899,8 @@ function C.Tick(s, log, ctx)
 				table.insert(log, ("%s is over: trade is recovering"):format(d and d.n or "The pandemic"))
 			end
 		else
-			for _, d in ipairs(C.PANDS) do
-				if math.random() < 1 - (1 - d.p) ^ (1 / 365) then
+			for i, d in ipairs(C.PANDS) do
+				if C.PandRoll(math.floor(P.t / DAY), i) < 1 - (1 - d.p) ^ (1 / 365) then
 					P.cur = { k = d.k, left = d.d }
 					table.insert(log, ("%s declared: travel, hotels and shops slump, health firms gain (%d days)"):format(d.n, d.d))
 					break
@@ -930,6 +986,7 @@ function C.Act(s, ctx, a, x, y, z)
 		table.remove(K.claims, at)
 		local c = { id = cl.id, k = cl.k, who = cl.who, n = cl.n, amt = cl.amt, ev = C.Ev(s, cl), txt = cl.txt, t = now, at = now + C.CRT.hear[court] * DAY, lw = tier, def = false, fee = fee, spent = cost, so = 0, court = court, rem = z == "inj" and "inj" or "dmg" }
 		table.insert(K.cases, 1, c)
+		C.News(s, ("⚖️ %s sues %s at the %s: %s"):format(C.CrtBy(s, c), c.n, court == "int" and "International Court" or "National Court", c.txt)) -- web crtFile stNews
 		return true, ("Case filed against %s: %d%% to win"):format(c.n, math.floor(C.Odds(c) * 100 + 0.5))
 	elseif a == "lawyer" then
 		local c = caseById(C.Court(s), x)
@@ -1067,8 +1124,12 @@ function C.Act(s, ctx, a, x, y, z)
 		if not (s.roy and s.roy[key]) then
 			return false, "No deal there"
 		end
+		require(Shared:WaitForChild("Royo")).Queue(s, ci, s.roy[key]) -- web royCancel -> royOfferPub
 		s.roy[key] = nil
-		return true, ("Royalty deal for %s ended"):format(c.name)
+		return true, ("Royalty deal for %s ended; other governments can now take it over"):format(c.name)
+	elseif a == "royt" then
+		local RY = require(Shared:WaitForChild("Royo"))
+		return RY.Escrow(s, ci, ctx.uid or (ctx.player and ctx.player.UserId), RY.LIST, now)
 	end
 	return false, "Unknown action"
 end
@@ -1312,6 +1373,28 @@ local function rebuildUI(body, kit)
 				kit.act("more", "civil", "royx", tonumber(key))
 			end)
 		end
+	end
+	-- web royHtml: other players' ended deals up for grabs (Shared/Royo.lua board, replicated as ReplicatedStorage Royo)
+	if s.pol and (s.pol.r or -1) >= 0 then
+		pcall(function()
+			local RY = require(Shared:WaitForChild("Royo"))
+			local list = game:GetService("HttpService"):JSONDecode(game:GetService("ReplicatedStorage"):GetAttribute("Royo") or "[]")
+			local me = game:GetService("Players").LocalPlayer and game:GetService("Players").LocalPlayer.UserId
+			for _, ro in ipairs(RY.Open(list, me, s)) do
+				local c = Data.Cities[ro.ci]
+				if first then
+					first = false
+					o += 1
+					kit.section(body, "Rebuild royalties", o)
+				end
+				o += 1
+				local row = kit.row(body, o)
+				kit.text(row, ("%s, %s · up for grabs. %s ended this deal. Take it over for %s and get %s every game day while an AI governs %s."):format(c.name, tostring(ro.n), tostring(ro.name or "A player"), kit.money(ro.amt), kit.money(ro.amt * C.ROY), tostring(ro.n)), 12, T.ink, kit.SANS, 1)
+				kit.pill(kit.buttons(row, 2), "Take deal · " .. kit.money(ro.amt), (s.cash or 0) >= ro.amt and "solid" or "ghost", function()
+					kit.act("more", "civil", "royt", ro.ci)
+				end)
+			end
+		end)
 	end
 	for i, l in ipairs((s.wd and s.wd.log) or {}) do
 		if i <= 8 then

@@ -7,15 +7,16 @@
 --   Warehouse S.WhK (LogiCenter.Day spoilage and theft odds), Depot (S.Tick services parked vehicles at the normal Fleet.Fee),
 --   Space S.SpFee (Colony.lua), CFO S.CfoCut (Bank.Hour loan interest, floored at Bank.MINRATE) and S.CredK (on-time credit).
 -- The Exchange head is the exchange manager in Shared/Exchange.lua (hired there, only by the exchange owner; perk grows with level).
--- Not ported: the Campaign head (Roblox has no runs in other countries' elections, web bidWhy), the Warehouse morale and
--- keep-stock targets (Roblox logistics centers have no crew or Stock app), head events and deals (ofEv, h.deal), the Trucking
--- head's servicing of worn trucks, desks and people in the 3D office, raises and poaching.
+-- Campaign head (web OFROLES camp): needed with Marketing for takeover elections (Office.BidWhy). Not ported: the Warehouse morale and
+-- keep-stock targets (Roblox logistics centers have no crew or Stock app), desks and people in the 3D office, poaching.
+-- Wave 4: raise asks (ofTick/ofAsk, h.sm) and head deals (OFEV, ofEvTick, ofEv, h.deal: the perk counts double) via S.AskTick.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local S = { KEY = "staff" }
 local DAY = 3600
 S.OFD = {
 	{ "log", "📦", "Logistics", 1000, "Auto-restock costs +5% instead of +10%." },
+	{ "camp", "🗳️", "Campaign", 5000, "Needed (with Marketing) to run in another country's elections." },
 	{ "mkt", "📣", "Marketing", 3000, "All businesses earn 6% more, and can run 3-day ad campaigns for +10%." },
 	{ "hr", "🧑‍💼", "HR", 2500, "Other heads cost 15% less in salary and their signing bonuses are 25% lower." },
 	{ "cfo", "💼", "Finance (CFO)", 6000, "Loan interest 20% lower, business taxes 10% lower, credit builds twice as fast, plus a daily brief, stock tip and profit sweep." },
@@ -55,14 +56,169 @@ function S.Lv(h, now)
 end
 -- perk strength: 1 at level 1, +25% a level
 function S.P(s, k)
-	return S.Has(s, k) and 1 + 0.25 * (S.Lv(s.off.d[k]) - 1) or 0
+	if not S.Has(s, k) then
+		return 0
+	end
+	local h = s.off.d[k]
+	return 1 + 0.25 * (S.Lv(h) - 1) + ((tonumber(h.deal) or 0) > os.time() and 1 or 0) -- web ofP: a running deal adds 1
+end
+-- web ofSav / ofGain / ofGainY: what a head saved today and yesterday (game days), h.sv = {d, v}, h.svp = yesterday
+function S.Sav(s, k, v, now)
+	if not (S.Has(s, k) and type(v) == "number" and v > 0 and v == v and v < math.huge) then
+		return
+	end
+	local h = s.off.d[k]
+	local d = math.floor((now or os.time()) / DAY)
+	if type(h.sv) ~= "table" or h.sv.d ~= d then
+		h.svp = type(h.sv) == "table" and h.sv.d == d - 1 and (tonumber(h.sv.v) or 0) or 0
+		h.sv = { d = d, v = 0 }
+	end
+	h.sv.v += v
+end
+function S.SavT(s, k, now)
+	local h = S.Has(s, k) and s.off.d[k]
+	local d = math.floor((now or os.time()) / DAY)
+	if not h or type(h.sv) ~= "table" then
+		return 0, 0
+	end
+	if h.sv.d == d then
+		return h.sv.v, tonumber(h.svp) or 0
+	end
+	return 0, h.sv.d == d - 1 and h.sv.v or 0
 end
 function S.Pay(s, k)
 	local d = S.BY[k]
 	if not (d and S.Has(s, k)) then
 		return 0
 	end
-	return d[4] * (1 + 0.1 * (S.Lv(s.off.d[k]) - 1)) * ((k ~= "hr" and S.Has(s, "hr")) and 0.85 or 1)
+	-- web ofPay: WAGECUT 0.95 on every head's wage, rounded
+	return math.floor(0.95 * d[4] * (1 + 0.1 * (S.Lv(s.off.d[k]) - 1)) * (tonumber(s.off.d[k].sm) or 1) * ((k ~= "hr" and S.Has(s, "hr")) and 0.85 or 1) + 0.5)
+end
+-- web OFEV / OFEVD / OFEVX / ofEvCost: head deals (the perk counts double for 7 game days); raise asks (ofTick / ofAsk)
+S.OFEV = { log = "found a bulk supplier: restocking at cost", space = "can book cheap cargo slots on the next launches", truck = "wants to run a driver bonus week to land premium contracts",
+	air = "found a fuel deal with a refinery", mkt = "pitches a viral campaign", hr = "wants to run a training week so every desk runs smoother", exch = "can sign a market-maker deal to pull in more volume",
+	cfo = "can refinance your loans at a better rate", rnd = "wants to run a lab sprint", sec = "can hire extra guards for your sites", re = "found tenants willing to pay a premium", nrg = "can run the rigs on overtime", law = "wants to retain a top law firm" }
+S.OFEVD, S.OFEVX = 7, 12
+-- web ofGain: HR = 15% of every other head's base wage; the rest = what the head saved today (ofSav tally, S.SavT). The web's
+-- live figures for Marketing / Exchange / Real Estate / Energy (shop profit, exchange boost, rent, rigs) are not worked out here: 0.
+function S.Gain(s, k, now)
+	if not S.Has(s, k) then
+		return 0
+	end
+	if k == "hr" then
+		local v = 0
+		for x in pairs(s.off.d) do
+			if x ~= "hr" and S.Has(s, x) then
+				v += S.Pay(s, x) / 0.85 * 0.15
+			end
+		end
+		return v
+	end
+	if k == "mkt" or k == "exch" or k == "re" or k == "nrg" then
+		return 0
+	end
+	return (S.SavT(s, k, now))
+end
+-- web ofEvCost: max(1000, round(max(pay x 5, gain x 3) / 1000) x 1000)
+function S.EvCost(s, k, now)
+	local g = math.max(0, tonumber(S.Gain(s, k, now)) or 0)
+	return math.max(1000, math.floor(math.max(S.Pay(s, k) * 5, g * 3) / 1000 + 0.5) * 1000)
+end
+local function gap(s, base)
+	return base * DAY * (0.75 + math.random() * 0.5)
+end
+-- web ofEvTick + the raise half of ofTick; o = s.off, needs heads and an HQ (the caller checks)
+function S.AskTick(s, o, log, now, dev)
+	if o.ev and (not o.d[o.ev.k] or now - (o.ev.at or 0) >= S.OFEVX * DAY) then
+		o.ev = nil
+	end
+	if not o.ev then
+		if not o.enx then
+			o.enx = now + gap(s, 72)
+		elseif now >= o.enx then
+			o.enx = now + gap(s, 72)
+			local free = {}
+			for _, D in ipairs(S.OFD) do
+				local h = o.d[D[1]]
+				if h and S.OFEV[D[1]] and not ((tonumber(h.deal) or 0) > now) then
+					table.insert(free, D[1])
+				end
+			end
+			if #free > 0 then
+				local k = free[math.random(#free)]
+				o.ev = { k = k, at = now, c = S.EvCost(s, k, now) }
+				table.insert(log, ("💼 %s %s. Answer in the Office."):format(o.d[k].nm, S.OFEV[k]))
+			end
+		end
+	end
+	for k, h in pairs(o.d) do
+		if type(h) == "table" and h.ask and now - h.ask >= 24 * DAY then
+			local _, m = S.Ask(s, k, false, true, dev)
+			table.insert(log, m)
+		end
+	end
+	if not o.nx then
+		o.nx = now + gap(s, S.Has(s, "hr") and 96 or 48)
+		return
+	end
+	if now < o.nx then
+		return
+	end
+	o.nx = now + gap(s, S.Has(s, "hr") and 96 or 48)
+	local free = {}
+	for _, D in ipairs(S.OFD) do
+		if o.d[D[1]] and not o.d[D[1]].ask then
+			table.insert(free, D[1])
+		end
+	end
+	if #free > 0 then
+		local k = free[math.random(#free)]
+		o.d[k].ask = now
+		table.insert(log, ("💼 %s (%s) is asking for a 10%% raise. Answer in the Office."):format(o.d[k].nm, S.BY[k][3]))
+	end
+end
+-- web ofAsk: yes = salary x1.1 (h.sm); no / ignored 24 days = 40% chance the head quits (never with an HR head or on the dev account)
+function S.Ask(s, k, yes, late, dev)
+	local h = S.Has(s, k) and s.off.d[k]
+	if not (h and h.ask) then
+		return false, "No raise request"
+	end
+	h.ask = nil
+	if yes then
+		h.sm = math.floor((tonumber(h.sm) or 1) * 1.1 * 1000 + 0.5) / 1000
+		return true, h.nm .. " got a 10% raise."
+	end
+	if not S.Has(s, "hr") and not dev and math.random() < 0.4 then
+		s.off.d[k] = nil
+		return true, ("%s quit after the raise was %s. The %s desk is empty."):format(h.nm, late and "ignored" or "refused", S.BY[k][3])
+	end
+	return true, h.nm .. " accepted the answer and stays."
+end
+-- web ofEv
+function S.Deal(s, yes, now, dev)
+	local o = s.off
+	local e = o and o.ev
+	if not e then
+		return false, "No offer open"
+	end
+	local h = o.d[e.k]
+	if not h then
+		o.ev = nil
+		return false, "That head left"
+	end
+	if not yes then
+		o.ev = nil
+		return true, h.nm .. ' shrugs: "Maybe next time."'
+	end
+	local c = dev and 0 or (tonumber(e.c) or 0)
+	if s.cash < c then
+		return false, "You need " .. money(c) .. " for this deal."
+	end
+	s.cash -= c
+	h.deal = now + S.OFEVD * DAY
+	o.ev = nil
+	o.dl = (o.dl or 0) + 1
+	return true, ("Deal done: the %s perk counts double for %d game days%s."):format(S.BY[e.k][3], S.OFEVD, c > 0 and (" (paid " .. money(c) .. ")") or "")
 end
 function S.Upkeep(s)
 	local u = 0
@@ -202,6 +358,11 @@ function S.Tick(s, log, ctx)
 		end
 		return
 	end
+	local okA, eA = pcall(S.AskTick, s, o, log, now, ctx.dev)
+	if not okA and not S.askWarned then
+		S.askWarned = true
+		warn("Staff.AskTick failed: " .. tostring(eA))
+	end
 	-- R&D: 15% on top of the research points earned since the last tick
 	local rp = s.rp or 0
 	if S.Has(s, "rnd") and o.rp and rp > o.rp then
@@ -209,9 +370,11 @@ function S.Tick(s, log, ctx)
 	end
 	o.rp = s.rp or 0
 	-- Trucking: 8% on top of delivered contracts
-	local le = s.lg and s.lg.earned or 0
+	local le = type(s.logi) == "table" and tonumber(s.logi.earned) or 0 -- the logistics state is s.logi
 	if S.Has(s, "truck") and o.le and le > o.le then
-		s.cash += (le - o.le) * 0.08 * S.P(s, "truck")
+		local bonus = (le - o.le) * 0.08 * S.P(s, "truck")
+		s.cash += bonus
+		S.Sav(s, "truck", bonus, now) -- web ofSav("truck", pay - p0)
 	end
 	o.le = le
 	-- web fxMgr: the Depot head services every parked vehicle below 99.5% back to 100% at the normal fee, once a game day
@@ -326,6 +489,13 @@ function S.Act(s, ctx, a, x, y)
 		s.cash -= c
 		o.camp = now + 3 * DAY
 		return true, "Ad campaign launched: businesses earn 10% more for 3 game days"
+	elseif a == "raise" then
+		if not S.BY[x] then
+			return false, "Unknown desk"
+		end
+		return S.Ask(s, x, y == true or y == 1, false, ctx.dev)
+	elseif a == "deal" then
+		return S.Deal(s, x == true or x == 1, now, ctx.dev)
 	elseif a == "sweep" then
 		if not S.Has(s, "cfo") then
 			return false, "Hire a CFO first"
@@ -352,7 +522,7 @@ local function officeUI(body, kit)
 	end
 	n += 1
 	local tb = kit.buttons(kit.row(body, n), 1)
-	for _, t in ipairs({ { "heads", "🏢 Departments" }, { "hr", "👷 Staff" }, { "cfo", "💼 CFO" } }) do
+	for _, t in ipairs({ { "heads", "🏢 Departments" }, { "hr", "👷 Staff" }, { "cfo", "💼 CFO" }, { "wr", "📊 Report" } }) do
 		kit.pill(tb, t[2], ui.tab == t[1] and "solid" or "ghost", function()
 			ui.tab = t[1]
 			kit.repaint()
@@ -360,6 +530,12 @@ local function officeUI(body, kit)
 	end
 	local o = type(s.off) == "table" and s.off or {}
 	local d = type(o.d) == "table" and o.d or {}
+	if ui.tab == "wr" then -- web wrHtml (wave 6): weekly empire report
+		for _, l in ipairs(require(Shared:WaitForChild("Report")).Lines(s, now)) do
+			txt(l[1], l[2] == "good" and T.good or l[2] == "bad" and T.bad or l[2] == "ink" and T.ink or T.muted)
+		end
+		return
+	end
 	if ui.tab == "heads" then
 		txt(("Department heads work from your HQ. Salaries %s/day. A head levels up every 24 days (max 5): perks +25%% and salary +10%% a level."):format(kit.money(S.Upkeep(s))))
 		if next(s.hq or {}) == nil then
@@ -376,7 +552,8 @@ local function officeUI(body, kit)
 			kit.text(r, D[5], 12, T.muted, kit.SANS, 2)
 			local b = kit.buttons(r, 3)
 			if h then
-				kit.text(b, kit.money(S.Pay(s, D[1])) .. "/day", 11, T.good, kit.MONO, 1)
+				local sv, svy = S.SavT(s, D[1], now)
+				kit.text(b, kit.money(S.Pay(s, D[1])) .. "/day" .. ((sv > 0 or svy > 0) and (" · saved %s today, %s yesterday"):format(kit.money(sv), kit.money(svy)) or ""), 11, T.good, kit.MONO, 1)
 				if D[1] == "mkt" then
 					kit.pill(b, S.CampOn(s) and "Campaign running" or ("Ad campaign " .. kit.money(S.Pay(s, "mkt") * 5)), S.CampOn(s) and "ghost" or "chip", function()
 						act("camp")
@@ -385,6 +562,31 @@ local function officeUI(body, kit)
 				kit.pill(b, "Let go", "ghost", function()
 					act("fire", D[1])
 				end)
+				if (tonumber(h.deal) or 0) > now then
+					txt(("🔥 Deal running: perk counts double · %dh left"):format(math.ceil((h.deal - now) / 3600)), T.good)
+				end
+				if o.ev and o.ev.k == D[1] then
+					txt(("💡 %s %s. Pay %s now and this perk counts double for %d game days."):format(h.nm, S.OFEV[D[1]] or "", kit.money(kit.dev and 0 or o.ev.c or 0), S.OFEVD), T.ink)
+					n += 1
+					local eb = kit.buttons(kit.row(body, n), 1)
+					kit.pill(eb, "Yes, do it", "solid", function()
+						act("deal", 1)
+					end)
+					kit.pill(eb, "No thanks", "ghost", function()
+						act("deal", 0)
+					end)
+				end
+				if h.ask then
+					txt(("💼 Asking for a 10%% raise (%s/day more)."):format(kit.money(S.Pay(s, D[1]) * 0.1)), T.ink)
+					n += 1
+					local ab = kit.buttons(kit.row(body, n), 1)
+					kit.pill(ab, "Give raise", "solid", function()
+						act("raise", D[1], 1)
+					end)
+					kit.pill(ab, "Refuse", "ghost", function()
+						act("raise", D[1], 0)
+					end)
+				end
 			else
 				kit.pill(b, ("Hire · bonus %s · %s/day"):format(kit.money(S.Sign(s, D[1], kit.dev)), kit.money(D[4])), "solid", function()
 					act("hire", D[1])

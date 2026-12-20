@@ -100,7 +100,7 @@ function GX.Val(s, ci)
 	for _, x in ipairs(s.shops or {}) do
 		local bz = Retail.ByKey[x.k]
 		if x.city == ci and bz then
-			v += Retail.Value(bz, c, x.level or 1) / 0.75
+			v += Retail.Value(bz, c, x.level or 1, x.ls) / 0.75
 		end
 	end
 	return v
@@ -304,6 +304,29 @@ function GX.StormAt(c, now)
 		end
 	end
 	return nil
+end
+-- web wxNews (3838, every 30 s): one log line per storm when it starts blowing, naming the biggest city within rad + 3 degrees.
+-- s.wxs = {storm id = end time}: web keeps the seen ids per device (localStorage); Roblox per save, dropped once the storm is over.
+function GX.WxNews(s, log, now)
+	s.wxs = type(s.wxs) == "table" and s.wxs or {}
+	for id, e in pairs(s.wxs) do
+		if (tonumber(e) or 0) < now - 86400 then
+			s.wxs[id] = nil
+		end
+	end
+	for _, x in ipairs(GX.Storms(now)) do
+		if not s.wxs[x.id] then
+			s.wxs[x.id] = x["end"]
+			local lon, lat = GX.StormCenter(x, now)
+			local near
+			for _, c in ipairs(Data.Cities) do
+				if GX.GeoDeg(lon, lat, c.lon, c.lat) < x.rad + 3 and (not near or (c.size or 0) > (near.size or 0)) then
+					near = c
+				end
+			end
+			table.insert(log, ("Storm system forming%s · %dh"):format(near and (" near " .. near.name) or " over open ocean", math.floor((x["end"] - now) / 3600 + 0.5)))
+		end
+	end
 end
 -- web stormMult: a city under a storm earns x0.85
 function GX.StormMult(ci, now)

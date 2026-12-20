@@ -184,6 +184,36 @@ check("minutes", O.Line(30 * 60, { got = 50, cost = 0 }) == "While you were away
 check("bills + cap", O.Line(800 * H, { got = 1e6, cost = 2000 }, true) == "While you were away (800.0 h): $1,000,000 earned, $2,000 in bills (paid up to 30 days)", O.Line(800 * H, { got = 1e6, cost = 2000 }, true))
 check("stopped note", (O.Line(2 * H, { got = 5, cost = 30, stopped = true }) or ""):find("cash ran out") ~= nil)
 
+-- ---------- simulated time passed to inc (t0) ----------
+do
+	local seen = {}
+	O.Run({ cash = 0 }, 3 * H, { t0 = NOW - 3 * H, inc = function(_, t)
+		table.insert(seen, t)
+		return 0
+	end })
+	check("inc gets each hour's simulated time", #seen == 3 and seen[1] == NOW - 3 * H and seen[3] == NOW - H, #seen)
+	local nt = "x"
+	O.Run({ cash = 0 }, H, { inc = function(_, t)
+		nt = t
+		return 0
+	end })
+	check("no t0: inc gets nil (now)", nt == nil)
+end
+
+do -- wave 6: the vehicle / Auto-line hook (web alRun) runs once per simulated hour with that hour's start time
+	local calls = {}
+	local s = { cash = 100 }
+	O.Run(s, 3.5 * 3600, { t0 = 1000, fleet = function(_, h, t)
+		table.insert(calls, { h, t })
+	end })
+	check("fleet hook per hour", #calls == 4 and calls[1][2] == 1000 and calls[2][2] == 4600 and math.abs(calls[4][1] - 0.5) < 1e-9)
+	local n = 0
+	O.Run({ cash = 100 }, 3600, { fleet = function()
+		n += 1
+	end })
+	check("fleet hook needs t0", n == 0)
+end
+
 print(("test_offline: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_offline failed")

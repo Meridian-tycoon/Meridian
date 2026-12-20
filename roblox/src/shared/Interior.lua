@@ -24,6 +24,7 @@ local function controls(on)
 	end)
 end
 
+I.CUSTOM = {} -- key -> function(s) return model, spawn end
 I.NAMES = { hq = "Hq", pres = "Pres", lc = "Lc", bunker = "Bunker" }
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -116,7 +117,7 @@ I.SPOTS = {
 		{ 0, 0, 9, "🖥 Use the central computer", "desk:hq:logi" },
 		{ -14.3, 0, 8.5, "🛒 Open the warehouse shop", "desk:hq:depots" },
 		{ 10, 0, 12.5, "👔 Staff office: hire staff", "desk:hq:staff" },
-		{ 16.1, 0, 13.5, "📋 Take a forklift job", "desk:freight" },
+		{ 16.1, 0, 13.5, "📋 Take a forklift job", "lcjob" },
 		{ 0, 0, 23.2, "🚪 Leave the building", "exit" },
 	},
 	bunker = {
@@ -242,15 +243,35 @@ function I.Build(key)
 	return model, ORIGIN + Vector3.new(D.spawn[1], 0, D.spawn[3]), D
 end
 
-function I.Active()
+-- The military base (BaseView) counts as a room for the client's checks (HUD hidden, globe camera paused, sounds);
+-- Enter("base", s) and Exit() pass through to it. InRoom is true only inside one of the rooms above.
+local baseMod = nil
+local function base()
+	baseMod = baseMod or require(script.Parent:WaitForChild("BaseView"))
+	return baseMod
+end
+-- the open room's model (LcRacks draws the rack stock beside it)
+function I.Model()
+	return cur and cur.model or nil
+end
+function I.InRoom()
 	return cur ~= nil
 end
+function I.Active()
+	return cur ~= nil or base().Active()
+end
 function I.Key()
-	return cur and cur.key
+	return cur and cur.key or (base().Active() and "base" or nil)
 end
 
 -- enter: build the room, move the character in, normal follow camera
-function I.Enter(key)
+function I.Enter(key, s)
+	if key == "base" then
+		return base().Enter(s) -- refuses while one of the rooms above is open
+	end
+	if base().Active() then
+		return false, "Leave the base first"
+	end
 	if cur then
 		I.Exit()
 	end
@@ -261,7 +282,15 @@ function I.Enter(key)
 	if not (hrp and hum) then
 		return false, "Your character hasn't loaded yet. Try again in a moment"
 	end
-	local model, spawn = I.Build(key)
+	local model, spawn
+	if I.CUSTOM[key] then -- rooms drawn from the save (Shared/SmStore.lua: the walk-in supermarket)
+		model, spawn = I.CUSTOM[key](s)
+		if not model then
+			return false, "Open a supermarket here first"
+		end
+	else
+		model, spawn = I.Build(key)
+	end
 	model.Parent = workspace
 	if key == "lc" then
 		-- walking workers, forklifts and the manager (web warehouse life)
@@ -290,19 +319,49 @@ function I.Enter(key)
 	if hum.WalkSpeed < 8 then
 		hum.WalkSpeed = 16
 	end
+	cur.ws = hum.WalkSpeed
+	if key == "lc" then -- web LCVEH: the vehicle you ride sets the speed in the center
+		I.SyncRide(s)
+	end
 	cam.CameraType = Enum.CameraType.Custom
 	cam.CameraSubject = hum
 	controls(true)
 	return true
 end
 
+-- re-apply the ridden vehicle's speed (Enter, and every state render while inside the center); cheap, writes only on change
+function I.SyncRide(s)
+	if not (cur and cur.key == "lc" and cur.ws) then
+		return
+	end
+	local ch = Players.LocalPlayer.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		return
+	end
+	local okR, sp = pcall(function()
+		return require(script.Parent:WaitForChild("LogiCenter")).RideSp(s, I.lcCity)
+	end)
+	local ws = cur.ws * (okR and tonumber(sp) or 1)
+	if hum.WalkSpeed ~= ws then
+		hum.WalkSpeed = ws
+	end
+end
+
 function I.Exit()
 	if not cur then
+		if base().Active() then
+			base().Exit()
+		end
 		return
 	end
 	local c = cur
 	cur = nil
 	local plr = Players.LocalPlayer
+	local hum0 = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+	if hum0 and c.ws then
+		hum0.WalkSpeed = c.ws
+	end
 	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
 	if hrp then
 		hrp.AssemblyLinearVelocity = Vector3.zero

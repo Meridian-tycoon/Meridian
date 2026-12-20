@@ -153,6 +153,22 @@ do
 	base.pat = 0
 end
 
+-- 2b. dev-only batteries (web adOk in adCover): THAAD/GMD roll only for the dev account (dev flag or s.devp)
+do
+	local s = leader()
+	local m = A.ADSt(s)
+	m.ad[tostring(ci)] = { thd = 1, gmd = 2 }
+	m.adc = 5
+	check("THAAD in a non-dev save: no cover", A.ADCover(s, "nuke", ci) == 0)
+	check("GMD in a non-dev save: no cover", A.ADCover(s, "icbm", ci) == 0)
+	check("non-dev ADRoll uses no charge", A.ADRoll(s, "icbm", ci, 0) == false and m.adc == 5)
+	check("THAAD for the dev flag", near(A.ADCover(s, "nuke", ci, true), 0.3))
+	check("GMD for the dev flag", near(A.ADCover(s, "icbm", ci, true), 1 - 0.75 ^ 2))
+	check("dev ADRoll hits", A.ADRoll(s, "icbm", ci, 0, true) == true and m.adc == 4)
+	s.devp = true
+	check("THAAD via s.devp", near(A.ADCover(s, "nuke", ci), 0.3))
+end
+
 -- 3. ADRoll: one charge per attempt, stats counted; no charge used when nothing covers the city or none are left
 do
 	local s = leader()
@@ -189,6 +205,11 @@ do
 	local s = leader({ bunk = { lv = 2 } })
 	check("bunker shoots a missile down", A.Intercept(s, "msl", ci, false, 0.5) == "bunk")
 	check("bunker misses at 0.7", A.Intercept(s, "msl", ci, false, 0.7) == nil)
+	check("interception remembered for the globe ring (m.icpt)", type(s.pol.mil.icpt) == "table" and #s.pol.mil.icpt >= 1 and s.pol.mil.icpt[#s.pol.mil.icpt].city == ci)
+	for _ = 1, 12 do
+		A.Intercept(s, "msl", ci, false, 0.5)
+	end
+	check("icpt list capped at 8", #s.pol.mil.icpt == 8, #s.pol.mil.icpt)
 	check("bunker ignores cluster", A.Intercept(s, "clu", ci, false, 0.1) == nil)
 	-- batteries roll first and use the charge
 	local m = A.ADSt(s)
@@ -238,9 +259,23 @@ do
 end
 
 -- 7. wpnLand (enemy strike on your cities) goes through Army.Intercept with the web log line
-check("wpnLand calls Intercept", armySrc:find("local by = A%.Intercept%(s, k, ci%)") ~= nil)
+check("wpnLand calls Intercept", armySrc:find("local by = A%.Intercept%(s, k, ci, A%.hourDev == true%)") ~= nil)
+check("A.Hour takes the server dev flag", armySrc:find("function A.Hour(s, log, dev)", 1, true) ~= nil and armySrc:find("A.hourDev = dev == true", 1, true) ~= nil)
 check("wpnLand intercept text", armySrc:find('"🛡 %s intercepted over %s%s"', 1, true) ~= nil)
 
+do -- web scyGuard: a parked God's Scythe blocks strikes on that country (own save or another server's directory entry)
+	local now = os.time()
+	check("no park, no guard", Deep.ScyGuard(home, {}, now, nil) == false)
+	local mine = { scy = { on = true, till = now + 999, pk = home } }
+	check("own parked Scythe guards", Deep.ScyGuard(home, mine, now) == true and Deep.ScyGuard(Data.Cities[abroad].country, mine, now) == false)
+	mine.scy.till = now - 1
+	check("Scythe out of orbit: no guard", Deep.ScyGuard(home, mine, now) == false)
+	Mods.Commons = { dir = { [5] = { pk = home, pt = clock + 999 } } }
+	check("directory Scythe blocks an AI strike", A.Intercept({}, "msl", ci, false, 0.99) == "scy")
+	Mods.Commons.dir[5].pt = clock - 1
+	check("expired directory park ignored", A.Intercept({}, "msl", ci, false, 0.99) == nil)
+	Mods.Commons = nil
+end
 print(("airdef: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

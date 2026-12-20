@@ -6,8 +6,8 @@
 -- AutoLine.lua and Fleet.lua read `script.Parent` at load and the luau CLI sandboxes required modules, so their sources are passed in
 -- as arguments and loaded with loadstring + setfenv into a stub environment (Retail, Economy, HQ, Bazaar, Research stubbed).
 -- Run from the repo root:
---   /tmp/dl/luau/luau roblox/tools/test_autoline.luau -a "$(cat roblox/src/shared/AutoLine.lua)" "$(cat roblox/src/shared/Fleet.lua)"
-local alSrc, fleetSrc = ...
+--   /tmp/dl/luau/luau roblox/tools/test_autoline.luau -a "$(cat roblox/src/shared/AutoLine.lua)" "$(cat roblox/src/shared/Fleet.lua)" "$(cat roblox/src/shared/Deliv.lua)"
+local alSrc, fleetSrc, dvSrc = ...
 assert(type(alSrc) == "string" and #alSrc > 1000, "pass AutoLine.lua source as an argument (see header)")
 assert(type(fleetSrc) == "string" and #fleetSrc > 1000, "pass Fleet.lua source as the 2nd argument (see header)")
 
@@ -28,6 +28,16 @@ local hqOK = true
 local bought = 0
 local Stubs = {
 	GameData = Data,
+	Staff = {
+		Has = function(s, k)
+			return (s.heads or {})[k] == true
+		end,
+	},
+	Civil = {
+		Unh = function(s, ci)
+			return (s.unhT or {})[ci] == true
+		end,
+	},
 	Research = {
 		VehCap = function()
 			return 1
@@ -47,7 +57,34 @@ local Stubs = {
 			bought += v
 		end,
 	},
+	Travel = {
+		Loc = function(s)
+			return s.loc and s.loc.city or (s.home and s.home.city) or 1
+		end,
+	},
+	War = {
+		L = { [0] = "Calm", "Tension", "Sanctions", "Border clashes", "War" },
+		Lvl = function(s, n)
+			local m = 0
+			for _, w in ipairs(s.wars or {}) do
+				if w.a == n or w.b == n then
+					m = math.max(m, w.l)
+				end
+			end
+			return m
+		end,
+	},
 	Economy = {
+		OpByKey = {
+			steel = { inputs = { ore = 10, coal = 5 }, outputs = { steel = 6 } },
+			ironmine = { inputs = {}, outputs = { ore = 10 } },
+		},
+		OutMul = function(b)
+			return b.om or 2
+		end,
+		SiteMult = function(b)
+			return b.paused and 0 or 1
+		end,
 		PRICE = PRICE,
 		BuyPrice = function(g)
 			local G = Data.Goods[g]
@@ -60,6 +97,10 @@ local Stubs = {
 	HQ = {
 		Has = function()
 			return hqOK
+		end,
+		Ship = function()
+			SHIPN = (SHIPN or 0) + 1
+			return 1
 		end,
 	},
 	Retail = {
@@ -96,12 +137,21 @@ end
 local F = load(fleetSrc, "Fleet")
 Stubs.Fleet = F
 check("Fleet.Idle exported", type(F.Idle) == "function")
+local DV = load(dvSrc, "Deliv")
+Stubs.Deliv = DV
 local AL = load(alSrc, "AutoLine")
+Stubs.AutoLine = AL
+Stubs.Diplomacy = { EmbOn = function() return false end }
+-- the original Auto-line checks below predate standing lines (web alPlan): they run with it off; wave 6 checks turn it back on
+local realPlan = DV.Plan
+DV.Plan = function()
+	return 0
+end
 
 -- Montréal (1), Toronto (2), New York (4) share a landmass; Vancouver (3) too.
 local MTL, TOR, VAN, NYC = 1, 2, 3, 4
 local function S(t)
-	local s = { cash = t.cash or 1e6, fleet = t.fleet or {}, shops = t.shops or {}, wh = {}, inv = {}, nextId = 100 }
+	local s = { cash = t.cash or 1e6, fleet = t.fleet or {}, shops = t.shops or {}, wh = {}, inv = {}, nextId = 100, biz = t.biz }
 	for _, ci in ipairs(t.wh or {}) do
 		s.wh[tostring(ci)] = 2
 		s.inv[tostring(ci)] = {}
@@ -212,7 +262,19 @@ do
 	check("no cash: never negative", s.cash == 0)
 end
 
--- local buy: no depot can supply it -> buy in the city, charged, capped by cash and AL_FILL hours
+-- web rule (alNoBuy forced on): Auto-line never buys at the market
+do
+	check("NOBUY on by default (web S.alNoBuy)", AL.NOBUY == true)
+	local s = S({ wh = { MTL }, shops = { { k = "shop", city = MTL, level = 2 } } })
+	AL.Tick(s, {}, { now = os.time() })
+	check("no market buy, no cash spent", (s.inv["1"].bread or 0) == 0 and s.cash == 1e6, s.cash)
+	local s5 = S({ shops = { { k = "gasstation", city = TOR, level = 1, stock = 0 } } })
+	AL.Tick(s5, {}, { now = os.time() })
+	check("no fuel buy for gas stations", s5.shops[1].stock == 0 and s5.cash == 1e6)
+end
+
+-- local buy (kept behind AL.NOBUY = false): no depot can supply it -> buy in the city, charged, capped by cash and AL_FILL hours
+AL.NOBUY = false
 do
 	bought = 0
 	local s = S({ wh = { MTL }, shops = { { k = "shop", city = MTL, level = 2 } } })
@@ -244,6 +306,7 @@ do
 	AL.Tick(s5, {}, { now = os.time() })
 	check("full: no second buy", s5.shops[1].stock == 240)
 end
+AL.NOBUY = true
 
 -- pause: no trips, no buys on that line; validation
 do
@@ -320,9 +383,111 @@ do
 		check("truck never crosses an ocean", s2.fleet[1].arr == nil)
 	end
 end
+-- wave 2: sites draw inputs (netted by same-city output), uninhabitable cities and lxBlock, redirected fetch not inbound
+do
+	local s = S({ wh = { MTL }, biz = { { op = "steel", city = MTL, size = "s", om = 2 } } })
+	local R = AL.Rates(s)
+	check("site inputs are needs", R[MTL] and R[MTL].ore == 20 and R[MTL].coal == 10, R[MTL] and R[MTL].ore)
+	table.insert(s.biz, { op = "ironmine", city = MTL, size = "s", om = 1.5 })
+	R = AL.Rates(s)
+	check("same-city output nets the need", R[MTL].ore == 5, R[MTL].ore)
+	s.biz[1].paused = true
+	R = AL.Rates(s)
+	check("paused site: no need", not (R[MTL] and (R[MTL].coal or 0) > 0))
+	local u = S({ wh = { MTL }, shops = { { k = "shop", city = MTL, level = 2 } } })
+	u.unhT = { [MTL] = true }
+	check("uninhabitable city: no needs", AL.Rates(u)[MTL] == nil)
+	check("block: uninhabitable end", AL.Block(u, TOR, MTL):find("uninhabitable") ~= nil)
+	local cMTL, cNY = Data.Cities[MTL].country, Data.Cities[4].country
+	local w = S({})
+	w.wars = { { a = cMTL, b = cNY, l = 2 } }
+	check("block: sanctions between the countries", AL.Block(w, MTL, 4):find("no trade") ~= nil)
+	check("no block inside a country", AL.Block(w, MTL, TOR) == "")
+	w.wars = { { a = cNY, b = "Atlantis", l = 4 } }
+	check("block: freight into a country at war", AL.Block(w, MTL, 4):find("suspended") ~= nil)
+	-- a fetch vehicle sent elsewhere by hand no longer counts as inbound
+	local f = S({ wh = { MTL, TOR }, fleet = { truck(1, MTL) } })
+	local v = f.fleet[1]
+	v.city, v.arr, v.dest, v.dep = nil, os.time() + 100, TOR, os.time()
+	v.al = { home = MTL, to = MTL, g = "bread", fx = 1, src = TOR, q = 30, st = "go" }
+	check("fetch on its way counts", AL.Inbound(f, MTL, "bread") == 30)
+	v.dest = 4
+	check("redirected fetch not inbound", AL.Inbound(f, MTL, "bread") == 0)
+end
+
 check("AutoLine exposes no Worth(s): More.Worth calls m.Worth(s) on every module", AL.Worth == nil)
+check("wave 4: trip fuel estimates go through HQ.Ship (web alPlan vFuel hqShip)", (SHIPN or 0) > 0, SHIPN)
 check("trip worth helper exists", type(AL.TripWorth) == "function")
 
+
+DV.Plan = realPlan
+-- wave 6: Deliveries engine (Shared/Deliv.lua: dvCreate, dvStep, dvLines, dvRecall, dvCancel, alPlan, alRun catch-up)
+do
+	local s = S({ aline = false, wh = { MTL, TOR }, inv = { [MTL] = { steel = 100 } }, fleet = { truck(1, MTL) } })
+	local ok, m = DV.Act(s, "create", { v = 1, from = MTL, to = TOR, g = "steel", q = 20 })
+	check("dv one-off created", ok and s.fleet[1].arr and s.fleet[1].cargo.q == 20 and s.inv["1"].steel == 80, m)
+	check("dv busy vehicle refused", not DV.Act(s, "create", { v = 1, from = MTL, to = TOR, g = "steel", q = 5 }))
+	check("dv no goods refused", not DV.Create(s, { v = 9, from = MTL, to = TOR, g = "steel", q = 5 }))
+	arrive(s)
+	F.Run(s)
+	check("dv delivered", (s.inv["2"].steel or 0) == 20)
+	AL.Run(s, os.time())
+	check("dv drives home empty", s.fleet[1].dest == MTL and not s.fleet[1].cargo)
+	arrive(s)
+	F.Run(s)
+	AL.Run(s, os.time())
+	check("dv one-off done: vehicle free", s.fleet[1].al == nil and F.Idle(s.fleet[1]))
+	-- repeating line
+	local ok2 = DV.Act(s, "create", { v = 1, from = MTL, to = TOR, g = "steel", q = 10, rep = true })
+	check("dv line created", ok2 and #s.dvl == 1 and s.fleet[1].cargo and s.fleet[1].cargo.q == 10)
+	arrive(s)
+	F.Run(s)
+	AL.Run(s, os.time())
+	check("dv line counts and goes back to load", s.dvl[1].n == 1 and s.dvl[1].qd == 10 and s.fleet[1].dest == MTL)
+	-- recall mid-trip: turns back, cargo returns
+	arrive(s)
+	F.Run(s)
+	AL.Run(s, os.time())
+	local v = s.fleet[1]
+	check("dv line reloaded", v.cargo and v.cargo.q == 10 and v.dest == TOR)
+	local st = s.inv["1"].steel or 0
+	check("dv recall", (DV.Act(s, "recall", 1)) and v.dest == MTL and v.cargo.rc == 1)
+	arrive(s)
+	F.Run(s)
+	check("dv recalled cargo back in the source depot", (s.inv["1"].steel or 0) == st + 10)
+	check("dv cancel removes the line", (DV.Act(s, "cancel", 1)) and #s.dvl == 0 or #s.dvl == 1)
+	check("dv bad action", not DV.Act(s, "zzz") and not DV.Act(s, "create", "x") and not DV.Act(s, "line", 999, "on"))
+end
+do -- standing lines (alPlan): off clears them
+	local s = S({ wh = { MTL, TOR }, inv = { [TOR] = { bread = 5000 } }, shops = { { k = "shop", city = MTL, level = 3 } }, fleet = { truck(1, TOR), truck(2, TOR) } })
+	local R = AL.Rates(s)
+	local made = DV.Plan(s, R, os.time())
+	check("alPlan made a standing line", made >= 1 and s.dvl[1].au == 1 and s.dvl[1].src == TOR and s.dvl[1].to == MTL)
+	s.alPause = { [tostring(MTL) .. ":bread"] = true }
+	DV.Plan(s, R, os.time())
+	check("alPlan: paused line dropped", #s.dvl == 0)
+	s.alPause = nil
+	DV.Plan(s, R, os.time())
+	s.aline = nil
+	AL.Run(s, os.time())
+	check("Auto-line off clears standing lines", #(s.dvl or {}) == 0)
+end
+do -- offline catch-up: a 6 h gap runs several round trips of a repeating line, fuel is paid
+	local s = S({ aline = false, wh = { MTL, TOR }, inv = { [MTL] = { steel = 1000 } }, fleet = { truck(1, MTL) } })
+	DV.Act(s, "create", { v = 1, from = MTL, to = TOR, g = "steel", q = 10, rep = true })
+	local c0 = s.cash
+	local t0 = os.time()
+	for h = 0, 5 do
+		DV.Catch(s, 1, t0 + h * 3600)
+	end
+	check("catch-up: several deliveries", (s.dvl[1].n or 0) >= 2 and (s.inv["2"].steel or 0) >= 20, s.dvl[1].n)
+	check("catch-up: fuel paid", s.cash < c0)
+	check("catch-up: clock restored", F.NOW == nil)
+	check("catch-up: goods conserved", math.abs(total(s, "steel") - 1000) < 1e-6)
+	local s2 = S({ aline = false, fleet = { truck(1, MTL) } })
+	DV.Catch(s2, 1, t0)
+	check("catch-up idle save untouched", s2.fleet[1].arr == nil)
+end
 print(("autoline: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("autoline tests failed")

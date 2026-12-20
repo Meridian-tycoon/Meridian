@@ -98,7 +98,9 @@ function Life.UniCity(c)
 end
 -- Why a course can't be bought here (nil = can buy).
 function Life.EduBlock(e, s, c)
-	if Life.HasEdu(s, e.key) then
+	if s.jail and (tonumber(s.jail["until"]) or 0) > os.time() then
+		return "Not from prison" -- web enroll 2065
+	elseif Life.HasEdu(s, e.key) then
 		return "Already earned"
 	elseif e.req ~= "" and not Life.HasEdu(s, e.req) then
 		return "Needs " .. Life.EduByKey[e.req].name .. "."
@@ -133,10 +135,38 @@ function Life.JobsIn(cityIndex)
 	end
 	return out
 end
--- Money per real hour from your job minus rent (like lifeIncome()).
-function Life.Income(s)
+-- web lifeIncome (1921): wages only while you are in the job's city and not on a trip (or in prison). at = the time being
+-- simulated (offline catch-up; default now): a trip whose arrival is <= at counts as landed in trip.to (web accrue runs runTrip first).
+function Life.Here(s, at)
+	local t = s.trip
+	if t and (t.arr or math.huge) <= (at or os.time()) then
+		return t.to, nil
+	end
+	return s.loc and s.loc.city or (s.home and s.home.city) or (s.shops and s.shops[1] and s.shops[1].city) or (s.biz and s.biz[1] and s.biz[1].city) or 1, t
+end
+function Life.AtWork(s, at)
+	local here, trip = Life.Here(s, at)
+	return s.job ~= nil and not (s.jail and s.jail["until"] > (at or os.time())) and not trip and here == s.job.city
+end
+-- Phone line when you have a job but earn nothing because you are elsewhere (nil when at work or no job)
+function Life.AwayLine(s)
+	if not s.job or Life.AtWork(s) then
+		return nil
+	end
+	local here, trip = Life.Here(s)
+	local jc = Data.Cities[s.job.city] and Data.Cities[s.job.city].name or "?"
+	if s.jail and s.jail["until"] > os.time() then
+		return "You're not at work: you're in prison. No wages until you're out."
+	end
+	if trip then
+		return ("You're not at work: you're travelling to %s, your job is in %s. No wages until you're back."):format(Data.Cities[trip.to] and Data.Cities[trip.to].name or "?", jc)
+	end
+	return ("You're not at work: you're in %s, your job is in %s. Travel back to earn wages."):format(Data.Cities[here] and Data.Cities[here].name or "?", jc)
+end
+-- Money per real hour from your job minus rent (like lifeIncome()). at: see AtWork.
+function Life.Income(s, at)
 	local v = 0
-	if s.job and not (s.jail and s.jail["until"] > os.time()) then
+	if Life.AtWork(s, at) then
 		v += Life.Wage(Life.JobByKey[s.job.k], Data.Cities[s.job.city]) * Life.WageMult(s) * Life.RankMult(s) * require(script.Parent:WaitForChild("Personal")).HappyMult(s) * require(script.Parent:WaitForChild("Gov")).JobLaw(s, Data.Cities[s.job.city])
 	end
 	if s.home and not s.home.own then

@@ -9,7 +9,7 @@ local Life = require(script.Parent:WaitForChild("Life"))
 local Bank = {}
 local HR = 3600
 local function now()
-	return os.time()
+	return Bank.NOW or os.time() -- Bank.NOW: the simulated hour during the offline catch-up (Shared/Offline.lua)
 end
 local function hrsAgo(t)
 	return (now() - t) / HR
@@ -39,7 +39,7 @@ function Bank.BizAssets(s)
 	local a = 0
 	local Retail = require(script.Parent:WaitForChild("Retail"))
 	for _, x in ipairs(s.shops or {}) do
-		a += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) / 0.75
+		a += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1, x.ls) / 0.75
 	end
 	for _, b in ipairs(s.biz or {}) do
 		local op, c = Economy.OpByKey[b.op], Data.Cities[b.city]
@@ -291,8 +291,11 @@ end
 function Bank.Hour(s)
 	local b, log = Bank.State(s), {}
 	local cred = require(script.Parent:WaitForChild("Staff")).CredK(s) -- web cfoCredK
+	local St = require(script.Parent:WaitForChild("Staff"))
 	for _, l in ipairs(b.loans) do
-		l.bal *= 1 + Bank.RateNow(s, l)
+		local rn = Bank.RateNow(s, l)
+		if St.Sav then St.Sav(s, "cfo", l.bal * ((tonumber(l.rate) or 0) - rn)) end -- web ofSav("cfo", bal x rate x (1 - cut))
+		l.bal *= 1 + rn
 		local due = math.min(l.pay, l.bal)
 		if s.cash >= due then
 			s.cash -= due

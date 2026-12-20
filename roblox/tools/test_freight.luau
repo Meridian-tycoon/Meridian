@@ -44,7 +44,11 @@ local Research = {
 	Wh = function() return 1 end,
 }
 local Retail = { RIVALS = { { n = "Carrier One" }, { n = "Carrier Two" } } }
+function Retail.RivalFee() end -- wave 16 (rule tested in test_sites.luau)
 local Shared = { WaitForChild = function(_, n) return n end }
+local Staff = { Has = function(s, k) return (s.heads or {})[k] == true end }
+local Civil = { Unh = function(s, ci) return (s.unhT or {})[ci] == true end }
+local HQs = { Ship = function() return 1 end }
 local function load(src, name, mods)
 	local env = setmetatable({ script = { Parent = Shared }, os = fakeOs, math = fakeMath }, { __index = getfenv(1) })
 	env.require = function(n)
@@ -56,8 +60,8 @@ local function load(src, name, mods)
 	setfenv(f, env)
 	return f()
 end
-local F = load(fleetSrc, "Fleet", { GameData = Data, Research = Research })
-local F2 = load(fleetSrc, "Fleet2", { GameData = Data, Research = Research }) -- a second server
+local F = load(fleetSrc, "Fleet", { GameData = Data, Research = Research, Staff = Staff, Civil = Civil, HQ = HQs })
+local F2 = load(fleetSrc, "Fleet2", { GameData = Data, Research = Research, Staff = Staff, Civil = Civil, HQ = HQs }) -- a second server
 local L = load(logiSrc, "Logistics", { GameData = Data, Research = Research, Retail = Retail, Fleet = F })
 
 for _, n in ipairs({ "FuelWalk", "FuelM", "FX", "Tier", "HireM", "SlotCap", "Upkeep", "Fee", "Wear", "Ton", "Day", "Service", "ServiceAll" }) do
@@ -166,7 +170,7 @@ do
 	check("service all twice refused", not F.ServiceAll(s))
 end
 
--- ---------- daily upkeep: once a day, no back-charge, never below zero ----------
+-- ---------- daily upkeep: once per day crossed (web accrue runs fxDay per game hour, offline too), never below zero ----------
 do
 	local s = { cash = 1e6, fleet = { { id = 1, type = "truck", city = 1, paid = 60000, cond = 100 }, { id = 2, type = "ship", city = 1, paid = 12e6, cond = 0 } } }
 	check("old save: no back-charge on first tick", F.Day(s) == 0 and s.cash == 1e6)
@@ -178,7 +182,7 @@ do
 	clock += 3600 * 50
 	local c0 = s.cash
 	F.Day(s)
-	check("50 days offline: charged one day only", near(c0 - s.cash, want))
+	check("50 days offline: charged once per day (web accrue)", near(c0 - s.cash, 50 * want), c0 - s.cash)
 	s.cash = 1000
 	clock += 3600
 	F.Day(s)

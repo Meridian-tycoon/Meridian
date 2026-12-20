@@ -28,6 +28,9 @@ OB.C = {
 	cappBase = 4, cappRate = 0.006, cappCap = 20, cardBase = 0.10, cardPrem = 0.12, cmMin = -0.05, cmMax = 0.10, cmFair = 0.03,
 	cardLim = { 0.04, 0.20 }, cardMaxLim = { 25000, 100000, 500000 }, cardSpend = { 0.05, 0.35 }, cardMin = 0.03, cardMinAbs = 25, cardFull = 0.35,
 	cardMissMul = 1.3, cardMissDef = 3, cardIx = 0.012, phKeep = 24, atR = { 0.4, 0.5, 0.6, 0.75 },
+	-- web BANKCFG.hs (obHealth) and OBMGR.hire (hiring fee = 3 months' pay from your cash)
+	hs = { w = { loss = 25, late = 15, nd = 10, hi = 15, res = 20, emerg = 15 }, hsRk = 0.25, lossX = 2, lateMax = 0.15, ndMax = 0.05, hiOk = 0.15, hiMax = 0.6, emergMax = 0.25, eqLoss = 0.5, runCap = 22, negCap = 18 },
+	mgrHire = 3,
 	collCap = 100, collBase = 0.45, collRisk = 0.6, collShare = 0.6, collDecay = 0.65, collFee = 0.04, collFeeMin = 250, setPct = 0.3, setBonus = 0.3,
 }
 local C = OB.C
@@ -54,6 +57,23 @@ local function ph(s)
 	return C.econ[OB.Econ(s).ph] or C.econ[2]
 end
 OB.Ph = ph
+-- web OBNF / obNote: per-type pop-up switches (o.nf[k] = 0 mutes); every line is still kept in the bank log (o.blog, last 50)
+OB.NF = { { "def", "Defaults" }, { "run", "Bank runs" }, { "eco", "Economy changes" }, { "shk", "Corporate shocks" }, { "tier", "Tier ups" }, { "lo", "Low reserves" } }
+local function note(s, log, k, m)
+	local o = s.ob
+	if o then
+		o.blog = type(o.blog) == "table" and o.blog or {}
+		table.insert(o.blog, m)
+		while #o.blog > 50 do
+			table.remove(o.blog, 1)
+		end
+		if type(o.nf) == "table" and o.nf[k] == 0 then
+			return
+		end
+	end
+	table.insert(log, m)
+end
+OB.Note = note
 local function econMonth(s, log)
 	local E = OB.Econ(s)
 	E.m += 1
@@ -63,9 +83,15 @@ local function econMonth(s, log)
 		local p, b0 = C.econ[np], E.base
 		E.ph, E.left = np, rnd(p.dur)
 		E.base = math.clamp(p.cb == nil and E.base + (C.baseRate - E.base) * 0.5 or E.base + p.cb, C.baseMin, C.baseMax)
-		table.insert(log, ("Bank: economy enters %s. Central bank rate %.2f%% → %.2f%%"):format(p.n, b0 * 100, E.base * 100))
+		note(s, log, "eco", ("Bank: economy enters %s. Central bank rate %.2f%% → %.2f%%"):format(p.n, b0 * 100, E.base * 100))
 	end
 	E.mult = ph(s).def
+	-- web S.econ.h: base rate and phase each month (36 kept) for the Analytics base-rate chart
+	E.h = type(E.h) == "table" and E.h or {}
+	table.insert(E.h, { b = E.base, ph = E.ph })
+	while #E.h > 36 do
+		table.remove(E.h, 1)
+	end
 end
 local function T(o)
 	return C.tiers[o.tier]
@@ -237,6 +263,12 @@ function OB.Approve(o, id)
 end
 local function default(s, o, x, src, cm)
 	x.st = "defaulted"
+	-- web obDefault: the default log (o.dlog, last 50)
+	o.dlog = type(o.dlog) == "table" and o.dlog or {}
+	table.insert(o.dlog, { n = x.n, bal = math.floor((x.bal or 0) + 0.5), src = src or "loan", m = o.m, cr = x.cr, cid = x.cid })
+	while #o.dlog > 50 do
+		table.remove(o.dlog, 1)
+	end
 	if x.cid then
 		OB.PH((cm or custMap(o))[x.cid], "def")
 	end
@@ -332,6 +364,80 @@ function OB.CApprove(o, id)
 	end
 	return false, "Application gone"
 end
+-- web obCloseDep: pay the customer's deposit out of reserves, they leave, credit set to 300
+local function closeDep(o, cu)
+	if type(cu) ~= "table" or cu.rev then
+		return 0
+	end
+	local d = math.max(0, math.min(cu.dep or 0, o.deposits))
+	o.deposits -= d
+	o.reserves -= d
+	o.nc = math.max(0, o.nc - 1)
+	cu.dep, cu.cr, cu.risk, cu.rev = 0, 300, 1, true
+	return d
+end
+local function without(L, cid)
+	local keep, gone = {}, {}
+	for _, y in ipairs(L) do
+		table.insert(y.cid == cid and gone or keep, y)
+	end
+	return keep, gone
+end
+-- web obRevokeCust: default every loan and card of customer cid, drop their applications, close their deposit
+function OB.RevokeCust(s, o, cid)
+	local cu = custMap(o)[cid]
+	if not cu or cu.rev then
+		return 0, 0
+	end
+	local n, gone = 0, nil
+	o.loans, gone = without(o.loans, cid)
+	for _, y in ipairs(gone) do
+		default(s, o, y, "loan")
+		n += 1
+	end
+	o.cards, gone = without(o.cards, cid)
+	for _, y in ipairs(gone) do
+		default(s, o, y, "card")
+		n += 1
+	end
+	o.apps = without(o.apps, cid)
+	o.capps = without(o.capps, cid)
+	return n, closeDep(o, cu)
+end
+-- web obRevoke: cancel one loan (src "l") or card ("c"): it goes to collections and the customer's whole account is revoked
+function OB.Revoke(s, o, src, id, auto, log)
+	local x
+	for _, y in ipairs(src == "l" and o.loans or o.cards) do
+		if y.id == id then
+			x = y
+		end
+	end
+	if not x then
+		return 0
+	end
+	local n = x.cid and OB.RevokeCust(s, o, x.cid) or 0
+	if x.st ~= "defaulted" then -- customer not in the sample: default just this product
+		local keep = {}
+		for _, y in ipairs(src == "l" and o.loans or o.cards) do
+			if y ~= x then
+				table.insert(keep, y)
+			end
+		end
+		if src == "l" then
+			o.loans = keep
+		else
+			o.cards = keep
+		end
+		default(s, o, x, src == "l" and "loan" or "card")
+		n = math.max(1, n)
+	end
+	x.cr = 300
+	local t = ("%s %s's %s · account revoked, credit set to 300 (bad)%s"):format(auto and "Manager auto-cancelled" or "Cancelled", x.n, src == "l" and "loan" or "card", n > 1 and (" · %d products closed"):format(n) or "")
+	if log then
+		note(s, log, "def", "Bank: " .. t)
+	end
+	return n, t
+end
 local function cardMonth(s, o)
 	local ci, ix = 0, 0
 	local cm = custMap(o)
@@ -354,9 +460,9 @@ local function cardMonth(s, o)
 			c.miss += 1
 			c.st = "late"
 			OB.PH(cm[c.cid], "late")
-			if c.miss >= C.cardMissDef then
-				default(s, o, c, "card", cm)
-				gone = true
+			if c.miss >= C.cardMissDef and o.autoCut ~= 0 then
+				o.cut = o.cut or {}
+				table.insert(o.cut, { "c", c.id }) -- web obRevoke(auto), done once the month's loop is over
 			end
 		else
 			local pay = c.full and due or math.min(due, c.min + (due - c.min) * math.random() * (1 - c.risk) * 0.6)
@@ -382,8 +488,9 @@ local function loanMonth(s, o)
 			x.miss += 1
 			x.st = "late"
 			OB.PH(cm[x.cid], "late")
-			if x.miss >= C.missDef then
-				default(s, o, x, "loan", cm)
+			if x.miss >= C.missDef and o.autoCut ~= 0 then
+				o.cut = o.cut or {}
+				table.insert(o.cut, { "l", x.id })
 			end
 		else
 			OB.PH(cm[x.cid], "ok")
@@ -412,7 +519,7 @@ local function tierUp(o, log)
 	if nx and o.capital >= nx.req.cap and o.nc >= nx.req.cust and OB.LoanBal(o) >= nx.req.loans then
 		o.tier += 1
 		o.rep = math.min(100, o.rep + 5)
-		table.insert(log, ("Bank: %s is now a %s bank!"):format(o.name, nx.n))
+		note({ ob = o }, log, "tier", ("Bank: %s is now a %s bank!"):format(o.name, nx.n))
 	end
 end
 local function mgr(s, o, log)
@@ -546,7 +653,7 @@ function OB.Month(s, log)
 		o.deposits -= ro
 		o.reserves -= ro
 		if o.run == 0 then
-			table.insert(log, "Bank: the run on " .. o.name .. " is over")
+			note(s, log, "run", "Bank: the run on " .. o.name .. " is over")
 		end
 	else
 		local tgt = o.nc * t.avgDep * math.min(1.3, 0.7 + 0.3 * a) * E.dep
@@ -563,7 +670,7 @@ function OB.Month(s, log)
 		end
 		local x = (#cl > 0 and math.random() < 0.5) and cl[math.random(#cl)] or nil
 		if x and math.random() < math.min(1, x.risk * C.shockRisk) then
-			table.insert(log, ("Bank: %s defaulted on a %s corporate loan"):format(x.n, money(x.bal)))
+			note(s, log, "shk", ("Bank: %s defaulted on a %s corporate loan"):format(x.n, money(x.bal)))
 			default(s, o, x, "loan")
 			local keep = {}
 			for _, y in ipairs(o.loans) do
@@ -576,13 +683,18 @@ function OB.Month(s, log)
 			local v = o.deposits * (C.shockDep[1] + math.random() * (C.shockDep[2] - C.shockDep[1]))
 			o.deposits -= v
 			o.reserves -= v
-			table.insert(log, ("Bank: a corporate client pulled %s in deposits"):format(money(v)))
+			note(s, log, "shk", ("Bank: a corporate client pulled %s in deposits"):format(money(v)))
 		end
 	end
 	local ry = math.max(0, o.reserves) * b * C.yieldShare / 12
 	fix(o)
 	local li = loanMonth(s, o)
 	local ci, ix = cardMonth(s, o)
+	-- web autoCut (on unless o.autoCut == 0): 3 missed payments revoke the customer's whole account; off: they stay late
+	for _, k in ipairs(o.cut or {}) do
+		OB.Revoke(s, o, k[1], k[2], true, log)
+	end
+	o.cut = nil
 	local rc, cf = o.rcv, o.cfee
 	o.rcv, o.cfee = 0, 0
 	local inc = ry + li + ci + ix
@@ -611,13 +723,14 @@ function OB.Month(s, log)
 		- (p < -math.max(1e5, o.capital * C.bigLoss) and 3 or 0) - (o.run > 0 and 2 or 0) + ((rr >= C.reqRes and p > 0 and o.emerg == 0) and C.confUp or 0), 0, 100)
 	if o.run == 0 and o.deposits > 0 and (rr < C.runRR or o.reserves < 0) and o.rep < C.runRep and math.random() < C.runP then
 		o.run = rnd(C.runDur)
-		table.insert(log, "Bank: ⚠ bank run! Depositors are pulling money out of " .. o.name)
+		note(s, log, "run", "Bank: ⚠ bank run! Depositors are pulling money out of " .. o.name)
 	end
 	if (o.nd or 0) > 0 then
-		table.insert(log, ("Bank: %d loan%s defaulted at %s (%s written off)"):format(o.nd, o.nd > 1 and "s" or "", o.name, money(o.wo)))
+		note(s, log, "def", ("Bank: %d loan%s defaulted at %s (%s written off)"):format(o.nd, o.nd > 1 and "s" or "", o.name, money(o.wo)))
 	end
 	o.last = { p = p, inc = inc, exp = exp, add = add, lose = lose, li = li, wo = o.wo, ry = ry, sw = sw }
-	table.insert(o.hist, { m = o.m, p = math.floor(p), r = math.floor(o.reserves), dep = math.floor(o.deposits), c = o.nc })
+	-- d / recov: write-offs and collections recovered this month (web hist d, recov) for the Analytics sheet
+	table.insert(o.hist, { m = o.m, p = math.floor(p), r = math.floor(o.reserves), dep = math.floor(o.deposits), c = o.nc, d = math.floor((o.wo or 0) + 0.5), recov = math.floor((rc or 0) + 0.5) })
 	while #o.hist > C.histKeep do
 		table.remove(o.hist, 1)
 	end
@@ -625,6 +738,84 @@ function OB.Month(s, log)
 	if o.mgr then
 		mgr(s, o, log)
 	end
+end
+-- web obELoss / obHealth (BANKCFG.hs): expected monthly loss and a 0-100 health score with up to 3 reasons
+function OB.ELoss(s, o)
+	local v = 0
+	for _, x in ipairs(o.loans) do
+		v += x.bal * OB.Miss(s, x.risk, x.rate) / C.missDef
+	end
+	for _, c in ipairs(o.cards or {}) do
+		v += c.bal * math.min(0.9, OB.Miss(s, c.risk, c.rate) * C.cardMissMul) / C.cardMissDef
+	end
+	return v
+end
+function OB.Health(s)
+	local o, H = s.ob, C.hs
+	local W, b = H.w, OB.Econ(s).base
+	local function cl(v)
+		return math.max(0, math.min(1, v))
+	end
+	local pen = {}
+	local bl = math.min(0.9, OB.Miss(s, H.hsRk, b + H.hsRk * C.premRisk + C.lmFair)) / C.missDef
+	local bc = math.min(0.9, OB.Miss(s, H.hsRk, b + C.cardBase + C.cmFair + H.hsRk * C.cardPrem) * C.cardMissMul) / C.cardMissDef
+	local bk, base, late, nd, hi = 0, 0, 0, 0, 0
+	local function add(x, card)
+		local bal = math.max(0, x.bal or 0)
+		bk += bal
+		base += bal * (card and bc or bl)
+		if x.risk >= 0.55 then
+			hi += bal
+		end
+		if x.st == "late" then
+			late += bal / (card and C.cardMissMul or 1)
+			if x.miss >= (card and C.cardMissDef or C.missDef) - 1 then
+				nd += bal
+			end
+		end
+	end
+	for _, x in ipairs(o.loans) do
+		add(x, false)
+	end
+	for _, c in ipairs(o.cards or {}) do
+		add(c, true)
+	end
+	local function P(k, f, why)
+		local v = W[k] * cl(f)
+		if v >= 0.5 then
+			table.insert(pen, { v, why })
+		end
+		return v
+	end
+	local lost = 0
+	if bk > 0 then
+		local el, eq = OB.ELoss(s, o), OB.Equity(o)
+		local q = base > 0 and el / base or 1
+		local fq, fe = (q - 1) / H.lossX, eq > 0 and el * 12 / eq / H.eqLoss - 0.5 or 1
+		lost += P("loss", math.max(fq, fe), fq >= fe and ("expected losses %.1f× normal for your mix"):format(q) or eq > 0 and ("expected losses %d%% of equity a year"):format(math.floor(el * 12 / eq * 100 + 0.5)) or "expected losses with no equity")
+		lost += P("late", late / bk / H.lateMax, ("%d%% of book late"):format(math.floor(late / bk * 100 + 0.5)))
+		lost += P("nd", nd / bk / H.ndMax, ("%d%% one miss from default"):format(math.floor(nd / bk * 100 + 0.5)))
+		lost += P("hi", (hi / bk - H.hiOk) / (H.hiMax - H.hiOk), ("%d%% high-risk exposure"):format(math.floor(hi / bk * 100 + 0.5)))
+	end
+	local rr = OB.RR(o)
+	lost += P("res", o.reserves < 0 and 1 or (C.reqRes - rr) / C.reqRes, o.reserves < 0 and "negative reserves" or ("reserve ratio %.1f%% vs %d%% required"):format(math.floor(rr * 1000 + 0.5) / 10, C.reqRes * 100))
+	lost += P("emerg", o.emerg / math.max(1, o.deposits) / H.emergMax, "central-bank borrowing " .. money(o.emerg))
+	local sc = 100 - lost
+	if o.run > 0 then
+		sc = math.min(sc, H.runCap)
+		table.insert(pen, { 99, "bank run under way" })
+	end
+	if o.reserves < 0 then
+		sc = math.min(sc, H.negCap)
+	end
+	table.sort(pen, function(x, y)
+		return x[1] > y[1]
+	end)
+	local why = {}
+	for i = 1, math.min(3, #pen) do
+		why[i] = pen[i][2]
+	end
+	return { s = math.floor(math.max(0, math.min(100, sc)) + 0.5), why = why }
 end
 function OB.Tick(s, log)
 	local o = s.ob
@@ -788,17 +979,101 @@ function OB.Act(s, a, x, y, nw, cityName)
 		local g = OB.MgS(o)
 		g.r = g.r % 3 + 1
 		return true, ("Margin rate %d%% a year"):format(OB.MG.rates[g.r] * 100)
-	elseif a == "pwd" then
+	elseif a == "pwd" then -- web obPWd(v): part (x) or all (no x) of the profit account
+		local v = math.min(tonumber(x) or math.huge, o.pacct or 0)
+		if not (v >= 1) then
+			return false, "The profit account is empty"
+		end
+		o.pacct -= v
+		if o.pacct < 0.01 then
+			o.pacct = 0
+		end
+		s.cash += v
+		return true, ("Withdrew %s profit from %s"):format(money(v), o.name)
+	elseif a == "pback" then -- web obPBack: the whole profit account back into reserves
 		local v = o.pacct or 0
-		if v < 1 then
+		if not (v >= 1) then
 			return false, "The profit account is empty"
 		end
 		o.pacct = 0
+		o.reserves += v
+		o.capital = OB.Equity(o)
+		return true, ("Moved %s back into %s's reserves"):format(money(v), o.name)
+	elseif a == "psweep" then -- web obpsw: share of monthly profit swept to the profit account
+		local v = tonumber(x)
+		if v ~= 0 and v ~= 0.25 and v ~= 0.5 and v ~= 1 then
+			return false, "Unknown share"
+		end
+		o.psweep = v
+		return true, v > 0 and ("Sweeping %d%% of profit to the profit account"):format(v * 100) or "Profit sweep off"
+	elseif a == "pull" then -- web obPull: the founder borrows from reserves (owed capital)
+		local v = tonumber(x)
+		if not v or v ~= v or v <= 0 then
+			return false, "Bad amount"
+		end
+		if o.reserves < v then
+			return false, "Reserves only hold " .. money(o.reserves)
+		end
+		o.reserves -= v
 		s.cash += v
-		return true, ("Withdrew %s profit from %s"):format(money(v), o.name)
-	elseif a == "mgr" then
-		o.mgr = not o.mgr
-		return true, o.mgr and ("Manager hired (%s a month)"):format(money(C.mgrPay)) or "Manager let go"
+		o.owed = (o.owed or 0) + v
+		o.capital = OB.Equity(o)
+		return true, ("Withdrew %s from %s's reserves · you owe %s"):format(money(v), o.name, money(o.owed))
+	elseif a == "repay" then -- web obRepay
+		if not ((o.owed or 0) > 0) then
+			return false, "Nothing owed"
+		end
+		local v = math.min(o.owed, s.cash)
+		if v < 1 then
+			return false, "No cash to repay with"
+		end
+		s.cash -= v
+		o.reserves += v
+		o.owed = math.max(0, o.owed - v)
+		if o.owed < 0.01 then
+			o.owed = 0
+		end
+		o.capital = OB.Equity(o)
+		return true, ("Repaid %s to %s%s"):format(money(v), o.name, o.owed > 0 and (" · %s still owed"):format(money(o.owed)) or " · all paid back")
+	elseif a == "rev" then -- web obRevoke: x = "l" or "c", y = id
+		if x ~= "l" and x ~= "c" then
+			return false, "Unknown product"
+		end
+		local n, t = OB.Revoke(s, o, x, tonumber(y), false)
+		return n > 0, t or "Already closed"
+	elseif a == "revc" then -- web obRevokeCust: close a customer's account (deposit paid out of reserves)
+		local cu = custMap(o)[tonumber(x)]
+		if not cu or cu.rev then
+			return false, "Customer gone"
+		end
+		local n, d = OB.RevokeCust(s, o, cu.id)
+		return true, ("Closed %s's deposit account (%s paid out of reserves) · account revoked, credit set to 300%s"):format(cu.n, money(d), n > 0 and (" · %d loans/cards sent to Collect"):format(n) or "")
+	elseif a == "autocut" then -- web obauto
+		o.autoCut = (o.autoCut == 0) and 1 or 0
+		return true, o.autoCut == 0 and "Auto-cancel off: missed payments stay late" or "Auto-cancel on: 3 missed payments revoke the account"
+	elseif a == "nf" then -- web obnf
+		local ok = false
+		for _, k in ipairs(OB.NF) do
+			ok = ok or k[1] == x
+		end
+		if not ok then
+			return false, "Unknown alert"
+		end
+		o.nf = type(o.nf) == "table" and o.nf or {}
+		o.nf[x] = o.nf[x] == 0 and 1 or 0
+		return true, o.nf[x] == 0 and "Alert muted (still in the bank log)" or "Alert on"
+	elseif a == "mgr" then -- web obMgrSet: hiring fee = 3 months' pay from your cash; letting go is free
+		if o.mgr then
+			o.mgr = false
+			return true, "Bank manager let go"
+		end
+		local fee = C.mgrPay * C.mgrHire
+		if s.cash < fee then
+			return false, "Needs " .. money(fee) .. " to hire"
+		end
+		s.cash -= fee
+		o.mgr = true
+		return true, ("Bank manager hired (%s fee, %s a month)"):format(money(fee), money(C.mgrPay))
 	elseif a == "obmap" then
 		-- web obmap: 0 off, 1 match market, 2 keep customers; applied now and at the start of each month (needs a manager)
 		local v = tonumber(x)

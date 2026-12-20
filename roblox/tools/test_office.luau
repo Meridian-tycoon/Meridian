@@ -210,6 +210,33 @@ do
 		check("unknown site refused", not ok, m1)
 		local ok2, m2 = Off.Act(s, "mbase", sites[1].id, 0, false)
 		check("base sited", ok2 and s.mbase and s.mbase.cap == sites[1].cap and s.mbase.pl == 0 and s.cash == 1e12 - 500e6, m2)
+		do -- web mbaPlace: a spot picked on the globe {lat, lon}
+			Stubs.Rigs = { IsSea = function(la, lo)
+				return la == 45 and lo == -40
+			end }
+			local g = S(1e12, { pol = { r = 3, c = "Canada", appr = 50, cd = 0 } })
+			local okA, mA = Off.Act(g, "mbase", { lat = 45, lon = -40 }, 0, false)
+			check("globe pick: open sea", not okA and mA == "That's open sea: pick a spot on land", mA)
+			local okB, mB = Off.Act(g, "mbase", { lat = 39, lon = -100 }, 0, false)
+			check("globe pick: other country", not okB and mB == "That land is not in Canada", mB)
+			local near
+			for _, x in ipairs(sites) do
+				local cx = Data.Cities[x.ci]
+				for f = 0.05, 0.6, 0.05 do
+					local la, lo = cx.lat + (x.lat - cx.lat) * f, cx.lon + (x.lon - cx.lon) * f
+					local _, km = Off.Near(la, lo)
+					if not near and km < Off.MB.minKm and Off.InLand("Canada", la, lo) then
+						near = { lat = la, lon = lo }
+					end
+				end
+			end
+			local okC, mC = Off.Act(g, "mbase", near or { lat = 0, lon = 0 }, 0, false)
+			check("globe pick: too close to a city", not okC and tostring(mC):find("Too close to") ~= nil, mC)
+			check("globe pick: NaN refused", not Off.Act(g, "mbase", { lat = 0 / 0, lon = 1 }, 0, false))
+			local okD, mD = Off.Act(g, "mbase", { lat = sites[1].lat, lon = sites[1].lon }, 0, false)
+			check("globe pick: sited", okD and g.mbase and g.mbase.cap == sites[1].cap and g.mbase.km == sites[1].km and g.cash == 1e12 - 500e6, mD)
+			Stubs.Rigs = nil
+		end
 		local ok3 = Off.Act(s, "mbuild", "bar", 0, false)
 		check("no plot: build refused", not ok3)
 		local c0 = s.cash
@@ -243,6 +270,26 @@ do
 	end
 end
 
+-- wave 15: bigMove (web 7152): office holders' big purchases become public notes + story journal lines
+do
+	local j = {}
+	Stubs.Bazaar = { StNews = function(_, _, t) table.insert(j, t) end }
+	local s = { pol = { r = -1 } }
+	check("bigmove: no office, no note", Off.BigMove(s, "builds an offshore oil rig ($1B)", 1e9) == false)
+	s.pol = { r = 2, c = "France" }
+	check("bigmove: small buy skipped", Off.BigMove(s, "buys a pen", 1000) == false)
+	check("bigmove: under 3% of net worth skipped", Off.BigMove(s, "x", 1e6, false, 1e9) == false)
+	check("bigmove: note", Off.BigMove(s, "builds an offshore oil rig ($1B)", 1e9) == true and s.pol.notes[1].t == "Minister of France: builds an offshore oil rig ($1B)", s.pol.notes and s.pol.notes[1] and s.pol.notes[1].t)
+	check("bigmove: same note not repeated", Off.BigMove(s, "builds an offshore oil rig ($1B)", 1e9) == false and #s.pol.notes == 1)
+	for i = 1, 15 do
+		Off.BigMove(s, "move " .. i, 1, true)
+	end
+	check("bigmove: 12 kept, journal written", #s.pol.notes == 12 and #j == 16, #j)
+	s.pol.r = 3
+	Off.BigMove(s, "z", 1, true)
+	check("bigmove: Leader name without the crown", s.pol.notes[1].t == "Leader of France: z", s.pol.notes[1].t)
+	Stubs.Bazaar = nil
+end
 print(("office: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("office tests failed")

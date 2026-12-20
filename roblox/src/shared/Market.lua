@@ -2,11 +2,15 @@
 -- player on the server, like the web's shared world/mkt. Company and coin names are invented
 -- versions of the web list (same sector, start price and volatility): no real brands on Roblox.
 -- Daily candles (web mkdHist, mkdTick 6769, mkdClose 6770, mkdCandles; MKD chart): 65 closed days per asset plus today's live
--- candle, a back-filled 60-day history at server start, a day is 24 game days (24 real hours, web 24*DAYMS). Kept per server, like
--- the prices themselves: Roblox has no cross-server price store, so each server has its own prices and its own candles.
+-- candle, a day is 24 game days (24 real hours, web 24*DAYMS). Prices and candles are one market for every server through
+-- Shared/SharedMarket.lua (DataStore lease, like the web's world/mkt + world/mkh); the history is real days only. Only when the
+-- DataStore can't be reached does a server run its own market with a back-filled 60-day history, as before.
 -- RPL rally (web XRPB 6591, xrpBoomF, xrpBoomGo, xrpBoomStep): a 5-minute rally on Ripplet (the invented XRP), up to 1000x (~100 s
 -- up, ~55 s hold, ~140 s down), started when any government uses a WMD (Army.Wmd); a running rally is not restarted. It only moves
 -- the RPL price through the same multiplier as the web and ends back at the normal walk; holdings are worth what the price says.
+-- Deliberate Roblox difference (Mark 2026-12-18): Market.Step pulls each price back toward its start price p0 (Market.REV) instead
+-- of the web mktStep's +0.0002 log drift per step (~x5.6 a day). The web game's drift is unchanged: the web market only ticks while
+-- the master save is open, while the shared Roblox market runs 24/7 and is never reset, so the drift would run away there.
 local Market = {}
 Market.FEE = 0.01
 Market.LIM = { one = 5e9, all = 20e9, day = 1e9 }
@@ -55,23 +59,66 @@ for _, a in ipairs(A) do
 	Market.ByS[x.s] = x
 end
 
--- One market step (every 10 s on the web): small drift, noise, and rare ±4×vol shocks with news.
-function Market.Step(px, hist)
+-- One market step (every 10 s, web mktStep): noise and rare ±4×vol shocks with news, like the web, but with a pull back to the start
+-- price instead of the web's +0.0002 drift (Roblox only, Mark 2026-12-18). The web drift (about x5.6 a day) is harmless there, since
+-- the web market only ticks while the master save is open; the shared Roblox market (Shared/SharedMarket.lua) runs 24/7 and never
+-- resets, so the drift would run away. Each step adds k * ln(p0 / price) to the log price (Market.REV: k = max(k0, kv × vol), a
+-- half-life of about an hour for stocks, ~20-30 min for the wildest coins): at 1.3x p0 the pull is -0.0005 or more a step, well past
+-- the old +0.0002. News shocks keep their size (4 x vol) but lean against the gap (up with chance 0.5 + sk·ln(p0 / price), kept
+-- within 10-90%), so runs of same-way shocks can't carry a coin past ~3x. The long-run average sits a few % above p0.
+-- MK (optional): the world-event factor (evx.lf, WevStep) and the RPL rally factor (xb2.lf, RplStep) already in the price are left
+-- out of the pull, so a rally isn't pulled down while it runs.
+-- hist (optional): the 60-step sparkline lists.
+Market.REV = { k0 = 0.002, kv = 0.07, sk = 1 }
+-- web mktStep war drift by sector (war = tension() / 100 of the master world): above 20% defence and energy climb (+0.002 x war a
+-- step), travel falls (-0.003 x war), everything else slips (-0.0008 x war). Market.TENS is the master's world tension (0..100) set
+-- by Shared/WWar.lua from the shared "wars" doc; nil = unknown (no drift). With the Roblox pull to p0 a lasting drift settles at
+-- about drift / k in log price instead of running away.
+Market.TENS = nil
+function Market.WarDrift(a, tens)
+	local war = (tonumber(tens) or 0) / 100
+	if war <= 0.2 then
+		return 0
+	end
+	if a.sec == "defense" or a.sec == "energy" then
+		return 0.002 * war
+	elseif a.sec == "travel" then
+		return -0.003 * war
+	end
+	return -0.0008 * war
+end
+function Market.Step(px, hist, MK)
 	local news = {}
+	local ev, rb = MK and MK.evx, MK and MK.xb2
 	for _, a in ipairs(Market.ASSETS) do
 		local p = px[a.s] or a.p0
+		local base = a.p0
+		if type(ev) == "table" and a.t == "s" and ev.sec == a.sec and type(ev.lf) == "number" and ev.lf > 0 then
+			base *= ev.lf
+		end
+		if a.s == Market.XRPB.sym and type(rb) == "table" and not rb["end"] and type(rb.lf) == "number" and rb.lf > 0 then
+			base *= rb.lf
+		end
+		local dv = MK and MK.dv
+		if type(dv) == "table" and (dv.s == "*" or dv.s == a.s) and type(dv.lf) == "number" and dv.lf > 0 then
+			base *= dv.lf -- the dev event factor is left out of the pull, like the rally
+		end
+		local d = math.log(base / p) -- > 0 below the start price
 		local shock = 0
 		if math.random() < 0.004 then
-			shock = (math.random() < 0.5 and -1 or 1) * a.vol * 4
+			shock = (math.random() < math.clamp(0.5 + d * Market.REV.sk, 0.1, 0.9) and 1 or -1) * a.vol * 4
 		end
-		p = math.max(a.p0 * 0.05, p * math.exp(2.3e-7 + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
+		local k = math.max(Market.REV.k0, Market.REV.kv * a.vol)
+		p = math.max(a.p0 * 0.05, p * math.exp(k * d + Market.WarDrift(a, Market.TENS) + (math.random() - 0.5) * 2 * a.vol * 0.25 + shock))
 		px[a.s] = p
-		local h = hist[a.s] or {}
-		table.insert(h, p)
-		while #h > 60 do
-			table.remove(h, 1)
+		if hist then
+			local h = hist[a.s] or {}
+			table.insert(h, p)
+			while #h > 60 do
+				table.remove(h, 1)
+			end
+			hist[a.s] = h
 		end
-		hist[a.s] = h
 		if shock ~= 0 then
 			local good = { "strong earnings", "takeover rumours", "a big contract" }
 			local bad = { "a profit warning", "a lawsuit", "a data breach" }
@@ -85,7 +132,9 @@ Market.DKEEP, Market.DFILL = 65, 60
 function Market.DayOf(t)
 	return math.floor((t or os.time()) / 86400)
 end
--- web mkdHist: today's running candle (dd) and the closed days (dk), back-filled to 60 days from the asset's volatility
+-- web mkdHist: today's running candle (dd) and the closed days (dk), back-filled to 60 days from the asset's volatility.
+-- MK.noFill (the shared market, Shared/SharedMarket.lua): no back-fill, the closed days are only real ones (an empty list at first).
+-- The back-fill is only the fallback when the shared market can't be reached; SharedMarket never stores it.
 function Market.Hist(MK, rnd)
 	rnd = rnd or math.random
 	MK.dk, MK.dd, MK.open = MK.dk or {}, MK.dd or {}, MK.open or {}
@@ -96,10 +145,10 @@ function Market.Hist(MK, rnd)
 			MK.dd[a.s] = { o = op, h = math.max(px, op), l = math.min(px, op) }
 		end
 		local d = MK.dk[a.s]
-		if not d or #d < Market.DFILL then
+		if not d or (#d < Market.DFILL and not MK.noFill) then
 			d = d or {}
 			local c = #d > 0 and d[1].o or MK.dd[a.s].o
-			while #d < Market.DFILL do
+			while #d < Market.DFILL and not MK.noFill do
 				local o = math.max(a.p0 * 0.05, c / math.exp((rnd() - 0.5) * 2 * a.vol * 1.2))
 				local s1, s2 = math.exp(rnd() * a.vol * 0.6), math.exp(rnd() * a.vol * 0.6)
 				table.insert(d, 1, { o = o, h = math.max(o, c) * s1, l = math.min(o, c) / s2, c = c })
@@ -218,6 +267,38 @@ function Market.WevStep(MK, now, want)
 	end
 end
 
+-- web wwarStocks (WWCFG crash .15, safe .1, bounce .08): when the shared World War (Shared/WWar.lua sets Market.WW = {d0}) starts,
+-- stocks fall 15% and defence / energy rise 10%, once per war (MK.wwx = its d0, kept in the shared record); at the armistice the other
+-- stocks bounce 8%. The Roblox pull to p0 (Market.REV) then fades both, like any other shock.
+Market.WWCFG = { crash = 0.15, safe = 0.1, bounce = 0.08 }
+function Market.WwStep(MK, ww)
+	if ww == nil then
+		return false -- unknown (no good read of the shared doc yet): never treat as an armistice
+	end
+	local id = type(ww) == "table" and tonumber(ww.d0) or nil
+	local C = Market.WWCFG
+	local function ap(f, safe)
+		for _, a in ipairs(Market.ASSETS) do
+			if a.t == "s" then
+				local k = (a.sec == "defense" or a.sec == "energy") and safe or f
+				MK.px[a.s] = math.max(a.p0 * 0.05, (MK.px[a.s] or a.p0) * k)
+			end
+		end
+	end
+	if id and MK.wwx ~= id then
+		if MK.wwx == nil then
+			ap(1 - C.crash, 1 + C.safe)
+		end
+		MK.wwx = id
+		return true
+	elseif not id and MK.wwx ~= nil then
+		ap(1 + C.bounce, 1)
+		MK.wwx = nil
+		return true
+	end
+	return false
+end
+
 -- ===== RPL rally (web XRPB) =====
 Market.XRPB = { dur = 300, peak = 999, sym = "RPL" }
 -- web xrpBoomF: the price multiplier at now (1 outside the 5 minutes)
@@ -244,7 +325,9 @@ function Market.RplGo(MK, now, t0)
 	if t0 ~= t0 or t0 > now + 30 or now - t0 >= Market.XRPB.dur or Market.RplOn(MK, now) then
 		return false
 	end
-	MK.xb2 = { t0 = math.min(t0, now), lf = 1 }
+	t0 = math.min(t0, now)
+	-- web mkwAdopt: lf = the factor at adoption, so an adopted rally carries on from here instead of jumping the price to f at once
+	MK.xb2 = { t0 = t0, lf = Market.RplF({ t0 = t0 }, now) }
 	return true
 end
 -- web xrpBoomStep: the RPL price carries f / (last f); returns a news line when the rally ends
@@ -301,9 +384,12 @@ function Market.ChartUI(body, order, k)
 		U.ct = U.ct == "line" and "candle" or "line"
 		k.repaint()
 	end)
-	if #list < 2 then
+	if #list < 1 then
 		k.text(box, "No price history yet.", 12, T.muted, k.SANS, 3)
 		return
+	end
+	if #list <= n then -- the shared market keeps real days only, so a young market has fewer than n closed days
+		k.text(box, ("%d day%s of history so far: a new candle is added each day at 00:00 UTC."):format(#list, #list == 1 and "" or "s"), 11, T.muted, k.SANS, 4)
 	end
 	local lo, hi = math.huge, -math.huge
 	for _, x in ipairs(list) do
@@ -352,6 +438,84 @@ function Market.Room(st, sym, px, isDev)
 		return a[1] < b[1]
 	end)
 	return math.max(0, r[1][1]), r[1][2]
+end
+
+-- ===== Dev market event (web dvmF / dvmStep / dvmStop / data-dev dvgo) =====
+-- v = { t0, dur (s), d (1 boom / -1 crash), z (share: crash max 0.95, boom max 100 = +10000%), s ("*" or a symbol), lf }
+Market.DVM = { zc = 0.95, zb = 100, durMin = 60, durMax = 3600 }
+function Market.DvmF(v, now)
+	if type(v) ~= "table" or not tonumber(v.t0) or not tonumber(v.dur) or v.dur <= 0 then
+		return 1
+	end
+	local t = (now - v.t0) / v.dur
+	if t <= 0 or t >= 1 then
+		return 1
+	end
+	local function ease(x)
+		return x * x * (3 - 2 * x)
+	end
+	local sh = t < 0.2 and ease(t * 5) or t < 0.55 and 1 or ease((1 - t) / 0.45)
+	return v.d > 0 and 1 + v.z * sh or 1 - v.z * sh
+end
+local function dvSyms(v)
+	local o = {}
+	for _, a in ipairs(Market.ASSETS) do
+		if v.s == "*" or v.s == a.s then
+			table.insert(o, a.s)
+		end
+	end
+	return o
+end
+-- cleaned request from the client / record: d "b"|"c" or 1|-1, z in percent, minutes; nil when invalid
+function Market.DvmReq(d, sym, zPct, mins, now)
+	d = (d == "b" or d == 1) and 1 or (d == "c" or d == -1) and -1 or nil
+	zPct, mins = tonumber(zPct), tonumber(mins)
+	if not d or not zPct or not mins or zPct ~= zPct or mins ~= mins then
+		return nil
+	end
+	local ok = sym == "*"
+	for _, a in ipairs(Market.ASSETS) do
+		ok = ok or a.s == sym
+	end
+	if not ok then
+		return nil
+	end
+	local z = math.clamp(zPct / 100, 0.01, d > 0 and Market.DVM.zb or Market.DVM.zc)
+	return { t0 = now, dur = math.clamp(math.floor(mins * 60), Market.DVM.durMin, Market.DVM.durMax), d = d, z = z, s = sym, lf = 1 }
+end
+-- web dvmStep (runner only): applies the factor change since last step; returns a news line when it ends
+function Market.DvmStep(MK, now)
+	local v = MK.dv
+	if type(v) ~= "table" then
+		return nil
+	end
+	local f = Market.DvmF(v, now)
+	for _, x in ipairs(dvSyms(v)) do
+		if MK.px[x] then
+			MK.px[x] = math.max(0.01, MK.px[x] * f / (v.lf or 1))
+		end
+	end
+	v.lf = f
+	if now - v.t0 >= v.dur then
+		MK.dv = nil
+		return "Markets: the dev market event is over, prices back to normal"
+	end
+	return nil
+end
+-- web dvmStop: undo the factor still in the price
+function Market.DvmStop(MK)
+	local v = MK.dv
+	if type(v) ~= "table" then
+		return
+	end
+	if v.lf and v.lf ~= 1 then
+		for _, x in ipairs(dvSyms(v)) do
+			if MK.px[x] then
+				MK.px[x] = math.max(0.01, MK.px[x] / v.lf)
+			end
+		end
+	end
+	MK.dv = nil
 end
 
 return Market

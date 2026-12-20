@@ -268,6 +268,9 @@ local function worldMap(p, s, h, focus)
 			end
 		end
 	end
+	if not focus then
+		pcall(require(Shared:WaitForChild("WWar")).MapFx, box, s, pos, mk) -- web wlDraw marks + wwarBan
+	end
 	return box
 end
 
@@ -320,6 +323,17 @@ function W.bud(body, ctx)
 	for i, a in ipairs(all) do
 		if a[1] == c then
 			rk = i
+		end
+	end
+	-- web pcd-cty (presSwitch): govern another country you own from this desk
+	local own = type(s.pol) == "table" and type(s.pol.own) == "table" and s.pol.own or {}
+	if next(own) and lead(s) then
+		local gi = B.it(body)
+		B.txt(gi, "👑 Country this office governs: " .. tostring(c), 13, C.ink, BOLD)
+		for n in pairs(own) do
+			B.b(gi, "Govern " .. n, function()
+				ctx.act("office", "govern", n)
+			end, nil, false, true)
 		end
 	end
 	local it = B.it(body)
@@ -409,7 +423,7 @@ function W.poll(body, ctx)
 	B.txt(it, "A national ad campaign lifts approval.", 12, C.mut)
 	local cost = 0
 	if (p.r or -1) >= 1 and p.c then
-		local _, c2 = Office.PRq(p)
+		local _, c2 = Office.PRq(p, s)
 		cost = c2
 	end
 	B.b(it, "Run ads" .. (cost > 0 and (" " .. money(cost)) or ""), function()
@@ -460,6 +474,7 @@ end
 -- web wlHtml: living wars (level 3+) with troops, the front, the battle under way and captured cities
 local WLCOL = { a = "4aa3ff", b = "ff7a59" }
 local function wlCards(body, s)
+	pcall(require(Shared:WaitForChild("WWar")).Pull)
 	local K = War.WlK
 	local any = false
 	for _, w in ipairs(s.wars or {}) do
@@ -512,6 +527,9 @@ local function wlCards(body, s)
 					if o == sd then
 						table.insert(j, ("%s%s %s"):format(n, n == myC(s) and " (you)" or "", K((w.at or {})[n])))
 					end
+				end
+				for _, x in ipairs(require(Shared:WaitForChild("WWar")).Joined(w, sd)) do -- web wlRemote: online players
+					table.insert(j, ("%s (%s) %s"):format(tostring(x.name), tostring(x.c), K(x.n)))
 				end
 				table.sort(j)
 				if #j > 0 then
@@ -768,7 +786,18 @@ function W.mba(body, ctx)
 			B.pk(right, z[2] .. " land", ("%d%s km → %d plots"):format(i > 1 and Office.MB.sz[i - 1][1] or Office.MB.minKm, z[1] < 1e8 and ("–" .. z[1]) or "+", z[3]))
 		end
 		B.pk(right, "Siting fee", money(Office.MB.fee))
+		if not lead(s) then
+			B.m(right, "Only a Leader can site the base.")
+		end
 		B.txt(right, "Country · " .. p.c, 13, C.ink, BOLD)
+		B.b(B.row(B.it(right)), "🗺 Pick the spot on the globe", function() -- web mbaMap pick (wave 15): server checks land, country and distance
+			pcall(function()
+				require(Shared:WaitForChild("GlobeFx")).Pick(require(Shared:WaitForChild("Config")), function(la, lo)
+					ctx.act("office", "mbase", { lat = la, lon = lo })
+				end)
+			end)
+		end, nil, not lead(s) or (s.cash or 0) < Office.MB.fee)
+		B.m(right, "Close the computer, then tap your country on the globe (Esc cancels). Or take one of the surveyed plots:")
 		local sites = Office.Sites(p.c)
 		local byCity, order = {}, {}
 		for _, x in ipairs(sites) do
@@ -805,7 +834,26 @@ function W.mba(body, ctx)
 	end
 	B.txt(right, ("🏰 %s base"):format(m.cty), 14, C.ink, BOLD)
 	B.m(right, p.c == m.cty and "Your base is active." or ("Inactive: you no longer govern %s."):format(m.cty))
-	B.pk(right, "Land", ("%s%s · %d/%d plots cleared · %d built"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or "", pl, cap, used))
+	B.pk(right, "Land", ("%s%s"):format(m.sz or "Medium", m.km and m.near and Data.Cities[m.near] and (" · " .. m.km .. " km from " .. Data.Cities[m.near].name) or ""))
+	B.pk(right, "Plots", ("%d built / %d cleared / %d max"):format(used, pl, cap)) -- web PCW.mba summary 15736
+	B.pk(right, "Research points", ("%d/day from the lab"):format(math.floor(Office.BaseRP(s))))
+	B.pk(right, "Treasury", money(s.cash or 0))
+	B.m(right, ("🏢 Command Post (free, does not use a plot). Each building takes one plot and levels 1–%d; cost ×%s per level."):format(Office.MB.lvMax, tostring(Office.MB.lvG)))
+	do -- web mbaView: go and see the base (client-side 3D view, nothing saved or sent)
+		local okB, BV = pcall(require, Shared:WaitForChild("BaseView"))
+		local can, why = false, nil
+		if okB then
+			can, why = BV.Can(s)
+		end
+		B.b(right, "🗺 Visit base", function()
+			if ctx.room then
+				ctx.room("base", ("🏰 %s military base"):format(m.cty or ""))
+			end
+		end, nil, not can or not ctx.room)
+		if okB and not can and why then
+			B.m(right, why)
+		end
+	end
 	if pl < cap then
 		local pc = math.floor(Office.MB.plot.c * Office.MB.plot.g ^ pl + 0.5)
 		B.b(right, ("🚧 Clear plot %d · %s"):format(pl + 1, money(pc)), function()
@@ -818,14 +866,24 @@ function W.mba(body, ctx)
 		local Bd, cur = Office.MB.b[k], m.b[k]
 		local lv = cur and cur.lv or 0
 		local it = B.it(right)
-		B.head(it, ("%s %s"):format(Bd.i, Bd.n), "L" .. lv)
-		B.txt(it, Bd.fx:format(Bd.k * math.max(1, lv), (Bd.k2 or 0) * math.max(1, lv)), 12, C.mut)
+		-- web PCW.mba card (15731-15734): Lv x/10, "Not built", Next, build countdown, Max level, Needs a free plot, build time
+		B.head(it, ("%s %s"):format(Bd.i, Bd.n), ("Lv %d/%d"):format(lv, Office.MB.lvMax))
+		B.txt(it, lv > 0 and Bd.fx:format(Bd.k * lv, (Bd.k2 or 0) * lv) or "Not built", 12, C.mut)
+		if lv < Office.MB.lvMax then
+			B.txt(it, "Next: " .. Bd.fx:format(Bd.k * (lv + 1), (Bd.k2 or 0) * (lv + 1)), 11, C.mut)
+		end
+		local need = not cur and used >= pl
 		if cur and cur.to then
-			B.tag(it, "building · " .. dur(cur.to - os.time()))
-		elseif lv < Office.MB.lvMax then
-			B.b(it, (lv == 0 and "Build · " or "Upgrade · ") .. money(Office.BCost(k, lv)), function()
+			B.tag(it, ("🏗 Level %d in %s"):format(lv + 1, dur(cur.to - os.time())))
+		elseif lv >= Office.MB.lvMax then
+			B.tag(it, "Max level", true)
+		else
+			B.b(it, ("%s · %s · %s"):format(lv == 0 and "🏗 Build" or "⬆ Upgrade", money(Office.BCost(k, lv)), dur(Office.BTime(k, lv))), function()
 				ctx.act("office", "mbuild", k)
-			end, nil, not lead(s) or s.cash < Office.BCost(k, lv) or (not cur and used >= pl))
+			end, nil, not lead(s) or p.c ~= m.cty or s.cash < Office.BCost(k, lv) or need)
+			if need then
+				B.m(it, "Needs a free plot")
+			end
 		end
 	end
 end
@@ -894,6 +952,26 @@ function W.cc(body, ctx)
 			W[k](sb, ctx)
 		end
 	end
+	W.ccFeed(body)
+end
+-- web sfFeedHtml: live strike feed, all strikes worldwide over the last 4 days (shared feed, Shared/Pulse.lua attribute SFEED)
+function W.ccFeed(body)
+	local Pulse = require(Shared:WaitForChild("Pulse"))
+	local now = os.time()
+	local L = Pulse.Rows(game:GetService("ReplicatedStorage"):GetAttribute("SFEED"), now)
+	B.txt(body, ("📡 Live strike feed · all strikes worldwide · last 4 days · %d"):format(#L), 12, C.ink, BOLD)
+	if #L == 0 then
+		B.m(body, "No strikes in the last 4 days. New ones appear here live.")
+	end
+	local me = game:GetService("Players").LocalPlayer.UserId
+	for i = 1, math.min(60, #L) do
+		local x = L[i]
+		local c = Data.Cities[x.c] or {}
+		local src = x.u == me and "YOU" or x.ai and "AI GOV" or "PLAYER"
+		local age = now - (x.t or now)
+		local ago = age >= 86400 and ("%dd %dh"):format(age // 86400, age % 86400 // 3600) or age >= 3600 and ("%dh %dm"):format(age // 3600, age % 3600 // 60) or ("%dm"):format(age // 60)
+		B.m(body, ("[%s] %s %s %s → %s (%s)%s%s · %s ago"):format(src, x.i == 1 and "🛡" or "💥", Pulse.WN[x.k] or "Strike", tostring(x.f or "?"), c.name or "?", c.country or "", x.i == 1 and " · intercepted" or "", x.nm and (" · " .. tostring(x.nm)) or "", ago))
+	end
 end
 function W.mbaMini(body, ctx)
 	local s = ctx.state
@@ -912,9 +990,8 @@ function W.mbaMini(body, ctx)
 end
 
 -- Calendar (web PCW.cal 10292): your country's election, the next season, the World Council voting week, executive orders and
--- trade deals running out, an invasion warning. Read-only and built from your own state only. Not ported: Cabinet bill votes
--- (no online cabinet bills on Roblox).
-function G.CalEvents(s, now)
+-- trade deals running out, an invasion warning, open cabinet bills closing (cab = the Shared/Cabinet.lua view). Read-only.
+function G.CalEvents(s, now, cab)
 	now = now or os.time()
 	local ev = {}
 	local function add(t, ic, n)
@@ -947,6 +1024,11 @@ function G.CalEvents(s, now)
 			add(t, "🤝", "Trade deal with " .. tostring(n) .. " ends")
 		end
 	end
+	for _, b in ipairs(type(cab) == "table" and type(cab.b) == "table" and cab.b or {}) do
+		if type(b) == "table" and b.st == "open" and (tonumber(b.exp) or 0) > now then
+			add(b.exp, "📜", "Cabinet vote closes: " .. require(Shared:WaitForChild("Cabinet")).Title(b))
+		end
+	end
 	local d = type(s.dip) == "table" and s.dip or {}
 	local inv = type(d.inv) == "table" and d.inv or nil
 	if inv and inv.stage == 1 then
@@ -962,7 +1044,7 @@ function G.CalEvents(s, now)
 end
 function W.cal(body, ctx)
 	local now = os.time()
-	local ev = G.CalEvents(ctx.state, now)
+	local ev = G.CalEvents(ctx.state, now, require(Shared:WaitForChild("Cabinet")).Mine())
 	if #ev == 0 then
 		B.m(body, "Nothing scheduled.")
 		return
@@ -1061,6 +1143,35 @@ function G.AdView(s, ct, sel)
 		chgDis = adc >= AD.chg.max or cash < AD.chg.cost or not ld,
 	}
 end
+-- web PCW.ad "Other player governments" card (adGovs): directory rows (PDIR) of other players' governments with air defence
+function G.AdOthers(dir, me)
+	local o = {}
+	for _, e in ipairs(type(dir) == "table" and dir or {}) do
+		if type(e) == "table" and e.u ~= me and type(e.c) == "string" and (tonumber(e.nad) or 0) > 0 then
+			table.insert(o, { n = tostring(e.n or "Player"):sub(1, 24), c = e.c, nad = math.floor(tonumber(e.nad)) })
+		end
+	end
+	table.sort(o, function(a, b)
+		return a.nad > b.nad
+	end)
+	return o
+end
+local function adOthersCard(body)
+	local it = B.it(body)
+	B.head(it, "Other player governments")
+	local dir = {}
+	pcall(function()
+		dir = require(Shared:WaitForChild("Commons")).Attr("PDIR") or {}
+	end)
+	local L = G.AdOthers(dir, game:GetService("Players").LocalPlayer.UserId)
+	for _, g in ipairs(L) do
+		B.m(it, ("%s · %s — 🛡 %d cit%s defended"):format(g.n, g.c, g.nad, g.nad == 1 and "y" or "ies"))
+	end
+	if #L == 0 then
+		B.m(it, "No other player government has air defence yet.")
+	end
+	B.m(it, "Their batteries can shoot down your strikes on their cities, and yours stop theirs.")
+end
 function W.ad(body, ctx)
 	local s = ctx.state
 	local v = G.AdView(s, ADP.ct, ADP.sel)
@@ -1074,6 +1185,20 @@ function W.ad(body, ctx)
 		return math.floor(x * 100 + 0.5) .. "%"
 	end
 	B.m(body, ("Patriot batteries shoot down cruise missiles and cluster barrages before they land. Weapons of mass destruction can't be intercepted. Cities covered: %d%s · intercepts %d/%d%s"):format(v.cov, v.abroad > 0 and (" (" .. v.abroad .. " abroad)") or "", v.adsH, v.adsN, v.adsN > 0 and (" (" .. pc(v.adsH / v.adsN) .. ")") or ""))
+	do -- web 10365: base radar line
+		local rl = Office.BLv(s, "rad")
+		if rl > 0 then
+			B.m(body, ("📡 Base radar L%d: incoming strikes are spotted %ds earlier"):format(rl, 3 * rl))
+		end
+	end
+	if ctx.isDev then -- web devAct "dome": Iron Dome on/off (dev only; Shared/Death.lua handlers.death "dome")
+		local di = B.it(body)
+		B.head(di, "🛡 Iron Dome", s.dome ~= 0 and "ON" or "OFF", s.dome ~= 0 and C.good or C.mut)
+		B.m(di, "Dev only. While on, every missile and WMD aimed at a city of the country you govern is stopped, and strikes you didn't order can't hurt you.")
+		B.b(B.row(di), s.dome ~= 0 and "Turn Iron Dome off" or "Turn Iron Dome on", function()
+			ctx.act("death", "dome")
+		end)
+	end
 	local it = B.it(body)
 	B.head(it, "🚀 Interceptor charges", v.adc .. "/" .. AD.chg.max, v.adc > 0 and C.ink or C.redl)
 	B.m(it, "Every intercept attempt uses one charge. With 0 charges your batteries can't fire.")
@@ -1135,12 +1260,13 @@ function W.ad(body, ctx)
 			ctx.act("army", "adbuy", key, cid)
 		end, nil, x.dis)
 	end
+	adOthersCard(body)
 end
 
 -- Arsenal & WMD (web PCW.ars 10354 -> wpnHtml 8383): stock, build queue and strikes on cities of countries you are at war with.
 -- Buttons only send the existing army "buildn" / "fire" / "barrage" actions; Army.Act checks Leader, air wings, Rocketry,
--- the nuclear licence, the nukes/ICBMs queue, cash, stock and the war on the server. Not ported: strike without war and
--- weapon tests (no server action on Roblox), city damage notes.
+-- the nuclear licence, the nukes/ICBMs queue, cash, stock and the war on the server. Wave 18: "Test" (globe pick ->
+-- Intel.WtPlayer) and the city damage notes (G.CityDmg, web strikeMult x dmgMult).
 function G.ArsView(s, now, roc)
 	now = now or os.time()
 	local p = type(s.pol) == "table" and s.pol or {}
@@ -1156,6 +1282,10 @@ function G.ArsView(s, now, roc)
 	end
 	local cash, ld = tonumber(s.cash) or 0, lead(s)
 	local rows, have, cnt = {}, {}, {}
+	-- same build time (air-base cut) and price (World Council arms embargo) as Army.Act "buildn"
+	local okC, Cn = pcall(require, Shared:WaitForChild("Council"))
+	local arms = okC and Cn.Arms and tonumber(Cn.Arms(s)) or 1
+	local bcut = 1 - 0.04 * Army.BLv(s, "air")
 	for _, k in ipairs(Army.WORDER) do
 		local W = Army.W[k]
 		local n = math.max(0, math.floor(tonumber(wpn[k]) or 0))
@@ -1168,7 +1298,8 @@ function G.ArsView(s, now, roc)
 		end
 		local ok = air >= W.air and (not W.tech or roc == true)
 		local full = not Army.WC.free[k] and nf >= Army.WC.queue
-		table.insert(rows, { k = k, W = W, n = n, ok = ok, qn = qn, next = qn > 0 and math.max(0, nx - now) or nil, dis = not ld or not ok or full or cash < W.cost })
+		local wc = math.floor(W.cost * arms + 0.5)
+		table.insert(rows, { k = k, W = W, n = n, ok = ok, qn = qn, cost = wc, bt = W.build * 3600 * bcut, next = qn > 0 and math.max(0, nx - now) or nil, dis = not ld or not ok or full or cash < wc })
 		cnt[k] = n
 		if n > 0 then
 			table.insert(have, k)
@@ -1184,6 +1315,27 @@ function G.ArsView(s, now, roc)
 	local sanc = type(m.sanc) == "table" and (tonumber(m.sanc.till) or 0) > now and m.sanc or nil
 	return { rows = rows, have = have, cnt = cnt, wars = wars, nf = nf, qlen = #wq, ld = ld, msl = math.floor(tonumber(wpn.msl) or 0), sanc = sanc }
 end
+G.ARS = { peace = "" }
+-- web strikeMult(c) * dmgMult(c): the city damage note in the Arsenal strike list
+function G.CityDmg(s, ci, now)
+	local m = type(s.pol) == "table" and type(s.pol.mil) == "table" and s.pol.mil or {}
+	local f = 1
+	for _, x in ipairs(type(m.strikes) == "table" and m.strikes or {}) do
+		if type(x) == "table" and x.city == ci and (tonumber(x.till) or 0) > now and x.till > (x.t or 0) then
+			f *= 1 - (tonumber(x.dmg) or 0) * math.max(0, (x.till - now) / (x.till - x.t))
+		end
+	end
+	f = math.max(0.1, f)
+	pcall(function()
+		f *= require(Shared:WaitForChild("Civil")).DmgMult(s, ci, now)
+	end)
+	return tonumber(f) or 1
+end
+-- web wpnFire 7664: true when firing k at city i would need "sure" (you stand there, outside your bunker)
+function G.FireSure(s, k, i)
+	local bk = type(s.bunk) == "table" and s.bunk
+	return (k == "icbm" or k == "nuke" or k == "hbomb") and require(Shared:WaitForChild("Death")).Present(s, i) and not (bk and bk.inb and bk.city == i and (bk.lv or 0) > 0)
+end
 function W.ars(body, ctx)
 	local s = ctx.state
 	local now = os.time()
@@ -1193,28 +1345,65 @@ function W.ars(body, ctx)
 		local W = x.W
 		local it = B.it(body)
 		B.head(it, ("%s %s × %d"):format(W.i, W.n, x.n))
-		B.m(it, ("%s%s"):format(x.ok and ("build " .. dur(W.build * 3600)) or ("needs " .. W.need), x.qn > 0 and (" · %d building, next %s"):format(x.qn, dur(x.next)) or ""))
+		B.m(it, ("%s%s"):format(x.ok and ("build " .. dur(x.bt)) or ("needs " .. W.need), x.qn > 0 and (" · %d building, next %s"):format(x.qn, dur(x.next)) or ""))
 		local r = B.row(it)
 		local box = rnd(mk("TextBox", { Text = "1", PlaceholderText = "1", TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hd, ClearTextOnFocus = false, Size = UDim2.new(0, 48, 0, 30), LayoutOrder = nxt() }, r), 6)
 		local k = x.k
-		B.b(r, "Build · " .. money(W.cost), function()
+		B.b(r, "Build · " .. money(x.cost), function()
 			local q = math.floor(tonumber(box.Text) or 1)
 			ctx.act("army", "buildn", k, q == q and math.clamp(q, 1, Army.BUILDN) or 1)
 		end, "red", x.dis)
+		if require(Shared:WaitForChild("Intel")).WT.fail[k] then -- web wpnHtml "Test" (wtStart): pick a site on the globe
+			B.b(r, "Test", function()
+				require(Shared:WaitForChild("Intel")).PickTest(k, ctx.toast, ctx.act)
+			end, "warn", not v.ld or x.n < 1)
+		end
 	end
+	-- web wtPlayer / wmdPeaceOk: strike a country you're not at war with (the server checks it). Type a country name.
+	local tgt = {}
 	for _, n in ipairs(v.wars) do
-		B.txt(body, "Strike " .. n, 13, C.ink, BOLD)
+		table.insert(tgt, n)
+	end
+	if #v.have > 0 and lead(s) then
+		local it = B.it(body)
+		B.txt(it, "Strike without a war (sanctions, approval and loyalty costs apply; no war starts)", 12, C.mut)
+		local box = rnd(mk("TextBox", { Text = G.ARS.peace, PlaceholderText = "Country, e.g. Brazil", TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = C.hd, ClearTextOnFocus = false, Size = UDim2.new(0, 220, 0, 30), LayoutOrder = nxt() }, it), 6)
+		box.FocusLost:Connect(function()
+			G.ARS.peace = box.Text
+			ctx.repaint()
+		end)
+		local want = string.lower((G.ARS.peace or ""):match("^%s*(.-)%s*$"))
+		if want ~= "" then
+			for _, c in ipairs(Data.Cities) do
+				if string.lower(c.country) == want and not table.find(tgt, c.country) then
+					table.insert(tgt, c.country)
+					break
+				end
+			end
+		end
+	end
+	for _, n in ipairs(tgt) do
+		B.txt(body, "Strike " .. n .. (table.find(v.wars, n) and "" or " (no war)"), 13, C.ink, BOLD)
 		for i, c in ipairs(Data.Cities) do
 			if c.country == n then
 				local it = B.it(body)
-				B.txt(it, c.name, 12, C.ink, BOLD)
+				local sm = G.CityDmg(s, i, now) -- web wpnHtml: strikeMult(c) * dmgMult(c), "damaged −X%"
+				B.txt(it, c.name .. (sm < 1 and ('  <font color="#f87171">damaged −%d%%</font>'):format(math.floor((1 - sm) * 100 + 0.5)) or ""), 12, C.ink, BOLD)
 				local r = B.row(it)
 				for _, k in ipairs(v.have) do
 					B.b(r, ("%s %d"):format(Army.W[k].i, v.cnt[k]), function()
-						ctx.act("army", "fire", k, i)
+						-- web wpnFire sure: a nuke, H-bomb or ICBM on the city you stand in asks once more (tap again within 10 s)
+						local key = k .. ":" .. i
+						local sure = G.ARS.sure == key and os.clock() - (G.ARS.at or 0) < 10
+						G.ARS.sure, G.ARS.at = key, os.clock()
+						if not sure and G.FireSure(s, k, i) then
+							ctx.toast(("You are in %s: a %s here would kill you. Tap again to fire anyway"):format(c.name, string.lower(Army.W[k].n)))
+							return
+						end
+						ctx.act("army", "fire", k, i, sure and 1 or nil)
 					end, "red")
 				end
-				if v.msl >= 2 then
+				if v.msl >= 2 then -- web wpnBarrage: peacetime targets too (server checks wmdPeaceOk)
 					B.b(r, ("🎆 ×%d"):format(math.min(Army.BARRAGE.n, v.msl)), function()
 						ctx.act("army", "barrage", i)
 					end, "warn")
@@ -1229,8 +1418,8 @@ function W.ars(body, ctx)
 end
 
 -- Military Command dashboard (web MX window: header, page tabs, banner card, page body) ------------------
-G.MX = { pol = 1, mil = 1, int = 1, cab = 1, wcl = 1, wf = 1 }
-G.MXPAGES = { { "pol", "🗳 Politics" }, { "int", "🕵️ Intelligence" }, { "mil", "🪖 Military" }, { "cab", "🏛 Cabinet" }, { "wf", "🕶 Anonymous War Funding" }, { "wcl", "🌍 World council" } }
+G.MX = { pol = 1, war = 1, mil = 1, int = 1, off = 1, cab = 1, wcl = 1, wf = 1 }
+G.MXPAGES = { { "pol", "🗳 Politics" }, { "war", "🎯 Missions" }, { "int", "🕵️ Intelligence" }, { "mil", "🪖 Military" }, { "off", "🏛 Office" }, { "wf", "🕶 Anonymous War Funding" }, { "cab", "🏛 Cabinet" }, { "wcl", "🌍 World council" } }
 G.BANNER = {
 	pol = { "🗳 Politics", "Offices, influence and countries you own" },
 	mil = { "🪖 Military", "Same controls as the Government app" },
@@ -1238,6 +1427,8 @@ G.BANNER = {
 	cab = { "🏛 Cabinet", "Your government, live" },
 	wcl = { "🌍 World council", "Global rules, one season per week" },
 	wf = { "Anonymous War Funding 🕶", "Donors stay hidden" },
+	war = { "🎯 Missions", "Military Intelligence war room" },
+	off = { "🏛 Presidential office", "Government tools shop" },
 }
 for k in pairs(G.MX) do
 	G.SIZE[k] = Vector2.new(1100, 780)
@@ -1322,7 +1513,7 @@ function MXP.pol(body, ctx)
 	local O = Office.O[p.r]
 	B.txt(c, O.n, 18, C.ink, BOLD)
 	B.m(c, p.c)
-	local gb, cost = Office.PRq(p)
+	local gb, cost = Office.PRq(p, s)
 	grid2(c, { { "Approval", math.floor((p.appr or 0) + 0.5) .. "%", (p.appr or 0) >= 50 and C.good or C.redl }, { "Salary", money(Office.Pay(s)) .. "/hr" }, { "Removed below", Office.C.apprOut .. "%" } })
 	buy(c, ("PR campaign · %s (+%d%%)"):format(money(cost), gb), function()
 		ctx.act("office", "pr")
@@ -1381,7 +1572,7 @@ function MXP.mil(body, ctx)
 		local U = Army.C.units[k]
 		local cell = mk("Frame", { BackgroundTransparency = 1, LayoutOrder = i }, g)
 		mk("TextLabel", { BackgroundTransparency = 1, Text = ("%s × %d"):format(U.n, u[k] or 0), TextSize = 13, Font = SANS, TextColor3 = C.ink, TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 18) }, cell)
-		mk("TextLabel", { BackgroundTransparency = 1, Text = ("str %s · %s/hr ea"):format(tostring(U.str), money(U.up)), TextSize = 10, Font = SANS, TextColor3 = C.mut, TextXAlignment = Enum.TextXAlignment.Right, Size = UDim2.new(1, 0, 0, 18) }, cell)
+		mk("TextLabel", { BackgroundTransparency = 1, Text = ("str %s · %s/hr ea"):format(tostring(U.str), money(Army.UnitUp and Army.UnitUp(s, k) or U.up)), TextSize = 10, Font = SANS, TextColor3 = C.mut, TextXAlignment = Enum.TextXAlignment.Right, Size = UDim2.new(1, 0, 0, 18) }, cell)
 		local q = rnd(mk("TextBox", { Text = "5", TextSize = 12, Font = MONO, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("1f2937"), ClearTextOnFocus = false, Position = UDim2.new(0, 0, 0, 22), Size = UDim2.new(0, 36, 0, 30) }, cell), 4)
 		local rb = rnd(mk("TextButton", { Text = "Recruit · " .. money(U.cost) .. " ea", TextSize = 12, Font = MONO, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("991b1b"), Position = UDim2.new(0, 42, 0, 22), Size = UDim2.new(1, -92, 0, 30) }, cell), 4)
 		str(rb, H("ef4444"))
@@ -1429,8 +1620,59 @@ function MXP.int(body, _ctx)
 	local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 120), LayoutOrder = nxt() }, c)
 	local ic = rnd(mk("TextLabel", { Text = "🕵️", TextSize = 26, BackgroundColor3 = H("e2e8f0"), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0, 44, 0, 44) }, f), 10)
 	ic.Font = SANS
-	mk("TextLabel", { BackgroundTransparency = 1, Text = "Intelligence Agency locked", TextSize = 17, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), Position = UDim2.new(0, 0, 0, 52), Size = UDim2.new(1, 0, 0, 22) }, f)
-	mk("TextLabel", { BackgroundTransparency = 1, Text = "Spies, satellites, cyber operations, false flags and back-channel diplomacy are coming to Roblox in a later update.", TextWrapped = true, TextSize = 12, Font = SANS, TextColor3 = C.mut, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 78), Size = UDim2.new(0, 420, 0, 36) }, f)
+	mk("TextLabel", { BackgroundTransparency = 1, Text = "Intelligence Agency", TextSize = 17, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), Position = UDim2.new(0, 0, 0, 52), Size = UDim2.new(1, 0, 0, 22) }, f)
+	mk("TextLabel", { BackgroundTransparency = 1, Text = "Operations, station reports and your spy network live in the 🛰 Intelligence and 🕵️ Spies phone apps. Buy the Intelligence Agency in the presidential office shop first to unlock them.", TextWrapped = true, TextSize = 12, Font = SANS, TextColor3 = C.mut, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 78), Size = UDim2.new(0, 420, 0, 36) }, f)
+end
+-- web misApp / MX "war" page: Missions (Army.MisRun), unlocked by the Military Intelligence tool
+function MXP.war(body, ctx)
+	local s = ctx.state
+	local c = card(body, "🎯 Military dashboard")
+	if not Army.MisOn(s) then
+		B.m(c, ("Locked. Buy Military Intelligence (%s) in the 🏛 Office page to open the war room: recon flights, sabotage and airstrikes against your enemies."):format(money(Pres.TOOLS.milint.price)))
+		return
+	end
+	local x, tg = Army.MisSt(s), Army.MisTargets(s)
+	B.m(c, ("%s · %d missions, %d successful"):format(#tg > 0 and (#tg .. " target" .. (#tg > 1 and "s" or "") .. " in range") or "No active war: declare one or send troops to a war first", x.n, x.ok))
+	local now = os.time()
+	for _, o in ipairs(tg) do
+		local it = B.it(body)
+		B.head(it, o.n .. (o.own and "" or (" (fighting for " .. tostring(o.fr) .. ")")))
+		local rw = B.row(it)
+		for _, k in ipairs(Army.MIS.order) do
+			local T = Army.MIS.t[k]
+			local cd = (x.cd[k] or 0) - now
+			B.b(rw, ("%s %s · %s · %d%%%s"):format(T.i, T.n, money(Army.MisCost(k, o.n)), math.floor(Army.MisOdds(s, k, o.n) * 100 + 0.5), cd > 0 and (" · " .. dur(cd)) or ""), function()
+				ctx.act("army", "mis", k, o.n)
+			end, k == "air" and "red" or nil, cd > 0)
+		end
+	end
+	if #x.log > 0 then
+		local lc = card(body, "Mission log")
+		for _, e in ipairs(x.log) do
+			B.m(lc, ("%s %s on %s: %s"):format(e.ok == 1 and "✅" or "❌", Army.MIS.t[e.k] and Army.MIS.t[e.k].n or e.k, e.n, e.res))
+		end
+	end
+end
+-- web presShopHtml (tools): the presidential office shop. Decor for the 3D office is not on Roblox yet.
+function MXP.off(body, ctx)
+	local s = ctx.state
+	local c = card(body, "Government tools")
+	B.m(c, "Tool bonuses apply only while you are Leader. Cash " .. money(s.cash or 0))
+	for _, k in ipairs(Pres.FXORDER) do
+		local F, v = Pres.FX[k], Pres.Fx(s, k)
+		B.m(c, ("%s: %s (max %d%%)"):format(F.n, v > 0 and (F.sg .. math.floor(v * 100 + 0.5) .. "%") or "0%", math.floor(F.cap * 100 + 0.5)))
+	end
+	for _, k in ipairs(Pres.TORDER) do
+		local it, own = Pres.TOOLS[k], Pres.Owns(s, k)
+		local b = B.it(body)
+		B.head(b, it.i .. " " .. it.n, own and "Owned" or money(it.price), own and C.good or C.ink)
+		B.m(b, Pres.FxText(it) .. ". " .. it.d)
+		if not own then
+			B.b(B.row(b), "Buy · " .. money(it.price), function()
+				ctx.act("pres", "tool", k)
+			end, nil, (s.cash or 0) < it.price or not lead(s))
+		end
+	end
 end
 function MXP.cab(body, ctx)
 	local s = ctx.state

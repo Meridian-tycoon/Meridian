@@ -21,7 +21,7 @@ local function check(name, cond, extra)
 	end
 end
 
-local Stubs = { GameData = Data }
+local Stubs = { GameData = Data, LcOps = { Log = function() end, Day = function() return 1, 0 end, Install = function() end, Drop = function() end, Tick = function() end }, Civil = { Unh = function() return false end } } -- wave 6 LcOps tested in test_lcops.luau
 local Shared = {
 	WaitForChild = function(_, n)
 		return n
@@ -78,7 +78,24 @@ Stubs.Staff = St
 check("new heads exist", St.BY.log and St.BY.air and St.BY.nrg and St.BY.depot and St.BY.wh and St.BY.log[4] == 1000 and St.BY.air[4] == 5000 and St.BY.nrg[4] == 6000 and St.BY.depot[4] == 4000 and St.BY.wh[4] == 6000)
 check("perk helpers exist", type(St.Fee) == "function" and type(St.AirK) == "function" and type(St.NrgK) == "function" and type(St.WhK) == "function" and type(St.CfoCut) == "function" and type(St.CredK) == "function" and type(St.Tip) == "function")
 if type(St.Fee) ~= "function" then
-	print(("heads: %d passed, %d failed"):format(pass, fail))
+	-- wave 12: ofSav tally (today / yesterday per head)
+do
+	local s = { off = { d = { cfo = { at = os.time(), nm = "X" } } } }
+	local d0 = math.floor(os.time() / 3600) * 3600
+	St.Sav(s, "cfo", 100, d0 + 10)
+	St.Sav(s, "cfo", 50, d0 + 20)
+	St.Sav(s, "cfo", -5, d0 + 20)
+	St.Sav(s, "air", 999, d0 + 20)
+	local t, y = St.SavT(s, "cfo", d0 + 30)
+	check("sav today adds, ignores negatives and absent heads", t == 150 and y == 0 and s.off.d.air == nil)
+	St.Sav(s, "cfo", 7, d0 + 3600 + 1)
+	t, y = St.SavT(s, "cfo", d0 + 3601)
+	check("next day: yesterday kept", t == 7 and y == 150)
+	t, y = St.SavT(s, "cfo", d0 + 7300)
+	check("a day later: today 0, yesterday 7", t == 0 and y == 7)
+	check("old head without sv", St.SavT({ off = { d = { log = {} } } }, "log") == 0)
+end
+print(("heads: %d passed, %d failed"):format(pass, fail))
 	error("tests failed")
 end
 
@@ -117,7 +134,7 @@ ok = St.Act(h, { now = now }, "hire", "nrg")
 check("can't hire the same desk twice", not ok and h.cash == 1e9 - 6000 * 5)
 ok = St.Act(h, { now = now }, "hire", "wh")
 check("Warehouse head needs a logistics center", not ok)
-check("new heads draw wages", St.Upkeep(h) == 6000)
+check("new heads draw wages (web ofPay: WAGECUT 0.95)", St.Upkeep(h) == 5700)
 local poor = with(nil)
 poor.cash = 100
 check("no hire without the bonus", not St.Act(poor, { now = now }, "hire", "log") and poor.cash == 100)
@@ -138,6 +155,17 @@ local nod = with(nil)
 nod.fleet = { { type = "truck", cond = 10 } }
 St.Tick(nod, {}, { now = now })
 check("no Depot head: nothing serviced", nod.fleet[1].cond == 10 and nod.cash == 1e9)
+-- wave 14: web ofSav("truck", pay - p0): the Trucking head's 8% bonus goes into the Office tally
+do
+	local t = with("truck", 1)
+	t.logi = { earned = 1000 }
+	St.Tick(t, {}, { now = now })
+	t.logi.earned = 2000
+	local c0 = t.cash
+	St.Tick(t, {}, { now = now + 5 })
+	local v = St.SavT(t, "truck", now + 5)
+	check("truck bonus paid and tallied", math.abs(t.cash - c0 - 80) < 1e-6 and math.abs(v - 80) < 1e-6, v)
+end
 -- stock tip
 local tip = St.Tip({ { s = "AAA", n = "A", px = 90, h = { 100, 100, 100, 100, 100 } }, { s = "BBB", n = "B", px = 50, h = { 100, 100, 100, 100, 100 } }, { s = "CCC", n = "C", px = 1, h = { 100 } } })
 check("stock tip: furthest below average, needs 5 prices", tip and tip.s == "BBB" and tip.off == 50, tip and tip.s)
@@ -213,6 +241,68 @@ local okA, e0 = pcall(A.Est, { cash = 0 }, k, route, 0)
 local okB, e1 = pcall(A.Est, with("air", 1), k, route, 0)
 check("Airline head: fuel x0.8", okA and okB and math.abs(e1.fuel / e0.fuel - 0.8) < 1e-9, okA and okB and (e1.fuel / e0.fuel) or tostring(e0))
 
+-- Wave 4: raise asks and head deals (web ofTick 12428, ofAsk 12432, OFEV 12394, ofEvTick 12399, ofEv 12403, ofP deal +1, ofPay h.sm)
+do
+	local s = with("log", 1)
+	local p0 = St.Pay(s, "log")
+	local log = {}
+	St.AskTick(s, s.off, log, now, false)
+	check("first tick only schedules", s.off.nx and s.off.enx and #log == 0 and not s.off.d.log.ask and not s.off.ev)
+	check("raise gap 48 days x0.75..1.25", math.abs(s.off.nx - now - 48 * 3600 * 0.7575) < 1)
+	St.AskTick(s, s.off, log, math.max(s.off.nx, s.off.enx) + 1, false)
+	check("raise asked + deal offered", s.off.d.log.ask and s.off.ev and s.off.ev.k == "log" and #log == 2, #log)
+	check("deal cost max(1000, pay x5 rounded)", s.off.ev.c == math.max(1000, math.floor(p0 * 5 / 1000 + 0.5) * 1000), s.off.ev.c)
+	local ok = St.Act(s, { now = now }, "raise", "log", 1)
+	check("give raise: salary x1.1", ok and s.off.d.log.sm == 1.1 and math.abs(St.Pay(s, "log") - p0 * 1.1) < 1e-6)
+	local pBefore = St.P(s, "log")
+	local c0 = s.cash
+	ok = St.Act(s, { now = now }, "deal", 1)
+	check("deal paid, perk +1", ok and s.cash == c0 - math.max(1000, math.floor(p0 * 5 / 1000 + 0.5) * 1000) and St.P(s, "log") == pBefore + 1 and not s.off.ev)
+	check("no second deal answer", not St.Act(s, { now = now }, "deal", 1))
+	-- refused raise: 40% quit (stub roll 0.015), HR head protects, dev protects
+	s.off.d.log.ask = now
+	local _, m = St.Act(s, { now = now }, "raise", "log", 0)
+	check("refused raise can make the head quit", s.off.d.log == nil and m:find("quit"), m)
+	local s2 = with("log", 1)
+	s2.off.d.hr = { nm = "H R", at = now }
+	s2.off.d.log.ask = now
+	St.Act(s2, { now = now }, "raise", "log", 0)
+	check("HR head: nobody quits", s2.off.d.log ~= nil and not s2.off.d.log.ask)
+	local s3 = with("log", 1)
+	s3.off.d.log.ask = now
+	St.Act(s3, { now = now, dev = true }, "raise", "log", 0)
+	check("dev: nobody quits", s3.off.d.log ~= nil)
+	local s4 = with("log", 1)
+	s4.off.nx, s4.off.enx = now + 1e9, now + 1e9
+	s4.off.d.log.ask = now - 24 * 3600
+	local l4 = {}
+	St.AskTick(s4, s4.off, l4, now, false)
+	check("ask ignored 24 days = refused late", s4.off.d.log == nil and l4[1] and l4[1]:find("ignored"), l4[1])
+	local s5 = with("log", 1)
+	s5.off.ev = { k = "log", at = now - 12 * 3600, c = 1000 }
+	s5.off.nx, s5.off.enx = now + 1e9, now + 1e9
+	St.AskTick(s5, s5.off, {}, now, false)
+	check("deal offer lapses after 12 days", s5.off.ev == nil)
+	local s6 = with("log", 1)
+	s6.cash = 10
+	s6.off.ev = { k = "log", at = now, c = 1000 }
+	check("deal refused when short", not St.Act(s6, { now = now }, "deal", 1) and s6.off.ev ~= nil)
+	check("dev deal free", St.Act(s6, { now = now, dev = true }, "deal", 1) and s6.cash == 10)
+end
+
+-- ofEvCost uses ofGain: max(1000, round(max(pay x 5, gain x 3) / 1000) x 1000)
+do
+	local s = { off = { d = { cfo = { at = os.time(), nm = "X" } } } }
+	local d0 = math.floor(os.time() / 3600) * 3600
+	local base = St.EvCost(s, "cfo", d0 + 5)
+	check("deal cost: no gain -> pay x5", base == math.max(1000, math.floor(St.Pay(s, "cfo") * 5 / 1000 + 0.5) * 1000), base)
+	St.Sav(s, "cfo", 5e6, d0 + 10)
+	check("deal cost: gain x3 when larger", St.EvCost(s, "cfo", d0 + 20) == 15e6, St.EvCost(s, "cfo", d0 + 20))
+	s.off.d.hr = { at = os.time(), nm = "H" }
+	local g = St.Gain(s, "hr", d0)
+	check("hr gain = 15% of other heads' base wage", math.abs(g - St.Pay(s, "cfo") / 0.85 * 0.15) < 1e-6, g)
+	check("no head: gain 0", St.Gain(s, "law", d0) == 0)
+end
 print(("heads: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

@@ -118,4 +118,96 @@ do
 	check("payment recorded", cust.ph and #cust.ph.h >= 1, cust.ph and #cust.ph.h)
 end
 
+-- wave 2: manager fee, profit account controls, founder loan, revoke, auto-cut, default log, health, alerts (web obMgrSet, obPWd,
+-- obPBack, obpsw, obPull, obRepay, obRevoke, obRevokeCust, obCloseDep, autoCut, obDefault dlog, obHealth, obNote/OBNF)
+do
+	local s, o = bank()
+	s.cash = 100
+	local ok = OB.Act(s, "mgr")
+	check("manager refused without the fee", not ok and not o.mgr)
+	s.cash = 1e9
+	local c0 = s.cash
+	check("manager hire charges 3 x pay", OB.Act(s, "mgr") and o.mgr and near(c0 - s.cash, OB.C.mgrPay * 3), c0 - s.cash)
+	c0 = s.cash
+	check("manager let go is free", OB.Act(s, "mgr") and not o.mgr and s.cash == c0)
+	o.pacct = 1000
+	OB.Act(s, "pwd", 300)
+	check("partial profit withdraw", near(o.pacct, 700))
+	local r0 = o.reserves
+	OB.Act(s, "pback")
+	check("profit back to reserves", o.pacct == 0 and near(o.reserves - r0, 700))
+	check("psweep only web shares", not OB.Act(s, "psweep", 0.3) and OB.Act(s, "psweep", 0.25) and o.psweep == 0.25)
+	r0, c0 = o.reserves, s.cash
+	check("pull from reserves", OB.Act(s, "pull", 5000) and near(r0 - o.reserves, 5000) and near(s.cash - c0, 5000) and o.owed == 5000)
+	check("pull over reserves refused", not OB.Act(s, "pull", o.reserves + 1))
+	OB.Act(s, "repay")
+	check("repay founder loan", o.owed == 0 and near(o.reserves, r0))
+	-- revoke: a customer with a loan and a card
+	local cu = o.customers[1]
+	table.insert(o.loans, { id = 901, cid = cu.id, n = cu.n, risk = 0.3, rate = 0.08, bal = 5000, pay = 200, st = "late", miss = 1 })
+	table.insert(o.cards, { id = 902, cid = cu.id, n = cu.n, risk = 0.3, rate = 0.2, bal = 800, lim = 2000, st = "active", miss = 0 })
+	local nc0 = o.nc
+	local okr = OB.Act(s, "rev", "l", 901)
+	local left = 0
+	for _, x in ipairs(o.loans) do
+		left += x.id == 901 and 1 or 0
+	end
+	for _, x in ipairs(o.cards) do
+		left += x.id == 902 and 1 or 0
+	end
+	check("revoke closes the whole account", okr and left == 0 and cu.rev == true and cu.cr == 300, left)
+	check("revoked balances go to collections", #o.coll >= 2)
+	check("default log kept", type(o.dlog) == "table" and #o.dlog >= 2 and o.dlog[1].bal == 5000)
+	check("closed deposit drops a customer", o.nc == math.max(0, nc0 - 1))
+	-- auto-cut off: a 3rd miss keeps the loan (late), on: revoked at month end
+	local s2, o2 = bank()
+	o2.autoCut = 0
+	local c2 = o2.customers[2]
+	table.insert(o2.loans, { id = 950, cid = c2.id, n = c2.n, risk = 1, rate = 0.9, bal = 1e5, pay = 10, st = "late", miss = 9 })
+	OB.Month(s2, {})
+	local still = false
+	for _, x in ipairs(o2.loans) do
+		still = still or x.id == 950
+	end
+	check("auto-cut off keeps missing loans", still)
+	OB.Act(s2, "autocut")
+	check("auto-cut toggles on", o2.autoCut == 1)
+	local guard = 0
+	repeat
+		OB.Month(s2, {})
+		still = false
+		for _, x in ipairs(o2.loans) do
+			still = still or x.id == 950
+		end
+		guard += 1
+	until not still or guard > 30
+	check("auto-cut on revokes after a miss", not still)
+	-- health score
+	local h = OB.Health(s)
+	check("health 0-100 with reasons list", type(h.s) == "number" and h.s >= 0 and h.s <= 100 and type(h.why) == "table")
+	o.reserves = -1
+	check("negative reserves cap health at 18", OB.Health(s).s <= 18)
+	-- alerts: muted types go only to the bank log
+	check("unknown alert refused", not OB.Act(s, "nf", "zzz"))
+	OB.Act(s, "nf", "eco")
+	local lg = {}
+	OB.Note(s, lg, "eco", "x")
+	OB.Note(s, lg, "def", "y")
+	check("muted alert skips the log, kept in bank log", #lg == 1 and lg[1] == "y" and o.blog[#o.blog] == "y" and o.blog[#o.blog - 1] == "x")
+end
+
+-- wave 6: Analytics data (web hist d / recov, S.econ.h) and the default log's customer id (detail sheet)
+do
+	local s, o = bank()
+	o.rcv = 123
+	OB.Month(s, {})
+	local h = o.hist[#o.hist]
+	check("hist keeps write-offs and recoveries", h.d ~= nil and h.recov == 123, h.recov)
+	check("econ history kept", type(s.econ.h) == "table" and #s.econ.h == 1 and s.econ.h[1].b == s.econ.base)
+	for _ = 1, 40 do
+		OB.Month(s, {})
+	end
+	check("econ history capped at 36", #s.econ.h == 36 and #o.hist <= OB.C.histKeep)
+end
+
 print(("obank: %d passed, %d failed"):format(pass, fail))

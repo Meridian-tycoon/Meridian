@@ -18,6 +18,8 @@
 -- (a Roblox server holds separate worlds per player; those need a shared world first).
 local O = { KEY = "online" }
 O.MIN, O.CAP, O.DEVCAP = 1, 5e11, 1e14 -- XF_MIN, XF_CAP, XF_DEV_CAP
+-- web gcSend takes any finite amount ("e.g. 8e18"); a dev grant / Set cash is capped only at O.GCAP so a typo can't write inf
+O.GCAP = 1e30
 O.AMT = { 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 5e11 }
 O.QMAX = 200 -- entries an inbox holds before new transfers are refused (refunded)
 O.KEEP = 30 * 86400 -- claimed ids are remembered at least this long (and in s.xfd until the inbox no longer holds them)
@@ -218,25 +220,37 @@ end
 -- Web writes Firestore grant/{uid} and the player's client adds it (gcTick). Roblox: the same inbox as Send Money, entry marked g = 1
 -- and sent from the dev UserId, so the recipient's sweep pays it up to O.DEVCAP (ctx.devUid; a non-dev entry is capped at O.CAP).
 -- Same save-first / outbox retry as Send, but nothing is taken from the dev's cash and a full inbox refunds nothing.
--- Not ported: web "Set cash" (overwrites S.cash; an inbox entry can only add) and amounts above O.DEVCAP per grant.
+-- web gcSend(1) "Set cash": amt = {set = n} sends sc = 1, the recipient's sweep sets cash to n (0 allowed) instead of adding.
+-- Grants and Set cash go up to O.GCAP (web: any finite amount); Send Money keeps O.DEVCAP.
 function O.Grant(s, ctx, st, to, toName, amt, note)
 	O.S(s)
 	if not ctx.dev then
 		return false, "Developer only"
 	end
 	to = tonumber(to)
-	amt = whole(amt)
+	-- web rvSend: amt == "revive" sends a revive (rv = 1, no cash); the recipient's sweep clears their GAME OVER (Death.Revive)
+	local rv = amt == "revive"
+	local sc = type(amt) == "table" and amt.set ~= nil
+	if sc then
+		local v = tonumber(amt.set)
+		if not v or v ~= v or v < 0 or v == math.huge then
+			return false, "Enter a cash amount"
+		end
+	end
+	amt = rv and 0 or whole(sc and amt.set or amt)
 	if not to or to <= 0 or to >= O.UIDMAX or to ~= math.floor(to) then
 		return false, "Pick who to grant to"
 	end
 	if to == ctx.uid then
 		return false, "That is you"
 	end
-	if not finite(amt) or amt < O.MIN then
+	if rv then
+		-- skip the cash checks
+	elseif not finite(amt) or amt < (sc and 0 or O.MIN) then
 		return false, "Type an amount, e.g. 1000000"
 	end
-	if amt > O.DEVCAP then
-		return false, ("Max %s per grant"):format(money(O.DEVCAP))
+	if amt > O.GCAP then
+		return false, ("Max %s per grant"):format(money(O.GCAP))
 	end
 	if ctx.syncing then
 		return false, O.SYNC
@@ -247,7 +261,7 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 	return guarded(O.busy, ctx.uid, function()
 		toName = string.sub(tostring(toName or "Player"), 1, 20)
 		local id = ctx.id()
-		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1 }
+		local e = { id = id, f = ctx.uid, fn = "The developer", to = to, tn = toName, v = amt, t = ctx.now, g = 1, rv = rv and 1 or nil, sc = sc and 1 or nil }
 		local n = cleanNote(note)
 		if n ~= "" then
 			e.n = n
@@ -266,12 +280,12 @@ function O.Grant(s, ctx, st, to, toName, amt, note)
 			r = "err"
 		end
 		-- dev-side history row (g = grant: nothing was taken from the dev); q = still on its way, fail = not sent
-		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = e.n, g = 1 }
+		local ent = { to = toName, u = to, v = amt, t = ctx.now, note = rv and "☠→❤ revive" or e.n, g = 1 }
 		hist(s, ent)
 		if r == "ok" then
 			s.xfo[id] = nil
 			ctx.save()
-			return true, ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
+			return true, rv and ("☠→❤ %s will be revived next time their game is open"):format(toName) or sc and ("💰 %s's cash will be set to %s next time their game is open"):format(toName, money(amt)) or ("💰 %s will reach %s next time their game is open"):format(money(amt), toName), r
 		elseif r == "full" then
 			s.xfo[id] = nil
 			ent.fail = true
@@ -386,14 +400,29 @@ function O._sweep(s, ctx, st, log)
 				and tonumber(e.to) == ctx.uid
 				and finite(amt)
 				and amt > O.CAP
-				and amt <= O.DEVCAP
+				and amt <= (e.g and O.GCAP or O.DEVCAP)
 				and not (f and ctx.devUid(f))
 			then
 				continue -- kept for later: not paid, not claimed, not tombstoned
 			end
+			if not s.xfd[e.id] and e.rv and tonumber(e.to) == ctx.uid and f and ctx.devUid(f) then
+				-- web rvTick: a developer's revive clears GAME OVER (nothing happens if you're alive); never pays cash
+				require(script.Parent:WaitForChild("Death")).Revive(s, log)
+				s.xfd[e.id] = ctx.now
+			elseif not s.xfd[e.id] and e.rv and pend then
+				continue -- the dev UserIds are still being looked up: keep it for a later sweep
+			end
 			if not s.xfd[e.id] then
 				-- same check as xfClaim: addressed to me, $1 up to the sender's cap (NaN and ±inf are never paid)
-				if tonumber(e.to) == ctx.uid and finite(amt) and amt >= O.MIN and amt <= ((f and ctx.devUid(f)) and O.DEVCAP or O.CAP) then
+				local dv = f and ctx.devUid(f)
+				if e.sc and e.g and dv and tonumber(e.to) == ctx.uid and finite(amt) and amt >= 0 and amt <= O.GCAP then
+					-- web gcTick st: the developer set your cash (applied once, like a grant)
+					s.cash = amt
+					hist(s, { from = "Developer", u = f, v = amt, t = ctx.now, note = "Set cash" })
+					table.insert(log, ("💰 The developer set your cash to %s"):format(money(amt)))
+				elseif e.sc and pend then
+					continue
+				elseif not e.sc and tonumber(e.to) == ctx.uid and finite(amt) and amt >= O.MIN and amt <= (dv and (e.g and O.GCAP or O.DEVCAP) or O.CAP) then
 					s.cash += amt
 					local fn = string.sub(tostring(e.fn or "Player"), 1, 20)
 					hist(s, { from = fn, u = f, v = amt, t = ctx.now, note = type(e.n) == "string" and e.n:sub(1, 40) or nil })
@@ -500,14 +529,19 @@ local function ranksUI(body, kit)
 		return kit.text(body, t, size or 12, col or T.muted, font or kit.SANS, n)
 	end
 	txt("🏆 Leaderboard", T.ink, 15, kit.BOLD)
-	txt("The 25 richest tycoons on Meridia, by net worth. Updated every few minutes.")
+	txt("The 25 richest tycoons on Meridia and the AI rival companies, by net worth. Updated every few minutes.")
 	local me
 	pcall(function()
 		me = game:GetService("Players").LocalPlayer.UserId
 	end)
-	local list = board()
+	-- web leaderboard: players and the AI rivals together (world rivals from the dev save, else your own; Shared/Commons.lua)
+	local CM = require(script.Parent:WaitForChild("Commons"))
+	local list = CM.Board(board(), CM.Attr("WRIV"), kit.state)
 	for i, e in ipairs(list) do
-		txt(("%d. %s · %s"):format(i, tostring(e.n), kit.money(tonumber(e.v) or 0)), e.u == me and T.accent or T.ink, 13, e.u == me and kit.BOLD or kit.SANS)
+		if i > 100 then
+			break
+		end
+		txt(("%d. %s%s · %s"):format(i, tostring(e.n), e.ai and (" · AI rival · " .. tostring(e.c or 0) .. " cities") or "", kit.money(tonumber(e.v) or 0)), e.u == me and T.accent or (e.ai and T.muted or T.ink), 13, e.u == me and kit.BOLD or kit.SANS)
 	end
 	if #list == 0 then
 		txt("No rankings yet. They appear a minute after the server starts.")
@@ -637,6 +671,21 @@ local function sendUI(body, kit)
 				local amt = math.floor(tonumber((ui.amt:gsub("[,%s%$]", ""))) or 0)
 				if kit.act("xfer", "grant", ui.to, amt, ui.note) then
 					ui.to, ui.tn, ui.amt, ui.note = nil, nil, "", ""
+				end
+				kit.repaint()
+			end)
+			-- web rvHtml "Set cash" (gcSend(1)): the player's cash becomes the amount typed (0 allowed)
+			kit.pill(sb, "💰 Dev: set cash", "chip", function()
+				local amt = math.floor(tonumber((ui.amt:gsub("[,%s%$]", ""))) or -1)
+				if amt >= 0 and kit.act("xfer", "setcash", ui.to, amt, ui.note) then
+					ui.to, ui.tn, ui.amt, ui.note = nil, nil, "", ""
+				end
+				kit.repaint()
+			end)
+			-- web rvHtml "☠ Revive": brings back a player killed by a nuke, H-bomb or ICBM next time their game is open
+			kit.pill(sb, "☠ Dev: revive", "chip", function()
+				if kit.act("xfer", "revive", ui.to) then
+					ui.to, ui.tn = nil, nil
 				end
 				kit.repaint()
 			end)

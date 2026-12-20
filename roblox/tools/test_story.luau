@@ -63,7 +63,93 @@ for _, n in ipairs({ "FlNews", "YsLv", "YsStep", "StSeen", "StRv", "StoryStep" }
 	check("B." .. n .. " exists", type(B[n]) == "function")
 end
 if fail > 0 then
-	print(("story: %d passed, %d failed"):format(pass, fail))
+	-- wave 12: WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, B3/B4 echoes)
+do
+	local s = { days = 5, pol = { r = 2, c = "Chad" }, cash = 100 }
+	local log = {}
+	B.StOffer(s, { fr = "Government of Japan", ty = "gov", amt = 5e6, to = "Chad", vs = "Niger", k = "e" }, log)
+	check("Mr Gray: office and minister", has(log, "Good afternoon, 👑 Leader. The office of Shingo Kurata has") and has(log, "take a firmer line with Niger"), log[1])
+	log = {}
+	B.StOffer(s, { fr = "Parcelia", ty = "co", amt = 1e6, to = "Chad", vs = "Niger", k = "w" }, log)
+	check("Mr Gray: company figure", has(log, "Sasha Kovalenko of Parcelia") and has(log, "press on against"), log[1])
+	for _ = 1, 3 do
+		B.StOfferDone(s, { fr = "X" }, false, log)
+	end
+	check("3 declines: Nwosu thanks", has(log, "Dr Amara Nwosu") and s.story.rv.off.declined == 3)
+	local n0 = #log
+	B.StOfferDone(s, { fr = "X" }, false, log)
+	local nw = 0
+	for _, l in ipairs(log) do
+		nw += l:find("Nwosu", 1, true) and 1 or 0
+	end
+	check("Nwosu only once", nw == 1 and #log == n0 + 1)
+	local t = { days = 10, cash = 100 }
+	local lg = {}
+	for i = 1, 3 do
+		B.StOfferDone(t, { fr = "Y", amt = i * 1e6, to = "A", vs = "B" }, true, lg)
+	end
+	check("3rd taken: Priya calls", has(lg, "Priya Lindqvist") and t.story.rv.pc and t.story.rv.pc.d == 10 and t.cash == 100)
+	check("answer no comment", B.StPriyaAns(t, false, lg) == true and t.story.rv.pc == nil)
+	check("no call: refused", B.StPriyaAns(t, true, lg) == false)
+	t.story.rv.off.pr = 0
+	lg = {}
+	B.StEcho(t, lg, function(a, b) return a == "A" and b == "B" end)
+	check("echo on war: Counting House + Priya", has(lg, "Counting House") and has(lg, "tied to A and B"))
+	local q = { 0.1, 0 }
+	local ok = B.StPriyaAns(t, true, lg, function() return table.remove(q, 1) or 0 end)
+	check("talk: Ines leak at 35%", ok and has(lg, "Ines Barros (leak)") and t.story.rv.off.il == 30)
+	t.days = 20
+	B.StEcho(t, lg, function() return false end)
+	check("echoes expire after 3 days", #t.story.rv.ech == 0)
+	local old = { days = 1 }
+	check("old save: no Priya call", B.StPriyaAns(old, true, {}) == false)
+end
+-- wave 14 §27: all fault-line rows (web FL), generals (stBattle), conquest (stConq), liberation (stFree), occupation (stOcc)
+do
+	check("Europe row tense (filtered by @UK,France)", B.FlNews("Germany", "Poland", 1, {}) == 'Ewa Kowalczyk accuses Matthias Brandl of pipeline "games"', B.FlNews("Germany", "Poland", 1, {}))
+	check("Europe row war", B.FlNews("France", "Germany", 4, { fav = "Germany" }) == "Europe at war: Germany and France exchange fire. Kerem Aydınlı calls for talks", B.FlNews("France", "Germany", 4, { fav = "Germany" }))
+	check("USA-Canada row: Canada line", B.FlNews("Canada", "USA", 1, {}):find("taxes cloud traffic") ~= nil)
+	check("no real brands in any row", B.FlNews("USA", "Canada", 1, {}):find("Amazon") == nil and B.FlNews("USA", "Canada", 2, {}):find("Walmart") == nil)
+	local tk = B.FlNews("Greece", "Türkiye", 1, {})
+	check("Bosporus row: Türkiye either side", tk:find("Drone sales") ~= nil, tk)
+	check("Gulf row brink", B.FlNews("UAE", "Saudi Arabia", 3, {}):find("Fujairah") ~= nil)
+	local s = { days = 10, pol = { c = "USA" } }
+	local log = {}
+	local w = { a = "USA", b = "Canada", id = 7 }
+	local c = Data.Cities[1]
+	B.StBattle(s, log, w, "USA", c, 1)
+	check("general speaks on capture", #log == 1 and log[1]:find("General Dana Reyes after taking " .. c.name, 1, true) ~= nil, log[1])
+	B.StBattle(s, log, w, "USA", c, 0)
+	check("one line per war per 5 days", #log == 1)
+	s.days = 15
+	B.StBattle(s, log, w, "USA", c, 0)
+	check("after 5 days: hold line", #log == 2 and log[2]:find("holding") ~= nil)
+	B.StBattle(s, log, { a = "Chad", b = "Niger" }, "Chad", c, 1)
+	check("no general: silent", #log == 2)
+	log = {}
+	B.StConq(s, log, "China", "Japan", "USA")
+	check("conquest: general + exile minister", #log == 2 and log[1]:find("General Gao Wenbo", 1, true) ~= nil and log[2]:find("Shingo Kurata, from exile in Istanbul", 1, true) ~= nil, log[1])
+	log = {}
+	B.StConq(s, log, "Chad", "Niger", "USA")
+	check("conquest without general", #log == 1 and log[1]:find("Chad takes control of Niger", 1, true) ~= nil)
+	log = {}
+	B.StFree(s, log, "Niger", "Chad")
+	check("liberation line", log[1]:find("Niger is free again", 1, true) ~= nil)
+	log = {}
+	local o = { calm = 1, resist = 19.6 }
+	B.StOcc(s, log, "Mexico", o, 12, " · ⏳ ~11h left", { Mexico = o })
+	check("occupation calm line from the general", #log == 1 and log[1]:find("Dana Reyes", 1, true) ~= nil and log[1]:find("down to 20%", 1, true) ~= nil and log[1]:find("11h left", 1, true) ~= nil, log[1])
+	B.StOcc(s, log, "Mexico", o, 12, "", { Mexico = o })
+	check("once a day", #log == 1)
+	o.calm = 6
+	B.StOcc(s, log, "Mexico", o, 12, "", { Mexico = o })
+	check("half-way line", #log == 2 and log[2]:find("6 h until Mexico is ours", 1, true) ~= nil, log[2])
+	s.story.oc.Gone = { d = 1 }
+	o.calm = 7
+	B.StOcc(s, log, "Mexico", o, 12, "", { Mexico = o })
+	check("no line between beats", #log == 2)
+end
+print(("story: %d passed, %d failed"):format(pass, fail))
 	error("story API missing")
 end
 
@@ -113,8 +199,8 @@ do
 	local w = B.FlNews("China", "Japan", 4, { fav = "China" })
 	check("war line fav", w:find("China and Japan exchange fire") ~= nil, w)
 	check("no real brand names", B.FlNews("Japan", "South Korea", 4, {}):find("Toyota") == nil)
-	check("generic row", B.FlNews("France", "Germany", 1, {}):find("^Old wounds: France recalls its ambassador from ") ~= nil)
-	check("generic war empty", B.FlNews("France", "Germany", 4, {}) == "")
+	check("generic row", B.FlNews("Egypt", "Mexico", 1, {}):find("^Old wounds: Egypt recalls its ambassador from ") ~= nil)
+	check("generic war empty", B.FlNews("Egypt", "Mexico", 4, {}) == "")
 end
 
 local function world(v, wars)
@@ -214,19 +300,19 @@ end
 
 -- fault lines for other pairs (stSeen), at most 2, not the arc's own pair
 do
-	local s = { days = 5, wf = { tens = { ["France|Germany"] = { v = 30 }, ["China|Japan"] = { v = 60 } } }, wars = {} }
+	local s = { days = 5, wf = { tens = { ["Egypt|Mexico"] = { v = 30 }, ["China|Japan"] = { v = 60 } } }, wars = {} }
 	s.story = { ys = { st = 2, pair = "China|Japan" } }
 	local log = {}
 	B.StSeen(s, false, log)
-	check("seen line", has(log, "Old wounds: France"))
+	check("seen line", has(log, "Old wounds: Egypt"))
 	check("arc pair skipped", not has(log, "Kestrel") and not has(log, "Our waters"))
-	check("seen stored", s.story.seen["France|Germany"] == 1 and s.story.seen["China|Japan"] == 2)
+	check("seen stored", s.story.seen["Egypt|Mexico"] == 1 and s.story.seen["China|Japan"] == 2)
 	log = {}
 	B.StSeen(s, false, log)
 	check("no repeat", #log == 0)
-	s.wf.tens["France|Germany"] = nil
+	s.wf.tens["Egypt|Mexico"] = nil
 	B.StSeen(s, false, {})
-	check("dropped when calm", s.story.seen["France|Germany"] == nil)
+	check("dropped when calm", s.story.seen["Egypt|Mexico"] == nil)
 end
 
 -- feud lines F1-F5
@@ -277,7 +363,65 @@ do
 	B.StRv(s4, false, log, now + 3600 * 3)
 	check("repeat pair muted", not has(log, "snubs"))
 end
+do -- F2 needle trigger (web stNeedle): a needling donation by the feud's company fires F2 before 2 days pass
+	local now = 1e6
+	local rv = { { cities = { 8 } }, { cities = { 8, 3 } }, { cities = {} }, { cities = {} }, { cities = {} }, { cities = {} }, { cities = {} }, { cities = {} } }
+	local s = { days = 10, rivals = rv, shops = {}, wf = { tens = {}, cr = { { a = 1, b = 2, ["end"] = now + 9e5 } } }, wars = {} }
+	B.StRv(s, false, {}, now)
+	s.days = 11
+	local log = {}
+	B.StRv(s, false, log, now)
+	check("no F2 on day 1 without needle", not has(log, "money flows from the boardroom"))
+	s.story.rv.nd["1"] = 11
+	B.StRv(s, false, log, now)
+	check("needle fires F2 early", has(log, "money flows from the boardroom"))
+	s.story.rv.nd["5"] = 1
+	s.days = 30
+	B.StRv(s, false, {}, now)
+	check("old needles pruned", s.story.rv.nd["5"] == nil)
+end
 
+-- wave 12: WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, B3/B4 echoes)
+do
+	local s = { days = 5, pol = { r = 2, c = "Chad" }, cash = 100 }
+	local log = {}
+	B.StOffer(s, { fr = "Government of Japan", ty = "gov", amt = 5e6, to = "Chad", vs = "Niger", k = "e" }, log)
+	check("Mr Gray: office and minister", has(log, "Good afternoon, 👑 Leader. The office of Shingo Kurata has") and has(log, "take a firmer line with Niger"), log[1])
+	log = {}
+	B.StOffer(s, { fr = "Parcelia", ty = "co", amt = 1e6, to = "Chad", vs = "Niger", k = "w" }, log)
+	check("Mr Gray: company figure", has(log, "Sasha Kovalenko of Parcelia") and has(log, "press on against"), log[1])
+	for _ = 1, 3 do
+		B.StOfferDone(s, { fr = "X" }, false, log)
+	end
+	check("3 declines: Nwosu thanks", has(log, "Dr Amara Nwosu") and s.story.rv.off.declined == 3)
+	local n0 = #log
+	B.StOfferDone(s, { fr = "X" }, false, log)
+	local nw = 0
+	for _, l in ipairs(log) do
+		nw += l:find("Nwosu", 1, true) and 1 or 0
+	end
+	check("Nwosu only once", nw == 1 and #log == n0 + 1)
+	local t = { days = 10, cash = 100 }
+	local lg = {}
+	for i = 1, 3 do
+		B.StOfferDone(t, { fr = "Y", amt = i * 1e6, to = "A", vs = "B" }, true, lg)
+	end
+	check("3rd taken: Priya calls", has(lg, "Priya Lindqvist") and t.story.rv.pc and t.story.rv.pc.d == 10 and t.cash == 100)
+	check("answer no comment", B.StPriyaAns(t, false, lg) == true and t.story.rv.pc == nil)
+	check("no call: refused", B.StPriyaAns(t, true, lg) == false)
+	t.story.rv.off.pr = 0
+	lg = {}
+	B.StEcho(t, lg, function(a, b) return a == "A" and b == "B" end)
+	check("echo on war: Counting House + Priya", has(lg, "Counting House") and has(lg, "tied to A and B"))
+	local q = { 0.1, 0 }
+	local ok = B.StPriyaAns(t, true, lg, function() return table.remove(q, 1) or 0 end)
+	check("talk: Ines leak at 35%", ok and has(lg, "Ines Barros (leak)") and t.story.rv.off.il == 30)
+	t.days = 20
+	B.StEcho(t, lg, function() return false end)
+	check("echoes expire after 3 days", #t.story.rv.ech == 0)
+	local old = { days = 1 }
+	check("old save: no Priya call", B.StPriyaAns(old, true, {}) == false)
+end
 print(("story: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("story tests failed")

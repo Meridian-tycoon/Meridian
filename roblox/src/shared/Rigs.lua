@@ -481,6 +481,12 @@ end
 R.Active = active
 
 -- actions: permit, build (x = city index the rig goes off), up, tkbuy, tksell, ship, sell, fxdel, scsign, scdev
+-- web bigMove on rig build / upgrade / tanker buy (8123, 8148, 8150): Office.BigMove, never fatal to the purchase
+function R.Big(s, txt, amt)
+	pcall(function()
+		require(Shared:WaitForChild("Office")).BigMove(s, txt, amt, false, R.nwOf and R.nwOf(s) or 0)
+	end)
+end
 function R.Act(s, a, x, y, dev)
 	local now = os.time()
 	R.Tick(s, nil, now)
@@ -501,17 +507,31 @@ function R.Act(s, a, x, y, dev)
 		end
 		s.rigPmt = { ok = false, next = now + P.wait * DAY / 24 }
 		return false, "📜 Drilling permit refused. Apply again in " .. R.Dur(P.wait * DAY / 24)
-	elseif a == "build" then
+	elseif a == "build" or a == "buildat" then
+		-- build: off a chosen coastal city (R.SpotNear); buildat: any open-ocean spot picked on the globe (web rigPlace + wtLand)
 		local ci = tonumber(x)
 		local L = C.lv[1]
 		if not (s.rigPmt and s.rigPmt.ok) then
 			return false, "You need an offshore drilling permit first"
-		elseif #R.List(s) >= C.max then
+		end
+		local lat, lon
+		if a == "buildat" then
+			lat, lon = tonumber(x), tonumber(y)
+			if not (lat and lon and lat == lat and lon == lon and math.abs(lat) <= 85 and math.abs(lon) <= 180) then
+				return false, "Pick a spot on the globe"
+			end
+			if not R.IsSea(lat, lon) then
+				return false, "That's land: oil rigs go in the ocean"
+			end
+		end
+		if #R.List(s) >= C.max then
 			return false, ("At most %d oil rigs"):format(C.max)
 		elseif s.cash < L.cost then
 			return false, "An oil rig costs " .. money(L.cost)
 		end
-		local lat, lon = R.SpotNear(ci)
+		if a == "build" then
+			lat, lon = R.SpotNear(ci)
+		end
 		if not lat then
 			return false, "No open ocean near that city: pick a coastal city"
 		end
@@ -525,6 +545,7 @@ function R.Act(s, a, x, y, dev)
 		local hub = R.Hub(r)
 		r.n = ("Rig %d%s"):format(id, hub and (" · off " .. Data.Cities[hub].name) or "")
 		table.insert(s.rigs, r)
+		R.Big(s, ("builds an offshore oil rig (%s)"):format(money(L.cost)), L.cost)
 		return true, ("🛢 %s built%s: %s of oil a day"):format(L.n, hub and (" off " .. Data.Cities[hub].name) or "", money(L.val))
 	end
 	if a == "fxdel" then
@@ -596,6 +617,7 @@ function R.Act(s, a, x, y, dev)
 		end
 		s.cash -= L.cost
 		r.lv += 1
+		R.Big(s, ("upgrades an oil rig to %s (%s)"):format(L.n, money(L.cost)), L.cost)
 		return true, ("🛢 %s is now a %s: %s of oil a day"):format(r.n, L.n, money(L.val))
 	elseif a == "sell" then
 		local v = math.floor((r.st.fuel or 0) * R.Px("fuel") * C.sell + 0.5)
@@ -622,6 +644,7 @@ function R.Act(s, a, x, y, dev)
 		n += 1
 		s.cash -= T.cost
 		table.insert(R.Tk(r), { id = n, k = y, back = 0 })
+		R.Big(s, ("buys a %s (%s)"):format(string.lower(T.n), money(T.cost)), T.cost)
 		return true, ("🛳️ %s #%d joins %s"):format(T.n, n, r.n)
 	elseif a == "tksell" then
 		local tk = R.Tk(r)

@@ -45,6 +45,12 @@ local Mods = {
 		DmgLvl = function(_, ci)
 			return D.dl[ci] or 0
 		end,
+		Unh = function(_, ci)
+			return D.unh ~= nil and D.unh[ci] == true
+		end,
+		DmgMult = function(_, ci)
+			return D.dm ~= nil and D.dm[ci] or 1
+		end,
 	},
 }
 local Shared = {
@@ -52,7 +58,16 @@ local Shared = {
 		return n
 	end,
 }
-local env = setmetatable({ script = { Parent = Shared }, os = fakeOs }, { __index = getfenv(1) })
+local DICE = { v = nil }
+local fakeMath = setmetatable({
+	random = function(a, b)
+		if DICE.v ~= nil and a == nil then
+			return DICE.v
+		end
+		return math.random(a, b)
+	end,
+}, { __index = math })
+local env = setmetatable({ script = { Parent = Shared }, os = fakeOs, math = fakeMath }, { __index = getfenv(1) })
 env.require = function(n)
 	local m = Mods[n]
 	assert(m ~= nil, "unstubbed module " .. tostring(n))
@@ -105,6 +120,60 @@ for _, x in ipairs(P.Why(s2, ci)) do
 end
 check("Why shows the damage as war", war ~= nil and near(war, -0.4), war)
 D.dl[ci] = nil
+
+-- 5. rent (web propIncome0 2256): none in an uninhabitable city, x dmgMult
+do
+	W.lvl = 0
+	local pr = { k = "studio", city = ci, occ = true, pct = 100 }
+	local s3 = { props = { pr } }
+	local base = P.Income(s3)
+	check("rent paid", base > 0 and near(base, P.AskRent(pr)), base)
+	D.dm = { [ci] = 0.55 }
+	check("rent x dmgMult", near(P.Income(s3), base * 0.55), P.Income(s3))
+	D.unh = { [ci] = true }
+	check("no rent in an uninhabitable city", P.Income(s3) == 0)
+	D.unh, D.dm = nil, nil
+end
+
+-- 6. flipDay war damage odds (web 2510-2515): +3% at city damage >= 5%, +35% for a new AI missile hit (f.ah tracking)
+do
+	W.lvl = 0
+	local function own()
+		return { flip = { own = { { k = "studio", city = ci, c = 1 } }, mk = {}, sh = {}, dz = {}, pv = {}, list = {} } }
+	end
+	local k = "studio"
+	for key in pairs(P.FLIP.T) do
+		k = key
+		break
+	end
+	local s4 = own()
+	s4.flip.own[1].k = k
+	DICE.v = 0.04 -- under 5%, over 3%... rolls a damage only if p > 0.04
+	P.FlipDay(s4, {})
+	check("peace, no damage: no hit", s4.flip.own[1].c == 1)
+	DICE.v = 0.025
+	D.dl[ci] = 0.05
+	local log = {}
+	P.FlipDay(s4, log)
+	check("city damage >= 5% adds 3%", s4.flip.own[1].c < 1 and #log >= 1, s4.flip.own[1].c)
+	D.dl[ci] = 0.04
+	local s5 = own()
+	s5.flip.own[1].k = k
+	P.FlipDay(s5, {})
+	check("city damage under 5%: no extra odds", s5.flip.own[1].c == 1)
+	D.dl[ci] = nil
+	local s6 = own()
+	s6.flip.own[1].k = k
+	s6.aim = { h = { { city = ci, t = clock - 5, ["until"] = clock + 100 } } }
+	DICE.v = 0.3
+	P.FlipDay(s6, {})
+	check("new AI missile hit adds 35%", s6.flip.own[1].c < 1, s6.flip.own[1].c)
+	check("f.ah tracks the newest hit", s6.flip.ah == clock - 5, s6.flip.ah)
+	local c1 = s6.flip.own[1].c
+	P.FlipDay(s6, {})
+	check("an old hit does not roll again", s6.flip.own[1].c == c1)
+	DICE.v = nil
+end
 
 print(("props: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then

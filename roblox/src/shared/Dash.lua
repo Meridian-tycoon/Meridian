@@ -172,9 +172,29 @@ local function spark(p, pts, h)
 	return f
 end
 D.ui = { title = title, kpis = kpis, card = card, empty = empty, cols = cols, item = item, kv = kv, pills = pills, spark = spark, lbl = lbl }
+-- Deliveries and Production dashboards live in Shared/DashX.lua (lazily required)
+D.KEYS.deliv, D.KEYS.prod = 1, 1
+D.TITLE.deliv, D.TITLE.prod = "🚚  Deliveries", "🏭  Production"
+for _, k in ipairs({ "deliv", "prod" }) do
+	D[k] = function(body, ctx)
+		local U = table.clone(D.ui)
+		U.money, U.C = money, C
+		require(Shared:WaitForChild("DashX"))[k](body, ctx, U)
+	end
+end
 
 -- MARKET DASHBOARD (web mkdOpen) ------------------------------------------------
-local MK = { days = 7, sort = "ch" }
+local MK = { days = 7, sort = "name", tab = "all", own = false, find = "", q = "" } -- web MKD filters (tab, own only, search) and mkCQ
+-- a text box in the dashboard style (keeps focus across live repaints only until the next action)
+local function box(p, ph, val, cb)
+	local b = rnd(mk("TextBox", { Text = val, PlaceholderText = ph, ClearTextOnFocus = false, TextSize = 13, Font = SANS, TextColor3 = Color3.new(1, 1, 1), PlaceholderColor3 = H("64748b"), BackgroundColor3 = H("0b1220"), TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, 32), LayoutOrder = nx() }, p), 8)
+	str(b, H("334155"))
+	pad(b, 10, 0)
+	b.FocusLost:Connect(function()
+		cb(b.Text)
+	end)
+	return b
+end
 local function prices()
 	local mf = RS:FindFirstChild("Market")
 	local px, op, hist = {}, {}, {}
@@ -235,20 +255,52 @@ function D.stocks(body, ctx)
 		ctx.repaint()
 	end)
 	local c = card(body, "All assets", "fee 1% per trade · tap Buy to invest")
-	pills(c, { { "ch", "Sort: change" }, { "px", "Sort: price" }, { "hold", "Sort: my holdings" } }, MK.sort, function(v)
+	pills(c, { { "name", "A–Z" }, { "ch", "Top gainers" }, { "loss", "Top losers" }, { "px", "Price" }, { "hold", "My holdings" } }, MK.sort, function(v) -- web MKD sort (name/gain/loss/price) + holdings
 		MK.sort = v
 		ctx.repaint()
 	end)
-	local L = table.clone(Market.ASSETS)
+	pills(c, { { "all", "All" }, { "s", "Stocks" }, { "c", "Crypto" } }, MK.tab, function(v)
+		MK.tab = v
+		ctx.repaint()
+	end)
+	pills(c, { { true, "★ Only what I own" }, { false, "Everything" } }, MK.own, function(v)
+		MK.own = v
+		ctx.repaint()
+	end)
+	box(c, "Search symbol or name", MK.find, function(v)
+		MK.find = v
+		ctx.repaint()
+	end)
+	-- web mkCQ custom amount: whole shares for stocks, up to 6 decimals for coins; the server caps buys to cash and sells to holdings
+	box(c, "Custom amount (shares or coins), then Buy / Sell on a row", MK.q, function(v)
+		MK.q = v
+		ctx.repaint()
+	end)
+	local cq = tonumber(MK.q)
+	cq = cq and cq > 0 and cq < 1e15 and cq or nil
+	local L = {}
+	local fnd = string.lower(MK.find or "")
+	for _, a in ipairs(Market.ASSETS) do
+		if (MK.tab == "all" or (MK.tab == "c") == (a.t == "c")) and (not MK.own or hold[a.s]) and (fnd == "" or string.find(string.lower(a.s .. " " .. a.n), fnd, 1, true)) then
+			table.insert(L, a)
+		end
+	end
 	table.sort(L, function(a, b)
 		if MK.sort == "px" then
 			return px[a.s] > px[b.s]
 		elseif MK.sort == "hold" then
 			local ha, hb = hold[a.s] and px[a.s] * hold[a.s].q or 0, hold[b.s] and px[b.s] * hold[b.s].q or 0
 			return ha > hb
+		elseif MK.sort == "loss" then
+			return chg[a.s] < chg[b.s]
+		elseif MK.sort == "name" then
+			return a.s < b.s
 		end
 		return chg[a.s] > chg[b.s]
 	end)
+	if #L == 0 then
+		lbl(c, "Nothing matches these filters.", 12, C.mut, SANS, { LayoutOrder = nx() })
+	end
 	for _, a in ipairs(L) do
 		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 58), LayoutOrder = nx() }, c)
 		local ch = chg[a.s]
@@ -262,7 +314,17 @@ function D.stocks(body, ctx)
 		lbl(r, ("%+.1f%%"):format(ch), 12, ch >= 0 and C.good or C.redl, MONO, { Position = UDim2.new(0.55, 0, 0, 28), Size = UDim2.new(0.12, 0, 0, 14), TextXAlignment = Enum.TextXAlignment.Right })
 		local bx = mk("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 12), Size = UDim2.new(0.31, 0, 0, 30) }, r)
 		mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Right, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, bx)
-		for i, amt in ipairs({ 1e4, 1e6, 1e8 }) do
+		local q = cq and (a.t == "c" and math.floor(cq * 1e6 + 1e-9) / 1e6 or math.floor(cq))
+		if q and q > 0 then
+			for i, sg in ipairs({ 1, -1 }) do
+				local b = rnd(mk("TextButton", { Text = (sg > 0 and "Buy " or "Sell ") .. tostring(q), TextSize = 11, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H(sg > 0 and "0f766e" or "7f1d1d"), AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0), LayoutOrder = 10 + i }, bx), 999)
+				pad(b, 10, 0)
+				b.Activated:Connect(function()
+					ctx.act("trade", a.s, sg * q, "q")
+				end)
+			end
+		end
+		for i, amt in ipairs(q and {} or { 1e4, 1e6, 1e8 }) do
 			local b = rnd(mk("TextButton", { Text = "Buy " .. money(amt), TextSize = 11, Font = BOLD, TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = H("16a34a"), AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0), LayoutOrder = i }, bx), 999)
 			pad(b, 10, 0)
 			b.Activated:Connect(function()
@@ -285,6 +347,15 @@ function D.stocks(body, ctx)
 		end, "red")
 		item(dc, "End the crash", "Prices recover", "End", function()
 			ctx.act("mktdev", "end")
+		end)
+		-- web dvmHtml: crash or boom every server's shared market (target, hold, back to normal by the end)
+		for _, pr in ipairs({ { "c", 50, "Crash all -50% (5 min)" }, { "b", 100, "Boom all +100% (5 min)" }, { "c", 95, "Crash all -95% (10 min)", 10 }, { "b", 1000, "Boom all +1000% (10 min)", 10 } }) do
+			item(dc, pr[3], "Every player sees it", "Start", function()
+				ctx.act("mktdev", "dvgo", pr[1], "*", pr[2], pr[4] or 5)
+			end, pr[1] == "c" and "red" or nil)
+		end
+		item(dc, "Stop the market event", "Prices go straight back", "Stop", function()
+			ctx.act("mktdev", "dvstop")
 		end)
 	end
 end
@@ -336,7 +407,7 @@ function D.rig(body, ctx)
 		pad(f, 12, 10)
 		list(f, 4)
 		lbl(f, ("%s · Level %d · %s"):format(r.n or "Rig", r.lv, Lv.n), 14, Color3.new(1, 1, 1), BOLD)
-		lbl(f, ('<font color="#22c55e">%s/day</font> · %s bbl/day · on board %s crude, %s fuel · %d%% full'):format(money(Lv.val), Rigs.Num(Lv.bbl), Rigs.Num(st.oil or 0), Rigs.Num(st.fuel or 0), Rigs.Full(r)), 12, C.mut)
+		lbl(f, ('<font color="#22c55e">%s/day</font> · %s bbl/day · on board %s crude, %s fuel · %d%% full'):format(money(Lv.val), Rigs.Num(Lv.bbl), Rigs.Num(st.oil or 0), Rigs.Num(st.fuel or 0), Rigs.Full(r, s)), 12, C.mut)
 		local tk, free = Rigs.Tk(r), Rigs.TkFree(r, now)
 		lbl(f, #tk > 0 and ("🛳️ Tankers %d/%d in port"):format(#free, #tk) or "No tankers yet: oil only leaves the rig by ship", 12, C.mut)
 	end
@@ -543,7 +614,7 @@ function D.props(body, ctx)
 		local cty = Data.Cities[pj.city]
 		local stg = RE.Stages(pj)
 		local why = RE.Why and RE.Why(s, pj)
-		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Rent(pj)), money(RE.Val(pj))) or ("Stage %d/%d · %d%% · %s"):format(pj.s, stg, math.floor((pj.p or 0) * 100), why or "building")
+		local sub = pj.done and ("Open · rent %s/hr · value %s"):format(money(RE.Paid(pj, s)), money(RE.Val(pj, s))) or ("Stage %d/%d · %d%% · %s%s"):format(pj.s, type(stg) == "table" and #stg or stg, math.floor((pj.p or 0) * 100), (RE.WHY and RE.WHY[why or ""]) or why or "building", (RE.Delays and RE.Delays(pj) ~= "") and (" · delays: " .. RE.Delays(pj)) or "")
 		if pj.done then
 			item(c, ("%s %s · %s"):format(T.i or "🏢", T.n or pj.k, cty and cty.name or "?"), sub, "Upgrade · " .. money(RE.UpCost(pj)), function()
 				ctx.act("sky", "upg", pj.id)
@@ -659,9 +730,12 @@ local function exChart(body, ctx)
 		end
 		ctx.repaint()
 	end)
-	if #K < 2 or not S then
+	if #K < 1 or not S then
 		empty(c, "No price history yet.")
 		return
+	end
+	if #K <= n then -- the shared market keeps real days only: a young market shows the days it has (just today on day one)
+		lbl(c, ("%d day%s of history so far: a new candle is added each day at 00:00 UTC."):format(#K, #K == 1 and "" or "s"), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 	end
 	local lo, hi = math.huge, -math.huge
 	for _, x in ipairs(K) do
@@ -717,7 +791,7 @@ end
 function D.exch(body, ctx)
 	local s = ctx.state
 	local x = s.exch
-	local now = os.time()
+	local now = math.floor(workspace:GetServerTimeNow()) -- server exchange day (skewed client clocks)
 	local px, op, hist = prices()
 	local a = ctx.exAct and ctx.exAct() or 0
 	local own = Exchange.Own(s)
@@ -850,6 +924,7 @@ function D.exch(body, ctx)
 		end
 		for _, y in ipairs(ipos) do
 			item(c, ("<b>%s</b>  %s"):format(esc(y.tk), esc(y.name)), ("%s · market cap %s"):format(fmtPx(y.px), money(y.cap)), "Trade", function()
+				pcall(require(Shared:WaitForChild("IPOTrade")).Pick, y.id)
 				go(ctx, "app:pstk")
 			end)
 		end
@@ -864,7 +939,7 @@ function D.exch(body, ctx)
 		lbl(fc, ("Base fees: %s/hr × market activity (busier on big-move days)."):format(money(Exchange.C.base)), 11, C.mut, SANS, { LayoutOrder = nx(), AutomaticSize = Enum.AutomaticSize.Y })
 		local mc = card(R, "Manager")
 		if st.mgr then
-			item(mc, "👔 On duty", ("+25%% fee income · salary %s/hr"):format(money(st.mgrSal)), "Let go", function()
+			item(mc, "👔 On duty", ("+%d%% fee income (level %d) · salary %s/hr"):format(math.floor((Exchange.Boost(s) - 1) * 100 + 0.5), Exchange.MgrLv(s), money(st.mgrSal)), "Let go", function()
 				ctx.act("exch", "fire")
 			end, "red")
 		else

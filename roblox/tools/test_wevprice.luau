@@ -4,7 +4,7 @@
 -- The modules read game/script at load and the luau CLI sandboxes required modules, so their sources are passed in as arguments
 -- and loaded with loadstring + setfenv into a stub environment with a controllable os.time.
 -- Run from the repo root:
---   /tmp/dl/luau/luau roblox/tools/test_wevprice.luau -a "$(cat roblox/src/shared/Bazaar.lua)" "$(cat roblox/src/shared/Economy.lua)" "$(cat roblox/src/shared/Props.lua)" "$(cat roblox/src/shared/Fleet.lua)" "$(cat roblox/src/server/Main.server.lua)"
+--   /tmp/dl/luau/luau roblox/tools/test_wevprice.luau -a "$(cat roblox/src/shared/Bazaar.lua)" "$(cat roblox/src/shared/Economy.lua)" "$(cat roblox/src/shared/Props.lua)" "$(cat roblox/src/shared/Fleet.lua)" "$(cat roblox/src/shared/SharedMarket.lua)"
 local bazSrc, ecoSrc, propSrc, fleetSrc, serverSrc = ...
 assert(type(bazSrc) == "string" and #bazSrc > 1000 and type(ecoSrc) == "string" and type(propSrc) == "string" and type(fleetSrc) == "string", "pass the sources (see header)")
 
@@ -218,7 +218,8 @@ do
 end
 
 if type(serverSrc) == "string" and #serverSrc > 1000 then
-	check("server steps the event rally before the RPL step", (serverSrc:find("Market.WevStep(MKT, now, More.mods.baz.WevStk(now))", 1, true) or 1e9) < (serverSrc:find("Market.RplStep(MKT, now)", 1, true) or 0))
+	-- the market tick lives in Shared/SharedMarket.lua SM:Run (only the market runner steps; Main.server.lua passes Bazaar.WevStk)
+	check("server steps the event rally before the RPL step", (serverSrc:find("Market.WevStep(MK, now, wev and wev(now))", 1, true) or 1e9) < (serverSrc:find("Market.RplStep(MK, now)", 1, true) or 0))
 end
 
 print(("wevprice: %d passed, %d failed"):format(pass, fail))

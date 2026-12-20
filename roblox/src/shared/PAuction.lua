@@ -923,7 +923,7 @@ local function appUI(body, kit)
 	for _, x in ipairs(s.shops or {}) do
 		local b = Retail.ByKey[x.k]
 		if b and not x.cn then
-			local v = Retail.Value(b, Data.Cities[x.city], x.level or 1) * (x.cm or 1)
+			local v = Retail.Value(b, Data.Cities[x.city], x.level or 1, x.ls) * (x.cm or 1)
 			local fee = P.Fee(v)
 			n += 1
 			local r = kit.row(body, n)

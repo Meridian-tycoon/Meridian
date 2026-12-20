@@ -100,6 +100,12 @@ local Stubs = {
 		SecK = function(_, v)
 			return v
 		end,
+		Has = function(s, k)
+			return s.ofh ~= nil and s.ofh[k] ~= nil
+		end,
+		P = function(s, k)
+			return s.ofh and s.ofh[k] or 0
+		end,
 	},
 }
 local Shared = {
@@ -315,6 +321,18 @@ do
 	C.Tick(s2, {}, { now = clock })
 	check("enemy ICBM is not shared", s2.civo == nil or #s2.civo == 0)
 	check("enemy ICBM still local fallout", C.Unh(s2, ci2, clock + 1))
+	-- wave 5: death-toll line (web deathPop: Killed / Wounded = dead × DEATHCFG.wound / Death rate)
+	local s3 = newS()
+	s3.pol.mil = { strikes = { { city = CI, k = "nuke", t = clock, from = PC } } }
+	local lg = {}
+	C.Tick(s3, lg, { now = clock })
+	local line
+	for _, l in ipairs(lg) do
+		line = line or (l:find("killed", 1, true) and l)
+	end
+	check("death-toll line has wounded and death rate", line and line:find("wounded", 1, true) and line:find("death rate", 1, true), line)
+	check("DEATHCFG.wound", C.DEATH.wound.nuke == 2 and C.DEATH.wound.icbm == 1.5)
+	check("crtBy: company name at the national court, country at the international court", C.CrtBy({ name = "Acme" }, { court = "nat" }) == "Acme" and C.CrtBy({ pol = { c = "Peru" } }, { court = "int" }) == "Peru" and C.CrtBy({}, { court = "nat" }) == "Meridian Holdings")
 end
 
 -- ---------- merge: fallout from another player ----------
@@ -517,6 +535,20 @@ do
 	base.popT = clock - 24 * DAY
 	C.Tick(base, {}, { now = clock })
 	check("storm: other countries unaffected", other.popn.Japan.c[3] == base.popn.Japan.c[3])
+end
+
+-- web dmgMult (11452) and popDem (2027), used by rent (Props.Income, RealEstate.Rent)
+do
+	local s = { dmg = { ["5"] = { l0 = 0.5, t = clock + 100 } } }
+	check("DmgMult no damage", C.DmgMult(s, 6) == 1)
+	check("DmgMult 1 - 0.9 x l", math.abs(C.DmgMult(s, 5) - (1 - 0.9 * 0.5)) < 1e-9, C.DmgMult(s, 5))
+	s.dmg["5"].own = true
+	check("DmgMult own strike x0.5", math.abs(C.DmgMult(s, 5) - (1 - 0.9 * 0.5 * 0.5)) < 1e-9)
+	s.dmg["5"].own, s.ofh = nil, { sec = 2 }
+	check("DmgMult Security head level 2", math.abs(C.DmgMult(s, 5) - (1 - 0.9 * 0.5 * 0.4)) < 1e-9, C.DmgMult(s, 5))
+	s.dmg["5"].l0, s.ofh = 1, nil
+	check("DmgMult floor 0.05", math.abs(C.DmgMult(s, 5) - 0.1) < 1e-9 and C.DmgMult({ dmg = { ["5"] = { l0 = 2, t = clock + 9 } }, ofh = nil }, 5) >= 0.05)
+	check("PopDem clamps", C.PopDem({ popn = { X = { p = 50, p0 = 100 } } }, "X") == 0.8 and C.PopDem({ popn = { X = { p = 102, p0 = 100 } } }, "X") == 1.04 and C.PopDem({}, "X") == 1)
 end
 
 print(("civil: %d passed, %d failed"):format(pass, fail))

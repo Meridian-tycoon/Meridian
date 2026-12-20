@@ -3,9 +3,11 @@
 -- an uninhabitable city, and leaving the bunker when a trip starts (web bunkExit).
 -- Travel.lua reads `script.Parent` at load and the luau CLI sandboxes required modules, so its source is passed in as an argument
 -- and loaded with loadstring + setfenv into a stub environment.
+-- Also: private boat trips and Sea One (web luxBoatOpt 1968, s1Coast 8012, s1Opt 8019) and, with Life.lua as the second argument,
+-- wages only at work (web lifeIncome 1921).
 -- Run from the repo root:
---   /tmp/dl/luau/luau roblox/tools/test_travel.luau -a "$(cat roblox/src/shared/Travel.lua)"
-local src = ...
+--   /tmp/dl/luau/luau roblox/tools/test_travel.luau -a "$(cat roblox/src/shared/Travel.lua)" "$(cat roblox/src/shared/Life.lua)"
+local src, lifeSrc = ...
 assert(type(src) == "string" and #src > 1000, "pass Travel.lua source as an argument (see header)")
 
 local Data = require("../src/shared/GameData")
@@ -32,7 +34,18 @@ local CivilStub = {
 		return u ~= nil and u > (now or clock)
 	end,
 }
-local Stubs = { GameData = Data, Civil = CivilStub }
+local SEA = { ["New York"] = true, London = true } -- coastal cities (stub of the globe-map ocean test; T.Coast caches per city)
+local RigsStub = {
+	IsSea = function(lat, lon)
+		for _, c in ipairs(Data.Cities) do
+			if SEA[c.name] and math.abs(c.lat - lat) < 1.2 and math.abs(c.lon - lon) < 1.6 then
+				return true
+			end
+		end
+		return false
+	end,
+}
+local Stubs = { GameData = Data, Civil = CivilStub, Rigs = RigsStub }
 local Shared = {
 	WaitForChild = function(_, n)
 		return n
@@ -286,6 +299,179 @@ if type(T.Evac) == "function" then
 		T.Tick(s, {})
 		check("losing Air One wipes the upgrade", s.a1.ev == 0)
 	end
+end
+
+-- private boat (web luxBoatOpt): both ends coastal, marina fees km x 0.4, 0.5 + km / speed minutes
+do
+	local s = save({ luxv = { "yacht" } })
+	local km = T.Km(NY, LON)
+	local _, o = T.Options(s, NY, LON)
+	local b
+	for _, x in ipairs(o) do
+		if x.m == "boat" then
+			b = x
+		end
+	end
+	check("boat offered between coastal cities", b ~= nil)
+	check("boat price km x 0.4", b and b.price == math.floor(km * 0.4 + 0.5), b and b.price)
+	check("boat time 0.5 + km / kpm", b and math.abs(b.min - (0.5 + km / 90)) < 1e-9, b and b.min)
+	local ok, _, paid = go(s, LON, "boat")
+	check("boat trip charges the marina fees", ok and paid == math.floor(km * 0.4 + 0.5), paid)
+	check("Pittsburgh is inland", T.Coast(PIT) == false)
+	check("Chicago is a Great Lakes port", T.Coast(CHI) == true)
+	local _, o2 = T.Options(save({ luxv = { "yacht" } }), PIT, LON)
+	local none = true
+	for _, x in ipairs(o2) do
+		if x.m == "boat" then
+			none = false
+		end
+	end
+	check("no boat from an inland city", none)
+	-- Sea One: + S1CFG.drive[lv] minutes per inland end
+	local g = save({ pol = { r = 1, c = "USA" }, s1 = { lv = 2 } })
+	local _, o3 = T.Options(g, PIT, LON)
+	local y
+	for _, x in ipairs(o3) do
+		if x.m == "s1" then
+			y = x
+		end
+	end
+	check("Sea One inland drive", y and math.abs(y.min - (1 + T.Km(PIT, LON) / 290 + 3.5)) < 1e-9, y and y.min)
+	check("Sea One drive note", y and y.note:find("incl. 3.5 min drive to the coast") ~= nil, y and y.note)
+end
+
+-- wages only at work (web lifeIncome): in the job city, not on a trip, not in prison
+if type(lifeSrc) == "string" then
+	local LStubs = { GameData = Data, MoreData = { GEARFX = {} }, Personal = { HappyMult = function() return 1 end, Cut = function() return 0 end }, Gov = { JobLaw = function() return 1 end } }
+	local lenv = setmetatable({ script = { Parent = Shared }, os = fakeOs }, { __index = getfenv(1) })
+	lenv.require = function(n)
+		local m = LStubs[n]
+		assert(m ~= nil, "unstubbed module " .. tostring(n))
+		return m
+	end
+	local lf = assert(loadstring(lifeSrc, "=Life"))
+	setfenv(lf, lenv)
+	local Life = lf()
+	local j = Data.Jobs and Data.Jobs[1] or Life.JOBS and Life.JOBS[1]
+	local jk = j and (j.key or j.k)
+	local s = { cash = 0, job = { k = jk, city = NY }, home = { k = "room", city = NY, own = true }, loc = { city = NY }, need = { f = 100, m = 100, h = 100, s = 100, e = 100, fun = 100 } }
+	local w = Life.Income(s)
+	check("wage paid at work", Life.AtWork(s) and w > 0, w)
+	s.loc.city = CHI
+	check("no wage away from the job city", not Life.AtWork(s) and Life.Income(s) == 0, Life.Income(s))
+	s.loc.city = NY
+	s.trip = { arr = clock + 60 }
+	check("no wage while travelling", not Life.AtWork(s) and Life.Income(s) == 0)
+	s.trip = nil
+	s.loc = nil
+	check("no loc yet: the home city counts", Life.AtWork(s))
+	s.jail = { ["until"] = clock + 10 }
+	check("no wage in prison", not Life.AtWork(s))
+	-- log off mid-trip (review wave 1): the trip lands at arr, wages paid for every simulated hour after it, none before
+	s.jail = nil
+	s.loc = { city = CHI }
+	s.trip = { from = CHI, to = NY, dep = clock - 60, arr = clock + 3 * 3600 }
+	local paid = 0
+	for h = 0, 9 do
+		if Life.Income(s, clock + h * 3600) > 0 then
+			paid += 1
+		end
+	end
+	check("offline: wages from the trip's arrival on", paid == 7, paid)
+	check("still unpaid while the trip is really in progress", not Life.AtWork(s) and Life.Income(s) == 0)
+	check("away line names the trip", (Life.AwayLine(s) or ""):find("travelling to") ~= nil, Life.AwayLine(s))
+	s.trip.arr = clock - 1
+	check("arrived trip not ticked yet counts as landed", Life.AtWork(s) and Life.AwayLine(s) == nil)
+	s.trip = nil
+	check("away line: in another city", (Life.AwayLine(s) or ""):find("you're in .+, your job is in") ~= nil, Life.AwayLine(s))
+	s.loc.city = NY
+	check("no away line at work", Life.AwayLine(s) == nil)
+	s.jail = { ["until"] = clock - 10 }
+	check("jail served: at work", Life.AtWork(s))
+	check("jail at simulated time", not Life.AtWork(s, clock - 20))
+end
+
+
+-- wave 17: in-city rides (web rideOptions / startTrip local) and the full LUX list (luxbuy / luxmode / luxvac / luxsell, luxIncome)
+do
+	check("hash01 matches web FNV (empty key)", math.abs(T.Hash01("") - (2166136261 % 100000) / 100000) < 1e-12)
+	local s = save()
+	local sp = T.Spots(NY)
+	check("spots: airport, station, centre", #sp == 3 and sp[1].id == "air" and sp[3].id == "ctr", #sp)
+	local akm = select(1, T.Rides(s, sp[1]))
+	check("airport 14-24 km out", akm >= 13.9 and akm <= 24.5, akm)
+	local km, o = T.Rides(s, sp[2])
+	local ms = {}
+	for _, x in ipairs(o) do
+		ms[x.m] = x
+	end
+	check("station: walk under 4 km", km < 4 and ms.walk and ms.walk.price == 0 and math.abs(ms.walk.sec - km * 60) < 1e-9, km)
+	check("city bus 3.25, 30 + 15/km s", ms.cbus.price == 3.25 and math.abs(ms.cbus.sec - (30 + km * 15)) < 1e-9)
+	check("taxi 4 + 1.9/km", math.abs(ms.taxi.price - math.floor((4 + 1.9 * km) * 100 + 0.5) / 100) < 1e-9)
+	check("no heli, no car", ms.heli == nil and ms.drive == nil)
+	local _, oa = T.Rides(s, sp[1])
+	local walk = false
+	for _, x in ipairs(oa) do
+		walk = walk or x.m == "walk"
+	end
+	check("no walking to the airport", not walk)
+	local c0 = s.cash
+	local ok, msg = T.Ride(s, "air", "taxi", false, clock)
+	check("taxi ride paid and local trip set", ok and s.trip and s.trip.lcl and s.trip.lbl == "Airport" and c0 - s.cash > 4, msg)
+	check("no second ride while travelling", not T.Ride(s, "ctr", "cbus", false, clock))
+	s.trip.arr = clock - 1
+	local log = {}
+	T.Tick(s, log)
+	check("arrive at the spot, same city", s.loc.city == NY and s.loc.spot == "Airport" and log[1] == "Arrived at Airport", log[1])
+	check("jailed refused", not T.Ride(save(), "ctr", "cbus", true, clock))
+	check("bad spot / mode refused", not T.Ride(save(), "moon", "cbus", false, clock) and not T.Ride(save(), "ctr", "rocket", false, clock))
+	local s2 = save({ shops = { { k = "taxico", city = NY } } })
+	local _, o2 = T.Rides(s2, T.Spots(NY)[1])
+	local full
+	for _, x in ipairs(o2) do
+		if x.m == "taxi" then
+			full = x.price
+		end
+	end
+	local c1 = s2.cash
+	local ok2, msg2 = T.Ride(s2, "air", "taxi", false, clock)
+	check("taxi company -50%", ok2 and math.abs((c1 - s2.cash) - math.floor(full * 0.5 * 100 + 0.5) / 100) < 1e-9 and msg2:find("taxi company") ~= nil, msg2)
+	local s3 = save({ cash = 1 })
+	check("can't afford a taxi", not T.Ride(s3, "air", "taxi", false, clock) and s3.cash == 1)
+	-- LUX
+	local L = save({ cash = 5e6 })
+	check("14 LUX rows", #T.LUX == 14 and T.LK.cruise.gr == 2300000 and T.LK.condo.cost == 250000)
+	check("buy condo", T.LuxAct(L, "luxbuy", "condo", clock) and L.cash == 5e6 - 250000 and table.find(L.luxv, "condo"))
+	check("no second condo", not T.LuxAct(L, "luxbuy", "condo", clock))
+	check("unknown item", not T.LuxAct(L, "luxbuy", "castle", clock))
+	L.need = { h = 50, f = 50, m = 50 }
+	check("vacation +25 mood, +13 food", T.LuxAct(L, "luxvac", "condo", clock) and L.need.m == 75 and L.need.f == 63, L.need.f)
+	check("vacation cooldown 12 h", not T.LuxAct(L, "luxvac", "condo", clock + 3600) and T.LuxAct(L, "luxvac", "condo", clock + 12 * 3600))
+	check("charter it", T.LuxAct(L, "luxmode", "condo", clock) and table.find(L.luxb, "condo") and not table.find(L.luxv, "condo"))
+	check("no vacation while chartered", not T.LuxAct(L, "luxvac", "condo", clock + 99 * 3600))
+	check("charter net gr - up", T.LuxNet(L) == 3800 - 300)
+	local c2 = L.cash
+	local cost = T.Day(L, {})
+	check("day pays the charter net", cost == -(3800 - 300) and L.cash == c2 + 3500, cost)
+	check("sell chartered 80%", T.LuxAct(L, "luxsell", "condo", clock) and L.cash == c2 + 3500 + 200000 and #L.luxb == 0)
+	local H = save({ cash = 2e6 })
+	T.LuxAct(H, "luxbuy", "heli", clock)
+	local _, oh = T.Rides(H, T.Spots(NY)[1])
+	local heli
+	for _, x in ipairs(oh) do
+		heli = heli or (x.m == "heli" and x)
+	end
+	check("kept helicopter adds a heli ride", heli and heli.sec < 50, heli and heli.sec)
+	T.LuxAct(H, "luxmode", "heli", clock)
+	local _, oh2 = T.Rides(H, T.Spots(NY)[1])
+	local h2 = false
+	for _, x in ipairs(oh2) do
+		h2 = h2 or x.m == "heli"
+	end
+	check("chartered helicopter: no heli ride", not h2)
+	local old = { cash = 0, luxv = { "jet" } }
+	T.GovSt(old)
+	check("old save: luxb / luxvac defaulted", type(old.luxb) == "table" and type(old.luxvac) == "table" and old.luxv[1] == "jet")
 end
 
 print(("travel: %d passed, %d failed"):format(pass, fail))

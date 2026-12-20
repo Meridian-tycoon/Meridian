@@ -59,6 +59,95 @@ function Pres.S(s)
 	x.fort, x.ci, x.invT, x.invCd = x.fort or 0, x.ci or 0, x.invT or 0, x.invCd or 0
 	return x
 end
+-- Presidential office shop: government tools (web PRES_FX 9802, PRES_ITEMS tools 9812, presFx 9889, presBuy 10404). s.poff = {tools = {k = 1}}.
+-- Bought once by a Leader; the bonuses count only while you are Leader and are capped per kind. "intel" is the Intelligence Agency
+-- (the same $25M purchase as Intel.lua "Found the agency": buying either marks both); "milint" unlocks the Missions page.
+-- Decor items placed in the 3D office: Shared/PresDecor.lua (wave 18).
+Pres.FX = {
+	cd = { sg = "-", n = "government cooldowns", cap = 0.12 },
+	cost = { sg = "-", n = "government action costs", cap = 0.10 },
+	pr = { sg = "+", n = "approval from PR campaigns", cap = 0.12 },
+	drift = { sg = "-", n = "approval decay", cap = 0.15 },
+	loy = { sg = "-", n = "loyalty decay in controlled countries", cap = 0.12 },
+	upk = { sg = "-", n = "army upkeep", cap = 0.10 },
+}
+Pres.FXORDER = { "cd", "cost", "pr", "drift", "loy", "upk" }
+Pres.TOOLS = {
+	briefing = { n = "Daily briefing binder", i = "📋", price = 2.4e6, fx = { cd = 0.04 }, d = "Staff pre-brief every decision." },
+	hotline = { n = "Red hotline phone", i = "☎️", price = 3.9e6, fx = { cd = 0.06 }, d = "Skip the switchboard on every call." },
+	ledger = { n = "Treasury ledger", i = "📒", price = 4.5e6, fx = { cost = 0.05 }, d = "Tighter books on every government bill." },
+	budgetseal = { n = "Budget committee seal", i = "🖋️", price = 2.8e6, fx = { cost = 0.03 }, d = "Stamp out the padding." },
+	pollster = { n = "Polling tablet", i = "📈", price = 3.6e6, fx = { pr = 0.07 }, d = "Aim PR where voters listen." },
+	prompter = { n = "Teleprompter", i = "🎙️", price = 2.2e6, fx = { pr = 0.05 }, d = "Every speech lands." },
+	approvalwall = { n = "Approval wall display", i = "📊", price = 6.5e6, fx = { drift = 0.10 }, d = "Catch slumps early." },
+	giftcase = { n = "Diplomatic gift cabinet", i = "🎁", price = 3.2e6, fx = { loy = 0.08 }, d = "Allies stay friendly longer." },
+	quarter = { n = "Quartermaster's ledger", i = "🗂️", price = 4.2e6, fx = { upk = 0.06 }, d = "Cut waste in the barracks." },
+	logmap = { n = "Logistics map table", i = "🗺️", price = 3e6, fx = { upk = 0.04 }, d = "Fewer idle convoys." },
+	milint = { n = "Military Intelligence", i = "🛰️", price = 8.5e6, fx = {}, unlock = "Unlocks the Missions page in the Military dashboard", d = "Satellite feeds, field agents and a war room." },
+	intel = { n = "Intelligence Agency", i = "🕵️", price = 25e6, fx = {}, unlock = "Unlocks the Intelligence page (spies, satellites, cyber ops, false flags) in the Military dashboard", d = "HUMINT, SIGINT, IMINT, OSINT, cyber and covert action against any country." },
+}
+Pres.TORDER = { "briefing", "hotline", "ledger", "budgetseal", "pollster", "prompter", "approvalwall", "giftcase", "quarter", "logmap", "milint", "intel" }
+function Pres.Tools(s)
+	s.poff = type(s.poff) == "table" and s.poff or {}
+	s.poff.tools = type(s.poff.tools) == "table" and s.poff.tools or {}
+	if type(s.intel) == "table" and s.intel.on then
+		s.poff.tools.intel = 1 -- founded from the Intel screen before the shop existed
+	end
+	return s.poff.tools
+end
+function Pres.Owns(s, k)
+	return type(s.poff) == "table" and type(s.poff.tools) == "table" and s.poff.tools[k] == 1 or (k == "intel" and type(s.intel) == "table" and s.intel.on == true)
+end
+-- web presFx(kind): the sum of owned tools' bonuses of that kind, capped; 0 unless you are Leader
+function Pres.Fx(s, kind)
+	local F = Pres.FX[kind]
+	if not F or type(s.poff) ~= "table" or type(s.poff.tools) ~= "table" or not Off().Leader(s) then
+		return 0
+	end
+	local v = 0
+	for k, on in pairs(s.poff.tools) do
+		local it = Pres.TOOLS[k]
+		if on == 1 and it and it.fx[kind] then
+			v += it.fx[kind]
+		end
+	end
+	return math.min(F.cap, v)
+end
+function Pres.FxText(it)
+	if it.unlock then
+		return it.unlock
+	end
+	local o = {}
+	for _, k in ipairs(Pres.FXORDER) do
+		if it.fx[k] then
+			table.insert(o, ("%s%d%% %s"):format(Pres.FX[k].sg, math.floor(it.fx[k] * 100 + 0.5), Pres.FX[k].n))
+		end
+	end
+	return table.concat(o, ", ")
+end
+-- web presBuy (tools)
+function Pres.Buy(s, k)
+	local it = Pres.TOOLS[k]
+	if not it then
+		return false, "Unknown item"
+	end
+	if not Off().Leader(s) then
+		return false, "Only a Leader can shop for the office"
+	end
+	if Pres.Owns(s, k) then
+		return false, "You already own that"
+	end
+	if s.cash < it.price then
+		return false, ("Need %s for that"):format(money(it.price))
+	end
+	s.cash -= it.price
+	Pres.Tools(s)[k] = 1
+	if k == "intel" then
+		s.intel = type(s.intel) == "table" and s.intel or {}
+		s.intel.on = true
+	end
+	return true, ("%s installed: %s"):format(it.n, Pres.FxText(it))
+end
 function Pres.EoOn(s, k)
 	return (Pres.S(s).eo[k] or 0) > os.time()
 end
@@ -209,6 +298,9 @@ function Pres.Act(s, a, k, v, isDev)
 	local x, p, now = Pres.S(s), s.pol, os.time()
 	if a == "ad" then
 		return Off().Act(s, "pr", nil, 0, isDev)
+	end
+	if a == "tool" then
+		return Pres.Buy(s, k)
 	end
 	if a == "rally" then
 		-- web dipRally: any office holder of the invaded country

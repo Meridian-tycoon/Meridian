@@ -3,8 +3,11 @@
 -- The modules read `script.Parent` at load and the luau CLI sandboxes required modules, so their sources are passed in as arguments
 -- and loaded with loadstring + setfenv into a stub environment.
 -- Run from the repo root:
---   /tmp/dl/luau/luau roblox/tools/test_logistics.luau -a "$(cat roblox/src/shared/Logistics.lua)" "$(cat roblox/src/shared/LogiCenter.lua)" "$(cat roblox/src/server/Main.server.lua)"
-local logiSrc, lcSrc, serverSrc = ...
+--   /tmp/dl/luau/luau roblox/tools/test_logistics.luau -a "$(cat roblox/src/shared/Logistics.lua)" "$(cat roblox/src/shared/LogiCenter.lua)" "$(cat roblox/src/server/Main.server.lua)" "$(cat roblox/src/shared/Sites.lua)"
+local logiSrc, lcSrc, serverSrc, sitesSrc = ...
+if type(serverSrc) == "string" and type(sitesSrc) == "string" then
+	serverSrc = serverSrc .. "\n" .. sitesSrc -- the logistics-center handlers live in Shared/Sites.lua
+end
 assert(type(logiSrc) == "string" and #logiSrc > 1000 and type(lcSrc) == "string" and #lcSrc > 500, "pass Logistics.lua and LogiCenter.lua sources (see header)")
 
 local Data = require("../src/shared/GameData")
@@ -38,6 +41,10 @@ local fakeMath = setmetatable({
 }, { __index = math })
 local Research = { VehSpd = function() return 1 end }
 local Retail = { RIVALS = { { n = "Carrier One" }, { n = "Carrier Two" } } }
+local feeLog = {}
+function Retail.RivalFee(s, i, fee) -- the rule itself is checked against the real Retail.lua in test_sites.luau
+	table.insert(feeLog, { i, fee })
+end
 local Fleet = {
 	Tpu = function() return 1 end,
 	Km = function() return 1000 end,
@@ -46,6 +53,13 @@ local Fleet = {
 	SlotCap = function() return 5 end,
 	ShopTrucks = function() return 0 end,
 	ShopSpd = function() return 1 end,
+	Inv = function(s, ci)
+		s.inv = s.inv or {}
+		s.inv[tostring(ci)] = s.inv[tostring(ci)] or {}
+		return s.inv[tostring(ci)]
+	end,
+	HasWh = function() return true end,
+	Room = function() return 1e9 end,
 }
 local Economy = {
 	PRICE = { 0.6, 0.8, 1, 1.35, 1.8 },
@@ -66,7 +80,22 @@ local function load(src, name, mods)
 	return f()
 end
 local L = load(logiSrc, "Logistics", { GameData = Data, Research = Research, Retail = Retail, Fleet = Fleet })
-local LC = load(lcSrc, "LogiCenter", { GameData = Data, Fleet = Fleet, Economy = Economy, Staff = { WhK = function() return 1 end } })
+local SMstub = {
+	Lv = function() return 1 end,
+	S = function(s, ci) return s.smkt[tostring(ci)] end,
+	Cap = function() return 30 end,
+}
+local LC = load(lcSrc, "LogiCenter", {
+	GameData = Data,
+	Fleet = Fleet,
+	Economy = Economy,
+	Staff = { WhK = function() return 1 end, Has = function(s, k) return (s.heads or {})[k] == true end },
+	Sites = { GovWhy = function(s, g) return (g == "launches" or not s.govok) and "no government buyer" or nil end },
+	Gov = { SiteLaw = function() return 1 end },
+	Supermarket = SMstub,
+	LcOps = { Log = function() end, Day = function() return 1, 0 end, Install = function() end, Drop = function() end, Tick = function() end }, -- wave 6: staff / contracts (tested in test_lcops.luau)
+	Civil = { Unh = function() return false end },
+})
 
 for _, n in ipairs({ "HubPol", "Pick", "SetPol" }) do
 	check("Logistics." .. n .. " exists", type(L[n]) == "function")
@@ -76,7 +105,36 @@ for _, n in ipairs({ "Rep", "Sell", "Mkt" }) do
 end
 check("TPOL has the 5 web policies in order", type(L.TPOL) == "table" and #L.TPOL == 5 and L.TPOL[1][1] == "off" and L.TPOL[2][1] == "pay" and L.TPOL[3][1] == "rate" and L.TPOL[4][1] == "near" and L.TPOL[5][1] == "fast")
 if fail > 0 then
-	print(("logistics: %d passed, %d failed"):format(pass, fail))
+	-- wave 14: LCVEH ride-on vehicles (web lcBuy "veh", lcShopP) and the auto-sorter order (web lcAdd with L.upg.sort)
+do
+	local P = Economy.PRICE[Data.Cities[1].size or 3]
+	local s = { cash = 1e6, lc = { ["1"] = { lv = 1, inv = { wheat = 5, bread = 3, steel = 1 }, upg = {}, log = {} } } }
+	check("veh: no center", LC.Veh(s, 2, "buy", "jack") == false)
+	check("veh: unknown", LC.Veh(s, 1, "buy", "tank") == false)
+	check("veh: walking speed 1", LC.RideSp(s, 1) == 1)
+	check("veh: buy jack at city price", LC.Veh(s, 1, "buy", "jack") == true and s.cash == 1e6 - math.floor(15000 * P + 0.5) and s.lc["1"].ride == "jack")
+	check("veh: jack speed 1.6", LC.RideSp(s, 1) == 1.6)
+	check("veh: owned twice refused", LC.Veh(s, 1, "buy", "jack") == false)
+	check("veh: spent counted", s.lc["1"].spent == math.floor(15000 * P + 0.5))
+	check("veh: ride unowned refused", LC.Veh(s, 1, "ride", "cart") == false)
+	check("veh: walk", LC.Veh(s, 1, "ride", "") == true and LC.RideSp(s, 1) == 1)
+	local poor = { cash = 1, lc = { ["1"] = { lv = 1, inv = {}, upg = {}, log = {} } } }
+	check("veh: cash short", LC.Veh(poor, 1, "buy", "cart") == false and poor.cash == 1)
+	check("upg list has led and sort", LC.UPGK.led ~= nil and LC.UPGK.sort ~= nil)
+	local o = LC.Order(s, 1)
+	check("order by name without sorter", #o == 3 and o[1] == "bread")
+	s.lc["1"].upg.sort = 1
+	o = LC.Order(s, 1)
+	local T = { raw = 0, mid = 1, fin = 2 }
+	local ok = true
+	for i = 2, #o do
+		if T[Data.Goods[o[i - 1]].tier] > T[Data.Goods[o[i]].tier] then
+			ok = false
+		end
+	end
+	check("sorter files raw, parts, finished", ok and Data.Goods[o[1]].tier == "raw")
+end
+print(("logistics: %d passed, %d failed"):format(pass, fail))
 	error("logistics API missing")
 end
 
@@ -200,13 +258,58 @@ do -- player-market listings from this center
 end
 
 -- ---------- server wiring ----------
+-- ---------- wave 2: forklift jobs, center sale value, Warehouse Manager keep-at and supermarket unload, government goods ----------
+do
+	local P = Economy.PRICE[Data.Cities[1].size or 3]
+	local s = { cash = 0, lc = { ["1"] = { lv = 2, inv = { steel = 500 }, upg = {} } } }
+	local pays = {}
+	for i = 1, 5 do
+		local p = LC.JobDone(s, 1, nil, 7)
+		pays[i] = p
+	end
+	check("3 full-pay jobs a day", pays[1] == math.floor(1500 * P + 0.5) and pays[3] == pays[1], pays[1])
+	check("then -30% per job", pays[4] == math.floor(1500 * P * 0.7 + 0.5) and pays[5] == math.floor(1500 * P * 0.49 + 0.5), pays[4])
+	check("new day resets the job count", LC.JobPay(s, 1, 8) == pays[1])
+	local c0 = s.cash
+	local _, msg = LC.JobDone(s, 1, "steel", 9)
+	check("a job ships one pallet (a quarter bay)", s.lc["1"].inv.steel == 450 and s.cash > c0 + pays[1], msg)
+	check("sale value: half of build + expansion + upgrades", LC.SellV(s, 1) == math.floor((LC.Cost(1) + LC.UpCost(1, 1)) * 0.5 + 0.5))
+	s.lc["1"].spent = 1000
+	check("sale value counts upgrade spend", LC.SellV(s, 1) == math.floor((LC.Cost(1) + LC.UpCost(1, 1) + 1000) * 0.5 + 0.5))
+	-- keep-at needs the Warehouse Manager head
+	local k = { cash = 0, lc = { ["1"] = { lv = 1, inv = {}, upg = {}, keep = { steel = 40 } } }, inv = { ["1"] = { steel = 100 } } }
+	local lg = {}
+	LC.KeepTick(k, lg)
+	check("no head: no refill", (k.lc["1"].inv.steel or 0) == 0)
+	k.heads = { wh = true }
+	LC.KeepTick(k, lg)
+	check("keep-at refills from the depot", k.lc["1"].inv.steel == 40 and k.inv["1"].steel == 60 and #lg == 1)
+	-- supermarket unload: only what the shelves can still use
+	local m = { cash = 0, heads = { wh = true }, lc = { ["1"] = { lv = 1, inv = { bread = 100 }, upg = {} } }, inv = { ["1"] = { bread = 5 } }, smkt = { ["1"] = { ls = { "bread" }, sh = { bread = 10 } } } }
+	LC.SmUnload(m, {})
+	check("unload what the shelves can use", m.inv["1"].bread == 20 and m.lc["1"].inv.bread == 85, m.inv["1"].bread)
+	-- government goods: govOK only
+	local gv = { cash = 0, lc = { ["1"] = { lv = 1, inv = { armored = 2 }, upg = {} } } }
+	check("gov goods refused without govOK", LC.Sell(gv, 1, "armored", 1) == 0 and gv.lc["1"].inv.armored == 2)
+	gv.govok = true
+	check("gov goods sell at the fixed price", LC.Sell(gv, 1, "armored", 1) == Data.Goods.armored.price and gv.lc["1"].inv.armored == 1)
+end
+
 if type(serverSrc) == "string" and #serverSrc > 1000 then
 	check("server sells from the center through LC.Sell", serverSrc:find("LC.Sell(s, ci, g,", 1, true) ~= nil)
 	check("server only accepts the web shares", serverSrc:find('f ~= nil and f ~= 0.25 and f ~= 1', 1, true) ~= nil)
+	check("server has the forklift job handler", serverSrc:find("function handlers.lcjob", 1, true) ~= nil and serverSrc:find("Sites.JOB_GAP", 1, true) ~= nil)
+	check("server sells the center when empty", serverSrc:find("function handlers.lcsell", 1, true) ~= nil and serverSrc:find('"Empty it first"', 1, true) ~= nil)
 	check("server has the hubpol handler", serverSrc:find("function handlers.hubpol", 1, true) ~= nil and serverSrc:find("Logistics.SetPol(s, ci, p)", 1, true) ~= nil)
 	check("old inline full-stack sale is gone", serverSrc:find("L.inv[g] = nil\n\t\ts.cash += v", 1, true) == nil)
 end
 
+do -- wave 16: web hire (6483): the carrier fee goes to that rival's company
+	local s = { cash = 1e9, inv = { ["1"] = { steel = 50 } }, lg = nil }
+	local ok = L.Hire(s, 2, 1, 2, "steel", 50)
+	check("hire ok", ok)
+	check("hire credits the rival with the fee", #feeLog == 1 and feeLog[1][1] == 2 and feeLog[1][2] == 1e9 - s.cash, feeLog[1] and feeLog[1][2])
+end
 print(("logistics: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("logistics tests failed")

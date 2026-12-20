@@ -3,7 +3,7 @@
 -- s.intel = {on, net, nu, cd, intel = {country = {o, s, i = until}}, log, ci, n, ok}; s.cspy = {ag = {{n, sk, xp, op}}, log, n, ok, caught, sh};
 -- s.nlc = "ok"; s.wtest = {l, nx, ld}; s.aim = {h = {{city, t, until, dmg}}, t}. AI missiles roll Army.Intercept (Iron Dome, batteries, bunker) before they hit (web aimLand).
 -- Roblox: tension between two countries is the s.wars level (War.lua), so a false flag raises that level and back-channel talks lower it.
--- Weapon tests are fired at open sea from this screen (no map picking). Not ported: the shared online tension board, test rings on the globe.
+-- Weapon tests: open sea from this screen, or a site picked on the globe (I.WtPlayer, wave 18). Not ported: test rings on the globe.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local I = { KEY = "intel" }
@@ -432,11 +432,19 @@ function I.Tick(s, log, ctx)
 							local ok, Civil = pcall(require, Shared:WaitForChild("Civil"))
 							local inj = ok and Civil.Inj(s, "gov:" .. att)
 							local dm = I.AIM.hit * (I.CiOn(s) and I.C.ciDmg or 1) * (inj and 0.5 or 1)
-							table.insert(a.h, { city = ci, t = now, ["until"] = now + I.AIM.hitDays * DAY, dmg = dm })
-							if ok then
-								Civil.Claim(s, { k = "msl", who = "gov", n = att, amt = math.max(2e4, (ctx.inc or 0) * 0.5), ev = 0.55, txt = ("its missile hit your businesses in %s"):format(Data.Cities[ci].name) })
+							table.insert(a.h, { city = ci, t = now, ["until"] = now + I.AIM.hitDays * DAY, dmg = dm, att = att })
+							-- web crtMsl 13664: none while you are at war with the attacker; 30k × city size × your businesses there; one per attacker a day
+							local mw = s.pol and s.pol.mil and s.pol.mil.wars
+							if ok and not (type(mw) == "table" and mw[att]) then
+								Civil.Claim(s, { k = "msl", who = "gov", n = att, amt = 30000 * math.max(1, Data.Cities[ci].size or 1) * math.max(1, mine), ev = 0.6, txt = ("%s's missile hit your businesses in %s"):format(att, Data.Cities[ci].name), key = "ms" .. att .. math.floor(now / 3600) })
 							end
 							table.insert(log, ("🚀 %s's missile hit %s: your businesses there lose %d%% demand for a day"):format(att, Data.Cities[ci].name, math.floor(dm * 100 + 0.5)))
+						end
+						if ci and not by then
+							-- web aimLand -> dmgStrike -> wlStrike: a landed missile thins the troops of the struck country in a living war
+							pcall(function()
+								require(Shared:WaitForChild("War")).WlStrike(s, "msl", ci)
+							end)
 						end
 					end
 				end
@@ -455,7 +463,7 @@ function I.Tick(s, log, ctx)
 				local fail = math.random() < (I.WT.fail[k] or 0.08)
 				local A = require(Shared:WaitForChild("Army"))
 				local t = fail and ("%s's %s test failed over the open sea"):format(by, A.W[k].n:lower()) or ("%s tested a %s over the open sea"):format(by, A.W[k].n:lower())
-				table.insert(W.l, 1, { k = k, by = by, t = now, fail = fail or nil, txt = t })
+				table.insert(W.l, 1, { k = k, by = by, t = now, fail = fail or nil, txt = t, ai = 1 })
 				while #W.l > I.WT.keep do
 					table.remove(W.l)
 				end
@@ -466,6 +474,202 @@ function I.Tick(s, log, ctx)
 	if now - a.t >= DAY then
 		a.t = now
 	end
+end
+-- client: web wtStart / wtBar: close the phone, tap the globe (Esc cancels), the server rolls the test
+function I.PickTest(k, toast, act)
+	local Config = require(Shared:WaitForChild("Config"))
+	require(Shared:WaitForChild("GlobeFx")).Pick(Config, function(la, lo)
+		act("more", "intel", "test", k, la, lo)
+	end)
+	toast("Close the phone and tap anywhere on the globe to test it (open ocean has no effect). Esc cancels.")
+end
+-- ===== weapon tests on a picked site (web wtLand, wtVeer, wtName, wtRoll, wtCityNear, wtHitCity, wtOwn, wtWar, wtMine, wtPlayer) =====
+-- Roblox has no country outlines: wtLand reads the globe map's ocean test (Rigs.IsSea) and gives the land to the country of the nearest
+-- city within WT.landKm, else "remote land" (no government). The confirm dialogs (foreign land = war, your own city in range, the city
+-- you stand in) are a second identical request within 20 s (the server remembers the first, nothing is spent before).
+I.WT.veerKm, I.WT.wear, I.WT.landKm = { 200, 600 }, 60, 700
+I.WT.rangeKm = { msl = 40, clu = 40, gas = 80, emp = 200, nuke = 150, hbomb = 250, icbm = 300 }
+local function km(la1, lo1, la2, lo2)
+	local r = math.rad
+	local a = math.sin(r(la2 - la1) / 2) ^ 2 + math.cos(r(la1)) * math.cos(r(la2)) * math.sin(r(lo2 - lo1) / 2) ^ 2
+	return 6371 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+end
+I.Km = km
+function I.WtLand(la, lo, isSea)
+	if isSea(la, lo) then
+		return nil
+	end
+	local best, bd = "", I.WT.landKm
+	for _, c in ipairs(Data.Cities) do
+		local d = km(la, lo, c.lat, c.lon)
+		if d < bd then
+			best, bd = c.country, d
+		end
+	end
+	return best
+end
+function I.WtVeer(la, lo, rnd)
+	local d = (I.WT.veerKm[1] + rnd() * (I.WT.veerKm[2] - I.WT.veerKm[1])) / 6371
+	local br = rnd() * math.pi * 2
+	local a, o = math.rad(la), math.rad(lo)
+	local a2 = math.asin(math.sin(a) * math.cos(d) + math.cos(a) * math.sin(d) * math.cos(br))
+	local o2 = o + math.atan2(math.sin(br) * math.sin(d) * math.cos(a), math.cos(d) - math.sin(a) * math.sin(a2))
+	return math.deg(a2), (math.deg(o2) + 540) % 360 - 180
+end
+function I.WtName(la, lo, n)
+	if n and n ~= "" then
+		return n
+	elseif n == "" then
+		return "remote land"
+	end
+	return la < -50 and "Southern Ocean" or la > 66 and "Arctic Ocean" or (lo > -70 and lo < 20) and (la > 0 and "North Atlantic" or "South Atlantic") or (lo >= 20 and lo < 120 and la < 25) and "Indian Ocean" or la > 0 and "North Pacific" or "South Pacific"
+end
+function I.WtRoll(k, la, lo, rnd, isSea)
+	local r = { fail = 0, la = la, lo = lo }
+	if rnd() < (I.WT.fail[k] or 0.08) then
+		if rnd() < I.WT.fizzle then
+			r.fail = 1
+		else
+			r.fail, r.ia = 2, { la, lo }
+			r.la, r.lo = I.WtVeer(la, lo, rnd)
+		end
+	end
+	r.n = I.WtLand(r.la, r.lo, isSea)
+	return r
+end
+function I.WtCityNear(n, la, lo, k)
+	local best, bd
+	for _, ci in ipairs(CC[n] or {}) do
+		local c = Data.Cities[ci]
+		local d = km(la, lo, c.lat, c.lon)
+		if not bd or d < bd then
+			best, bd = ci, d
+		end
+	end
+	return best and bd <= (I.WT.rangeKm[k] or 0) and best or nil
+end
+local function wtMine(s, n)
+	local p, m = s.pol or {}, (s.pol or {}).mil or {}
+	return n == p.c or (p.ctrl and p.ctrl[n] ~= nil) or (m.occ and m.occ[n] ~= nil)
+end
+I.WtMine = wtMine
+I.wtPend = setmetatable({}, { __mode = "k" })
+-- web wtHitCity: your own warhead on city ci (half damage as your own strike), then bunkPlayer on yourself
+local function wtHit(s, ctx, k, ci, log, now)
+	local A = require(Shared:WaitForChild("Army"))
+	local m, p = A.M(s)
+	local W = A.W[k]
+	for i = #m.strikes, 1, -1 do
+		if m.strikes[i].city == ci and m.strikes[i].k == k then
+			table.remove(m.strikes, i)
+		end
+	end
+	table.insert(m.strikes, { city = ci, k = k, t = now, till = now + W.days * DAY, dmg = W.city * A.WC.ownHit, from = p.c })
+	A.WlStrike(s, k, ci)
+	pcall(function()
+		require(Shared:WaitForChild("Death")).Hit(s, k, ci, p.c, true, ctx.dev, log, nil, now)
+	end)
+end
+function I.WtPlayer(s, ctx, k, la, lo, now, rnd, isSea)
+	rnd = rnd or math.random
+	isSea = isSea or require(Shared:WaitForChild("Rigs")).IsSea
+	local A = require(Shared:WaitForChild("Army"))
+	local W = A.W[k]
+	if not W or not I.WT.fail[k] or la ~= la or lo ~= lo or math.abs(la) > 90 or math.abs(lo) > 180 then
+		return false, "Pick a weapon and a site"
+	end
+	if not leader(s) then
+		return false, "Only a Leader can order weapon tests"
+	end
+	local m, p = A.M(s)
+	if (m.wpn[k] or 0) < 1 then
+		return false, ("No %s in stock"):format(W.n:lower())
+	end
+	-- web wtPlayer confirms (asked again within 20 s at the same spot = sure)
+	local pd = I.wtPend[s]
+	local sure = pd and pd.k == k and now - pd.t <= 20 and math.abs(pd.la - la) < 1 and math.abs(pd.lo - lo) < 1
+	I.wtPend[s] = nil
+	if not sure then
+		local n0 = I.WtLand(la, lo, isSea)
+		local c0 = n0 and n0 ~= "" and I.WtCityNear(n0, la, lo, k)
+		local why
+		if n0 and n0 ~= "" and not wtMine(s, n0) then
+			why = ("This is %s territory: testing here starts a war. Your army: %s."):format(n0, A.Str(s) > 0 and ("strength " .. math.floor(A.Str(s) + 0.5)) or "none, you will likely lose")
+		elseif c0 and wtMine(s, n0) then
+			why = ("%s is in the blast range: this test will hit your own city."):format(Data.Cities[c0].name)
+		end
+		local b = type(s.bunk) == "table" and s.bunk or {}
+		if c0 and (k == "nuke" or k == "hbomb" or k == "icbm") and s.trip == nil and s.loc and s.loc.city == c0 and not (b.inb and b.city == c0 and (b.lv or 0) > 0) then
+			why = (why and why .. " " or "") .. ("You are in %s: this test would kill you."):format(Data.Cities[c0].name)
+		end
+		if why then
+			I.wtPend[s] = { k = k, la = la, lo = lo, t = now }
+			return false, why .. " Pick the same spot again within 20 s to launch anyway."
+		end
+	end
+	m.wpn[k] -= 1
+	local r = I.WtRoll(k, la, lo, rnd, isSea)
+	local Wt = type(s.wtest) == "table" and s.wtest or {}
+	s.wtest = Wt
+	Wt.l = type(Wt.l) == "table" and Wt.l or {}
+	local site = I.WtName(r.ia and r.ia[1] or r.la, r.ia and r.ia[2] or r.lo, r.ia and I.WtLand(r.ia[1], r.ia[2], isSea) or r.n)
+	local wn = k == "icbm" and "ICBM" or W.n:lower()
+	local WTN = { msl = "MISSILE TEST", clu = "CLUSTER TEST", gas = "CHEMICAL TEST", emp = "EMP TEST", nuke = "NUCLEAR TEST", hbomb = "H-BOMB TEST", icbm = "ICBM TEST" }
+	local t = r.fail == 1 and ("TEST FAILED: %s's %s fizzled over the %s"):format(p.c, wn, site)
+		or r.fail == 2 and ("TEST FAILED: %s's %s veered %s"):format(p.c, wn, r.n and r.n ~= "" and ("into " .. r.n) or ("off course into the " .. I.WtName(r.la, r.lo, r.n)))
+		or ("%s: %s → %s"):format(WTN[k], p.c, site)
+	local log = {}
+	if r.fail ~= 1 and r.n and r.n ~= "" then
+		local ci = I.WtCityNear(r.n, r.la, r.lo, k)
+		if wtMine(s, r.n) then -- web wtOwn
+			if ci then
+				wtHit(s, ctx, k, ci, log, now)
+				if not ctx.dev then
+					p.appr = math.max(0, math.min(95, (p.appr or 50) + W.appr))
+				end
+				t ..= (" · it struck your own city %s"):format(Data.Cities[ci].name)
+			end
+		else -- web wtWar: full war with that country
+			local w = m.wars[r.n]
+			if not w then
+				local e = A.Enemy(r.n)
+				w = { since = now, front = A.C.frontStart, enemyStr = e, enemyMax = e, terrain = A.Terrain(r.n), weariness = 0, battles = {}, pcd = 0 }
+				m.wars[r.n] = w
+			end
+			w.weariness, w.rcd = math.max(w.weariness or 0, I.WT.wear), 0
+			if k ~= "msl" then
+				w.wmd = true
+				if k == "nuke" or k == "hbomb" or k == "icbm" then
+					w.nk = true
+				end
+				if k == "icbm" then
+					w.ic = true
+				end
+				A.Sanction(m, k)
+			end
+			if not ctx.dev then
+				p.appr = math.max(0, math.min(95, (p.appr or 50) + W.appr))
+				for _, cx in pairs(p.ctrl or {}) do
+					cx.loy = math.max(0, cx.loy + W.loy)
+				end
+				for _, o in pairs(m.occ) do
+					o.resist = math.min(100, o.resist + W.resist)
+				end
+			end
+			if ci then
+				wtHit(s, ctx, k, ci, log, now)
+			end
+			t ..= (" · your %s test hit %s%s: %s is now at full war with you"):format(W.n:lower(), r.n, ci and (" (" .. Data.Cities[ci].name .. ")") or "", r.n)
+		end
+	end
+	table.insert(Wt.l, 1, { k = k, by = p.c, t = now, fail = r.fail > 0 or nil, lat = math.floor(r.la * 1000 + 0.5) / 1000, lon = math.floor(r.lo * 1000 + 0.5) / 1000, hit = r.n ~= "" and r.n or nil, txt = t })
+	while #Wt.l > I.WT.keep do
+		table.remove(Wt.l)
+	end
+	if log[1] then
+		t ..= " · " .. tostring(log[1]):gsub("^Government: ", "")
+	end
+	return r.fail == 0, t
 end
 function I.Act(s, ctx, a, x, y, z)
 	local now = ctx.now
@@ -560,6 +764,8 @@ function I.Act(s, ctx, a, x, y, z)
 		end
 		s.nlc = "ok"
 		return true, "☢️ The World Council approved your nuclear licence"
+	elseif a == "test" and type(y) == "number" and type(z) == "number" then
+		return I.WtPlayer(s, ctx, x, y, z, now)
 	elseif a == "test" then
 		local A = require(Shared:WaitForChild("Army"))
 		local W = A.W[x]
@@ -680,11 +886,15 @@ local function agencyUI(body, kit)
 				if not any then
 					any = true
 					o += 1
-					kit.section(body, "Weapon tests (open sea)", o)
+					kit.section(body, "Weapon tests", o)
 					o += 1
 				end
-				kit.pill(kit.buttons(body, o), ("Test %s (%d in stock, %d%% fail)"):format(A.W[k].n, m.wpn[k], I.WT.fail[k] * 100), "chip", function()
+				local br = kit.buttons(body, o)
+				kit.pill(br, ("Test %s (%d in stock, %d%% fail)"):format(A.W[k].n, m.wpn[k], I.WT.fail[k] * 100), "chip", function()
 					kit.act("more", "intel", "test", k)
+				end)
+				kit.pill(br, "📍 Pick a site", "ghost", function() -- web wtStart: tap the globe
+					I.PickTest(k, kit.toast or function() end, function(...) kit.act(...) end)
 				end)
 				o += 1
 			end

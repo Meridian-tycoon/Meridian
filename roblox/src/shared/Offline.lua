@@ -59,7 +59,8 @@ O.Fmt = fmtMoney
 
 -- d seconds away (from O.Span). ctx: inc(s) personal cash per hour (may be negative); shops(s, h); bal(s) company balances;
 -- space(s, h); upk(s) HQ upkeep per hour; tax(s, h); hour(s) -> log lines (Bank.Hour); yield() called every O.YIELD simulated
--- hours (task.wait on the server; tests leave it out). Missing callbacks are skipped.
+-- hours (task.wait on the server; tests leave it out); t0 = start of the window (os.time() - d): inc then gets the simulated
+-- time of each hour so a trip that lands while away starts paying wages from its arrival. Missing callbacks are skipped.
 -- Returns { got, cost, hrs, stopped, log }: got = income (cash + company accounts), cost = upkeep and bank charges.
 function O.Run(s, d, ctx)
 	ctx = ctx or {}
@@ -79,13 +80,16 @@ function O.Run(s, d, ctx)
 		local c0, b0 = s.cash, bal(s)
 		-- income first (web saleTick), then upkeep and tax
 		if ctx.inc then
-			local v = tonumber(ctx.inc(s)) or 0
+			local v = tonumber(ctx.inc(s, ctx.t0 and ctx.t0 + done * 3600)) or 0
 			if v == v then
 				s.cash += v * h
 			end
 		end
 		if ctx.shops then
-			ctx.shops(s, h)
+			ctx.shops(s, h, ctx.t0 and ctx.t0 + done * 3600)
+		end
+		if ctx.fleet and ctx.t0 then -- web alRun: vehicles, Auto-line and delivery lines stepped through the gap (Shared/Deliv.lua)
+			ctx.fleet(s, h, ctx.t0 + done * 3600)
 		end
 		if ctx.space then
 			ctx.space(s, h)
@@ -103,7 +107,20 @@ function O.Run(s, d, ctx)
 		end
 		-- the bank runs once per whole hour crossed (web bankHour in accrue's hourly loop)
 		if h >= 1 - 1e-9 and ctx.hour then
-			for _, line in ipairs(ctx.hour(s) or {}) do
+			local okB, Bk = pcall(function()
+				return require(script.Parent:WaitForChild("Bank"))
+			end)
+			if okB and type(Bk) == "table" and ctx.t0 then
+				Bk.NOW = math.floor(ctx.t0 + (done + h) * 3600)
+			end
+			local okH, lines = pcall(ctx.hour, s)
+			if okB and type(Bk) == "table" then
+				Bk.NOW = nil
+			end
+			if not okH then
+				error(lines)
+			end
+			for _, line in ipairs(lines or {}) do
 				table.insert(r.log, line)
 			end
 		end

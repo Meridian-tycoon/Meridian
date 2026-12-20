@@ -85,7 +85,11 @@ function Retail.UseRate(x, c)
 	local m = Retail.MenuOf(x)
 	return S.r * (1 + 0.55 * ((x.level or 1) - 1)) * (m and m.u or 1)
 end
+-- web unitCost: fuel businesses pay the city's market fuel price px(c, "fuel"); the rest SUP c × city price
 function Retail.UnitCost(x, c)
+	if x.k == "gasstation" and Data.Goods.fuel then
+		return Data.Goods.fuel.price * require(Shared:WaitForChild("Economy")).CityF("fuel", c)
+	end
 	return Retail.SUP[x.k].c * Retail.PRICE[c.size or 3]
 end
 
@@ -136,15 +140,112 @@ end
 function Retail.BuyoutCost(c, s)
 	return math.floor(30000 * Retail.PRICE[c.size or 3] * (1 + (s.days or 0) / 40) + 0.5)
 end
+-- web rivalSeed / rivalOld / rvk (730)
+function Retail.RivalSeed(i)
+	return math.floor(Retail.RIVALS[i].cap * 1e9 + 0.5)
+end
+function Retail.Rvk(i)
+	return Retail.RivalSeed(i) / math.floor(5000 * math.sqrt(Retail.RIVALS[i].cap) + 0.5)
+end
+-- web expansion cap (simDay 4078): min(RIVAL_MAXC, 5 + floor(nw / rvk / 120000)) cities
+function Retail.RivalCap(r, i)
+	return math.min(Retail.RIVAL_MAXC, 5 + math.floor(r.nw / Retail.Rvk(i) / 120000))
+end
+-- web buyout (1200): the rival's net worth drops by cost × 0.5 × rvk, never under 35% of its seed
+function Retail.RivalBuyout(r, i, k)
+	r.nw = math.max(Retail.RivalSeed(i) * 0.35, r.nw - k * 0.5 * Retail.Rvk(i))
+end
+-- web hire (6483) / lxExec (11708): a carrier fee paid to rival i adds fee x rvk to its net worth (cap NWCAP 1e14)
+function Retail.RivalFee(s, i, fee)
+	local r = Retail.Rivals(s)[i]
+	if r and Retail.RIVALS[i] and (tonumber(fee) or 0) > 0 then
+		r.nw = math.min(1e14, (tonumber(r.nw) or Retail.RivalSeed(i)) + fee * Retail.Rvk(i))
+	end
+end
+-- Shared world rivals (web wrShared / wrMirror 755): the dev account's server publishes {i, nw, c, cs} to meridia_world_v1 key rivals;
+-- every other save mirrors it (Retail.Shared[s] while this server holds the list) and skips its own rival growth (web simDay 4077, wfApply 5158).
+-- s.rbo[i] = city ids bought out locally, kept out of the mirror until the master drops that branch.
+Retail.Shared = setmetatable({}, { __mode = "k" })
+function Retail.Mirror(s, list, quiet)
+	if type(list) ~= "table" or #list ~= #Retail.RIVALS then
+		return {}
+	end
+	local log = {}
+	local rv = Retail.Rivals(s)
+	s.rbo = type(s.rbo) == "table" and s.rbo or {}
+	local owned = {}
+	for _, x in ipairs(s.shops or {}) do
+		owned[x.city] = true
+	end
+	local any = false
+	for _, x in ipairs(list) do
+		local i = tonumber(type(x) == "table" and x.i)
+		local r = i and rv[i]
+		if r and type(x.cs) == "table" then
+			any = true
+			local nw = tonumber(x.nw)
+			if nw and nw == nw and nw >= Retail.RivalSeed(i) * 0.3 then
+				r.nw = math.min(1e14, nw)
+			end
+			local sh, seen = {}, {}
+			for _, id in ipairs(x.cs) do
+				id = tonumber(id)
+				if id and id % 1 == 0 and Data.Cities[id] and not seen[id] and #sh < Retail.RIVAL_MAXC then
+					seen[id] = true
+					table.insert(sh, id)
+				end
+			end
+			local key = tostring(i)
+			local bo, bset = {}, {}
+			for _, id in ipairs(type(s.rbo[key]) == "table" and s.rbo[key] or {}) do
+				if seen[id] and not bset[id] then
+					bset[id] = true
+					table.insert(bo, id)
+				end
+			end
+			s.rbo[key] = #bo > 0 and bo or nil
+			local had = {}
+			for _, id in ipairs(r.cities) do
+				had[id] = true
+			end
+			local nc = {}
+			for _, id in ipairs(sh) do
+				if not bset[id] then
+					table.insert(nc, id)
+					if not quiet and not had[id] and owned[id] then
+						table.insert(log, ("%s opened in your city %s"):format(Retail.RIVALS[i].n, Data.Cities[id].name))
+					end
+				end
+			end
+			r.cities = nc
+		end
+	end
+	if any then
+		Retail.Shared[s] = true
+	end
+	return log
+end
+-- web buyout 1200: a buy-out under the shared world is remembered in s.rbo
+function Retail.RboAdd(s, i, ci)
+	if Retail.Shared[s] then
+		s.rbo = type(s.rbo) == "table" and s.rbo or {}
+		local key = tostring(i)
+		s.rbo[key] = type(s.rbo[key]) == "table" and s.rbo[key] or {}
+		table.insert(s.rbo[key], ci)
+	end
+end
 function Retail.RivalHour(s)
 	local log = {}
+	if Retail.Shared[s] then
+		return log -- web simDay: no local rival growth while the world rivals are mirrored
+	end
 	local owned = {}
 	for _, x in ipairs(s.shops or {}) do
 		owned[x.city] = true
 	end
 	for i, r in ipairs(Retail.Rivals(s)) do
-		r.nw = math.min(1e14, r.nw * (1.001 + math.random() * 0.003))
-		if math.random() < 0.06 and #r.cities < Retail.RIVAL_MAXC then
+		r.nw = math.min(1e14, math.floor(r.nw * (1.001 + math.random() * 0.003) + 2000 * Retail.Rvk(i) + 0.5)) -- web simDay 4077
+		if math.random() < 0.06 and #r.cities < Retail.RivalCap(r, i) then
 			local has = {}
 			for _, x in ipairs(r.cities) do
 				has[x] = true
@@ -219,14 +320,200 @@ local function depotUse(s, x, h)
 	x.dsup = f
 end
 
-function Retail.Step(s, h)
-	local spent = 0
+-- web ORDER_MIN / MGR_WAIT / shopStep manager restock / stockAlerts (STAL_T, STAL_R, STAL_CD)
+Retail.ORDER_S, Retail.MGR_WAIT, Retail.SHORT_CD = 180, 3600, 3 * 3600
+Retail.STAL_T, Retail.STAL_R, Retail.STAL_CD = { { 2, "critical" }, { 6, "low" } }, { ok = 0, low = 1, critical = 2, empty = 3 }, 2 * 3600
+function Retail.HasMgr(s, ci)
+	return type(s.mgr) == "table" and s.mgr[tostring(ci)] ~= nil and s.mgr[tostring(ci)] ~= false
+end
+-- web stockTier
+function Retail.Tier(x, c)
+	local have = x.stock or 0
+	if have < 1e-6 then
+		return "empty", 0
+	end
+	local r = Retail.UseRate(x, c)
+	if r <= 0 then
+		return "ok", math.huge
+	end
+	local hrs = have / r
+	for _, t in ipairs(Retail.STAL_T) do
+		if hrs <= t[1] then
+			return t[2], hrs
+		end
+	end
+	return "ok", hrs
+end
+-- web stockAlerts: warn only when a business gets worse; the same tier not again within STAL_CD; covered by an order / manager
+function Retail.Alerts(s, now, out)
+	for _, x in ipairs(s.shops or {}) do
+		local c, b = Data.Cities[x.city], Retail.ByKey[x.k]
+		if c and b and Retail.SUP[x.k] then
+			x.al = type(x.al) == "table" and x.al or { t = "ok", n = {} }
+			local a = x.al
+			a.n = type(a.n) == "table" and a.n or {}
+			if (x.stock or 0) > 0 then
+				a.had = 1
+			end
+			if a.had then
+				local tier, hrs = Retail.Tier(x, c)
+				if tier == "ok" then
+					a.t = "ok"
+				elseif Retail.STAL_R[tier] > (Retail.STAL_R[a.t] or 0) then
+					local mgrOn = Retail.HasMgr(s, x.city) and x.auto and not x.ms
+					local covered = x.ord ~= nil or mgrOn
+					if not ((tier ~= "empty" and covered) or (tier == "empty" and x.k == "gasstation" and mgrOn)) then
+						a.t = tier
+						if tier == "empty" or now - (a.n[tier] or 0) >= Retail.STAL_CD then
+							a.n[tier] = now
+							local nm = x.cn or b.name
+							local dur = hrs < 1 and (math.floor(hrs * 60 + 0.5) .. " min") or ("%.1f h"):format(hrs)
+							table.insert(out, tier == "empty" and ("Out of stock: %s in %s has stopped selling%s"):format(nm, c.name, (x.auto and not Retail.HasMgr(s, x.city)) and " (auto-restock needs a city manager: hire one in the city's Staff tab)" or "") or tier == "critical" and ("Stock critical: %s in %s runs out in ~%s"):format(nm, c.name, dur) or ("Low stock: %s in %s has ~%s left"):format(nm, c.name, dur))
+						end
+					end
+				end
+			end
+		end
+	end
+end
+-- web supplier order: stock arrives after ORDER_MIN real minutes
+-- half: own trucks deliver in half the time (web ORDER_MIN*60000*(own?.5:1))
+function Retail.Order(x, q, now, half)
+	x.ord = type(x.ord) == "table" and x.ord or {}
+	table.insert(x.ord, { q = q, arr = now + Retail.ORDER_S * (half and 0.5 or 1) })
+end
+-- web supMode / supHtml: "hire" (default) = a carrier delivers stock orders for a 6% fee; "own" with your own trucking
+-- company in that city = free and half the time (no trucking there falls back to the hired carrier)
+Retail.CARRIER_FEE = 1.06
+function Retail.OwnSup(s, ci)
+	if not (s and s.supMode == "own") then
+		return false
+	end
+	for _, x in ipairs(s.shops or {}) do
+		if x.k == "trucking" and x.city == ci then
+			return true
+		end
+	end
+	return false
+end
+function Retail.SupFee(s, ci)
+	return Retail.OwnSup(s, ci) and 1 or Retail.CARRIER_FEE
+end
+-- web shopStep manager half: a city manager AND the business's auto switch; under 2 h of stock buy 6 h as a supplier order
+-- (+10% fee, Staff.Fee); gas stations take free depot fuel first and buy at the market only after MGR_WAIT empty;
+-- short cash: "Manager couldn't restock ..." at most once per 3 game days
+local function mgrRestock(s, x, c, rate, now, msgs)
+	if not (Retail.HasMgr(s, x.city) and x.auto) or x.ord then
+		x.me = nil
+		return 0
+	end
+	local stk = x.stock or 0
+	if stk > 0.5 then
+		x.me = nil
+	elseif not x.me then
+		x.me = now
+	end
+	if stk >= rate * 2 then
+		x.ms = nil
+		return 0
+	end
+	local q = math.floor(rate * 6 + 0.5)
+	if q <= 0 then
+		return 0
+	end
+	local fee = require(Shared:WaitForChild("Staff")).Fee(s)
+	local dep, inv = 0, nil
+	if x.k == "gasstation" then
+		inv = (s.inv or {})[tostring(x.city)]
+		dep = math.min(q, math.floor(inv and inv.fuel or 0))
+		if not x.me or now - x.me < Retail.MGR_WAIT then
+			if dep > 0 then
+				inv.fuel -= dep
+				if inv.fuel < 1e-6 then
+					inv.fuel = nil
+				end
+				x.stock = stk + dep
+				x.me = nil
+			end
+			return 0
+		end
+	end
+	local buy = q - dep
+	-- web gxRestock: player lots in this city first (live ticks only; the server sets Retail.GxHook). "busy" = a buy for this
+	-- business is still going through; true = one started (its stock lands when it settles)
+	if Retail.live and Retail.GxHook and buy >= 1 then
+		local r = Retail.GxHook(s, x, c, buy)
+		if r == "busy" then
+			return 0
+		elseif r then
+			if dep > 0 then
+				inv.fuel -= dep
+				if inv.fuel < 1e-6 then
+					inv.fuel = nil
+				end
+				x.stock = stk + dep
+			end
+			x.ms = nil
+			return 0
+		end
+	end
+	local cost = buy * Retail.UnitCost(x, c) * fee
+	if s.cash < cost then
+		if not x.ms or now - x.ms > Retail.SHORT_CD then
+			x.ms = now
+			local b = Retail.ByKey[x.k]
+			table.insert(msgs, ("Manager couldn't restock %s in %s: needs $%s"):format(x.cn or (b and b.name) or x.k, c.name, cost < 100 and ("%.2f"):format(cost) or tostring(math.floor(cost + 0.5))))
+		end
+		return 0
+	end
+	x.ms = nil
+	s.cash -= cost
+	local St = require(Shared:WaitForChild("Staff"))
+	if St.Sav then
+		St.Sav(s, "log", cost * (1.1 / fee - 1), now) -- web ofSav("log", cost x (1.1 / mf - 1))
+	end
+	if dep > 0 then
+		inv.fuel -= dep
+		if inv.fuel < 1e-6 then
+			inv.fuel = nil
+		end
+		x.stock = stk + dep
+	end
+	if buy > 0 then
+		Retail.Order(x, buy, now)
+	end
+	return cost
+end
+
+-- Roblox migration: auto-restock used to run without a city manager (and gas stations always took depot fuel). Tell each
+-- player once per city (s.rsMig[city]) where they have auto on but no manager.
+function Retail.MigNote(s, msgs)
+	s.rsMig = type(s.rsMig) == "table" and s.rsMig or {}
+	local gas = {}
+	for _, x in ipairs(s.shops or {}) do
+		local k = tostring(x.city)
+		if x.auto and Retail.SUP[x.k] and Data.Cities[x.city] and not s.rsMig[k] and not Retail.HasMgr(s, x.city) then
+			gas[k] = math.max(gas[k] or 1, x.k == "gasstation" and 2 or 1)
+		end
+	end
+	for k, v in pairs(gas) do
+		s.rsMig[k] = true
+		table.insert(msgs, ("Auto-restock in %s now needs a city manager (hire one in the city's Staff tab)%s"):format(Data.Cities[tonumber(k)].name, v == 2 and "; gas stations no longer take depot fuel without one" or ""))
+	end
+end
+-- returns cash spent and a list of log lines (manager short of cash, stock alerts)
+function Retail.Step(s, h, now)
+	Retail.live = now == nil -- web runShops t >= now - 60000: offline catch-up never buys from players
+	now = now or os.time()
+	local spent, msgs = 0, {}
+	Retail.MigNote(s, msgs)
 	for _, x in ipairs(s.shops or {}) do
 		local c = Data.Cities[x.city]
 		local op = 1
 		if x.nostaff and not Retail.TENANT[x.k] then
 			op = 0
-			if s.home and s.home.city == x.city then
+			-- web shopStep: self-run only while you are present (S.loc, not on a trip)
+			if not s.trip and require(Shared:WaitForChild("Travel")).Loc(s) == x.city then
 				local b = Retail.ByKey[x.k]
 				local W = Retail.Wage(b, c, x.level or 1, s, x.city)
 				local save = x.opf
@@ -239,29 +526,19 @@ function Retail.Step(s, h)
 		if Retail.SUP[x.k] then
 			local rate = Retail.UseRate(x, c)
 			x.stock = x.stock or rate * 12
-			-- gas stations top up from your own depot fuel first (free)
-			if x.k == "gasstation" then
-				local inv = (s.inv or {})[tostring(x.city)]
-				local room = rate * 12 - x.stock
-				if inv and (inv.fuel or 0) > 0 and room > 0 then
-					local t = math.min(inv.fuel, room)
-					inv.fuel -= t
-					if inv.fuel < 1e-6 then
-						inv.fuel = nil
+			-- web: supplier deliveries that are due
+			if type(x.ord) == "table" then
+				local keep = {}
+				for _, o in ipairs(x.ord) do
+					if type(o) == "table" and now >= (tonumber(o.arr) or 0) then
+						x.stock += math.max(0, tonumber(o.q) or 0)
+					elseif type(o) == "table" then
+						table.insert(keep, o)
 					end
-					x.stock += t
 				end
+				x.ord = #keep > 0 and keep or nil
 			end
-			if x.auto and x.stock < rate * 2 then
-				local q = math.ceil(rate * 12 - x.stock)
-				-- web ofFee: +10% surcharge, +5% with a Logistics head (Staff.Fee, never below cost)
-				local cost = q * Retail.UnitCost(x, c) * require(Shared:WaitForChild("Staff")).Fee(s)
-				if s.cash >= cost then
-					s.cash -= cost
-					spent += cost
-					x.stock += q
-				end
-			end
+			spent += mgrRestock(s, x, c, rate, now, msgs)
 			local need = rate * op * h
 			local f = need > 0 and math.min(1, x.stock / need) or 0
 			x.stock = math.max(0, x.stock - need * f)
@@ -272,7 +549,8 @@ function Retail.Step(s, h)
 		end
 		depotUse(s, x, h)
 	end
-	return spent
+	Retail.Alerts(s, now, msgs)
+	return spent, msgs
 end
 
 Retail.ByKey = {}
@@ -286,9 +564,63 @@ end
 function Retail.UpCost(b, c, lv)
 	return math.floor(Retail.Cost(b, c) * 0.8 * (Retail.CARTS[b.key] and 1.5 or 1.4) ^ (lv - 1) + 0.5)
 end
--- Resale value: 75% of everything paid in.
-function Retail.Value(b, c, lv)
-	local x = Retail.Cost(b, c)
+-- web CITYCAP.biz / bizCount: units of every type (k = nil) or of one type in one city
+Retail.CITYCAP = 250
+function Retail.Count(s, ci, k)
+	local n = 0
+	for _, x in ipairs(s.shops or {}) do
+		if x.city == ci and (k == nil or x.k == k) then
+			n += 1
+		end
+	end
+	return n
+end
+-- web xuCost (XFREE 20): with n units of the type already in the city, the next one costs +3% of the base per unit past 20
+Retail.XFREE = 20
+function Retail.XCost(b, c, s, ci)
+	return math.floor(Retail.Cost(b, c) * (1 + math.max(0, Retail.Count(s, ci, b.key) - Retail.XFREE) * 0.03) + 0.5)
+end
+-- web renting (index.html ~791): RENT = value / 60 per hour, FIT = 20% fit-out paid up front; transport hubs (tr) pay at most 80%
+-- of baseline Lv1 profit. x.ls marks a rented unit (web S.lease[city][k]); one lease per type per city, like the web.
+Retail.RENT, Retail.FIT = 1 / 60, 0.2
+Retail.TR = { taxico = true, busline = true, trucking = true, rail = true, port = true, airline = true, airport = true } -- web BIZ tr:1
+-- web rentBase
+function Retail.RentBase(b, c)
+	local sz = c.size or 3
+	local f = (b.key == "airport" or b.key == "airline") and (sz >= 5 and 1.25 or sz <= 2 and 0.8 or 1) or 1
+	return math.floor(b.gross * 0.85 * f * Retail.DEMAND[sz] - b.up * 1.15 * Retail.PRICE[sz] + 0.5)
+end
+-- web bizRent; potential(b,c,1) = this city's Lv1 profit (Retail.Profit of a fresh unit)
+function Retail.Rent(b, c, ci, s)
+	local r = math.floor(Retail.Cost(b, c) * Retail.RENT + 0.5)
+	if not Retail.TR[b.key] then
+		return r
+	end
+	local pot = Retail.Profit({ k = b.key, city = ci, level = 1 }, s, 1)
+	return math.max(0, math.min(r, math.floor(math.min(Retail.RentBase(b, c), pot) * 0.8 + 0.5)))
+end
+-- web rentTotal (shop half): rented units pay rent, not in an uninhabitable city
+function Retail.RentTotal(s)
+	local r = 0
+	for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+		local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
+		if x.ls and b and c and not (s.unh and require(Shared:WaitForChild("Civil")).Unh(s, x.city)) then
+			r += Retail.Rent(b, c, x.city, s)
+		end
+	end
+	return r
+end
+function Retail.Leased(s, ci, k)
+	for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+		if x.ls and x.city == ci and x.k == k then
+			return x
+		end
+	end
+	return nil
+end
+-- Resale value: 75% of everything paid in (web uVal: a rented unit counts only its fit-out).
+function Retail.Value(b, c, lv, ls)
+	local x = Retail.Cost(b, c) * (ls and Retail.FIT or 1)
 	for l = 1, lv - 1 do
 		x += Retail.UpCost(b, c, l)
 	end
@@ -343,11 +675,13 @@ function Retail.Block(b, c, ci, s)
 	if s and Gov.Ban(s, c, b.key) then
 		return "Gambling is banned in " .. c.country
 	end
-	if Retail.ONE_PER_CITY[b.key] then
-		for _, x in ipairs(s.shops or {}) do
-			if x.k == b.key and x.city == ci then
-				return "Only 1 " .. string.lower(b.name) .. " per city"
-			end
+	-- web bizBlock: ONE_PER_CITY and CITYCAP.biz (250 units per city) are skipped for the dev account (capDev)
+	if s and not s.devp then
+		if Retail.ONE_PER_CITY[b.key] and Retail.Count(s, ci, b.key) > 0 then
+			return "Only 1 " .. string.lower(b.name) .. " per city"
+		end
+		if Retail.Count(s, ci) >= Retail.CITYCAP then
+			return ("Max %d businesses per city in %s"):format(Retail.CITYCAP, c.name)
 		end
 	end
 	-- web bizBlock: uninhabitable (ICBM fallout) or being rebuilt (Civil.Block). s.nociv skips it (Brands' daily offer pool, which
@@ -356,8 +690,12 @@ function Retail.Block(b, c, ci, s)
 	if why ~= "" then
 		return why
 	end
-	if (b.key == "port" or b.key == "airport") and (c.size or 3) < 3 then
-		return (b.key == "port" and "Seaports" or "Airports") .. " need a size 3+ city"
+	-- web: hasAirport (size >= 2, index.html:17132); seaports need size 3+
+	if b.key == "airport" and (c.size or 3) < 2 then
+		return c.name .. " has no airport site"
+	end
+	if b.key == "port" and (c.size or 3) < 3 then
+		return "Seaports need a size 3+ city"
 	end
 	return ""
 end

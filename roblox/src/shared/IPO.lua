@@ -68,7 +68,35 @@ function I.Cities(s)
 end
 function I.M(o)
 	local g = (o.E72 or 0) > 0 and cl(o.E / o.E72 - 1, -0.5, 1) or 0
-	return cl(250 * (1 + 0.6 * g), 120, 400)
+	return cl(250 * (1 + 0.6 * g) * (tonumber(o.mx) or 1), 120, 400) -- web ipoM: x the sector mix
+end
+-- web ipoMx: profit-weighted sector mix of your businesses (retail 0.85, airline / airport 1.25, transport 1.1, else 1), 0.8..1.3
+I.RETAIL = { cart = true, coffeecart = true, icecream = true, taco = true, pretzel = true, noodle = true, smoothie = true, kiosk = true, shop = true, gasstation = true, rest = true }
+I.TRN = { taxico = true, busline = true, trucking = true, rail = true, port = true }
+function I.MxOf(list) -- list of { k = business key, p = profit }
+	local w, t = 0, 0
+	for _, x in ipairs(list) do
+		local p = math.max(0, tonumber(x.p) or 0)
+		if p > 0 then
+			t += p
+			w += p * (I.RETAIL[x.k] and 0.85 or (x.k == "airline" or x.k == "airport") and 1.25 or I.TRN[x.k] and 1.1 or 1)
+		end
+	end
+	return t > 0 and cl(w / t, 0.8, 1.3) or 1
+end
+function I.Mx(s)
+	if not script then
+		return 1
+	end
+	local ok, v = pcall(function()
+		local R = require(script.Parent:WaitForChild("Retail"))
+		local list = {}
+		for _, x in ipairs(type(s.shops) == "table" and s.shops or {}) do
+			table.insert(list, { k = x.k, p = R.Profit(x, s, 1) })
+		end
+		return I.MxOf(list)
+	end)
+	return ok and v or 1
 end
 function I.Fair(o)
 	return (o.N or 0) > 0 and math.max((o.E or 0) * I.M(o), 0.5 * (o.bk or 0)) / o.N or 0
@@ -162,7 +190,7 @@ end
 function I.Plan(s, ctx, N, fl)
 	local bk = math.max(0, (ctx.nw or 0) + I.Owed(s))
 	local E, E72 = I.Earn(s)
-	local o = { tk = "X", N = N, E = E, E72 = E72, bk = bk }
+	local o = { tk = "X", N = N, E = E, E72 = E72, bk = bk, mx = I.Mx(s) }
 	local fair = I.Fair(o)
 	local want = math.floor(N * fl / 100)
 	local cap = fair > 0 and math.floor(I.C.cap * bk / fair) or 0
@@ -354,7 +382,7 @@ local function list(s, ctx, log)
 	local net = gross - uw
 	local now = ctx.now
 	s.cash += net
-	o.st, o.E, o.E72, o.bk, o.pub = "live", m.E, m.E72, m.bk, pub
+	o.st, o.E, o.E72, o.bk, o.pub, o.mx = "live", m.E, m.E72, m.bk, pub, m.mx
 	o.sent, o.sentAt, o.at, o.ipx, o.sg, o.sq, o.raised = 1 + math.random() * 0.15, now, now, px, gross, pub, net
 	o.fees = (o.fees or 0) + uw
 	-- web exListFee: 1% of the money raised goes to the stock exchange owner, out of the underwriting fee (paid by ExStock.ListFee)
@@ -380,6 +408,7 @@ local function day(s, ctx, log)
 	local E, E72 = I.Earn(s)
 	o.E = math.min(E, o.E * 1.1 + 1000)
 	o.E72 = E72
+	o.mx = I.Mx(s)
 	o.bk = math.max(0, (ctx.nw or 0) + I.Owed(s))
 	if not o.pubd then -- web ipoDay: online, sentiment lives on the listing (moved by trades)
 		local sn = I.Sent(o, now)

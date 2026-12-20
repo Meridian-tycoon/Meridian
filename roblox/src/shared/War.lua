@@ -5,9 +5,14 @@
 -- Conquest and diplomacy live in Shared/Diplomacy.lua.
 -- A collapse of the side you govern starts the invasion of your country (Diplomacy.Invade) instead of handing it over at once.
 -- World-war alert level (web wwScore/wwHour, s.wwL) runs at the end of War.Hour; War.TensList feeds the Gov tab "Rising tensions" list (web tensHtml).
--- Not ported: the shared online tension board, the World War itself (web WWCFG/wwarDay), arrests, the living-war map drawing (wlDraw*, wlMarch).
+-- Shared online wars, wjoin and the World War (web wwPublish/wwMirror/wjPub/WWCFG/wwarDay) are in Shared/WWar.lua.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
+-- web lawRisk() (Underground.LawRisk), loaded lazily
+local function lawRisk(s)
+	local ok, UG = pcall(require, Shared:WaitForChild("Underground"))
+	return ok and UG.LawRisk and UG.LawRisk(s) or 1
+end
 
 local War = {}
 War.L = { [0] = "Calm", "Tension", "Sanctions", "Border clashes", "War" }
@@ -54,7 +59,8 @@ function War.Lvl(s, n)
 	return m
 end
 function War.Mult(s, c)
-	return War.MULT[War.Lvl(s, c.country)] * require(Shared:WaitForChild("Army")).CityMult(s, c) * require(Shared:WaitForChild("Diplomacy")).EmbMult(s, c)
+	return War.MULT[War.Lvl(s, c.country)] * require(Shared:WaitForChild("Army")).CityMult(s, c) * require(Shared:WaitForChild("Diplomacy")).EmbMult(s, c) * require(Shared:WaitForChild("Diplomacy")).OccMult(s, c)
+		* require(Shared:WaitForChild("Diplomacy")).WmdMult(s, c) -- web lawMult × wmdMult (AI WMD slump)
 end
 function War.Site(s, c)
 	return War.SITE[War.Lvl(s, c.country)]
@@ -124,6 +130,9 @@ function War.Hour(s, log)
 	local glob = War.Tension(s)
 	local Gov = require(Shared:WaitForChild("Gov"))
 	for _, w in ipairs(ws) do
+		if w.gid then
+			continue -- a shared war mirrored from the master world (Shared/WWar.lua) moves only there
+		end
 		-- web: w.pin > day (a war just started by war funding) can't de-escalate
 		local up, dn, r = 0.05 + glob / 800, (w.pin or 0) > os.time() and 0 or w.l >= 4 and 0.05 or 0.07, math.random()
 		if w.inv then
@@ -181,6 +190,9 @@ function War.Hour(s, log)
 	require(Shared:WaitForChild("Diplomacy")).Day(s, log)
 	War.SupDay(s, log)
 	War.WwHour(s, log)
+	pcall(function()
+		require(Shared:WaitForChild("WWar")).Day(s, log, false) -- web wwarDay (World War), Shared/WWar.lua
+	end)
 end
 
 -- web wwFullWars: wars at stage 4, minus ruled countries and minus your-country-vs-X wars already counted as a player war
@@ -216,6 +228,10 @@ function War.WwCount(s)
 		if type(w.al) == "table" and next(w.al) then
 			al += 1
 		end
+	end
+	-- web wwPlayerWars: player wars count as allied when you have an active player alliance (Commons s.pal)
+	if type(s.pal) == "table" and next(s.pal) then
+		al += pn
 	end
 	return { n = #ws + pn, al = al }
 end
@@ -291,7 +307,7 @@ function War.SupDay(s, log)
 			ended = ("Peace between %s and %s: reconstruction bonus %s"):format(c.n, c.o, money(v))
 		else
 			v = math.floor(c.amt * (w.l >= 4 and War.SUP.r4 or w.l >= 3 and War.SUP.r3 or 0) + 0.5)
-			if w.l >= 4 and math.random() < War.SUP.risk then
+			if w.l >= 4 and math.random() < War.SUP.risk * lawRisk(s) then
 				local f = math.floor(c.amt * War.SUP.fine + 0.5)
 				s.cash -= f
 				table.insert(log, ("Politics: war profiteering probe: fined %s over your %s contract"):format(money(f), c.n))
@@ -417,9 +433,9 @@ local function wlGov(s, w, sd)
 	return (pc and w[sd] == pc and not (w.al and w.al[pc])) and War.WlPT(s) or 0
 end
 War.WlGov = wlGov
--- web wlSide (no online players joining shared wars on Roblox)
+-- web wlSide; online players who joined this shared war on that side (web wlRemote, Shared/WWar.lua sets War.Remote)
 function War.WlSide(s, w, sd)
-	local v = (type(w.tr) == "table" and w.tr[sd] or 0) + wlGov(s, w, sd)
+	local v = (type(w.tr) == "table" and w.tr[sd] or 0) + wlGov(s, w, sd) + (War.Remote and War.Remote(s, w, sd) or 0)
 	for n, t in pairs(w.at or {}) do
 		if w.al and w.al[n] == sd then
 			v += tonumber(t) or 0
@@ -606,10 +622,16 @@ function War.WlDay(s, d, H, rnd)
 				w.bt = nil
 				w.fp = clampFp(w.fp + (sd == "a" and 6 or -6))
 				H.say(("%s %s %s"):format(w[sd], back and "recaptured" or "captured", c.name), true)
+				if H.st then -- web stBattle: a general's line (narration only)
+					H.st(w, w[sd], c, back and 2 or 1)
+				end
 			elseif bt["h" .. sd] <= 0 then
 				w.bt = nil
 				w.fp = clampFp(w.fp + (sd == "a" and -5 or 5))
 				H.say(("%s holds %s against %s"):format(w[o], c.name, w[sd]), H.rel(w))
+				if H.st then
+					H.st(w, w[o], c, 0)
+				end
 			end
 		end
 	end
@@ -668,10 +690,12 @@ function War.Act(s, a, id, side, isDev)
 			msg = "Talks collapsed"
 		end
 	elseif a == "arms" then
-		if not isDev and math.random() < 0.12 then
+		if not isDev and math.random() < 0.12 * lawRisk(s) then -- web warAct 4636: × lawRisk, arrest for arms trafficking (36 h)
 			local f = cst * 3
 			s.cash -= f
-			return false, ("Arms dealing exposed: fined %s"):format(money(f))
+			local c = require(Shared:WaitForChild("Gov")).Cap(w.a)
+			local jail = c and require(Shared:WaitForChild("Underground")).Arrest(s, "arms trafficking", 36, c, true, isDev)
+			return false, ("Arms dealing exposed: fined %s%s"):format(money(f), jail and ". Arrested for arms trafficking" or "")
 		end
 		s.cash += cst * 1.6
 		if w.l < 4 and math.random() < 0.6 then

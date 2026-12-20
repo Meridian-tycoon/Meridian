@@ -420,7 +420,7 @@ do
 	check("grant to self refused", not (O.Grant(d.s, d.ctx(), S.st, DEV, "Me", 1000)))
 	check("grant 0 refused", not (O.Grant(d.s, d.ctx(), S.st, 2, "P2", 0)))
 	check("grant NaN refused", not (O.Grant(d.s, d.ctx(), S.st, 2, "P2", 0 / 0)))
-	check("grant over DEVCAP refused", not (O.Grant(d.s, d.ctx(), S.st, 2, "P2", O.DEVCAP + 1)))
+	check("grant over GCAP refused", not (O.Grant(d.s, d.ctx(), S.st, 2, "P2", O.GCAP * 2)))
 	check("bad uid refused", not (O.Grant(d.s, d.ctx(), S.st, -5, "X", 10)) and not (O.Grant(d.s, d.ctx(), S.st, 2.5, "X", 10)))
 	local sc = d.ctx()
 	sc.syncing = true
@@ -467,6 +467,27 @@ do
 	check("grant stops when the dev save fails", not ok and next(d.s.xfo) == nil and qlen(S, 2) == 0)
 	d.failSave = false
 	check("busy flag reset after grant", O.busy[DEV] == nil)
+end
+
+-- ---------- 12b. web gcSend(1) Set cash and grants above DEVCAP (web: any finite amount) ----------
+do
+	local S = newStore()
+	local d, b, c = player(DEV, 50, true), player(2, 100), player(3, 100)
+	check("set cash refused for non-dev", not (O.Grant(c.s, c.ctx(), S.st, 2, "P2", { set = 5 })))
+	check("set cash negative refused", not (O.Grant(d.s, d.ctx(), S.st, 2, "P2", { set = -1 })))
+	local ok, msg = O.Grant(d.s, d.ctx(), S.st, 2, "P2", { set = 0 })
+	check("set cash 0 sent", ok and S.box[2].q[1].sc == 1, msg)
+	O.Sweep(b.s, b.ctx(), S.st)
+	check("set cash applied", b.s.cash == 0 and b.saved.cash == 0, b.s.cash)
+	O.Sweep(b.s, b.ctx(), S.st)
+	check("set cash once", b.s.cash == 0)
+	ok = O.Grant(d.s, d.ctx(), S.st, 2, "P2", 8e18)
+	O.Sweep(b.s, b.ctx(), S.st)
+	check("grant 8e18 paid", ok and b.s.cash == 8e18, b.s.cash)
+	S.box[3] = { q = { { id = "fk", f = 2, fn = "P2", to = 3, v = 1, t = clock, g = 1, sc = 1 } }, done = {} }
+	O.Sweep(c.s, c.ctx(), S.st)
+	check("forged set cash from non-dev ignored", c.s.cash == 100, c.s.cash)
+	check("dev cash untouched", d.s.cash == 50)
 end
 
 -- ---------- 13. nits: uid >= 2^53 refused, corrupted outbox entry doesn't stall Flush, history match needs h.to, grant history ----------

@@ -19,6 +19,9 @@ local function check(name, cond, extra)
 end
 
 local clock = 1.8e9
+HITS, HITERR = {}, false
+WARNS = 0
+warn = function() WARNS += 1 end
 local fakeOs = setmetatable({
 	time = function(t)
 		return t and os.time(t) or clock
@@ -27,6 +30,7 @@ local fakeOs = setmetatable({
 local govs = {}
 local Mods = {
 	GameData = Data,
+	Death = { Present = function() return false end, Hit = function(...) local a = { ... } if HITERR then HITERR = false error("boom") end table.insert(HITS, a) return { here = 0 } end }, -- tested in test_wave5.luau
 	Intel = {
 		NLCK = { nuke = true, hbomb = true, icbm = true },
 		NlcNeed = function(s, dev)
@@ -66,6 +70,7 @@ local Mods = {
 		Lvl = function()
 			return 0
 		end,
+		SCALE = { France = 1, Germany = 1, Canada = 1, Spain = 1 },
 	},
 	-- Office.BLv stub: levels from s.blvT so the Army side of the base effects can be checked
 	Office = {
@@ -124,6 +129,14 @@ do
 	check("garrison abroad stays out of battles (Str)", A.Str(s) == 55 * A.C.units.inf.str, A.Str(s))
 	ok = A.Act(s, "agsend", "Germany", 1)
 	check("agsend to a non-ally refused", not ok and m.agar.Germany == nil)
+	-- wave 15: web allySet includes paAllyC (player pacts, s.pal from Commons)
+	s.pal = { x1 = { u = 9, n = "Bo", c = "Spain" }, x2 = { u = 8, c = "Atlantis" }, x3 = { c = "Canada" } }
+	ok = A.Act(s, "agsend", "Spain", 1)
+	check("agsend to a player-pact ally", ok and m.agar.Spain == 5, m.agar.Spain)
+	check("agsend to an unknown country refused", not (A.Act(s, "agsend", "Atlantis", 1)))
+	A.Act(s, "aghome", "Spain")
+	m.agar.Spain = nil
+	s.pal = nil
 	ok = A.Act(s, "agsend", { "France" }, 1)
 	check("agsend with a table refused", not ok)
 	for _ = 1, 20 do
@@ -210,6 +223,86 @@ do
 	check("below border clashes: army stays out", not (s3.wars[1] and s3.wars[1].al and s3.wars[1].al.Canada))
 end
 
+-- ---------- wave 5: AI peace deals skip wars where a side is ruled by a conqueror (web peaceAiDay d.ruler) ----------
+do
+	local function run(ruled)
+		local s = leader()
+		s.wars = { { a = "Germany", b = "France", l = 3, id = 1 } }
+		local d = D.S(s)
+		d.ruler = ruled and { France = "Germany" } or {}
+		DICE = {}
+		for _ = 1, 400 do
+			table.insert(DICE, 0)
+		end
+		D.Day(s, {})
+		DICE = {}
+		for _, l in ipairs(d.news) do
+			if l:find("peace deal", 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	check("AI peace deal rolls on a normal war", run(false))
+	check("no AI peace deal when a side is ruled", not run(true))
+end
+
+-- ---------- wave 5: AI WMD (web WMDCFG, wmdMult, wmdDay, wmdStrike) ----------
+do
+	local s = leader()
+	local d = D.S(s)
+	d.day = 100
+	local fr
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "France" then
+			fr = c
+			break
+		end
+	end
+	check("no s.wmd: mult exactly 1", D.WmdMult(s, fr) == 1)
+	s.wmd = { t = {}, h = { France = { k = "nuke", d = 100, u = 120, e = 20, c = -1, by = "Germany" } } }
+	check("nuke slump ×0.35 on the day", math.abs(D.WmdMult(s, fr) - 0.35) < 1e-9)
+	d.day = 110
+	check("half recovered after 10 of 20 days", math.abs(D.WmdMult(s, fr) - (1 - 0.65 * 0.5)) < 1e-9)
+	d.day = 120
+	check("over after eff days", D.WmdMult(s, fr) == 1)
+	-- a strike: war pinned at 4, approval hits, sanctions by up to 2 countries, cap per 30 days
+	local s2 = leader()
+	local d2 = D.S(s2)
+	d2.day = 50
+	s2.wars = { { id = 1, a = "Germany", b = "France", l = 4, es = 20 } }
+	s2.wmd = { t = {}, h = {} }
+	local log = {}
+	D.WmdStrike(s2, s2.wars[1], "France", "Germany", "nuke", log)
+	local w = s2.wars[1]
+	check("strike pins the war and records the hit", w.l == 4 and w.wn == 1 and w.wc == 65 and (w.pin or 0) > clock and s2.wmd.h.Germany.k == "nuke" and s2.wmd.h.Germany.u == 70)
+	check("up to 2 sanction conflicts on the attacker", #s2.wars == 3 and s2.wars[2].b == "France" and s2.wars[2].l == 2)
+	check("strike line is important (log)", log[1] and log[1]:find("nuclear strike on Germany", 1, true) ~= nil, log[1])
+	-- player's own war is never a WMD candidate; the global cap holds
+	local s3 = leader()
+	local d3 = D.S(s3)
+	d3.day = 200
+	s3.wars = { { id = 1, a = "Canada", b = "France", l = 4, es = 400 } }
+	DICE = { 0, 0, 0, 0, 0, 0 }
+	D.WmdDay(s3, {})
+	DICE = {}
+	check("your country's war: no AI WMD", s3.wmd == nil)
+	local s4 = leader()
+	local d4 = D.S(s4)
+	d4.day = 200
+	s4.wars = { { id = 1, a = "Germany", b = "France", l = 4, es = 400 } }
+	s4.wmd = { t = { 199 }, h = {} }
+	DICE = { 0, 0, 0, 0 }
+	D.WmdDay(s4, {})
+	DICE = {}
+	check("global cooldown gcd 4 days", next(s4.wmd.h) == nil)
+	s4.wmd.t = {}
+	DICE = { 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+	D.WmdDay(s4, {})
+	DICE = {}
+	check("past minDays with a 0 roll: strike happens", next(s4.wmd.h) ~= nil)
+end
+
 -- ---------- batch build (wpnBuildN) ----------
 do
 	local s, m = leader()
@@ -288,7 +381,38 @@ do
 		end
 	end
 	ok = A.Act(s, "barrage", fr)
-	check("barrage needs a war", not ok and m.wpn.msl == 10)
+	check("peacetime barrage fires (web wmdPeaceOk), no war starts", ok and m.wpn.msl == 0 and m.wars.France == nil)
+	m.wpn.msl = 10
+	local ca
+	for i, c in ipairs(Data.Cities) do
+		if c.country == "Canada" then
+			ca = i
+			break
+		end
+	end
+	ok = A.Act(s, "barrage", ca)
+	check("no barrage at your own country", not ok and m.wpn.msl == 10)
+	m.occ.France = { gar = 1, resist = 0 }
+	ok = A.Act(s, "barrage", fr)
+	check("no peacetime barrage at a country you occupy", not ok and m.wpn.msl == 10)
+	m.occ.France = nil
+	-- web wpnBarrage + govRival: a barrage at a country another player governs starts the launch countdown (A.PreFire countOnly)
+	local seen
+	A.PreFire = function(_, k, c2, dev, _, n, go, countOnly)
+		seen = { k = k, c = c2, n = n, go = go, co = countOnly }
+		if go then
+			return nil, nil -- web: a due launch (go) skips the countdown
+		end
+		return "⏱ countdown", nil
+	end
+	ok, msg = A.Act(s, "barrage", ci)
+	check("barrage on a player government waits for the countdown", ok and msg == "⏱ countdown" and m.wpn.msl == 10 and seen.n == 10 and seen.co == true, msg)
+	A.go = true
+	ok, msg = A.Act(s, "barrage", ci)
+	A.go = false
+	check("due barrage (A.go) fires", ok and m.wpn.msl == 0, tostring(m.wpn.msl) .. " " .. tostring(ok))
+	A.PreFire = nil
+	m.wpn.msl = 10
 	s.pol.r = 1
 	ok = A.Act(s, "barrage", ci)
 	check("barrage Leader only", not ok and m.wpn.msl == 10)
@@ -403,7 +527,13 @@ do
 	s.loc.city = here
 	DICE = { 0.002, 0.1 }
 	local log = {}
+	HITS = {}
 	A.Retal(s, "China", w, log)
+	check("web wpnRetal: the ICBM is in flight first (180 s warning)", #m.strikes == 0 and m.inc[1] and m.inc[1].k == "icbm" and m.inc[1].at == clock + 180, m.inc[1] and m.inc[1].at)
+	check("nothing lands before its time", A.IncTick(s, log, clock + 179) == 0 and #m.inc == 1)
+	check("it lands when its time comes", A.IncTick(s, log, clock + 180) == 1 and #m.inc == 0)
+	check("landing calls Death.Hit (web bunkPlayer) with the strike id", #HITS == 1 and HITS[1][2] == "icbm" and HITS[1][3] == here and HITS[1][5] == false and HITS[1][10] == here .. ":" .. clock, #HITS)
+	check("no double landing", A.IncTick(s, log, clock + 400) == 0 and #HITS == 1)
 	check("ICBM fired back after yours", m.strikes[1] and m.strikes[1].k == "icbm" and m.strikes[1].foe == true, m.strikes[1] and m.strikes[1].k)
 	check("ICBM aimed at the city you're in (35%)", m.strikes[1] and m.strikes[1].city == here)
 	check("ICBM cooldown 120 h", w.rcd == clock + 120 * 3600, w.rcd)
@@ -429,9 +559,58 @@ do
 	m.wars.China = { since = clock, front = 50, enemyStr = 100, enemyMax = 100, terrain = "plains", weariness = 0, battles = {}, pcd = 0 }
 	A.Act(s, "fire", "icbm", cn)
 	check("firing an ICBM marks the war (w.ic)", m.wars.China and m.wars.China.ic == true)
+	-- intercepted strikes never reach the player; one failing landing doesn't drop the next
+	HITS = {}
+	local s7, m7 = leader()
+	local myc
+	for i, c in ipairs(Data.Cities) do
+		if c.country == s7.pol.c then
+			myc = i
+			break
+		end
+	end
+	m7.inc = { { n = "China", k = "msl", city = myc, t = clock, at = clock } }
+	A.IncTick(s7, {}, clock, true)
+	check("Iron Dome intercept (dev): Death.Hit not called", #HITS == 0 and #m7.strikes == 0)
+	m7.inc = { { n = "China", k = "msl", city = myc, t = clock, at = clock }, { n = "China", k = "gas", city = myc, t = clock + 1, at = clock } }
+	HITERR = true
+	check("each landing pcall'd: second lands after the first errors", A.IncTick(s7, {}, clock, false) == 2 and #HITS == 1 and HITS[1][2] == "gas" and WARNS > 0, #HITS)
 	DICE = {}
 end
 
+-- wave 14: phone Army "Strike without war" picker (web wmdPeaceOk 7661, Army app 8392)
+do
+	local s = { pol = { c = "Canada", r = 3, ctrl = { Mexico = true }, mil = { wars = { Brazil = {} }, occ = { Chile = {} } } } }
+	check("peace: not own", A.PeaceOk(s, "Canada") == false)
+	check("peace: not controlled", A.PeaceOk(s, "Mexico") == false)
+	check("peace: not occupied", A.PeaceOk(s, "Chile") == false)
+	check("peace: not at war (war list)", A.PeaceOk(s, "Brazil") == false)
+	check("peace: foreign ok", A.PeaceOk(s, "France") == true)
+	check("peace: unknown country", A.PeaceOk(s, "Atlantis") == false and A.PeaceOk(s, nil) == false)
+	local l = A.PeaceList(s)
+	local sorted, has = true, {}
+	for i, n in ipairs(l) do
+		has[n] = true
+		if i > 1 and l[i - 1] > n then
+			sorted = false
+		end
+	end
+	check("peace list sorted, excludes own/ctrl/occ/war", sorted and has.France and not has.Canada and not has.Mexico and not has.Chile and not has.Brazil)
+	check("old save: list works", #A.PeaceList({}) > 10)
+end
+do -- web Army app unit row: upkeep × (1 − presFx upk) as Leader, reserve rate otherwise
+	local s = leader()
+	local U = A.C.units.inf
+	check("unit upkeep, no tools", A.UnitUp(s, "inf") == U.up)
+	Mods.Pres.Fx = function(_, k)
+		return k == "upk" and 0.2 or 0
+	end
+	check("unit upkeep with presidential tools", math.abs(A.UnitUp(s, "inf") - U.up * 0.8) < 1e-9)
+	Mods.Pres.Fx = nil
+	s.pol.r = 1
+	check("reserve unit upkeep", math.abs(A.UnitUp(s, "inf") - U.up * A.C.reserveUp) < 1e-9)
+	check("unknown unit", A.UnitUp(s, "zzz") == 0)
+end
 print(("army: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("test_army failed")

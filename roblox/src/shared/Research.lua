@@ -31,8 +31,35 @@ function Research.Fx(s, key)
 	return m
 end
 
--- "done" | "open" | "lic" (needs research permit) | "gov" (needs a government) | "locked"
-function Research.State(s, t)
+-- web t.need for the deep-space techs: shpTechWhy (16415: Command Station level 3+ and 3 surveyed systems) and glxNeed (16091:
+-- Command Station level 6/8/10 for the gate techs). "" when met, else what is missing.
+local NEEDLV = { gatedrive = 6, deepgate = 8, fargate = 10 }
+function Research.Need(s, k)
+	local d = type(s.deep) == "table" and s.deep or {}
+	local lv = tonumber(d.lv) or 0
+	if k == "deepspace" then
+		if lv < 3 then
+			return "Command Station level 3+"
+		end
+		local n = 0
+		for _, v in pairs(type(d.sys) == "table" and d.sys or {}) do
+			if (tonumber(v) or 0) >= 2 then
+				n += 1
+			end
+		end
+		return n < 3 and ("3 surveyed systems (%d so far)"):format(n) or ""
+	end
+	local need = NEEDLV[k]
+	return need and lv < need and ("Command Station level %d+"):format(need) or ""
+end
+-- web colGov (14567): you hold an office in a country
+function Research.Gov(s)
+	return s.pol ~= nil and (tonumber(s.pol.r) or -1) >= 0 and s.pol.c ~= nil
+end
+
+-- "done" | "open" | "lic" (needs research permit) | "gov" (needs a government) | "need" (Research.Need) | "locked"
+-- web canResearch (1530): government techs need a player government (colGov) or the dev account (spDev), then t.need.
+function Research.State(s, t, dev)
 	if has(s, t.key) then
 		return "done"
 	end
@@ -41,10 +68,13 @@ function Research.State(s, t)
 			return "locked"
 		end
 	end
-	if t.gov or t.need then
+	if t.gov and not (Research.Gov(s) or dev or s.devp) then
 		return "gov"
 	end
-	if (t.tier == 3 or t.tier == 4) and not (s.rpermit or require(script.Parent:WaitForChild("Gov")).RPermit(s)) then
+	if t.need and Research.Need(s, t.key) ~= "" then
+		return "need"
+	end
+	if (t.tier == 3 or t.tier == 4) and not (s.rpermit or require(script.Parent:WaitForChild("Gov")).RPermit(s, dev)) then
 		return "lic"
 	end
 	return "open"
@@ -135,14 +165,19 @@ function Research.Rate(s, effHa, crewF)
 	return r
 end
 
-function Research.Buy(s, k)
+-- label for a State that is not "open" (web rsHtml "Needs ..." line, 4313)
+function Research.Why(s, t, st)
+	return st == "need" and "Needs " .. Research.Need(s, t.key) or ({ done = "Already researched", locked = "Research the earlier steps first", lic = "Needs a research permit", gov = "Needs a government: hold an office first" })[st]
+end
+
+function Research.Buy(s, k, dev)
 	local t = Research.ByKey[k]
 	if not t then
 		return false, "Unknown research"
 	end
-	local st = Research.State(s, t)
+	local st = Research.State(s, t, dev)
 	if st ~= "open" then
-		return false, ({ done = "Already researched", locked = "Research the earlier steps first", lic = "Needs a research permit", gov = "Needs a government (coming to Roblox)" })[st]
+		return false, Research.Why(s, t, st)
 	end
 	if (s.rp or 0) < t.rp then
 		return false, "Not enough research points"
@@ -154,7 +189,7 @@ function Research.Buy(s, k)
 	s.cash -= t.cash
 	s.tech = s.tech or {}
 	s.tech[k] = true
-	return true, "Researched " .. t.name
+	return true, k == "marsciv" and "Mars Civilization researched. Humanity is multi-planetary." or "Researched " .. t.name
 end
 
 return Research

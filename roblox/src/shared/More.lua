@@ -2,8 +2,8 @@
 -- A module exposes: KEY, APP = {key, name, hex, emoji} (optional phone app), Act(s, ctx, a, ...), Tick(s, log, ctx) (every 5 s),
 -- and UI(body, kit) on the client. ctx = {dev, now}; kit = {state, act, text, pill, row, section, buttons, money, T, SANS, BOLD, MONO, dev}.
 local Shared = script.Parent
-local M = { mods = {}, list = {} }
-M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine" }
+local M = { mods = {}, list = {}, wxAt = setmetatable({}, { __mode = "k" }) }
+M.NAMES = { "Metals", "Futures", "Props", "LifeX", "IPO", "Brands", "Civil", "Intel", "Deep", "Bazaar", "Staff", "Online", "Personal", "PAuction", "WarFund", "PMarket", "IPOTrade", "Marketing", "AutoLine", "Report", "Commons", "Cabinet", "SpaceNet", "Aurora", "Airfield", "GovMove", "PresDecor", "NpcMkt", "Freight" }
 for _, n in ipairs(M.NAMES) do
 	local m = require(Shared:WaitForChild(n))
 	M.mods[m.KEY] = m
@@ -19,6 +19,11 @@ function M.Act(s, ctx, key, a, ...)
 	return m.Act(s, ctx, a, ...)
 end
 function M.Tick(s, log, ctx)
+	-- web wxNews every 30 s (WorldExtras.WxNews)
+	if (ctx.now or 0) - (M.wxAt[s] or 0) >= 30 then
+		M.wxAt[s] = ctx.now
+		pcall(require(Shared:WaitForChild("WorldExtras")).WxNews, s, log, ctx.now)
+	end
 	for _, m in ipairs(M.list) do
 		if m.Tick then
 			m.Tick(s, log, ctx)

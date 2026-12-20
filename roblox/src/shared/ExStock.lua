@@ -42,7 +42,7 @@ local Exchange = script and require(script.Parent:WaitForChild("Exchange")) or r
 
 local E = {}
 E.EXFEE, E.PUBFEE = 0.004, 0.01 -- web EXFEE / PUBFEE
-E.EXSBB = 0.5 -- web EXSBB (Mark 2026-11-04: 50% of each sale back)
+E.EXSBB = 0 -- sell-back bonus DROPPED on Roblox (Mark 2026-12-18: second-account farming, ~0.5B per company per day). Web had 0.5.
 E.AMTMAX = 1e15 -- web fill amounts are clamped to 1e15
 E.COMMAX = 5e7 -- web exOnTrade: a commission is at most $50M
 E.KEEP = 30 * 86400 -- landed trade ids per player are kept this long (inbox tombstones twice as long, up to DONEMAX)
@@ -1115,6 +1115,11 @@ local function collect(s, ctx, st, log, saleOnly)
 						if e.ipo == 1 then
 							-- web exCollect k "ipo": a listing fee (1% of an IPO) from another player
 							E.LfeeAdd(s, ctx.now, string.sub(tostring(e.tk or "IPO"), 1, 5), v, who)
+							local xd = Exchange.Day(s, ctx.now) -- web exCollect: every collected doc adds its vol and one trade to today
+							if xd then
+								xd.d.vol += vol
+								xd.d.n += 1
+							end
 							if v > 0 then
 								table.insert(log, ("🏛 %s listing fee added to the exchange account: %s listed %s"):format(money(v), who, string.sub(tostring(e.tk or "IPO"), 1, 5)))
 							end

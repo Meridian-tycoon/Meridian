@@ -45,6 +45,17 @@ local Mods = {
 		DmgLvl = function(_, ci)
 			return W.dmg[ci] or 0
 		end,
+		DmgMult = function(_, ci)
+			return W.dm and W.dm[ci] or 1
+		end,
+		PopDem = function()
+			return W.pd or 1
+		end,
+	},
+	Props = {
+		Mk = function()
+			return W.mk or 1
+		end,
 	},
 	WorldExtras = {
 		StormAt = function(c)
@@ -80,7 +91,36 @@ end
 check("RE.Hit exists", type(RE.Hit) == "function")
 check("RE.Left exists", type(RE.Left) == "function")
 if type(RE.Hit) ~= "function" then
-	print(("realestate: %d passed, %d failed"):format(pass, fail))
+	-- rent and value rules (web skyRent 2326, skyVal 2328): uninhabitable -> 0, popDem for shop types, dmgMult, value x flipMk
+do
+	local shopK, offK
+	for _, t in ipairs(RE.T) do
+		if t.shop and not shopK then
+			shopK = t.k
+		elseif not t.shop and not offK then
+			offK = t.k
+		end
+	end
+	local a = { k = shopK, city = 1, done = true, u = 0 }
+	local b = { k = offK, city = 1, done = true, u = 0 }
+	local s = { sky = { l = { a, b } } }
+	local ra, rb = RE.Rent(a), RE.Rent(b)
+	check("no save: plain rent", ra > 0 and RE.Rent(a, s) == ra)
+	W.pd = 0.8
+	check("popDem on shop types", math.abs(RE.Rent(a, s) - ra * 0.8) < 1e-6 and RE.Rent(b, s) == rb)
+	W.pd, W.dm = nil, { [1] = 0.5 }
+	check("dmgMult on rent", math.abs(RE.Rent(b, s) - rb * 0.5) < 1e-6)
+	W.dm = nil
+	W.unh[1] = true
+	check("uninhabitable: no rent", RE.Rent(a, s) == 0 and RE.Income(s) == 0)
+	W.unh[1] = nil
+	local v = RE.Val(b)
+	W.mk = 1.2
+	check("value x flipMk", RE.Val(b, s) == math.floor(v * 1.2) or math.abs(RE.Val(b, s) - v * 1.2) <= 1, RE.Val(b, s))
+	W.mk = nil
+end
+
+print(("realestate: %d passed, %d failed"):format(pass, fail))
 	return
 end
 
@@ -127,6 +167,10 @@ do
 	local log = {}
 	RE.Tick(s, 5, log, clock)
 	check("rad: no progress", pj.p == 0)
+	local pjs = site(0)
+	pjs.sk = 3
+	RE.Tick(state(pjs), 2, {}, clock)
+	check("rad: strike clock still runs out (web pj.sk end time)", pjs.sk == 1 and pjs.p == 0, pjs.sk)
 	W.unh[ci] = nil
 	W.storm[c.name] = true
 	check("storm on foundations -> storm", RE.Why(s, pj, clock) == "storm")
@@ -176,6 +220,15 @@ end
 do
 	local pj = site(0.5, 2)
 	check("left = 0.5 x 3 + 2 + 2", near(RE.Left(pj), 5.5), RE.Left(pj))
+end
+
+-- wave 2: skyHtml WHY texts and the delay line
+do
+	check("WHY texts for every reason", RE.WHY.rad:find("uninhabitable") ~= nil and RE.WHY.storm:find("Storm") ~= nil and RE.WHY.funds ~= nil and RE.WHY.mats ~= nil and RE.WHY.strike ~= nil and RE.WHY[""] ~= nil)
+	local pj = { dh = { w = 2.4, s = 0, x = 5 } }
+	local t, h = RE.Delays(pj)
+	check("delay line", t == "weather 2 h, war 5 h" and near(h, 7.4), t)
+	check("no delays: empty", RE.Delays({}) == "")
 end
 
 print(("realestate: %d passed, %d failed"):format(pass, fail))

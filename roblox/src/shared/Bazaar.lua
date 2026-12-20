@@ -4,14 +4,14 @@
 -- s.auc = {bids = {lot = {amt}}, own = {{k, t, n, inc, pb, lb, city, paid}}, log, wk}; s.ish = {own, val, wk, st, le, mr, pl, fin = {{k, n, left, pay}}};
 -- Item-shop financing (web ISH_DOWN/ISH_INT/ISH_TERM/ISH_MAXFIN, ishBuy fin, ishFinHr, ishTick billing capped at the balance) and shop trucks
 -- in the contract fleet (web s.pl, ishTr clamped to the truck count, ishSpd) are ported; Logistics reads them through Fleet.ShopTrucks/ShopSpd.
--- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk}}.
+-- s.evt = {s = {week = score}, paid = {week = true}, log, nx = {w, b = {good = $ bought this week}, pb = {good = $ bought last week}}}; s.story = {u = {chapter = day}, j = {{t, f, d}}, t, seen, ys = {st, d0, pair, fav, ch, cd, z, d5, t, sk}, rv = {feud, cd, sk, nd}}.
 -- Roblox: each server has one player's world, so auctions are bid against the rival companies (each has a secret limit that it climbs to
 -- through the week) and event rankings are against the same rivals. Event scores come from this save only.
 -- Event price moves (web WEVFX prices, wevGoodF, wevFuelF, wevPropF, wevRenoF, wevStk, wevBoom/wevRnd/wevPropAt): GoodF, FuelF, PropF,
 -- RenoF, WevStk, Boom. Every factor comes from the shared week (os.time), never from a per-server roll, so all servers agree; read by
 -- Economy.CityF/BuyPrice (goods, both ways as web cityF), Fleet.FuelM, Props.Mk/RvCost and Market.WevStep.
--- Not ported: story: fault-line rows other than
--- the Yellow Sea one, backer-offer echoes (B3/B4), Priya/Ines calls, generals and occupation lines, the F2 needle trigger (F2 fires 2 days in).
+-- Story: every fault-line row (web FL), backer-offer echoes, Priya/Ines calls (wave 12), generals, conquest, liberation and occupation
+-- lines (wave 14) are in. F2 needle trigger (web stNeedle via WarFund.AI) wave 15.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("GameData"))
 local Retail = require(Shared:WaitForChild("Retail"))
@@ -125,6 +125,9 @@ local function aucTick(s, log, now)
 	local a = B.Auc(s)
 	local w = B.Wk(now)
 	for id, b in pairs(a.bids) do
+		if type(b) == "table" and b.sh then
+			continue -- shared (real-player) bid: settled by Shared/Weekly.lua from the shared doc
+		end
 		local lw = tonumber(id:match("^(-?%d+)_"))
 		local o
 		for _, x in ipairs(B.Lots(lw)) do
@@ -560,7 +563,7 @@ function B.Score(s, k, v)
 	end
 	local E = B.Evt(s)
 	local key = tostring(c.w)
-	E.s[key] = math.min(B.WEVCAP, (E.s[key] or 0) + v / 1000)
+	E.s[key] = (E.s[key] or 0) + v / 1000 -- web wevAdd: no total cap (WEVCAP limits each shared write, Shared/Weekly.lua)
 end
 -- anti-farm ledger (web wevLed/wevBuy/wevSale): market spend per good this week and last offsets Harvest/Oil sale scores,
 -- so buying goods and selling them straight back scores nothing (the 15% buy markup makes the net negative)
@@ -659,7 +662,15 @@ local function evTick(s, log, ctx)
 	local E = B.Evt(s)
 	for key, sc in pairs(E.s) do
 		local w = tonumber(key)
-		if w and now >= (w * 7 + 10) * RDAY and not E.paid[key] then
+		if w and now >= (w * 7 + 10) * RDAY and not E.paid[key] and B.ShEv and ctx.player then
+			-- shared board (Shared/Weekly.lua): pay from the final board once it has been read; weeks older than 3 are dropped (web wevClaim)
+			local bd = B.ShBoard and B.ShBoard(w)
+			if bd then
+				require(Shared:WaitForChild("Weekly")).PayOut(s, key, bd, ctx.player.UserId, ctx.nw or 0, log)
+			elseif w < B.Wk(now) - 3 then
+				E.paid[key] = true
+			end
+		elseif w and now >= (w * 7 + 10) * RDAY and not E.paid[key] then
 			E.paid[key] = true
 			local _, rank, tot, e = B.EvBoard(w, sc)
 			local pay, title = 0, nil
@@ -747,12 +758,38 @@ local function rn(i)
 end
 -- fault lines (web FL): the Yellow Sea row and the catch-all row; t/h/b/w = Tense, Hostile, Brink, War start
 local FL = {
-	{ YSC, { t = { '@Japan:Hideaki Morosawa: "We do not forget eleven names"', "@South Korea:Park Ji-hwan urges calm as {A} and {B} swap ambassadors' protests" },
+	{ YSC, 0, { t = { '@Japan:Hideaki Morosawa: "We do not forget eleven names"', "@South Korea:Park Ji-hwan urges calm as {A} and {B} swap ambassadors' protests" },
 		h = { "Boat rammed off Kestrel Shoal; {A} and {B} blame each other", '@China:Lin Shoumei: "Our waters, our laws"; Seoul closes its airspace' },
 		b = { "@China:{A} mobilises reservists, {B} carrier group leaves Qingdao", '@South Korea:Talia Okonjo, Busan: "Streets are empty, ports are not"' },
 		w = { "War in the Yellow Sea: {fav} and {oth} exchange fire after anonymous money surges", "@Japan:War in the Yellow Sea: {fav} and {oth} exchange fire after anonymous money surges. " .. rn(3) .. " halts Tokyo lines" } } },
-	{ nil, { t = { "Old wounds: {A} recalls its ambassador from {capB}" }, h = { "{A}-{B} talks collapse; markets slide" }, b = { "Brink: {A} mobilises reservists, {B} closes its border" }, w = {} } },
+	-- §27 (wave 14): the other fault lines (web FL rows 2-9), real brand names swapped for the Roblox rivals
+	{ { "USA", "Canada" }, 0, { t = { "{B} taxes cloud traffic; Ruth Calloway calls " .. rn(2) .. ' "a company with a country attached"', "@Canada:Mark Dev recalls trade envoy from {capA}" },
+		h = { "{A}-{B} talks collapse in {capB}; truckers block the border at {city}", "Dale Pruett: " .. rn(1) .. ' shelves "at risk" if the Data Act stays' },
+		b = { "Reservists called up on both sides of the 49th parallel", 'Doug Tremblay: "Not one more tariff" as {capA} masses on the border' },
+		w = { "Unthinkable: {fav} and {oth} at war after a surge of anonymous funding" } } },
+	{ { "Saudi Arabia", "UAE", "Iraq", "India" }, 0, { t = { "{A} undercuts {B} on crude again", '@Saudi Arabia,UAE:{A} undercuts {B} on crude again; Hassan Kirkuki "listens to both"' },
+		h = { "OPEC-style talks fail in Istanbul; Kerem Aydınlı offers a new round", "Pipeline row: India quietly funds a bypass" },
+		b = { "{A} moves armour toward the {B} border; tankers wait off Fujairah", "Sir Alistair Penrose denies " .. rn(4) .. " money is behind the build-up" },
+		w = { "Gulf war: {fav} and {oth} clash; Brent jumps, Lars Vinding reroutes the fleet" } } },
+	{ { "UK", "France", "Germany", "Poland" }, 0, { t = { '@UK,France:Clare Ashdown recalls envoy; Étienne Marchais: "Paris will not be lectured"', '@Germany,Poland:Ewa Kowalczyk accuses Matthias Brandl of pipeline "games"' },
+		h = { "{A}-{B} fishing and port talks collapse; Claudine Vautrin: \"" .. rn(8) .. ' has no comment"', "@UK:Dominic Faulke demands a Channel blockade" },
+		b = { "Nuclear powers {A} and {B} on alert; Solène Darrieux calls for a general strike", "{A} and {B} on alert; Solène Darrieux calls for a general strike" },
+		w = { "Europe at war: {fav} and {oth} exchange fire. Kerem Aydınlı calls for talks" } } },
+	{ { "Brazil", "Argentina", "Chile" }, 0, { t = { '@Brazil,Argentina:Rodrigo Bastião: "The Cone is ours"; Mariela Quiroga closes another port to {B} steel' },
+		h = { "Grain dispute turns to ban: {A} and {B} expel ambassadors; Chile sells copper to both" },
+		b = { "{A} troops mass on the River Plate; " .. rn(1) .. " warns of empty shelves in {capB}" },
+		w = { "South America at war: {fav} advances on {oth}'s grain belt" } } },
+	{ { "DR Congo", "Kenya", "South Africa", "Nigeria" }, 0, { t = { "{A} accuses {B} of smuggling cobalt through Lubumbashi" },
+		h = { "Mine seized at Kolwezi; Dr Amara Nwosu counts new arrivals at Nairobi camps" },
+		b = { "Mercenaries cross the {A}-{B} border; every battery maker watches the price" },
+		w = { "War over the Copper Belt: {fav} moves on {oth}. " .. rn(5) .. "'s Mina Castell flies to {capA}" } } },
+	{ { "Singapore", "Indonesia", "Thailand" }, 0, { t = { "Toll hike on the lane; " .. rn(6) .. ' "reviewing routes"' }, h = { "{A} detains a tanker; Lars Vinding raises rates" }, b = {}, w = { "Straits closed: {fav} and {oth} at war, ships detour via Lombok" } } },
+	{ { "Australia", "New Zealand" }, 0, { t = { "Sheep tariff: Kieran Walsh vs Hana Te Rangi" }, h = { 'Both ambassadors recalled; "this is not a joke anymore"' }, b = {}, w = { "Tasman war: {fav} and {oth} exchange fire, farmers fume" } } },
+	{ { "Türkiye" }, 1, { t = { "Drone sales to {B} anger {A}; Selin Oztürkmen demands an inquiry" }, h = { "{A} suspends talks hosted in Istanbul; Yusuf Demirel flies shuttle to {capB}" }, b = { "Turkish drones spotted on both sides of the {A}-{B} line" },
+		w = { '{fav} and {oth} at war; Istanbul offers to host the ceasefire talks "the moment anyone asks"' } } },
+	{ nil, 0, { t = { "Old wounds: {A} recalls its ambassador from {capB}" }, h = { "{A}-{B} talks collapse; markets slide" }, b = { "Brink: {A} mobilises reservists, {B} closes its border" }, w = {} } },
 }
+B.FL = FL
 local function pick(t)
 	return t[math.random(#t)]
 end
@@ -795,12 +832,15 @@ end
 -- web flNews
 function B.FlNews(a, b, lv, x)
 	x = x or {}
-	local f = FL[2]
-	if idx(YSC, a) and idx(YSC, b) then
-		f = FL[1]
+	local f = FL[#FL]
+	for _, e in ipairs(FL) do -- web FL.find: first row whose countries hold both (row flag 1: the first country is either side)
+		if not e[1] or (e[2] == 1 and (e[1][1] == a or e[1][1] == b)) or (e[2] ~= 1 and idx(e[1], a) and idx(e[1], b)) then
+			f = e
+			break
+		end
 	end
 	local A, Bc = a, b
-	if lv < 4 and f[1] and idx(f[1], a) > idx(f[1], b) then
+	if lv < 4 and f[1] and f[2] ~= 1 and idx(f[1], a) > idx(f[1], b) then
 		A, Bc = b, a
 	end
 	local fav = x.fav == Bc and Bc or A
@@ -808,7 +848,7 @@ function B.FlNews(a, b, lv, x)
 	local cs = cty(Bc)
 	local cx = { A = A, B = Bc, fav = fav, oth = oth, capA = (capOf(A) or {}).name or A, capB = (capOf(Bc) or {}).name or Bc, city = #cs > 0 and pick(cs).name or Bc, co = rn(math.random(#Retail.RIVALS)) }
 	local rows = {}
-	for _, r in ipairs(f[2][({ "t", "h", "b", "w" })[lv]] or {}) do
+	for _, r in ipairs(f[3][({ "t", "h", "b", "w" })[lv]] or {}) do
 		local m = r:match("^@([^:]+):")
 		local ok = true
 		if m then
@@ -855,12 +895,13 @@ local function stS(s)
 	y.sk = type(y.sk) == "table" and y.sk or {}
 	local r = type(st.rv) == "table" and st.rv or {}
 	st.rv = r
-	for _, k in ipairs({ "feud", "cd", "sk" }) do
+	for _, k in ipairs({ "feud", "cd", "sk", "nd" }) do
 		r[k] = type(r[k]) == "table" and r[k] or {}
 	end
 	return st
 end
 -- web stNews + stJournal: a journal line (from = a character's phone message) and a log line
+local STMIN_ -- set below (STMIN)
 local function news(s, log, t, from)
 	local st = stS(s)
 	table.insert(st.j, 1, { t = t, f = from, d = s.days or 0 })
@@ -868,6 +909,175 @@ local function news(s, log, t, from)
 		table.remove(st.j)
 	end
 	table.insert(log, from and ("📨 " .. from .. ": " .. t) or ("📰 " .. t))
+end
+B.StNews = news -- other modules' story/news lines (Civil court news)
+-- Arc 3 (web stBattle, stConq, stFree, stOcc; docs/story/arc-wars.md): generals on captures and holds (one line per war per 5 days),
+-- conquest, liberation and the occupation timer. Narration only. s.story.wg = {war key = day a general last spoke}, s.story.oc = {country = {d, h}}
+B.STGEN = { USA = { "General Dana Reyes", "Hold the line, count the cost." }, China = { "General Gao Wenbo", "The sea does not forget." }, India = { "General Vikram Rathore", "We do not start, we finish." },
+	Japan = { "Admiral Noriko Hayakawa", "The tide decides, not the speech." }, UK = { "General Sir Rupert Ainsley", "Steady, gentlemen." }, France = { "General Bastien Roche", "We carry our own flag." },
+	["Türkiye"] = { "General Orhan Tekin", "Air is cheaper than blood." }, Brazil = { "General Ana Beatriz Lacerda", "Supply first, glory later." } }
+local function wgS(s)
+	local st = stS(s)
+	st.wg = type(st.wg) == "table" and st.wg or {}
+	st.oc = type(st.oc) == "table" and st.oc or {}
+	return st
+end
+-- k: 0 hold, 1 capture, 2 recapture
+function B.StBattle(s, log, w, n, c, k)
+	local st, day = wgS(s), s.days or 0
+	local id = tostring(w.id or w.gid or ((w.a or "") .. "|" .. (w.b or "")))
+	for i, v in pairs(st.wg) do
+		if v < day - 30 then
+			st.wg[i] = nil
+		end
+	end
+	local g = B.STGEN[n]
+	if not g or (st.wg[id] ~= nil and day < st.wg[id] + 5) then
+		return
+	end
+	st.wg[id] = day
+	news(s, log, ('%s after %s %s: "%s"'):format(g[1], k == 2 and "retaking" or k == 1 and "taking" or "holding", c.name, g[2]))
+end
+function B.StConq(s, log, a, b, pc)
+	local g, m = B.STGEN[a], STMIN_[b]
+	local cb = capOf(b)
+	news(s, log, g and ('%s: "%s has fallen." Meridian Wire: the map has changed'):format(g[1], cb and cb.name or b) or ('%s takes control of %s; Meridian Wire: "the map has changed"'):format(a, b))
+	if m and b ~= pc then
+		news(s, log, ('%s, from exile in Istanbul: "%s is not a province of %s"'):format(m, b, a))
+	end
+end
+function B.StFree(s, log, n, by)
+	local cn = capOf(n)
+	news(s, log, ("%s is free again; crowds fill %s as %s's garrison leaves"):format(n, cn and cn.name or n, by))
+end
+-- o = occupation record after this hour's calm update; full = occDays x 24; left = web milOccLeft text
+function B.StOcc(s, log, n, o, full, left, occ)
+	local st, day = wgS(s), s.days or 0
+	local pc = s.pol and s.pol.c
+	local g = B.STGEN[pc or ""]
+	local who = g and g[1] or "Your chief of staff"
+	local x = st.oc[n] or {}
+	st.oc[n] = x
+	local t = ""
+	if o.calm == 1 and x.d ~= day then
+		t = ("Resistance in %s down to %d%%"):format((capOf(n) or { name = n }).name, math.floor((o.resist or 0) + 0.5))
+	elseif o.calm == math.ceil(full / 2) and x.h ~= day then
+		x.h = day
+		t = ("Garrison holds; %d h until %s is ours"):format(full - o.calm, n)
+	end
+	if t == "" then
+		return
+	end
+	x.d = day
+	news(s, log, t .. (left or ""), who)
+	for k in pairs(st.oc) do
+		if not (occ and occ[k]) and k ~= n then
+			st.oc[k] = nil
+		end
+	end
+end
+-- WarFund story hooks (web stOffer, stOfferDone, stPriya, stPriyaAns, rv.off): Mr Gray delivers backer offers, Dr Amara Nwosu thanks
+-- a player who declined 3, Priya Lindqvist calls about the Ledger on the 3rd taken offer (and when an echo turns to war/conquest),
+-- Ines Barros sometimes leaks after you talk to Priya. Flavour only: no cash or odds change.
+local STMIN = { USA = "Marcus Whitlock", China = "Zhao Yilan", India = "Kavita Menon", Japan = "Shingo Kurata", UK = "Hugh Marlowe", France = "Camille Duvernay", ["Türkiye"] = "Berna Karaca", Brazil = "Tiago Valadares", Canada = "Mark Dev", ["South Korea"] = "Park Ji-hwan", ["Saudi Arabia"] = "Faisal al-Qadri", UAE = "Noor bint Rashed", Iraq = "Hassan Kirkuki", Argentina = "Mariela Quiroga", ["DR Congo"] = "Joseph-Désiré Mbala", Australia = "Kieran Walsh", ["New Zealand"] = "Hana Te Rangi", Germany = "Matthias Brandl", Poland = "Ewa Kowalczyk" }
+STMIN_ = STMIN
+local OFFN = { [0] = "Councillor", [1] = "Minister", [2] = "👑 Leader" }
+local function rvOff(s)
+	local r = stS(s).rv
+	local o = type(r.off) == "table" and r.off or {}
+	r.off = o
+	for _, k in ipairs({ "taken", "declined", "last", "pr", "il" }) do
+		o[k] = (type(o[k]) == "number" and o[k] >= 0) and o[k] or 0
+	end
+	r.ech = type(r.ech) == "table" and r.ech or {}
+	if r.pc ~= nil and not (type(r.pc) == "table" and type(r.pc.d) == "number") then
+		r.pc = nil
+	end
+	return r, o
+end
+local function priya(s, log, t)
+	news(s, log, t, "Priya Lindqvist")
+	stS(s).rv.pc = { d = s.days or 0 }
+end
+function B.StOffer(s, o, log)
+	local i
+	for j, x in ipairs(Retail.RIVALS) do
+		if x.n == o.fr then
+			i = j
+		end
+	end
+	local g = tostring(o.fr):sub(15)
+	local who = o.ty == "co" and i and ("%s of %s"):format(STFIG[i], o.fr) or STMIN[g] and ("The office of " .. STMIN[g]) or ("A friend of the " .. tostring(o.fr))
+	local r = s.pol and s.pol.r or 0
+	news(s, log, ("Good afternoon, %s. %s has %s available, should %s %s %s. No names. Six days."):format(OFFN[r] or OFFN[0], who, money(o.amt), o.to, o.k == "w" and "press on against" or "take a firmer line with", o.vs), "Mr Gray")
+end
+function B.StOfferDone(s, o, yes, log)
+	local r, f = rvOff(s)
+	local day = s.days or 0
+	f.last, f.by = day, o.fr
+	if not yes then
+		news(s, log, "A pity. The offer was sincere.", "Mr Gray")
+		f.declined += 1
+		if f.declined >= 3 and f.taken == 0 and not f.nw then
+			f.nw = 1
+			news(s, log, "Thank you to whoever turned down money to start a fight. Our camps noticed the quiet.", "Dr Amara Nwosu")
+		end
+		return
+	end
+	f.taken += 1
+	table.insert(r.ech, { amt = o.amt, to = o.to, vs = o.vs, d = day, b = 0 })
+	while #r.ech > 10 do
+		table.remove(r.ech, 1)
+	end
+	if f.taken == 3 and day >= f.pr then
+		f.pr = day + 10
+		priya(s, log, "I am writing about the Ledger. The same Notary keeps clearing the same kind of transfer. Do you want to comment?")
+	end
+end
+-- web B3/B4 echoes: a taken offer whose pair goes to war (or one rules the other) within 3 days brings Priya's call; an echo lives 3 days
+function B.StEcho(s, log, atWar)
+	local r, f = rvOff(s)
+	local day, keep = s.days or 0, {}
+	for _, e in ipairs(r.ech) do
+		if type(e) == "table" then
+			local ru = type(s.dip) == "table" and type(s.dip.ruler) == "table" and s.dip.ruler or {}
+			local war = atWar(e.to, e.vs) or ru[e.vs] == e.to or ru[e.to] == e.vs
+			if bit32.band(e.b or 0, 1) == 0 and war then
+				e.b = bit32.bor(e.b or 0, 1)
+				news(s, log, ("The Counting House: a transfer of exactly %s cleared the Notary this week"):format(money(e.amt or 0)))
+				if day >= f.pr then
+					f.pr = day + 10
+					priya(s, log, ("I am writing about the Ledger. A transfer tied to %s and %s keeps coming up. Do you want to comment?"):format(tostring(e.to), tostring(e.vs)))
+				end
+			end
+			if day <= (e.d or 0) + 3 then
+				table.insert(keep, e)
+			end
+		end
+	end
+	r.ech = keep
+end
+local LEAK = { "The Ledger keeps two books. The second one lists countries, not people.", "Mr Gray never signs anything. Check who pays his hotel bills.", "They told me the money was for peace. I left when I read the totals." }
+-- web stPriyaAns(ask): answer the waiting call (expires after 3 days)
+function B.StPriyaAns(s, ask, log, rnd)
+	local r, f = rvOff(s)
+	local day = s.days or 0
+	if not r.pc or day > r.pc.d + 3 then
+		r.pc = nil
+		return false, "Nobody is waiting for an answer"
+	end
+	r.pc = nil
+	if not ask then
+		news(s, log, "Understood. The piece runs Friday, with or without a quote.", "Priya Lindqvist")
+		return true, "No comment"
+	end
+	news(s, log, "Only what the Notary shows: transfers, dates, a Counting House stamp. No names. Not yet.", "Priya Lindqvist")
+	rnd = rnd or math.random
+	if day >= f.il and rnd() < 0.35 then
+		f.il = day + 20
+		news(s, log, LEAK[1 + math.floor(rnd() * #LEAK) % #LEAK], "Ines Barros (leak)")
+	end
+	return true, "You talked to Priya"
 end
 local function tens(s)
 	return type(s.wf) == "table" and type(s.wf.tens) == "table" and s.wf.tens or {}
@@ -1217,7 +1427,7 @@ function B.StRv(s, quiet, log, now)
 		local hp = feudPair(s, x)
 		local st = hp and stageOf(s, hp[1], hp[2]) or 0
 		fire(f, 1, x)
-		if day >= (f.d0 or 0) + 2 then
+		if (tonumber(r.nd[tostring(x.a)]) or -1) >= (f.d0 or 0) or day >= (f.d0 or 0) + 2 then -- web stNeedle (F2 on a needling donation)
 			fire(f, 2, x)
 		end
 		if st > math.max(f.st or 0, 0) and st >= 1 and st <= 2 then
@@ -1251,6 +1461,11 @@ function B.StRv(s, quiet, log, now)
 	for k, d in pairs(r.cd) do
 		if (tonumber(d) or 0) <= day then
 			r.cd[k] = nil
+		end
+	end
+	for k, d in pairs(r.nd) do
+		if (tonumber(d) or 0) < day - 15 then
+			r.nd[k] = nil
 		end
 	end
 end
@@ -1347,8 +1562,141 @@ function B.Tick(s, log, ctx)
 		x.le = le
 	end
 end
+-- item storage (web ishStorable, ishLoc, ishLo, ishStored, ishMove, ishLocTxt): machines can be stored in a city where you own a
+-- Trucking company (record only, no gameplay effect). S.loc[k] = {[city] = units}, S.lo[k] = send order (city ids, oldest first).
+-- web ishToPool: Roblox shop trucks always join the contract pool on purchase, so there are no idle shop trucks to move.
+function B.Storable(i)
+	return i ~= nil and i.cat == "mac"
+end
+local function hubs(s)
+	return require(Shared:WaitForChild("Logistics")).Hubs(s)
+end
+function B.IshLoc(s, k)
+	local S = B.Ish(s)
+	S.loc = type(S.loc) == "table" and S.loc or {}
+	local o, r, room = type(S.loc[k]) == "table" and S.loc[k] or {}, {}, S.own[k] or 0
+	for _, c in ipairs(hubs(s)) do
+		local n = math.min(room, math.max(0, math.floor(tonumber(o[tostring(c)]) or 0)))
+		if n > 0 then
+			r[tostring(c)], room = n, room - n
+		end
+	end
+	return r
+end
+local function ishLo(S, k)
+	S.lo = type(S.lo) == "table" and S.lo or {}
+	if type(S.lo[k]) ~= "table" then
+		S.lo[k] = {}
+	end
+	return S.lo[k]
+end
+function B.IshStored(s, k)
+	local t = 0
+	for _, n in pairs(B.IshLoc(s, k)) do
+		t += n
+	end
+	return t
+end
+function B.IshMove(s, k, from, to)
+	local i, S = B.ISHC[k], B.Ish(s)
+	if not B.Storable(i) or not S.own[k] then
+		return "Nothing to move"
+	end
+	to = tonumber(to)
+	if not (to and table.find(hubs(s), to)) then
+		return "Buy a Trucking company there first"
+	end
+	from = tonumber(from)
+	local cur = B.IshLoc(s, k)
+	if from then
+		if not cur[tostring(from)] then
+			return "Not stored there"
+		end
+		if from == to then
+			return "Already stored there"
+		end
+	elseif B.IshStored(s, k) >= S.own[k] then
+		return "All units are already stored"
+	end
+	if from then
+		cur[tostring(from)] -= 1
+		if cur[tostring(from)] <= 0 then
+			cur[tostring(from)] = nil
+		end
+	end
+	cur[tostring(to)] = (cur[tostring(to)] or 0) + 1
+	S.loc[k] = cur
+	local lo = ishLo(S, k)
+	if from then
+		for ix = #lo, 1, -1 do
+			if lo[ix] == from then
+				table.remove(lo, ix)
+				break
+			end
+		end
+	end
+	table.insert(lo, to)
+	while #lo > 200 do
+		table.remove(lo, 1)
+	end
+	return ""
+end
+-- web ishSell storage step: unstored units are sold first, then the most recently sent city (s.lo order, else the last-filled city)
+local function ishSellLoc(s, S, k, n)
+	if not (B.Storable(B.ISHC[k]) and type(S.loc) == "table" and S.loc[k]) then
+		return
+	end
+	local m = B.IshLoc(s, k)
+	if n - 1 < B.IshStored(s, k) then
+		local lo, c = ishLo(S, k), nil
+		for ix = #lo, 1, -1 do
+			if m[tostring(lo[ix])] then
+				c = tostring(lo[ix])
+				table.remove(lo, ix)
+				break
+			end
+		end
+		if not c then
+			for kk in pairs(m) do
+				c = kk
+			end
+		end
+		if c then
+			m[c] -= 1
+			if m[c] <= 0 then
+				m[c] = nil
+			end
+		end
+	end
+	S.loc[k] = n - 1 > 0 and m or nil
+	if n - 1 <= 0 and type(S.lo) == "table" then
+		S.lo[k] = nil
+	end
+end
+function B.IshLocTxt(s, k)
+	local n, p = B.Ish(s).own[k] or 0, {}
+	for c, q in pairs(B.IshLoc(s, k)) do
+		table.insert(p, ("%d in %s"):format(q, Data.Cities[tonumber(c)] and Data.Cities[tonumber(c)].name or "?"))
+	end
+	local u = n - B.IshStored(s, k)
+	if u > 0 then
+		table.insert(p, u .. " not stored")
+	end
+	return table.concat(p, ", ")
+end
 function B.Act(s, ctx, a, x, y, z)
 	local now = ctx.now
+	if a == "prya" then
+		local lg = {}
+		local ok, m = B.StPriyaAns(s, x == 1, lg)
+		return ok, ok and (lg[#lg] or m) or m
+	end
+	if a == "bid" and B.ShBid then
+		local r = table.pack(B.ShBid(s, ctx, x, y))
+		if r[1] ~= nil then
+			return r[1], r[2]
+		end
+	end
 	if a == "bid" then
 		local o = B.Lots(B.Wk(now))[tonumber(x) or 0]
 		local amt = math.floor(tonumber(y) or 0)
@@ -1416,6 +1764,9 @@ function B.Act(s, ctx, a, x, y, z)
 			S.pl += a
 		end
 		return true, ("Bought %d × %s%s for %s"):format(q, i.n, fin and " on finance" or "", money(tot))
+	elseif a == "imove" then
+		local m = B.IshMove(s, x, y, z)
+		return m == "", m == "" and ("Moved a %s to %s"):format(string.lower(B.ISHC[x].n), Data.Cities[tonumber(z)].name) or m
 	elseif a == "isell" then
 		local i = B.ISHC[x]
 		local S = B.Ish(s)
@@ -1443,6 +1794,7 @@ function B.Act(s, ctx, a, x, y, z)
 				return false, ("Sell your %s first"):format(string.lower(j.n))
 			end
 		end
+		ishSellLoc(s, S, i.k, n)
 		local v = math.floor((S.val[i.k] or 0) / n * B.SELL)
 		S.val[i.k] = (S.val[i.k] or 0) * (n - 1) / n
 		S.own[i.k] = n - 1
@@ -1481,16 +1833,31 @@ local function auctionUI(body, kit)
 	local a = type(s.auc) == "table" and s.auc or {}
 	local w = B.Wk(now)
 	txt("🔨 Auction house", T.ink, 15, kit.BOLD)
-	txt(("Three one-of-a-kind lots a week, bid against the rival companies. Your bid is held until you are outbid or the hammer falls in %s."):format(left(B.WkEnd(w) - now)))
+	local Wk = require(Shared:WaitForChild("Weekly"))
+	local sh = Wk.Attr("AUCW")
+	sh = type(sh) == "table" and sh.wk == w and type(sh.lots) == "table" and sh or nil
+	if sh then
+		txt(("Week %d · closes in %s. Three lots, the same in every server: bids are between real players. Your bid is taken from cash and returned if someone outbids you; winners collect when the week ends."):format(w, left(B.WkEnd(w) - now)))
+	else
+		txt(("Three one-of-a-kind lots a week, bid against the rival companies. Your bid is held until you are outbid or the hammer falls in %s."):format(left(B.WkEnd(w) - now)))
+	end
+	local me = game:GetService("Players").LocalPlayer
 	for i, o in ipairs(B.Lots(w)) do
-		local mine = a.bids and a.bids[o.id] and a.bids[o.id].amt
+		local mb = a.bids and a.bids[o.id]
+		local mine = mb and mb.amt
 		local riv = B.Rival(o, now)
-		local min = B.MinBid(s, o, now)
+		local v = sh and Wk.Doc(sh.lots[o.id])
+		local min = sh and Wk.Min(o, v) or B.MinBid(s, o, now)
 		ui.bid[i] = math.max(ui.bid[i] or 0, min)
 		local r = kit.row(body, nx())
 		kit.text(r, ("%s %s"):format(B.AUCT[o.t][1], o.n), 13, T.ink, kit.BOLD, 1)
 		kit.text(r, ("%s · %s"):format(B.AUCT[o.t][2], B.Perk(o)), 12, T.good, kit.SANS, 2)
-		kit.text(r, mine and ("You lead with %s · %s is at %s"):format(kit.money(mine), o.who, kit.money(riv)) or ("%s leads with %s"):format(o.who, kit.money(math.max(riv, o.base * 0.6))), 12, mine and T.accent or T.muted, kit.MONO, 3)
+		if sh then
+			local top = v and me and v.u == me.UserId
+			kit.text(r, (v and ("High bid %s · %s"):format(kit.money(v.hi), top and "You" or v.n) or ("Opening bid %s"):format(kit.money(o.base))) .. (mb and mb.pend and " · your bid is being confirmed" or (mine and not top) and (" · your %s is held in escrow"):format(kit.money(mine)) or "") .. (" · min %s"):format(kit.money(min)), 12, top and T.accent or T.muted, kit.MONO, 3)
+		else
+			kit.text(r, mine and ("You lead with %s · %s is at %s"):format(kit.money(mine), o.who, kit.money(riv)) or ("%s leads with %s"):format(o.who, kit.money(math.max(riv, o.base * 0.6))), 12, mine and T.accent or T.muted, kit.MONO, 3)
+		end
 		local b = kit.buttons(r, 4)
 		kit.pill(b, "+5%", "ghost", function()
 			ui.bid[i] = math.floor(ui.bid[i] * 1.05)
@@ -1501,9 +1868,9 @@ local function auctionUI(body, kit)
 			kit.repaint()
 		end)
 		kit.pill(b, "Bid " .. kit.money(ui.bid[i]), "solid", function()
-			local v = ui.bid[i]
+			local v2 = ui.bid[i]
 			ui.bid[i] = nil
-			kit.act("more", "baz", "bid", i, v)
+			kit.act("more", "baz", "bid", i, v2)
 		end)
 	end
 	if #(a.own or {}) > 0 then
@@ -1569,6 +1936,26 @@ local function shopUI(body, kit)
 					kit.act("more", "baz", "isell", i.k)
 				end)
 			end
+			if n > 0 and B.Storable(i) then
+				local hs, loc = hubs(s), B.IshLoc(s, i.k)
+				local un = n - B.IshStored(s, i.k)
+				local rr = kit.row(body, nx())
+				kit.text(rr, "📦 " .. (#hs == 0 and "Buy a Trucking company to store machines" or B.IshLocTxt(s, i.k)), 12, T.muted, kit.SANS, 1)
+				local bb = kit.buttons(rr, 2)
+				for _, c in ipairs(hs) do
+					local from = nil
+					if un <= 0 then
+						for fc in pairs(loc) do
+							from = from or (tonumber(fc) ~= c and tonumber(fc) or nil)
+						end
+					end
+					if un > 0 or from then
+						kit.pill(bb, "→ " .. (Data.Cities[c] and Data.Cities[c].name or "?"), "chip", function()
+							kit.act("more", "baz", "imove", i.k, from, c)
+						end)
+					end
+				end
+			end
 		end
 	end
 	kit.section(body, "Finance deals", nx())
@@ -1594,11 +1981,22 @@ local function eventsUI(body, kit)
 	else
 		local mine = (E.s or {})[tostring(c.w)] or 0
 		local rows, rank, tot = B.EvBoard(c.w, mine)
+		local sb = require(Shared:WaitForChild("Weekly")).Attr("EVTB")
+		if type(sb) == "table" and sb.w == c.w and type(sb.top) == "table" then
+			-- shared board (web wevBoard): real players, the top 10 and the world total; my rank as the server last read it
+			local me = game:GetService("Players").LocalPlayer
+			local rk = tostring(me and me:GetAttribute("EVRK") or "0:0")
+			rows, rank, tot = {}, tonumber(rk:match("^(%d+)")) or 0, (tonumber(sb.tot) or 0)
+			for _, x in ipairs(sb.top) do
+				table.insert(rows, { n = tostring(x.n), s = tonumber(x.s) or 0, me = me and x.u == me.UserId })
+			end
+			txt(("Your score %s · %d players on the board"):format(kit.money(math.floor(mine) * 1000), tonumber(sb.n) or 0), T.muted, 12, kit.MONO)
+		end
 		txt(("%s %s"):format(c.e.i, c.e.n), T.ink, 15, kit.BOLD)
 		txt(c.e.how)
 		txt("This week: " .. c.e.fx, T.good)
 		txt(("Ends in %s · world goal %d%% (%s of %s)"):format(left(c.t1 - now), math.min(100, tot / c.e.goal * 100), kit.money(tot * 1000), kit.money(c.e.goal * 1000)), T.accent, 12, kit.MONO)
-		kit.section(body, ("Standings · you are #%d"):format(rank), nx())
+		kit.section(body, rank > 0 and ("Standings · you are #%d"):format(rank) or "Standings · you are not on the board yet", nx())
 		for i, x in ipairs(rows) do
 			txt(("%d. %s · %s"):format(i, x.n, kit.money(x.s * 1000)), x.me and T.accent or T.ink, 12, x.me and kit.BOLD or kit.SANS)
 		end
@@ -1631,6 +2029,19 @@ local function storyUI(body, kit)
 		else
 			txt("🔒 " .. c.t:match("^[^:]+") .. ": not yet reached")
 		end
+	end
+	-- web stPriyaHtml: Priya's call waits 3 days for an answer
+	local rv = type(st.rv) == "table" and st.rv or {}
+	if type(rv.pc) == "table" and (s.days or 0) <= (tonumber(rv.pc.d) or 0) + 3 then
+		local r = kit.row(body, nx())
+		kit.text(r, "📞 Priya Lindqvist is waiting for an answer · The Ledger story. Do you want to comment?", 12, T.ink, kit.BOLD, 1)
+		local b = kit.buttons(r, 2)
+		kit.pill(b, "No comment", "ghost", function()
+			kit.act("more", "baz", "prya", 0)
+		end)
+		kit.pill(b, "Talk", "solid", function()
+			kit.act("more", "baz", "prya", 1)
+		end)
 	end
 	-- web storyApp journal: the last 30 story lines
 	kit.section(body, "Journal", nx())

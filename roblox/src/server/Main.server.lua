@@ -42,8 +42,10 @@ local More = require(Shared:WaitForChild("More"))
 local Antitrust = require(Shared:WaitForChild("Antitrust"))
 Fleet.OnDeliver = LC.Take
 local Market = require(Shared:WaitForChild("Market"))
--- Shared market prices for the whole server (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open).
-local MKT = { px = {}, hist = {} }
+-- Market prices (ReplicatedStorage.Market: one NumberValue per ticker, attribute Open). One market for all servers: MKT.sm
+-- (Shared/SharedMarket.lua). noFill: no made-up candle history (back-filled only on its local fallback).
+local MKT = { px = {}, hist = {}, noFill = true }
+MKT.sm = require(Shared:WaitForChild("SharedMarket")).Roblox(MKT)
 local MarketFolder = Instance.new("Folder")
 MarketFolder.Name = "Market"
 for _, a in ipairs(Market.ASSETS) do
@@ -54,8 +56,8 @@ for _, a in ipairs(Market.ASSETS) do
 	v:SetAttribute("Open", a.p0)
 	v.Parent = MarketFolder
 end
--- Daily candles (Market.Hist / DTick / DClose, web mkdHist 6767-6770): per server, like the prices; attributes Days (closed days,
--- set at start and when a day closes) and Day (today's open / high / low, every tick) feed the Stocks app chart.
+-- Daily candles (Market.Hist / DTick / DClose, web mkdHist 6767-6770), shared like the prices; attributes Days (closed days) and
+-- Day (today's open / high / low, every tick) feed the Stocks app chart.
 Market.DayStep(MKT, os.time())
 Market.Hist(MKT)
 local function mktCandles(all)
@@ -96,6 +98,13 @@ local okStore = pcall(function()
 end)
 if not okStore then
 	warn("Meridia: DataStores unavailable (turn on Studio API access in Game Settings > Security). Progress won't save.")
+end
+local SL = require(Shared:WaitForChild("SaveLock")).Roblox() -- one server per save (Shared/SaveLock.lua)
+SL.onLost = function(uid, tok)
+	local p = Players:GetPlayerByUserId(uid)
+	if SL.Mine(p, tok) then
+		p:Kick("Your save was opened on another server. Rejoin to continue.")
+	end
 end
 
 -- One stock exchange per server (web world/nyse): owner's user id in the DataStore, mirrored to ReplicatedStorage.NyseOwner.
@@ -240,18 +249,7 @@ local function newState()
 end
 
 local function load(player)
-	local s
-	if store then
-		local ok, res = pcall(function()
-			return store:GetAsync("u" .. player.UserId)
-		end)
-		if ok and type(res) == "table" then
-			s = res
-		elseif not ok then
-			warn("Meridia: load failed for", player.Name, res)
-		end
-	end
-	s = s or newState()
+	local s = SL.Read(store, "u" .. player.UserId) or newState() -- a read error raises: PlayerAdded releases and kicks
 	s.stock = s.stock or {}
 	s.biz = s.biz or {}
 	s.autoSell = s.autoSell or {}
@@ -290,6 +288,7 @@ local function load(player)
 	end
 	s.fleet = s.fleet or {}
 	Fleet.Mig(s) -- web fupMig: old fleet-wide upgrade levels move onto each vehicle once
+	s.aline = nil -- web: Auto-line is off after every load (S.aline = false); switch it on again in the app
 	-- drop anything no longer on Roblox (alcohol and drug items were removed 2026-12-16)
 	do
 		local keep = {}
@@ -329,6 +328,10 @@ local function save(player)
 	if not (s and store) then
 		return
 	end
+	if not SL.Held(player.UserId, player:GetAttribute("SLk")) then
+		warn("Meridia: save lock not held, not saving", player.Name)
+		return false
+	end
 	s.offT = os.time() -- offline catch-up stamp (Shared/Offline.lua)
 	local ok, err = pcall(function()
 		store:SetAsync("u" .. player.UserId, s)
@@ -336,6 +339,7 @@ local function save(player)
 	if not ok then
 		warn("Meridia: save failed for", player.Name, err)
 	end
+	return ok
 end
 
 -- Helpers ---------------------------------------------------------------------
@@ -358,7 +362,7 @@ local function netWorth(s)
 	end
 	w += Companies.Total(s)
 	for _, x in ipairs(s.shops or {}) do
-		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1) * (x.cm or 1)
+		w += Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level or 1, x.ls) * (x.cm or 1)
 	end
 	for _, pl in ipairs(s.plots or {}) do
 		w += pl.lease and 0 or Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75
@@ -389,23 +393,8 @@ local function notice(player, text)
 	NoticeEvent:FireClient(player, text)
 end
 
-local function sellGood(s, good, qty, ci)
-	if Data.Goods[good] and Data.Goods[good].gov then
-		return 0 -- government-only goods (orbital launches) can't be sold on any market
-	end
-	local inv = Fleet.Inv(s, ci)
-	qty = math.min(qty, inv[good] or 0)
-	if qty <= 0 then
-		return 0
-	end
-	local money = Economy.SellPrice(good, Data.Cities[ci]) * qty
-	inv[good] -= qty
-	if inv[good] < 1e-6 then
-		inv[good] = nil
-	end
-	s.cash += money
-	More.mods.baz.Sale(s, good, money)
-	return money
+local function sellGood(s, good, qty, ci, st)
+	return require(Shared:WaitForChild("Sites")).SellGood(s, good, qty, ci, st)
 end
 
 -- Actions from the phone UI ----------------------------------------------------
@@ -443,32 +432,9 @@ function handlers.build(player, s, opKey, cityIndex)
 	return true, ("Built %s in %s"):format(op.name, city.name)
 end
 
--- Retail (buy, upgrade, sell shops; like data-buy / data-up / data-sell on the web Business tab).
-function handlers.buyshop(player, s, key, ci)
-	do
-		local why = tonumber(ci) and Data.Cities[tonumber(ci)] and Travel.Here(s, tonumber(ci))
-		if why then
-			return false, why
-		end
-	end
-	local b, c = Retail.ByKey[key], Data.Cities[ci]
-	if not (b and c) then
-		return false, "Unknown business"
-	end
-	s.shops = s.shops or {}
-	local why = Retail.Block(b, c, ci, s)
-	if why ~= "" then
-		return false, why
-	end
-	local p = Retail.Cost(b, c)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
-	s.nextId += 1
-	return true, ("Opened %s in %s"):format(b.name, c.name)
-end
+require(Shared:WaitForChild("Sites")).Install(handlers) -- shop, land and logistics-center handlers (Shared/Sites.lua)
+require(Shared:WaitForChild("DevKit")).Install(handlers, { isDev = function(p) return Economy.IsDev(p) end }) -- dev test kit (Studio checks)
+require(Shared:WaitForChild("Death")).Install(handlers, { newState = newState, save = save, isDev = function(p) return Economy.IsDev(p) end })
 -- sound settings: m = sound effects off, mu = music off
 function handlers.snd(player, s, k)
 	if k ~= "m" and k ~= "mu" then
@@ -483,142 +449,13 @@ function handlers.tut(player, s)
 	s.tut = 1
 	return true
 end
-function handlers.upshop(player, s, id)
-	for _, x in ipairs(s.shops or {}) do
-		if x.id == id then
-			local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
-			if x.level >= Retail.MAXLV then
-				return false, "Already max level"
-			end
-			local p = math.floor(Retail.UpCost(b, c, x.level) * (x.cm or 1) + 0.5)
-			if s.cash < p then
-				return false, "Not enough cash"
-			end
-			s.cash -= p
-			x.level += 1
-			More.mods.baz.Spend(s, p)
-			return true, ("%s upgraded to level %d"):format(b.name, x.level)
-		end
-	end
-	return false, "Business not found"
-end
-function handlers.sellshop(player, s, id)
-	for i, x in ipairs(s.shops or {}) do
-		if x.id == id then
-			local v = math.floor(Retail.Value(Retail.ByKey[x.k], Data.Cities[x.city], x.level) * (x.cm or 1) + 0.5)
-			s.cash += v
-			table.remove(s.shops, i)
-			return true, ("Sold %s for $%d"):format(Retail.ByKey[x.k].name, v)
-		end
-	end
-	return false, "Business not found"
-end
-
--- Staff, supplies, rivals, renting land.
-local function shopById(s, id)
-	for _, x in ipairs(s.shops or {}) do
-		if x.id == id then
-			return x
-		end
-	end
-	return nil
-end
-function handlers.staff(player, s, id)
-	local x = shopById(s, id)
-	if not x then
-		return false, "Business not found"
-	end
-	x.nostaff = not x.nostaff or nil
-	return true, x.nostaff and "Staff let go. It only opens (up to 60%) while you live in this city." or "Staff hired. Wages start now."
-end
-function handlers.restock(player, s, id, hours)
-	local x = shopById(s, id)
-	if not (x and Retail.SUP[x.k]) then
-		return false, "Nothing to stock"
-	end
-	local c = Data.Cities[x.city]
-	local q = math.ceil(Retail.UseRate(x, c) * math.clamp(tonumber(hours) or 12, 1, 72))
-	local cost = q * Retail.UnitCost(x, c)
-	if s.cash < cost then
-		return false, "Not enough cash"
-	end
-	s.cash -= cost
-	x.stock = (x.stock or 0) + q
-	return true, ("Bought %d %s for $%d"):format(q, Retail.SUP[x.k].u, math.floor(cost))
-end
-function handlers.autostock(player, s, id)
-	local x = shopById(s, id)
-	if not x then
-		return false, "Business not found"
-	end
-	x.auto = not x.auto or nil
-	return true, x.auto and "Auto-restock on (+10% fee)" or "Auto-restock off"
-end
-function handlers.buyout(player, s, ci, idx)
-	local c = Data.Cities[ci]
-	local r = Retail.Rivals(s)[tonumber(idx)]
-	if not (c and r) then
-		return false, "Unknown rival"
-	end
-	local at
-	for i, x in ipairs(r.cities) do
-		if x == ci then
-			at = i
-		end
-	end
-	if not at then
-		return false, "They're not in this city"
-	end
-	local k = Retail.BuyoutCost(c, s)
-	if s.cash < k then
-		return false, "Not enough cash"
-	end
-	s.cash -= k
-	table.remove(r.cities, at)
-	return true, ("Bought out %s in %s"):format(Retail.RIVALS[tonumber(idx)].n, c.name)
-end
-function handlers.leaseland(player, s, cityIndex, zone, size)
-	local c = Data.Cities[cityIndex]
-	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
-		return false, "Unknown plot"
-	end
-	-- web bizBlock: land path too (uninhabitable or being rebuilt city)
-	do
-		local why = require(Shared:WaitForChild("Civil")).Block(s, cityIndex)
-		if why ~= "" then
-			return false, why
-		end
-	end
-	s.plots = s.plots or {}
-	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
-		return false, "You own the maximum number of sites"
-	end
-	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size, lease = true })
-	Fleet.EnsureWh(s, cityIndex)
-	s.nextId += 1
-	return true, ("Renting %d ha of %s in %s"):format(Economy.LAND[size][2], string.lower(Economy.ZONE[zone].n), c.name)
-end
-function handlers.ownland(player, s, id)
-	for _, list in ipairs({ s.plots or {}, s.biz }) do
-		for _, p in ipairs(list) do
-			if p.id == id and p.lease then
-				local price = Economy.PlotPrice(Data.Cities[p.city], p.zone or "farm", p.size)
-				if s.cash < price then
-					return false, "Not enough cash"
-				end
-				s.cash -= price
-				p.lease = nil
-				return true, "Land bought. No more rent."
-			end
-		end
-	end
-	return false, "Not rented land"
-end
-
--- Stocks and coins (trade()).
-function handlers.trade(player, s, sym, amt)
+function handlers.trade(player, s, sym, amt, qm)
 	local a = Market.ByS[sym]
 	amt = tonumber(amt)
+	local wq = qm == "q" and amt and amt == amt and math.abs(amt) < 1e15 and (a and a.t == "c" and math.floor(math.abs(amt) * 1e6 + 1e-9) / 1e6 or math.floor(math.abs(amt) + 1e-9)) or nil -- web mkCustom: a typed amount (whole shares, 6 decimals for coins)
+	if qm == "q" and not (wq and wq > 0) then
+		return false, "Enter an amount above 0"
+	end
 	if not a or not amt or amt ~= amt then
 		return false, "Unknown asset"
 	end
@@ -636,6 +473,9 @@ function handlers.trade(player, s, sym, amt)
 		XS.OnTrade(s, { uid = player.UserId, name = player.Name, owner = NYSE.owner, now = os.time(), id = function()
 			return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 		end }, v)
+	end
+	if wq and amt > 0 then
+		amt = wq * p * (1 + 1e-9)
 	end
 	if amt > 0 then -- amt = dollars to spend
 		local blk = XS.PubBlock(s, NYSE.owner, player.UserId, dev, sym)
@@ -657,6 +497,7 @@ function handlers.trade(player, s, sym, amt)
 		if a.t ~= "c" then
 			q = math.floor(q)
 		end
+		q = wq and math.min(q, wq) or q
 		if q <= 0 then
 			return false, "Not enough for one share"
 		end
@@ -676,7 +517,7 @@ function handlers.trade(player, s, sym, amt)
 		m.bd.s[sym] = (m.bd.s[sym] or 0) + p * q
 		return true, ("Bought %s %s"):format(a.t == "c" and ("%.4f"):format(q) or tostring(q), sym)
 	end
-	local q = h.q -- sell all
+	local q = wq and math.min(h.q, wq) or h.q -- sell all (or the typed amount, capped to the holding)
 	if q <= 0 then
 		return false, "You don't hold " .. sym
 	end
@@ -684,7 +525,8 @@ function handlers.trade(player, s, sym, amt)
 	s.cash += v
 	onTrade(p * q)
 	m.realized = (m.realized or 0) + (p - h.avg) * q
-	m.hold[sym] = nil
+	h.q -= q
+	m.hold[sym] = h.q > 1e-9 and h or nil
 	return true, ("Sold %s for $%d"):format(sym, math.floor(v))
 end
 
@@ -702,9 +544,6 @@ function handlers.buyveh(player, s, key, ci, n)
 	n = math.clamp(math.floor(tonumber(n) or 1), 1, 100)
 	if not (V and c) then
 		return false, "Unknown vehicle"
-	end
-	if V.cls == "ship" and (c.size or 3) < 3 then
-		return false, "Ships need a size 3+ port city"
 	end
 	if s.cash < V.cost * n then
 		return false, "Not enough cash"
@@ -724,7 +563,7 @@ function handlers.sendveh(player, s, id, to, g)
 	if g ~= nil and not Data.Goods[g] then
 		g = nil
 	end
-	return Fleet.Depart(s, v, to, g)
+	return Fleet.Depart(s, v, to, g, nil, true)
 end
 function handlers.route(player, s, id, to, g, back)
 	local v = vehById(s, tonumber(id))
@@ -749,6 +588,9 @@ end
 -- web fxService / vsvcall (index.html 11816, 12099-12100): the fee comes from the saved condition, never from the client
 function handlers.vsvc(player, s, id)
 	return Fleet.Service(s, id)
+end
+function handlers.vupall(player, s) -- web fupMaxAll
+	return Fleet.MaxAll(s)
 end
 function handlers.vsvcall(player, s)
 	return Fleet.ServiceAll(s)
@@ -894,19 +736,6 @@ function handlers.firemgr(player, s, ci)
 	s.mgr[tostring(ci)] = nil
 	return true, "Manager fired. No refund."
 end
-function handlers.crew(player, s, id)
-	local b
-	for _, x in ipairs(s.biz) do
-		if x.id == tonumber(id) then
-			b = x
-		end
-	end
-	if not b then
-		return false, "Site not found"
-	end
-	b.nocrew = not b.nocrew or nil
-	return true, b.nocrew and "Crew let go. The site only works (40%) while you live in this city." or "Crew hired. Full output."
-end
 function handlers.hqhide(player, s, lv)
 	lv = tonumber(lv)
 	if not lv or lv < 0 or lv > 3 then
@@ -920,145 +749,31 @@ function handlers.hqhide(player, s, lv)
 	return true, ("Hiding %d%% of income"):format(HQ.EVADE.lv[t.hide + 1] * 100)
 end
 
--- Land (buy a zoned plot, then build an operation on it).
-function handlers.buyplot(player, s, cityIndex, zone, size)
-	do
-		local why = tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] and Travel.Here(s, tonumber(cityIndex))
-		if why then
-			return false, why
-		end
-	end
-	if tonumber(cityIndex) and Data.Cities[tonumber(cityIndex)] then
-		local why = require(Shared:WaitForChild("Civil")).Block(s, tonumber(cityIndex))
-		if why ~= "" then
-			return false, why
-		end
-	end
-	local c = Data.Cities[cityIndex]
-	if not (c and Economy.ZONE[zone] and Economy.LAND[size]) then
-		return false, "Unknown plot"
-	end
-	s.plots = s.plots or {}
-	if #s.plots + #s.biz >= Config.MaxBusinessesPerPlayer then
-		return false, "You own the maximum number of sites"
-	end
-	local p = Economy.PlotPrice(c, zone, size)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	table.insert(s.plots, { id = s.nextId, city = cityIndex, zone = zone, size = size })
-	Fleet.EnsureWh(s, cityIndex)
-	s.nextId += 1
-	return true, ("Bought %s (%s, %d ha) in %s"):format(Economy.ZONE[zone].n, Economy.LAND[size][1], Economy.LAND[size][2], c.name)
-end
-function handlers.buildsite(player, s, plotId, opKey)
-	local op = Economy.OpByKey[opKey]
-	for i, pl in ipairs(s.plots or {}) do
-		if pl.id == plotId then
-			local c = Data.Cities[pl.city]
-			do
-				local why = require(Shared:WaitForChild("Civil")).Block(s, pl.city)
-				if why ~= "" then
-					return false, why
-				end
-			end
-			if not (op and Economy.ZONE[pl.zone].cats[op.cat]) then
-				return false, "That can't be built on this land"
-			end
-			if op.tech and not Research.Has(s, op.tech) then
-				local t = Research.ByKey[op.tech]
-				return false, "Needs research: " .. (t and t.name or op.tech)
-			end
-			if pl.zone == "mine" and op.deposit and not Economy.HasDeposit(c, op.deposit) then
-				return false, "No " .. op.deposit .. " deposit here"
-			end
-			do -- web site build: uranium needs the World Council nuclear licence (nlcNeed)
-				local why = Economy.NlcWhy(op, s, Economy.IsDev(player))
-				if why then
-					return false, why
-				end
-			end
-			local cost = math.floor(op.cost * Economy.LAND[pl.size][2] + 0.5)
-			if s.cash < cost then
-				return false, "Not enough cash"
-			end
-			s.cash -= cost
-			table.remove(s.plots, i)
-			table.insert(s.biz, { id = pl.id, op = opKey, city = pl.city, level = 1, size = pl.size, zone = pl.zone, reg = pl.reg, lease = pl.lease })
-			return true, ("Built %s on your %s in %s"):format(op.name, string.lower(Economy.LAND[pl.size][1]), c.name)
-		end
-	end
-	return false, "Plot not found"
-end
-function handlers.sellplot(player, s, plotId)
-	for i, pl in ipairs(s.plots or {}) do
-		if pl.id == plotId then
-			local v = pl.lease and 0 or math.floor(Economy.PlotPrice(Data.Cities[pl.city], pl.zone, pl.size) * 0.75)
-			s.cash += v
-			table.remove(s.plots, i)
-			return true, "Land sold for $" .. v
-		end
-	end
-	return false, "Plot not found"
-end
-
-function handlers.upgrade(player, s, id)
-	for _, b in ipairs(s.biz) do
-		if b.id == id then
-			if (b.level or 1) >= (b.size and Economy.SITE_MAXLV or 10) then
-				return false, "Already max level"
-			end
-			local cost = Economy.UpgradeCost(b)
-			if s.cash < cost then
-				return false, "Not enough cash"
-			end
-			s.cash -= cost
-			b.level = (b.level or 1) + 1
-			return true, "Upgraded to level " .. b.level
-		end
-	end
-	return false, "Business not found"
-end
-
-function handlers.demolish(player, s, id)
-	for i, b in ipairs(s.biz) do
-		if b.id == id then
-			local refund = math.floor(Economy.Value(b) * 0.3)
-			s.cash += refund
-			table.remove(s.biz, i)
-			return true, "Sold for $" .. refund
-		end
-	end
-	return false, "Business not found"
-end
-
 function handlers.sell(player, s, good, qty, ci)
 	if type(qty) ~= "number" or qty ~= qty or not Data.Cities[ci] then
 		return false, "Bad amount"
 	end
-	local money = sellGood(s, good, qty, ci)
+	local money = sellGood(s, good, qty, ci, not HQ.Has(s, Data.Cities[ci])) -- web: street sale without an HQ (20 at 70%)
 	if money <= 0 then
-		return false, "Nothing to sell"
+		return false, require(Shared:WaitForChild("Sites")).GovWhy(s, good, ci) or "Nothing to sell"
 	end
 	return true, ("Sold for $%d"):format(money)
 end
 
-function handlers.mktdev(player, s, kind)
+function handlers.mktdev(player, s, kind, ...)
 	if not Economy.IsDev(player) then
 		return false, "Dev only"
 	end
-	if kind == "crash" then
-		MKT.crash = os.clock()
-		for _, st in pairs(states) do
-			logLine(st, "Markets: a crash wipes out most of the value of stocks and crypto")
-		end
-		return true, "Dev: market crash started (recovers over 10 min)"
-	elseif kind == "end" then
-		MKT.crash = nil
-		return true, "Dev: crash ended"
+	if kind == "crash" or kind == "end" then
+		-- web world/mkt px._mktc: every server runs the same crash (MessagingService meridia_rpl, field mc = start time, 0 = end)
+		local t0 = kind == "crash" and os.time() or 0
+		MKT.mcGo(t0)
+		task.spawn(pcall, function()
+			game:GetService("MessagingService"):PublishAsync("meridia_rpl", { mc = t0 })
+		end)
+		return true, t0 > 0 and "Dev: market crash started (recovers over 10 min)" or "Dev: crash ended"
 	end
-	return false, "Unknown"
+	return require(Shared:WaitForChild("MktDev")).Act(MKT, kind, ...)
 end
 function handlers.sky(player, s, a, x, y)
 	return RealEstate.Act(s, a, x, y)
@@ -1068,109 +783,6 @@ function handlers.sm(player, s, ci, a, x, y)
 		return false, "Pick a city"
 	end
 	return Supermarket.Act(s, ci, a, x, y)
-end
-function handlers.lcbuy(player, s, ci)
-	if not Data.Cities[ci] or LC.Get(s, ci) then
-		return false, "Already open"
-	end
-	local p = LC.Cost(ci)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	s.lc = s.lc or {}
-	s.lc[tostring(ci)] = { lv = 1, inv = {}, rx = true, upg = {} }
-	Fleet.EnsureWh(s, ci, true)
-	return true, "Logistics center open in " .. Data.Cities[ci].name
-end
-function handlers.lcup(player, s, ci)
-	local L = LC.Get(s, ci)
-	if not L then
-		return false, "No logistics center here"
-	end
-	local p = LC.UpCost(ci, L.lv)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	L.lv += 1
-	return true, ("Expanded to level %d"):format(L.lv)
-end
-function handlers.lcupg(player, s, ci, k)
-	local L, u = LC.Get(s, ci), LC.UPGK[k]
-	if not (L and u) then
-		return false, "Unknown upgrade"
-	end
-	local t = L.upg[k] or 0
-	if t >= u.max then
-		return false, "Fully upgraded"
-	end
-	local p = LC.UpgCost(ci, k, t)
-	if s.cash < p then
-		return false, "Not enough cash"
-	end
-	s.cash -= p
-	L.upg[k] = t + 1
-	return true, "Installed " .. string.lower(u.n)
-end
--- manager's office furniture (web ofAct): buy, put, sell, rot, mov, pick, sellp
-function handlers.lcoffice(player, s, ci, act, k, x, z)
-	local L = LC.Get(s, ci)
-	if not L then
-		return false, "No logistics center here"
-	end
-	return require(Shared:WaitForChild("OfficeShop")).Act(s, L, act, k, x, z)
-end
-function handlers.lcflag(player, s, ci, f)
-	local L = LC.Get(s, ci)
-	if not L or (f ~= "rx" and f ~= "ax") then
-		return false, "No logistics center here"
-	end
-	if f == "rx" then
-		L.rx = L.rx == false
-	else
-		L.ax = not L.ax or nil
-	end
-	return true, "Updated"
-end
--- dir "in": depot -> center (all), "out": center -> depot (as much as fits), "sell": sell a share f (web: 25% or all) from the center
-function handlers.lcmove(player, s, ci, g, dir, f)
-	local L = LC.Get(s, ci)
-	if not L or not Data.Goods[g] then
-		return false, "No logistics center here"
-	end
-	local inv = Fleet.Inv(s, ci)
-	if dir == "in" then
-		local q = math.min(inv[g] or 0, math.floor(LC.Room(s, ci) / Fleet.Tpu(g)))
-		if not (q >= 1) then
-			return false, "The logistics center is full"
-		end
-		inv[g] -= q
-		if inv[g] < 1e-6 then
-			inv[g] = nil
-		end
-		L.inv[g] = (L.inv[g] or 0) + q
-		return true, ("Moved %d into the logistics center"):format(q)
-	elseif dir == "out" then
-		local q = math.min(L.inv[g] or 0, math.floor(Fleet.Room(s, ci) / Fleet.Tpu(g)))
-		if not (q >= 1) then
-			return false, "The depot is full"
-		end
-		LC.Sub(L, g, q)
-		inv[g] = (inv[g] or 0) + q
-		return true, ("Moved %d to the depot"):format(q)
-	elseif dir == "sell" then
-		-- web lcSell (data-f .25 / 1): the server picks the share and the price; goods out and cash in happen together in LC.Sell
-		if f ~= nil and f ~= 0.25 and f ~= 1 then
-			return false, "Bad amount"
-		end
-		local v, msg = LC.Sell(s, ci, g, (L.inv[g] or 0) * (f or 1))
-		if v > 0 then
-			More.mods.baz.Sale(s, g, v)
-		end
-		return v > 0, msg
-	end
-	return false, "Bad move"
 end
 function handlers.hire(player, s, i, from, to, g, q)
 	if type(q) ~= "number" or q ~= q or not Data.Cities[from] or not Data.Cities[to] or not Data.Goods[g] then
@@ -1204,7 +816,7 @@ function handlers.space(player, s, a, x, y)
 		local ci = tonumber(x)
 		return Space.Launch(s, ci, y, ci and Fleet.Inv(s, ci), Research.Has(s, "spaceport"), Economy.IsDev(player))
 	elseif a == "deorbit" then
-		return Space.Deorbit(s, x)
+		return Space.Deorbit(s, x, y == "rep", Research.Has(s, "spaceport"), Economy.IsDev(player))
 	end
 	return false, "Unknown action"
 end
@@ -1217,6 +829,9 @@ function handlers.travel(player, s, a, x, m)
 			return War.Lvl(s, n)
 		end)
 	end
+	if a == "ride" then
+		return Travel.Ride(s, x, m, UG.Jailed(s), os.time())
+	end
 	if a == "buy" or a == "sell" then
 		return Travel.Car(s, a, x)
 	end
@@ -1227,9 +842,10 @@ function handlers.army(player, s, a, x, y, city)
 end
 function handlers.mars(player, s, a, x, from)
 	local ci = tonumber(from)
-	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv") or Economy.IsDev(player), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
+	return Mars.Act(s, a, x, ci and Fleet.Inv(s, ci), Research.Has(s, "marsciv"), s.pol ~= nil and (s.pol.r or -1) >= 0, ci)
 end
 function handlers.rig(player, s, a, x, y)
+	Rigs.nwOf = netWorth -- web bigMove threshold: 3% of net worth
 	return Rigs.Act(s, a, x, y, Economy.IsDev(player))
 end
 function handlers.colony(player, s, a, i, t, from, u, b)
@@ -1284,7 +900,7 @@ function handlers.gx(player, s, a, x, y)
 	return WX.Act(s, a, x, y)
 end
 function handlers.research(player, s, k)
-	return Research.Buy(s, k)
+	return Research.Buy(s, k, Economy.IsDev(player))
 end
 function handlers.whbuy(player, s, ci)
 	local c = Data.Cities[ci]
@@ -1345,7 +961,18 @@ function handlers.buy(player, s, good, qty, ci)
 	if g.gov then
 		return false, "Only governments buy orbital launches"
 	end
-	local cost = Economy.BuyPrice(good) * qty
+	if good == "uranium" then -- web action buy: market uranium needs the nuclear licence (nlcNeed)
+		local why = require(Shared:WaitForChild("Intel")).NlcNeed(s, Economy.IsDev(player))
+		if why then
+			return false, why
+		end
+	end
+	if not Data.Cities[ci] then
+		return false, "Pick a city"
+	end
+	local Sites = require(Shared:WaitForChild("Sites"))
+	local avg, m1, px = Sites.PxMove(s, ci, good, qty, 1) -- web buyGood: depth moves the city price up
+	local cost = Economy.BuyPrice(good, ci, s) * avg * qty
 	if s.cash < cost then
 		return false, "Not enough cash"
 	end
@@ -1362,6 +989,7 @@ function handlers.buy(player, s, good, qty, ci)
 		return false, ("Not enough depot space: %d t free"):format(math.floor(Fleet.Room(s, ci)))
 	end
 	s.cash -= cost
+	px[good] = m1
 	More.mods.baz.Bought(s, good, cost)
 	local inv = Fleet.Inv(s, ci)
 	inv[good] = (inv[good] or 0) + qty
@@ -1510,6 +1138,9 @@ function handlers.apply(player, s, jobKey, cityIndex)
 	local j, c = Life.JobByKey[jobKey], Data.Cities[cityIndex]
 	if not (j and c) then
 		return false, "Unknown job"
+	end
+	if s.jail and (tonumber(s.jail["until"]) or 0) > os.time() then
+		return false, "Not from prison" -- web apply 2063
 	end
 	if not (s.home and s.home.city == cityIndex) then
 		return false, "Live here to apply"
@@ -1702,6 +1333,9 @@ task.spawn(function()
 		local hours = (now - last) / 3600
 		last = now
 		for player, s in pairs(states) do
+			if type(s.dead) == "table" then
+				continue -- GAME OVER: the game stands still (web every(1000) returns on S.dead)
+			end
 			local changed = false
 			if s.air and #(s.air.pl or {}) > 0 and Airline.Tick(s, Economy.IsDev(player)) ~= 0 then
 				changed = true
@@ -1714,8 +1348,9 @@ task.spawn(function()
 			do
 				local obLog = {}
 				OB.Tick(s, obLog)
-				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), inc = Bank.IncomeHr(s) })
+				More.Tick(s, obLog, { dev = Economy.IsDev(player), now = os.time(), player = player, hours = hours, nw = netWorth(s), px = MKT.px, inc = Bank.IncomeHr(s) })
 				UG.Tick(s, obLog)
+				require(Shared:WaitForChild("Sites")).Tick(s, obLog, Economy.IsDev(player))
 				for _, line in ipairs(obLog) do
 					logLine(s, line)
 					notice(player, line)
@@ -1728,12 +1363,21 @@ task.spawn(function()
 				changed = true
 			end
 			Retail.Rivals(s)
-			Retail.Step(s, hours)
+			for _, m in ipairs(select(2, Retail.Step(s, hours)) or {}) do
+				logLine(s, m)
+			end
 			s.cash += (Life.Income(s) - Economy.LandRent(s) + RealEstate.Income(s)) * hours
 			Space.Acc(s, hours)
 			do
 				local tl = {}
 				Travel.Tick(s, tl)
+				local aw = Life.AwayLine(s)
+				if aw and s.job and not s.awayN and not s.trip then
+					s.awayN = true
+					table.insert(tl, aw)
+				elseif not aw then
+					s.awayN = nil
+				end
 				for _, line in ipairs(tl) do
 					logLine(s, line)
 					notice(player, line)
@@ -1858,7 +1502,7 @@ task.spawn(function()
 					Gov.Hour(s, smLog)
 					Antitrust.Hour(s, smLog, Economy.IsDev(player) and not Config.AntitrustTestNoImmunity)
 					War.Hour(s, smLog)
-					Army.Hour(s, smLog)
+					Army.Hour(s, smLog, Economy.IsDev(player))
 					Office.Hour(s, smLog)
 					Pres.Day(s, smLog)
 					Travel.Day(s, smLog)
@@ -2030,26 +1674,6 @@ function handlers.devstart(player, s)
 	task.spawn(save, player)
 	return true, "Fresh start: $500B, Leader of Canada, World Council Leader"
 		.. (nyse == "ok" and ", stock exchange owner" or nyse == "other" and " (the stock exchange belongs to another player)" or " (the stock exchange couldn't be reached: buy it in its city later)")
-end
--- answer an antitrust probe from the city Business tab: "sell" | "fine" | "lobby"
-function handlers.antitrust(player, s, a)
-	local log = {}
-	local ok, msg = Antitrust.Act(s, a, Economy.IsDev(player) and not Config.AntitrustTestNoImmunity, log)
-	for _, line in ipairs(log) do
-		logLine(s, line)
-	end
-	return ok, msg
-end
-function handlers.antitrustforce(player, s, ci)
-	if not Economy.IsDev(player) then
-		return false, "Dev only"
-	end
-	local log = {}
-	local ok, msg = Antitrust.Force(s, tonumber(ci), log)
-	for _, line in ipairs(log) do
-		logLine(s, line)
-	end
-	return ok, msg
 end
 function handlers.council(player, s, a, k, v)
 	return Council.Act(s, a, k, v)
@@ -2252,6 +1876,9 @@ Action.OnServerInvoke = function(player, kind, ...)
 	if not (s and h) then
 		return false, "Not ready"
 	end
+	if type(s.dead) == "table" and not require(Shared:WaitForChild("Death")).Allow(kind) then
+		return false, "☠ GAME OVER" -- web: the GAME OVER card covers every screen (Shared/Death.lua)
+	end
 	-- NaN and infinite numbers survive Remote transport and slip past `<` checks (NaN < 1 is false): refuse them for every action
 	local function bad(v, d)
 		if type(v) == "number" then
@@ -2313,87 +1940,104 @@ Players.PlayerAdded:Connect(function(player)
 		-- Offline catch-up (Shared/Offline.lua, web catchUp/accrue/saleTick, OFFCAP 30 days): once per join, the window starts at
 		-- the later of the save's stamp and a per-player ledger moved forward by one atomic UpdateAsync, so a stale or duplicate
 		-- save never pays the same hours twice; no ledger (DataStore off or error) = no catch-up.
-		local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
-		local prev, okL = nil, false
-		if store then
-			okL = pcall(function()
-				DataStoreService:GetDataStore("meridia_off_v1"):UpdateAsync("o" .. player.UserId, function(old)
-					prev = old
-					return O.Led(old, now)
+		local tok = SL.Acquire(player.UserId, function()
+			return not player.Parent
+		end, true)
+		if not tok then
+			return player.Parent and player:Kick("Your save is still closing on another server. Wait a few seconds and rejoin.")
+		end
+		player:SetAttribute("SLk", tok)
+		local okP, e = pcall(function()
+			local s, O, now = load(player), require(Shared:WaitForChild("Offline")), os.time()
+			local prev, okL = nil, false
+			if store then
+				okL = pcall(function()
+					DataStoreService:GetDataStore("meridia_off_v1"):UpdateAsync("o" .. player.UserId, function(old)
+						prev = old
+						return O.Led(old, now)
+					end)
 				end)
-			end)
-		end
-		if not player.Parent then
-			return
-		end
-		local d, capped = 0, false
-		if okL then
-			d, capped = O.Span(s, now, prev)
-		end
-		if d > 0 then
-			-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
-			local function copy(v)
-				if type(v) ~= "table" then
-					return v
-				end
-				local o = {}
-				for k, x in pairs(v) do
-					o[copy(k)] = copy(x)
-				end
-				return o
 			end
-			local before = copy(s)
-			local okR, r = pcall(O.Run, s, d, {
-				inc = function(x)
-					return Life.Income(x) - Economy.LandRent(x) + RealEstate.Income(x)
-				end,
-				shops = function(x, h)
-					Retail.Step(x, h)
-					Companies.Acc(x, h)
-				end,
-				bal = function(x)
-					local b = 0
-					for _, co in ipairs(Companies.State(x).l) do
-						b += co.bal or 0
-					end
-					return b
-				end,
-				space = Space.Acc,
-				upk = HQ.TotalUpkeep,
-				tax = function(x, h)
-					local reg, un = HQ.Taxable(x, true)
-					local t = HQ.State(x).tax
-					t.reg += reg * h
-					t.unreg += un * h
-				end,
-				hour = Bank.Hour,
-				yield = task.wait, -- every O.YIELD simulated hours
-			})
-			if okR then
-				local okC, err = pcall(function()
-					Bank.CardCover(s)
-					local line = O.Line(d, r, capped)
-					if line then
-						logLine(s, line)
-					end
-				end)
-				if not okC then
-					warn("Meridia: offline catch-up summary failed for", player.Name, err)
-				end
-			else
-				warn("Meridia: offline catch-up failed for", player.Name, "- no pay for the time away:", r)
-				s = before
+			if not player.Parent then
+				return SL.Release(player.UserId, tok, true)
 			end
-		end
-		s.offT = now
-		if not player.Parent then
-			-- left during the catch-up (it yields): PlayerRemoving found no state, so save this one here and drop it
+			local d, capped = 0, false
+			if okL then
+				d, capped = O.Span(s, now, prev)
+			end
+			if d > 0 and type(s.dead) ~= "table" then -- web accrue returns 0 while dead
+				-- a copy of the save before the run: if the catch-up errors part way, the player gets this back (no pay, stamp moved on)
+				local function copy(v)
+					if type(v) ~= "table" then
+						return v
+					end
+					local o = {}
+					for k, x in pairs(v) do
+						o[copy(k)] = copy(x)
+					end
+					return o
+				end
+				local before = copy(s)
+				local okR, r = pcall(O.Run, s, d, {
+					t0 = now - math.min(d, O.CAP),
+					inc = function(x, t)
+						return Life.Income(x, t) - Economy.LandRent(x) + RealEstate.Income(x)
+					end,
+					shops = function(x, h, t)
+						Retail.Step(x, h, t)
+						Companies.Acc(x, h)
+					end,
+					bal = function(x)
+						local b = 0
+						for _, co in ipairs(Companies.State(x).l) do
+							b += co.bal or 0
+						end
+						return b
+					end,
+					space = Space.Acc,
+					fleet = require(Shared:WaitForChild("Deliv")).Catch,
+					upk = HQ.TotalUpkeep,
+					tax = function(x, h)
+						local reg, un = HQ.Taxable(x, true)
+						local t = HQ.State(x).tax
+						t.reg += reg * h
+						t.unreg += un * h
+					end,
+					hour = Bank.Hour,
+					yield = task.wait, -- every O.YIELD simulated hours
+				})
+				if okR then
+					local okC, err = pcall(function()
+						Bank.CardCover(s)
+						local line = O.Line(d, r, capped)
+						if line then
+							logLine(s, line)
+						end
+					end)
+					if not okC then
+						warn("Meridia: offline catch-up summary failed for", player.Name, err)
+					end
+				else
+					warn("Meridia: offline catch-up failed for", player.Name, "- no pay for the time away:", r)
+					s = before
+				end
+			end
+			s.offT = now
+			if not player.Parent or not SL.Loaded(player.UserId, tok) then
+				-- left during the catch-up (it yields): PlayerRemoving found no state and left the lock to us; save here and drop it
+				states[player] = s
+				save(player)
+				states[player] = nil
+				return SL.Release(player.UserId, tok, true)
+			end
 			states[player] = s
-			save(player)
+		end)
+		if not okP then
+			warn("Meridia: load failed for", player.Name, e)
+			SL.Release(player.UserId, tok, true)
 			states[player] = nil
-			return
+			return player.Parent and player:Kick("Something went wrong loading your save. Please rejoin.")
 		end
-		states[player] = s
 	end
 	push(player)
 end)
@@ -2413,6 +2057,7 @@ task.spawn(function()
 			pcall(function()
 				ods:SetAsync(tostring(player.UserId), math.max(0, math.floor(netWorth(s) / 1000)))
 			end)
+			player:SetAttribute("Sats", math.floor(tonumber(s.sats) or 0)) -- MissionCtl player space programs card
 		end
 		local ok2, pages = pcall(function()
 			return ods:GetSortedAsync(false, 25)
@@ -2503,9 +2148,9 @@ do
 			name = string.sub(player.Name, 1, 20),
 			dev = Economy.IsDev(player),
 			now = os.time(),
-			-- true only if the save was written; a no-op once the player left or was loaded again (s is no longer theirs)
+			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -2518,7 +2163,7 @@ do
 			end,
 			value = function(x)
 				local b, c = Retail.ByKey[x.k], Data.Cities[x.city]
-				return (b and c) and Retail.Value(b, c, x.level or 1) * (x.cm or 1) or 0
+				return (b and c) and Retail.Value(b, c, x.level or 1, x.ls) * (x.cm or 1) or 0
 			end,
 			block = function(k, ci)
 				local b, c = Retail.ByKey[k], Data.Cities[ci]
@@ -2589,8 +2234,19 @@ do
 					end
 				end
 				if not okR then
-					okR, items = pcall(function()
-						return PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100)
+					okR, items = pcall(function() -- page past settled sold/back records (kept 45 d) so open ones still show
+						local all, lo = {}, nil
+						for _ = 1, 5 do
+							local pg = PA.map:GetRangeAsync(Enum.SortDirection.Ascending, 100, lo)
+							for _, it in ipairs(pg) do
+								table.insert(all, it)
+							end
+							if #pg < 100 then
+								break
+							end
+							lo = { key = pg[#pg].key, sortKey = pg[#pg].sortKey }
+						end
+						return all
 					end)
 					-- the bounded call failed but the plain one works: after 3 such refreshes stop asking for bounds
 					if okR and bound then
@@ -2641,10 +2297,13 @@ end
 local civLeave -- (player, s): writes the player's queued shared fallout / rebuild-job ops; set by the shared fallout loop below
 Players.PlayerRemoving:Connect(function(player)
 	local s0 = states[player]
+	local tk = player:GetAttribute("SLk") or 0
+	SL.Closing(player.UserId, tk) -- a rejoin here waits for this save
 	if civLeave and s0 then
 		pcall(civLeave, player, s0)
 	end
 	save(player)
+	SL.Release(player.UserId, tk)
 	states[player] = nil
 	NYSE.ls[player.UserId] = nil -- LostCheck note: a rejoin starts over
 	PA.qAt[player.UserId] = nil
@@ -2652,9 +2311,21 @@ Players.PlayerRemoving:Connect(function(player)
 end)
 
 game:BindToClose(function()
+	local n, t = 0, os.clock()
 	for _, p in ipairs(Players:GetPlayers()) do
-		save(p)
+		n += 1
+		task.spawn(function()
+			save(p)
+			SL.Release(p.UserId, p:GetAttribute("SLk") or 0, true)
+			n -= 1
+		end)
 	end
+	while n > 0 and os.clock() - t < 25 do
+		task.wait(0.2)
+	end
+end)
+game:BindToClose(function()
+	MKT.sm:Release(os.time()) -- the market runner frees the lease
 end)
 
 -- Production days -------------------------------------------------------------------
@@ -2666,12 +2337,16 @@ task.spawn(function()
 		workspace:SetAttribute("DayStart", workspace:GetServerTimeNow())
 		sinceSave += 1
 		for player, s in pairs(states) do
+			if type(s.dead) == "table" then
+				continue -- GAME OVER
+			end
 			local upkeep, earned = 0, 0
 			for _, b in ipairs(s.biz) do
 				local opd = Economy.OpByKey[b.op]
-				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * Gov.Mult(s, Data.Cities[b.city], nil) * Gov.SiteLaw(s, Data.Cities[b.city]) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s, Economy.IsDev(player))
+				local _, up = Economy.RunDay(b, Fleet.Inv(s, b.city), HQ.Mult(s, b.city) * Economy.SiteMult(b, s) * WX.Mult(s, b.city, nil) * (opd and Research.Out(s, opd) or 1), Fleet.Room(s, b.city), s, Economy.IsDev(player))
 				up *= (opd and Research.Up(s, opd) or 1) * More.mods.baz.UpMult(s)
-				upkeep += up * ((s.bonus or {})[tostring(b.city)] and 1.25 or 1)
+				-- web runIndustry (index.html:1656) output = effHa*thr*ievM*crewF: no govMult/siteLaw on site output
+				upkeep += up -- web indUpkeep: no wage law or staff bonus on sites; siteLaw is on the sale price (Sites.SellGood)
 			end
 			-- auto-sell is per city depot and needs an HQ in that country; 3% handling cut (web S.auto)
 			for ci, gs in pairs(s.auto or {}) do
@@ -2818,26 +2493,16 @@ if not workspace:FindFirstChild("Baseplate") then
 	base.Parent = workspace
 end
 
--- Market ticks every 10 s for the whole server.
+-- Market ticks every 10 s: MKT.sm:Run steps the prices on the lease holder only and syncs the shared record (Shared/SharedMarket.lua).
+-- The dev crash (MKT.cf, start time MKT.crash) reaches every server over meridia_rpl; it scales the shown / traded price.
 task.spawn(function()
+	mktCandles(MKT.sm:Tick(os.time())) -- first read: follow, take the market, or fall back to a local one
 	while true do
 		task.wait(10)
-		local news = Market.Step(MKT.px, MKT.hist)
-		do -- RPL rally (web xrpBoomStep) and the daily candles (web mkdTick, mkdClose), in web mktStep order
-			local now = os.time()
-			Market.WevStep(MKT, now, More.mods.baz.WevStk(now)) -- web wevMk: world-event sector rally (same week factor on every server)
-			local cool = Market.RplStep(MKT, now)
-			local h = MKT.hist[Market.XRPB.sym]
-			if h and #h > 0 then
-				h[#h] = MKT.px[Market.XRPB.sym]
-			end
-			if cool then
-				table.insert(news, cool)
-			end
-			MarketFolder:SetAttribute("Rally", Market.RplOn(MKT, now) and MKT.xb2.t0 or 0)
-			Market.DTick(MKT)
-			mktCandles(Market.DayStep(MKT, now))
-		end
+		local now = os.time()
+		local news, all = MKT.sm:Run(now, More.mods.baz.WevStk)
+		MarketFolder:SetAttribute("Rally", Market.RplOn(MKT, now) and MKT.xb2.t0 or 0)
+		mktCandles(all)
 		do -- stock index for the banks' margin desks
 			local t, n = 0, 0
 			for _, a in ipairs(Market.ASSETS) do
@@ -2851,7 +2516,7 @@ task.spawn(function()
 		-- dev market crash (web mktCrashF, MKTC): prices dip to 14% and recover over 10 minutes
 		local cf = 1
 		if MKT.crash then
-			local t = (os.clock() - MKT.crash) / 600
+			local t = (os.time() - MKT.crash) / 600
 			if t >= 1 then
 				MKT.crash = nil
 			elseif t > 0 then
@@ -2884,7 +2549,7 @@ end)
 
 -- RPL rally start (web xrpBoomGo / mkwBoom / mkwAdopt): Army.Wmd calls this when any government fires a WMD. A running rally is not
 -- restarted. The start time goes to the other servers on MessagingService "meridia_rpl" so they run the same rally (adopted only while
--- it still runs and none is running there); prices stay per server, so only the rally multiplier is shared, never a price or cash.
+-- it still runs and none is running there); only the market runner (MKT.sm) moves the price, the others copy it.
 do
 	local MS = game:GetService("MessagingService")
 	local function start(by, t0, remote)
@@ -2905,6 +2570,17 @@ do
 			end)
 		end
 	end
+	MKT.mcGo = function(t0) -- dev crash start (t0 > 0, os.time) or end (0); a start is logged once per server
+		t0 = math.min(t0, os.time())
+		if t0 > 0 and t0 ~= MKT.crash and os.time() - t0 < 600 then
+			MKT.crash = t0
+			for _, st in pairs(states) do
+				logLine(st, "Markets: a crash wipes out most of the value of stocks and crypto")
+			end
+		elseif t0 == 0 then
+			MKT.crash = nil
+		end
+	end
 	Army.OnWmd = function(by)
 		start(by, nil, false)
 	end
@@ -2914,6 +2590,8 @@ do
 				local d = type(m) == "table" and m.Data
 				if type(d) == "table" and type(d.t0) == "number" then
 					start(d.by, d.t0, true)
+				elseif type(d) == "table" and type(d.mc) == "number" then
+					MKT.mcGo(d.mc)
 				end
 			end)
 		end)
@@ -2926,9 +2604,7 @@ end
 -- the inbox when they join, every minute and on a MessagingService ping ("meridia_xf"); a recipient in this server is swept at once.
 -- Without the DataStore API (Studio without API access, XF.ds nil) Send Money falls back to the old same-server direct transfer
 -- (Online.Act). With the API, sends are refused while the availability probe is pending or failed ("The bank is unavailable").
--- Join window: a player's first Online.JOIN (20) seconds are not swept and can't send, because a quick server hop lets the old
--- server's PlayerRemoving save land after this server's transfer save and overwrite it. This only narrows that race for transfers;
--- a real session lock on the player save is a separate, game-wide save issue.
+-- Join window: a player's first Online.JOIN (20) s are not swept and can't send (old guard for a server hop; SaveLock now covers it).
 local joinSyncing -- (player) -> true in the join window; the player goods exchange below uses it too
 do
 	local XO = require(Shared:WaitForChild("Online"))
@@ -2951,6 +2627,8 @@ do
 		return t0 ~= nil and os.clock() - t0 < XO.JOIN
 	end
 	joinSyncing = syncing
+	require(Shared:WaitForChild("Pulse")).Install({ states = states, joinOk = function(p) return not syncing(p) end }) -- wave 7 shared strike feed / gov announcements
+	require(Shared:WaitForChild("GovMove")).Install({ states = states, joinOk = function(p) return not syncing(p) end }) -- shared motorcades / Air One
 	XF.st = {
 		qget = function(uid)
 			return pcall(function()
@@ -2981,9 +2659,9 @@ do
 				return Economy.IsDev({ UserId = uid })
 			end,
 			devPending = Economy.DevPending,
-			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -3005,6 +2683,8 @@ do
 			push(player)
 		end
 	end
+	require(Shared:WaitForChild("Commons")).Install({ states = states, joinOk = function(p) return not syncing(p) end, dev = Economy.IsDev, report = report, nw = netWorth, -- wave 7 part 2 shared world
+		save = function(p, s) return XF.ctx(p, s).save() end, army = function(p, s, ...) return handlers.army(p, s, ...) end })
 	-- retry my unsent transfers, then claim my inbox
 	local function sweep(player)
 		local s = states[player]
@@ -3154,20 +2834,16 @@ do
 	end)
 end
 
--- Player markets (Shared/PMarket.lua): goods (web gxList / gxBuy / gxCancel / gxClaim, Firestore gdask / gdsale), ore (oxList /
--- oxBuy / oxCancel / oxClaim, oreask / oresale) and fuel (foEnsure / foOrder, fuelsell / fuelord). Lots live in the MemoryStore
--- sorted map "meridia_pmkt_v1" keyed "<kind>:<TMAX - listed at>-<uid>-<GUID>" (kind gd, ore or fu; key order = newest first), so
--- UpdateAsync makes a buy atomic (no double sale); seller payouts go to a per-seller inbox in DataStore "meridia_pmkt_v1" (key
--- "p<UserId>", same format and Deliver as Send Money). Each kind's board (PM.KB: gd newest 200 in at most 5 range reads of 100
--- every 60 s; ore newest 80 / fuel newest 30 in one read of 100 every 120 s; see PM.KB for the request-unit budget) is mirrored to
--- ReplicatedStorage.PMKT / PMKT_ore / PMKT_fu (JSON), or sooner after an action on that kind (never more than once per PM.KB.soon
--- s per kind); no board reads while
--- the server has no players; availability to PMktOk. Every player with lots, purchases or payouts is swept every
--- 30 s (their inbox every 5 min otherwise). Like Send Money, nothing runs in a player's first Online.JOIN seconds (joinSyncing).
+-- Player markets (Shared/PMarket.lua): goods (web gxList / gxBuy / gxCancel / gxClaim), ore (oxList / oxBuy / oxCancel / oxClaim)
+-- and fuel (foEnsure / foOrder). Lots live in the MemoryStore sorted map "meridia_pmkt_v1" (UpdateAsync makes a buy atomic); payouts
+-- go to a per-seller DataStore inbox (key "p<UserId>", as Send Money). Boards (PM.KB budget) are mirrored to ReplicatedStorage.PMKT /
+-- PMKT_ore / PMKT_fu (JSON); none read while the server is empty. Nothing runs in a player's first Online.JOIN s (joinSyncing).
 -- Studio without API services: every call is pcall'd and the app says the market is unavailable here.
 do
 	local PM = More.mods.pmkt
 	local PX = { ok = false, qAt = {}, dirty = {}, at = {} }
+	local FO = require(Shared:WaitForChild("FuelOrd")) -- fuel: web Fill/Decline order flow
+	local FST = FO.Roblox()
 	pcall(function()
 		PX.map = game:GetService("MemoryStoreService"):GetSortedMap("meridia_pmkt_v1")
 	end)
@@ -3233,9 +2909,9 @@ do
 			id = function()
 				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 			end,
-			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -3259,6 +2935,10 @@ do
 			end,
 			lcSub = function(c, g, q)
 				LC.Sub(LC.Get(s, c), g, q)
+				LC.Log(LC.Get(s, c), ("Listed %s %s for other players"):format(PM.gq(q), string.lower(Data.Goods[g].name)))
+			end,
+			lcLog = function(c, m) -- web lcLog on player-market moves of a center's stock
+				LC.Log(LC.Get(s, c), m)
 			end,
 			-- web pmBack: to the logistics center it came from, else the warehouse. Fuel goes back onto the rigs (web keeps it there
 			-- until an order is filled): Rigs.Tick keeps room on them for my escrowed listing, so it fits. Only if that room is gone
@@ -3280,6 +2960,7 @@ do
 				local L = LC.Get(s, c)
 				if src == "lc" and L then
 					L.inv[g] = (L.inv[g] or 0) + q
+					LC.Log(L, ("Player listing cancelled: %s %s back"):format(PM.gq(q), string.lower(Data.Goods[g] and Data.Goods[g].name or g)))
 					return "logistics center"
 				end
 				wh(c, g, q)
@@ -3347,9 +3028,22 @@ do
 			fuelPx = function()
 				return Rigs.Px("fuel")
 			end,
+			toShop = function(c, k, u)
+				for _, x in ipairs(s.shops or {}) do
+					if x.city == c and x.k == k then
+						x.stock = (x.stock or 0) + u
+						return x.cn or (Retail.ByKey[k] and Retail.ByKey[k].name) or k
+					end
+				end
+			end,
 		}
 	end
 	local function refresh(kind)
+		if kind == "fu" then
+			local ok, l = FST.list()
+			PX.fu = ok and FO.Board(l, os.time()) or PX.fu
+			return RS:SetAttribute(PM.Attr(kind), HttpService:JSONEncode(PX.fu or {}))
+		end
 		local cfg = PM.KB[kind]
 		local lots = PM.Board(function(after)
 			return pcall(function()
@@ -3366,6 +3060,9 @@ do
 			table.insert(out, { id = a.id, uid = a.uid, name = a.name, c = tonumber(a.c), g = a.g, q = math.floor(a.q), px = a.px, at = a.at })
 		end
 		RS:SetAttribute(PM.Attr(kind), HttpService:JSONEncode(out))
+		if kind == "gd" then
+			PX.lots = out
+		end
 	end
 	local function report(player, s, log)
 		if #log > 0 and states[player] == s then
@@ -3375,6 +3072,43 @@ do
 			end
 			push(player)
 		end
+	end
+	-- web gxRestock: Retail.Step's manager asks here first; the pick reads this server's board mirror (fresh only), the buy runs async
+	PX.rb = {}
+	Retail.GxHook = function(s, x, c, q)
+		local player
+		for p, sp in pairs(states) do
+			if sp == s then
+				player = p
+			end
+		end
+		local L = PX.lots
+		if not (player and PX.ok and store and L and os.clock() - (PX.at.gd or -1e9) < 2 * PM.KB.gd.every) or (joinSyncing and joinSyncing(player)) then
+			return false
+		end
+		local bk = player.UserId .. ":" .. x.city .. ":" .. x.k
+		if PX.rb[bk] then
+			return "busy"
+		end
+		local a, n = PM.PickRestock(L, x.k, x.city, player.UserId, q, s.cash, PX.rb)
+		if not a then
+			return false
+		end
+		PX.rb[bk], PX.rb[a.id] = true, true
+		task.spawn(function()
+			local ok, okB, msg = pcall(PM.Restock, s, PX.ctx(player, s), PX.st, a.id, n, { c = x.city, r = x.k, nm = x.cn })
+			PX.rb[bk], PX.rb[a.id] = nil, nil
+			if ok and okB then
+				PX.dirty.gd = true
+				report(player, s, { msg })
+			else
+				PX.rb[a.id] = os.clock() -- a gone or changed lot is skipped so the next tick tries another lot or the supplier
+				task.delay(PM.KB.gd.every, function()
+					PX.rb[a.id] = nil
+				end)
+			end
+		end)
+		return true
 	end
 	function handlers.pmkt(player, s, a, x, y, z, w)
 		if not (PX.ok and store) then
@@ -3391,6 +3125,15 @@ do
 		elseif a == "lfu" then
 			kind = "fu"
 			ok, msg = PM.List(s, ctx, PX.st, "fu", x, y)
+		elseif FO.ACTS[a] then
+			kind = "fu"
+			ok, msg = FO.Act(s, ctx, FST, function(u)
+				for _, r in ipairs(PX.fu or {}) do
+					if r.uid == u then
+						return r
+					end
+				end
+			end, a, x, y, z)
 		elseif a == "buy" then
 			ok, msg = PM.Buy(s, ctx, PX.st, x, y, z)
 		elseif a == "cancel" then
@@ -3461,6 +3204,10 @@ do
 						if not store then
 							return
 						end
+						local okF, lf = pcall(FO.Sweep, s, PX.ctx(player, s), FST)
+						if okF then
+							report(player, s, lf)
+						end
 						local okS, log = pcall(PM.Sweep, s, PX.ctx(player, s), PX.st, { queue = q })
 						if okS then
 							report(player, s, log)
@@ -3518,7 +3265,7 @@ do
 				return player.UserId .. "-" .. HttpService:GenerateGUID(false)
 			end,
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -3763,13 +3510,10 @@ task.spawn(function()
 	end
 end)
 
--- Dev grant cash (web gcSend / gcTick, the "☠ Revive or 💰 grant cash" dev row): Shared/Online.lua O.Grant. Writes an entry marked g = 1
--- into the recipient's Send Money inbox (DataStore "meridia_xfer_v1", same key, UpdateAsync, idempotent id); only a server-verified dev
--- (Economy.IsDev) can send one, and the recipient's server pays it on its normal sweep (join after the Online.JOIN window / 60 s / ping),
--- capped at Online.DEVCAP because the entry's sender is the dev UserId. An undelivered grant stays in the dev's s.xfo and the Send Money
--- 60 s flush retries it (no refund: nothing was taken). The dev gets a history row (g = 1, "granted"); a recipient in this server is
--- swept at once (Economy.XfSweep); a failed grant save warns. Revive is not ported: Roblox has no GAME OVER state (a fatal strike only takes
--- cash, Shared/Deep.lua), so there is nobody to bring back.
+-- Dev grant cash (web gcSend / gcTick): Shared/Online.lua O.Grant writes an entry marked g = 1 into the recipient's Send Money inbox
+-- (same DataStore and key, idempotent id); only a server-verified dev (Economy.IsDev) sends one; the recipient's server pays it on its
+-- normal sweep, capped at Online.DEVCAP. An undelivered grant stays in s.xfo and the 60 s flush retries it. Revive (a == "revive") is the same
+-- inbox entry with rv = 1 and no cash: the recipient's sweep clears GAME OVER (Shared/Death.lua D.Revive).
 do
 	local GO = require(Shared:WaitForChild("Online"))
 	local gds
@@ -3792,7 +3536,7 @@ do
 	}
 	local xfer = handlers.xfer
 	function handlers.xfer(player, s, a, x, y, z)
-		if a ~= "grant" then
+		if a ~= "grant" and a ~= "revive" and a ~= "setcash" then
 			return xfer(player, s, a, x, y, z)
 		end
 		if not Economy.IsDev(player) then
@@ -3847,7 +3591,7 @@ do
 			end,
 			devPending = Economy.DevPending,
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					warn("Meridia: grant save skipped for", player.Name, "(no DataStore or the save is no longer loaded)")
 					return false
 				end
@@ -3860,7 +3604,7 @@ do
 				return okS
 			end,
 		}
-		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, y, type(z) == "string" and z or "")
+		local ok, msg, r = GO.Grant(s, ctx, gst, to, tn, a == "revive" and "revive" or a == "setcash" and { set = y } or y, type(z) == "string" and z or "")
 		if ok and r == "ok" then
 			-- a recipient in this server is swept at once; other servers sweep on this ping (every 60 s anyway)
 			local rp = Players:GetPlayerByUserId(to)
@@ -3878,12 +3622,9 @@ do
 end
 
 -- Exchange stock (Shared/ExStock.lua; web exiDo / exiTx world/exinv / exiCollect exfill / exiAcctPub exacct / exiPool / exOnTrade excom):
--- the owner stocks the exchange and other players buy from / sell back to that stock with the 0.4% fee. One exchange for every server:
--- DataStore "meridia_exch_v1" key "inv" (the stock, owner, per-player trade ids; one UpdateAsync a trade), key "acct" (published
--- accounts) and the owner's fill / commission inbox "f<UserId>" (Online.Deliver format). Board mirrored to ReplicatedStorage.ExInv
--- (JSON) every 60 s and 5 s after a trade here; ExAcct only while the owner plays in this server. The exchange owner (world_nyse) is
--- re-read every 60 s so every server routes fills to the same owner. Players with open trades, waiting fills or an unpublished account,
--- and the owner, are swept every 30 s (never in the Online.JOIN window). Without DataStores the exchange stock is unavailable.
+-- the owner stocks the exchange, others buy / sell back with the 0.4% fee. DataStore "meridia_exch_v1": "inv" (stock, owner, trade ids;
+-- one UpdateAsync a trade), "acct" and the owner's inbox "f<UserId>". Board to ReplicatedStorage.ExInv every 60 s and after a trade;
+-- the owner (world_nyse) is re-read every 60 s. Traders and the owner are swept every 30 s. No DataStores = unavailable.
 do
 	local XS = require(Shared:WaitForChild("ExStock"))
 	-- jd[player] = the join sale-payment check ran (weak keys: a rejoin is a new Player, so it checks again)
@@ -3941,9 +3682,9 @@ do
 			stock = function(sym)
 				return EXS.inv[sym] or 0
 			end,
-			-- true only if the save was written; false once the player left or was loaded again (s is no longer theirs)
+			-- true only if written (player still here, s theirs, save lock held)
 			save = function()
-				if not store or states[player] ~= s then
+				if not store or states[player] ~= s or not SL.Held(player.UserId, player:GetAttribute("SLk")) then
 					return false
 				end
 				local ok, err = pcall(function()
@@ -4109,3 +3850,8 @@ do
 		end
 	end)
 end
+-- player-Leader antitrust cases + the antitrust handlers (Shared/ATCase.lua)
+require(Shared:WaitForChild("ATCase")).Roblox({ h = handlers, st = states, log = logLine, nt = notice, push = push, js = joinSyncing, sv = save, dev = function(p)
+	return Economy.IsDev(p) and not Config.AntitrustTestNoImmunity
+end })
+require(Shared:WaitForChild("ShopPins")).Roblox(states) -- other players' shop pins (web pinsPub / obPins)
