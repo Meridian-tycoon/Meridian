@@ -16,7 +16,7 @@ local function req(n)
 end
 local Data = req("GameData")
 
-local FX = { KEY = "lx", APP = { "freight", "Freight exchange", "0369a1", "📦" } }
+local FX = { KEY = "lx", APP = { "lx", "Freight exchange", "0369a1", "📦" } }
 -- web lxc()
 FX.C = { maxOrd = 24, perDay = 6, perOrd = 3, hist = 60, rt = 40, stkW = 0.05, newMax = 400 }
 FX.REG = { am = "Americas", eu = "Europe", af = "Africa", as = "Asia", oc = "Oceania" }
