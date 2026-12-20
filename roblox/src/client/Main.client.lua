@@ -5653,11 +5653,7 @@ function renderDesk()
 		bdPage(deskBody)
 	elseif deskPage == "fin" or deskPage == "biz" then
 		local d = finData()
-		if deskPage == "fin" and require(Shared:WaitForChild("HQDash")).On(state) then
-			-- opt-in VANZ.CORP HQ theme (Shared/HQDash.lua); Classic stays the default
-			require(Shared:WaitForChild("HQDash")).Page(deskBody, { state = state, act = act, render = render, money = money, nw = netWorth(), d = d, hist = deskHist, news = newsLog, ledger = deskLedger, go = openBizDash, coName = coName, SANS = SANS, BOLD = BOLD })
-		elseif deskPage == "fin" then
-			require(Shared:WaitForChild("HQDash")).OptIn(deskBody, { act = act, render = render, BOLD = BOLD })
+		if deskPage == "fin" then
 			finPage(deskBody, d)
 		else
 			bizPage(deskBody, d)

@@ -33126,448 +33126,6 @@ return HQ
       </Item>
       <Item class="ModuleScript" referent="56">
         <Properties>
-          <string name="Name">HQDash</string>
-          <string name="Source"><![CDATA[-- Opt-in "VANZ.CORP" HQ dashboard theme for the Desk Finance page (Mark, 2026-12-20; mock: hq-dashboard-mock, Roblox tab).
--- Classic stays the default: s.hqth = "vanz" only once the player opts in (nil = Classic, so old saves load unchanged).
--- Player-named HQ: s.hqn (filtered with TextService on the server, 2-24 chars, one rename per RENAME_CD seconds, s.hqnT).
--- Server: M.Install(handlers) adds the "hqdash" action. Client: M.Page(body, k) draws the dashboard from real save data only
--- (no daily bonus card: Roblox has no daily-bonus system yet). Both sides are lazily required, so Main.client.lua gains no locals.
-local Shared = script.Parent
-local M = { MAXN = 24, MINN = 2, RENAME_CD = 60 }
-
--- ===== rules (shared, tested in tools/test_hqdash.luau) =====
-function M.On(s)
-	return type(s) == "table" and s.hqth == "vanz"
-end
-function M.Clean(n)
-	if type(n) ~= "string" then
-		return ""
-	end
-	n = n:gsub("[%c<>\"'`&\\]", ""):gsub("%s+", " ")
-	n = n:match("^%s*(.-)%s*$") or ""
-	return M.Cut(n)
-end
--- cut to MAXN characters (UTF-8 safe); invalid UTF-8 becomes ""
-function M.Cut(n)
-	local len = utf8.len(n)
-	if not len then
-		return ""
-	end
-	if len > M.MAXN then
-		n = n:sub(1, utf8.offset(n, M.MAXN + 1) - 1)
-	end
-	return n
-end
--- why a rename is refused (nil = allowed); the filter runs after this
-function M.Why(s, n, now, dev)
-	if (utf8.len(n) or 0) < M.MINN then
-		return ("Give your HQ a name (%d-%d letters)"):format(M.MINN, M.MAXN)
-	end
-	local t = tonumber(s.hqnT) or 0
-	if not dev and now - t < M.RENAME_CD then
-		return ("You can rename again in %ds"):format(M.RENAME_CD - (now - t))
-	end
-	if n == s.hqn then
-		return "That is already your HQ name"
-	end
-	return nil
-end
-function M.Name(s, fallback)
-	return type(s.hqn) == "string" and s.hqn ~= "" and s.hqn or fallback or "My Company"
-end
--- tech era: highest tier with a finished tech, and progress through the next tier
-function M.Era(s, techs, tiers)
-	local tech = type(s.tech) == "table" and s.tech or {}
-	local era, n, done = 0, {}, {}
-	for _, t in ipairs(techs or {}) do
-		n[t.tier] = (n[t.tier] or 0) + 1
-		if tech[t.key] then
-			done[t.tier] = (done[t.tier] or 0) + 1
-			era = math.max(era, t.tier + 1)
-		end
-	end
-	local nx = math.min(era, #tiers - 1) -- 0-based tier being worked on
-	local pct = (n[nx] or 0) > 0 and math.floor((done[nx] or 0) / n[nx] * 100) or 100
-	return { era = era, name = tiers[math.max(1, era)] or "Startup", next = tiers[nx + 1], pct = pct }
-end
--- share of revenue by business type, biggest first; the rest after 5 types goes in "Other"
-function M.Mix(rows)
-	local by, tot = {}, 0
-	for _, r in ipairs(rows or {}) do
-		local k = tostring(r.n or "?"):gsub("%s+L%d+$", "")
-		by[k] = (by[k] or 0) + math.max(0, r.rev or 0)
-		tot += math.max(0, r.rev or 0)
-	end
-	local out = {}
-	for k, v in pairs(by) do
-		table.insert(out, { k, v })
-	end
-	table.sort(out, function(a, b)
-		return a[2] > b[2] or (a[2] == b[2] and a[1] < b[1])
-	end)
-	if #out > 6 then
-		local o = 0
-		for i = 6, #out do
-			o += out[i][2]
-		end
-		for i = #out, 6, -1 do
-			table.remove(out, i)
-		end
-		table.insert(out, { "Other", o })
-	end
-	for _, x in ipairs(out) do
-		x[3] = tot > 0 and x[2] / tot or 0
-	end
-	return out, tot
-end
--- goals from real save data (display only, no invented rewards)
-function M.Goals(s, nw, nBiz)
-	local cities = {}
-	for _, x in ipairs(s.shops or {}) do
-		cities[x.city or 0] = true
-	end
-	for _, b in ipairs(s.biz or {}) do
-		cities[b.city or 0] = true
-	end
-	local nc = 0
-	for _ in pairs(cities) do
-		nc += 1
-	end
-	local function step(v, ladder)
-		for _, x in ipairs(ladder) do
-			if v < x then
-				return x
-			end
-		end
-		return ladder[#ladder]
-	end
-	local bt = step(nBiz, { 5, 10, 20, 40, 80, 150, 300 })
-	local nt = step(nw, { 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12 })
-	local ct = step(nc, { 3, 5, 10, 20, 40 })
-	local tn = 0
-	for _ in pairs(type(s.tech) == "table" and s.tech or {}) do
-		tn += 1
-	end
-	local tt = step(tn, { 5, 10, 20, 40, 80 })
-	return {
-		{ "Own " .. bt .. " businesses", nBiz, bt, nBiz .. "/" .. bt },
-		{ "Reach net worth " .. nt, nw, nt, math.floor(math.clamp(nw / nt, 0, 1) * 100) .. "%", money = nt },
-		{ "Businesses in " .. ct .. " cities", nc, ct, nc .. "/" .. ct },
-		{ "Research " .. tt .. " techs", tn, tt, tn .. "/" .. tt },
-	}
-end
-
--- ===== server =====
-function M.Install(handlers, deps)
-	local TS = game:GetService("TextService")
-	function handlers.hqdash(player, s, a, x)
-		if a == "theme" then
-			if x == "vanz" then
-				s.hqth = "vanz"
-				return true, "VANZ.CORP theme on"
-			elseif x == "classic" then
-				s.hqth = nil
-				return true, "Classic theme on"
-			end
-			return false, "Unknown theme"
-		elseif a == "name" then
-			local n = M.Clean(x)
-			local now = os.time()
-			local why = M.Why(s, n, now, deps and deps.isDev and deps.isDev(player))
-			if why then
-				return false, why
-			end
-			s.hqnT = now -- the cooldown counts failed filter calls too (rate limit on TextService)
-			local ok, res = pcall(function()
-				return TS:FilterStringAsync(n, player.UserId):GetNonChatStringForBroadcastAsync()
-			end)
-			if not ok or type(res) ~= "string" then
-				return false, "Name check failed, try again in a minute"
-			end
-			if res ~= n then
-				return false, "That name is not allowed"
-			end
-			s.hqn = n
-			return true, "HQ renamed to " .. n
-		end
-		return false, "Unknown action"
-	end
-end
-
--- ===== client UI =====
-local C = {
-	bg = Color3.fromHex("0b1220"), card = Color3.fromHex("111a2b"), card2 = Color3.fromHex("1a2438"), line = Color3.fromHex("26324a"),
-	ink = Color3.fromHex("f1f5f9"), muted = Color3.fromHex("94a3b8"), green = Color3.fromHex("22c55e"), red = Color3.fromHex("ef4444"),
-	amber = Color3.fromHex("f5b82e"), blue = Color3.fromHex("3b82f6"), purple = Color3.fromHex("a855f7"), teal = Color3.fromHex("14b8a6"),
-	gray = Color3.fromHex("64748b"),
-}
-local MIX = { C.green, C.teal, C.blue, C.purple, C.amber, C.gray }
-M.C = C
-local UI = {}
-local function mk(cls, props, parent)
-	local o = Instance.new(cls)
-	for k, v in pairs(props) do
-		o[k] = v
-	end
-	o.Parent = parent
-	return o
-end
-local function rnd(o, r)
-	mk("UICorner", { CornerRadius = UDim.new(0, r or 14) }, o)
-	return o
-end
-local function pad(o, x, y)
-	mk("UIPadding", { PaddingLeft = UDim.new(0, x), PaddingRight = UDim.new(0, x), PaddingTop = UDim.new(0, y), PaddingBottom = UDim.new(0, y) }, o)
-end
-local function txt(p, t, size, col, font, props)
-	local l = mk("TextLabel", { BackgroundTransparency = 1, RichText = true, Text = t, TextSize = size, TextColor3 = col, Font = font or UI.SANS,
-		TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, size + 6), TextWrapped = true }, p)
-	for k, v in pairs(props or {}) do
-		l[k] = v
-	end
-	return l
-end
-local function btn(p, t, bg, fg, fn, props)
-	local b = rnd(mk("TextButton", { Text = t, Font = UI.BOLD, TextSize = 18, TextColor3 = fg, BackgroundColor3 = bg, AutoButtonColor = true,
-		Size = UDim2.new(0, 0, 0, 48), AutomaticSize = Enum.AutomaticSize.X }, p), 12)
-	pad(b, 20, 0)
-	for k, v in pairs(props or {}) do
-		b[k] = v
-	end
-	b.Activated:Connect(fn)
-	return b
-end
-local function vl(p, gap)
-	mk("UIListLayout", { Padding = UDim.new(0, gap or 8), SortOrder = Enum.SortOrder.LayoutOrder }, p)
-end
-local function card(p, order, w, title, sub)
-	local c = rnd(mk("Frame", { BackgroundColor3 = C.card, Size = UDim2.new(w or 1, w and w < 1 and -12 or 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, p), 18)
-	mk("UIStroke", { Color = C.line, Thickness = 1.5 }, c)
-	pad(c, 22, 18)
-	vl(c, 10)
-	if title then
-		txt(c, title, 24, C.ink, UI.BOLD, { LayoutOrder = 0 })
-	end
-	if sub then
-		txt(c, sub, 16, C.muted, UI.SANS, { LayoutOrder = 0 })
-	end
-	return c
-end
-local function row(p, order, h)
-	local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, h or 0), AutomaticSize = h and Enum.AutomaticSize.None or Enum.AutomaticSize.Y, LayoutOrder = order }, p)
-	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 16), SortOrder = Enum.SortOrder.LayoutOrder }, r)
-	return r
-end
-local function bar(p, order, frac, col, h)
-	local b = rnd(mk("Frame", { BackgroundColor3 = C.line, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, h or 10), LayoutOrder = order }, p), 5)
-	rnd(mk("Frame", { BackgroundColor3 = col, BorderSizePixel = 0, Size = UDim2.new(math.clamp(frac, 0, 1), 0, 1, 0) }, b), 5)
-	return b
-end
-
-M.rename = false -- rename box open (client)
--- k: state, act, render, money, nw, d (finData), hist (deskHist), news (newsLog), ledger (deskLedger), go (openBizDash), coName, SANS, BOLD
-function M.Page(body, k)
-	UI.SANS, UI.BOLD = k.SANS, k.BOLD
-	local s, money, d, now = k.state, k.money, k.d, os.time()
-	local Data = require(Shared:WaitForChild("GameData"))
-	local Staff = require(Shared:WaitForChild("Staff"))
-	local root = mk("Frame", { BackgroundColor3 = C.bg, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, body)
-	rnd(root, 18)
-	pad(root, 18, 16)
-	vl(root, 16)
-	-- news ticker (web WORLD NEWS strip): the latest real news lines
-	local tk = rnd(mk("Frame", { BackgroundColor3 = Color3.fromHex("060a12"), Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 1, ClipsDescendants = true }, root), 12)
-	pad(tk, 12, 0)
-	rnd(txt(tk, "● WORLD NEWS", 15, Color3.fromHex("052e16"), k.BOLD, { BackgroundTransparency = 0, BackgroundColor3 = C.green, TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.new(0, 140, 0, 28), Position = UDim2.new(0, 0, 0.5, -14), TextWrapped = false }), 14)
-	local items = {}
-	for i = 1, math.min(6, #(k.news or {})) do
-		table.insert(items, (tostring(k.news[i]):gsub("<[^>]->", "")))
-	end
-	txt(tk, table.concat(items, "  ·  "), 17, C.ink, k.SANS, { Position = UDim2.new(0, 156, 0, 0), Size = UDim2.new(1, -156, 1, 0), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd, RichText = false })
-	-- top stat bar: logo, player-named HQ + Rename, cash, net worth, profit / day, theme switch
-	local name = M.Name(s, k.coName)
-	local top = card(root, 2)
-	local tr = row(top, 1, 64)
-	rnd(txt(tr, string.upper(name:sub(1, 1)), 30, Color3.new(1, 1, 1), k.BOLD, { BackgroundTransparency = 0, BackgroundColor3 = C.green, TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.new(0, 64, 0, 64), LayoutOrder = 1, RichText = false }), 14)
-	local nmB = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0.32, 0, 1, 0), LayoutOrder = 2 }, tr)
-	txt(nmB, name, 30, C.ink, k.BOLD, { Size = UDim2.new(1, 0, 0, 36), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd, RichText = false })
-	local rb = mk("TextButton", { Text = "✎ Rename your HQ", Font = k.BOLD, TextSize = 17, TextColor3 = C.green, BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
-		Position = UDim2.new(0, 0, 0, 38), Size = UDim2.new(1, 0, 0, 26) }, nmB)
-	rb.Activated:Connect(function()
-		M.rename = not M.rename
-		k.render()
-	end)
-	local stats = { { "💵", "Cash", money(s.cash or 0), C.ink }, { "💎", "Net worth", money(k.nw), C.ink },
-		{ "📈", "Profit / day", (d.net >= 0 and "+" or "") .. money(d.net), d.net >= 0 and C.green or C.red } }
-	for i, st in ipairs(stats) do
-		local f = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0.18, 0, 1, 0), LayoutOrder = 2 + i }, tr)
-		txt(f, st[1] .. "  " .. st[2], 16, C.muted, k.SANS, { Position = UDim2.new(0, 0, 0, 4) })
-		txt(f, st[3], 28, st[4], k.BOLD, { Position = UDim2.new(0, 0, 0, 28), Size = UDim2.new(1, 0, 0, 32), TextWrapped = false, TextScaled = false })
-	end
-	if M.rename then
-		local rr = row(top, 2, 48)
-		local box = rnd(mk("TextBox", { Text = name, PlaceholderText = "HQ name (2-24 letters)", ClearTextOnFocus = false, Font = k.SANS, TextSize = 18, TextColor3 = C.ink,
-			BackgroundColor3 = C.card2, Size = UDim2.new(0.5, 0, 1, 0), LayoutOrder = 1 }, rr), 12)
-		pad(box, 14, 0)
-		box:GetPropertyChangedSignal("Text"):Connect(function()
-			if (utf8.len(box.Text) or 0) > M.MAXN then
-				box.Text = M.Cut(box.Text)
-			end
-		end)
-		btn(rr, "Save name", C.green, Color3.fromHex("052e16"), function()
-			if k.act("hqdash", "name", box.Text) then
-				M.rename = false
-			end
-			k.render()
-		end, { LayoutOrder = 2 })
-		btn(rr, "Cancel", C.card2, C.ink, function()
-			M.rename = false
-			k.render()
-		end, { LayoutOrder = 3 })
-	end
-	local th = row(top, 3, 48)
-	txt(th, "Theme", 17, C.muted, k.SANS, { Size = UDim2.new(0, 70, 1, 0), LayoutOrder = 1 })
-	btn(th, "Classic", C.card2, C.ink, function()
-		k.act("hqdash", "theme", "classic")
-		k.render()
-	end, { LayoutOrder = 2 })
-	btn(th, "✓ VANZ.CORP", C.green, Color3.fromHex("052e16"), function() end, { LayoutOrder = 3, AutoButtonColor = false })
-	-- campaign banner (real Marketing state: a running campaign, or the Marketing head ready to run one)
-	local MK = require(Shared:WaitForChild("Marketing"))
-	local live = MK.Live(s, now)
-	local ban = card(root, 3)
-	local br = row(ban, 1, 56)
-	local bt = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(0.7, 0, 1, 0), LayoutOrder = 1 }, br)
-	if #live > 0 then
-		local left = math.max(0, (live[1]["end"] or now) - now)
-		txt(bt, ("🔥 Marketing campaign running · %d live"):format(#live), 22, C.ink, k.BOLD)
-		txt(bt, ("Next one ends in %dm"):format(math.ceil(left / 60)), 16, C.muted, k.SANS, { Position = UDim2.new(0, 0, 0, 30) })
-	else
-		txt(bt, "🔥 Marketing campaign: boost revenue for a few days", 22, C.ink, k.BOLD)
-		txt(bt, Staff.Has(s, "mkt") and "Your Marketing head can run one now" or "Hire a Marketing head in the Office for +6% revenue and campaigns", 16, C.muted, k.SANS, { Position = UDim2.new(0, 0, 0, 30) })
-	end
-	btn(br, #live > 0 and "Open campaigns" or "Launch campaign", C.amber, Color3.fromHex("1f1300"), function()
-		k.go("app:" .. MK.APP[1])
-	end, { LayoutOrder = 2 })
-	-- 4 KPIs
-	local unst = 0
-	for _, r in ipairs(d.rows) do
-		if r.status == "Unstaffed" then
-			unst += 1
-		end
-	end
-	local heads = 0
-	for _ in pairs(type(s.off) == "table" and type(s.off.d) == "table" and s.off.d or {}) do
-		heads += 1
-	end
-	local kr = row(root, 4)
-	for i, kp in ipairs({
-		{ "💵", "Revenue / day", money(d.rev), C.ink, #d.rows .. " businesses selling" },
-		{ "💸", "Costs / day", money(d.exp), C.ink, "Wages " .. money(d.cats.wages) .. " · HQ, loans" },
-		{ "📈", "Net profit / day", (d.net >= 0 and "+" or "") .. money(d.net), d.net >= 0 and C.green or C.red, d.rev > 0 and ("Margin %.1f%%"):format(d.net / d.rev * 100) or "No sales yet" },
-		{ "🏢", "Businesses", tostring(#d.rows), C.ink, unst .. " unstaffed · Office heads " .. heads },
-	}) do
-		local c = card(kr, i, 0.25)
-		txt(c, kp[1] .. "  " .. kp[2], 17, C.muted, k.SANS, { LayoutOrder = 1 })
-		txt(c, kp[3], 34, kp[4], k.BOLD, { LayoutOrder = 2, TextWrapped = false })
-		txt(c, kp[5], 15, C.muted, k.SANS, { LayoutOrder = 3 })
-	end
-	-- tech era + goals
-	local mr = row(root, 5)
-	local era = M.Era(s, Data.Tech, Data.Tiers)
-	local te = card(mr, 1, 0.5, "🔬 Tech era", ("Era %d · %s%s"):format(era.era, era.name, era.next and (" · " .. era.pct .. "% of " .. era.next) or ""))
-	bar(te, 1, era.pct / 100, C.green, 12)
-	txt(te, ("Research points: <b>%s</b>"):format(tostring(math.floor(tonumber(s.rp) or 0))), 18, C.ink, k.SANS, { LayoutOrder = 2 })
-	btn(te, "Open Research", C.card2, C.ink, function()
-		k.go("app:research")
-	end, { LayoutOrder = 3 })
-	local go = card(mr, 2, 0.5, "🎯 Goals", "Milestones from your empire")
-	for i, g in ipairs(M.Goals(s, k.nw, #d.rows)) do
-		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), LayoutOrder = i }, go)
-		txt(r, g.money and ("Reach " .. money(g.money) .. " net worth") or g[1], 18, C.ink, k.SANS, { Size = UDim2.new(0.5, 0, 1, 0), TextWrapped = false })
-		local b = bar(r, 0, g[2] / g[3], C.green, 8)
-		b.Position, b.Size = UDim2.new(0.52, 0, 0.5, -4), UDim2.new(0.3, 0, 0, 8)
-		txt(r, g[4], 16, C.muted, k.SANS, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
-	end
-	-- profit chart (this session's real samples) + business mix
-	local cr = row(root, 6)
-	local ch = card(cr, 1, 0.6, "📊 Net profit per day", "Sampled live this session · all companies")
-	local plot = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 200), LayoutOrder = 1 }, ch)
-	local h = k.hist or {}
-	local n0 = math.max(1, #h - 29)
-	local mx = 1
-	for i = n0, #h do
-		mx = math.max(mx, math.abs(h[i].net or 0))
-	end
-	if #h == 0 then
-		txt(plot, "Profit samples appear here as the game runs.", 16, C.muted, k.SANS)
-	end
-	for i = n0, #h do
-		local v = h[i].net or 0
-		local f = math.max(0.02, math.abs(v) / mx)
-		rnd(mk("Frame", { BackgroundColor3 = v >= 0 and C.green or C.red, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
-			Position = UDim2.new((i - n0) / 30, 2, 1, 0), Size = UDim2.new(1 / 30, -4, f, 0) }, plot), 3)
-	end
-	local mixC = card(cr, 2, 0.4, "🧩 Business mix", "Share of daily revenue")
-	local mix = M.Mix(d.rows)
-	local stack = rnd(mk("Frame", { BackgroundColor3 = C.line, Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1, ClipsDescendants = true }, mixC), 8)
-	mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder }, stack)
-	for i, x in ipairs(mix) do
-		mk("Frame", { BackgroundColor3 = MIX[i] or C.gray, BorderSizePixel = 0, Size = UDim2.new(x[3], 0, 1, 0), LayoutOrder = i }, stack)
-		txt(mixC, ("<font color=\"#%s\">●</font>  %s %d%%"):format((MIX[i] or C.gray):ToHex(), (x[1]:gsub("[<>&]", "")), math.floor(x[3] * 100 + 0.5)), 17, C.ink, k.SANS, { LayoutOrder = 1 + i })
-	end
-	if #mix == 0 then
-		txt(mixC, "No revenue yet.", 16, C.muted, k.SANS, { LayoutOrder = 2 })
-	end
-	-- head office + activity
-	local lr = row(root, 7)
-	local ho = card(lr, 1, 0.6, "👔 Head office", heads .. " department heads")
-	local grid = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, ho)
-	mk("UIGridLayout", { CellSize = UDim2.new(0.333, -10, 0, 70), CellPadding = UDim2.new(0, 12, 0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
-	for i, o in ipairs(Staff.OFD) do
-		if Staff.Has(s, o[1]) then
-			local c = rnd(mk("Frame", { BackgroundColor3 = C.card2, LayoutOrder = i }, grid), 12)
-			pad(c, 12, 8)
-			txt(c, ("%s · Lv %d"):format(o[3], Staff.Lv(s.off.d[o[1]], now)), 18, C.ink, k.SANS, { TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd })
-			txt(c, o[5], 13, C.green, k.SANS, { Position = UDim2.new(0, 0, 0, 26), Size = UDim2.new(1, 0, 0, 28), TextTruncate = Enum.TextTruncate.AtEnd, RichText = false })
-		end
-	end
-	if heads == 0 then
-		txt(ho, "No heads hired yet. Hire them in the Office.", 16, C.muted, k.SANS, { LayoutOrder = 2 })
-	end
-	btn(ho, "Open Office", C.card2, C.ink, function()
-		k.go("app:" .. Staff.KEY)
-	end, { LayoutOrder = 3 })
-	local ac = card(lr, 2, 0.4, "⚡ Activity")
-	local led = k.ledger or {}
-	for i = 1, math.min(6, #led) do
-		local e = led[i]
-		local ago = now - (e.t or now)
-		local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 30), LayoutOrder = i }, ac)
-		txt(r, tostring(e.d) .. ("  <font color=\"#%s\"><b>%s%s</b></font>"):format(e.a >= 0 and "22c55e" or "ef4444", e.a >= 0 and "+" or "", money(e.a)), 16, C.ink, k.SANS,
-			{ Size = UDim2.new(0.82, 0, 1, 0), TextWrapped = false, TextTruncate = Enum.TextTruncate.AtEnd })
-		txt(r, ago < 60 and "now" or (math.floor(ago / 60) .. "m"), 14, C.muted, k.SANS, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
-	end
-	if #led == 0 then
-		txt(ac, "Cash movements appear here as they happen.", 16, C.muted, k.SANS, { LayoutOrder = 1 })
-	end
-end
--- Classic page: the opt-in button (a small row on top of the Finance page)
-function M.OptIn(body, k)
-	local r = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 0 }, body)
-	UI.BOLD = k.BOLD
-	btn(r, "✨ Try the VANZ.CORP HQ theme", C.green, Color3.fromHex("052e16"), function()
-		k.act("hqdash", "theme", "vanz")
-		k.render()
-	end, { TextSize = 16, Size = UDim2.new(0, 0, 0, 40) })
-end
-return M
-]]></string>
-        </Properties>
-      </Item>
-      <Item class="ModuleScript" referent="57">
-        <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
 -- (web BDQ, BDPOL, BDTG, bdDay, bdVote). Solo listing: AI investors hold the float (web "Solo listing").
@@ -34316,7 +33874,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -35804,7 +35362,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -36826,7 +36384,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="60">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -37213,11 +36771,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="61">
+      <Item class="Folder" referent="60">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="62">
+        <Item class="ModuleScript" referent="61">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -37477,7 +37035,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="63">
+        <Item class="ModuleScript" referent="62">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -37489,7 +37047,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="64">
+        <Item class="ModuleScript" referent="63">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -37845,7 +37403,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="65">
+        <Item class="ModuleScript" referent="64">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -37860,7 +37418,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="66">
+        <Item class="ModuleScript" referent="65">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -38339,7 +37897,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="67">
+        <Item class="ModuleScript" referent="66">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -38368,7 +37926,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="68">
+        <Item class="ModuleScript" referent="67">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -38398,7 +37956,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="69">
+        <Item class="ModuleScript" referent="68">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -38421,7 +37979,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="70">
+        <Item class="ModuleScript" referent="69">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -38684,7 +38242,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="71">
+        <Item class="ModuleScript" referent="70">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -38700,7 +38258,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="71">
         <Properties>
           <string name="Name">LcOps</string>
           <string name="Source"><![CDATA[-- Logistics center operations (web index.html 15495-15700): the activity log (lcLog), staff (LCW, lcHire/lcFire/lcPromote/lcTrain/
@@ -39716,7 +39274,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">LcRacks</string>
           <string name="Source"><![CDATA[-- Rack layout drawn from stock in the walk-in Logistics Center (web lcLayout index.html 15478 + buildRacks parts/logistics.js 407).
@@ -40120,7 +39678,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">LcUI</string>
           <string name="Source"><![CDATA[-- Client-only extra sections of the logistics center (Depot → Center tab): Activity log (web lcLog), Staff (lcHire/lcFire/
@@ -40348,7 +39906,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -40562,7 +40120,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -41198,7 +40756,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -41608,7 +41166,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -42086,7 +41644,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -43632,7 +43190,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -44159,7 +43717,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -44447,7 +44005,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -45041,7 +44599,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">MarsGlobe</string>
           <string name="Source"><![CDATA[-- Mars globe (web parts/mars-globe.js: mgOpen / mgSync / mgHud / mgBar / mgCard / mgFly / mgStorm / mgSun / mgAtmo).
@@ -45499,7 +45057,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -45625,7 +45183,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">MissionCtl</string>
           <string name="Source"><![CDATA[-- Mission control screen (web spOpen / spDraw, index.html ~14390): Overview KPIs and the spaceport table, the Fleet orbit table
@@ -45777,7 +45335,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">MktDev</string>
           <string name="Source"><![CDATA[-- Dev market event (web dvmHtml / data-dev dvgo / dvstop) on the shared market. The handler (Main.server.lua mktdev) checks the
@@ -45817,7 +45375,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -45904,7 +45462,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -45919,7 +45477,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">NpcMkt</string>
           <string name="Source"><![CDATA[-- Player market: NPC buyers for your listings (web index.html "player market: list goods, NPCs buy minute by minute when local
@@ -46420,7 +45978,7 @@ return NM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -47531,7 +47089,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">ObUI</string>
           <string name="Source"><![CDATA[-- Client-only bank sheets (web obTabs2 "an" Analytics with obChart, and "cu" Customers with the obCust detail sheet), shown under the
@@ -47727,7 +47285,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -48597,7 +48155,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -48988,7 +48546,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -49168,7 +48726,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -49900,7 +49458,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="96">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -50861,7 +50419,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="97">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -52733,7 +52291,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="98">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -53091,7 +52649,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="99">
+      <Item class="ModuleScript" referent="98">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -53538,7 +53096,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="100">
+      <Item class="ModuleScript" referent="99">
         <Properties>
           <string name="Name">PresDecor</string>
           <string name="Source"><![CDATA[-- Presidential office decor (web PRES_ITEMS kind "decor", presData items/inv, presBuy, presSpotOk, presAutoPlace, presWallSnap,
@@ -53873,7 +53431,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="101">
+      <Item class="ModuleScript" referent="100">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -54560,7 +54118,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="102">
+      <Item class="ModuleScript" referent="101">
         <Properties>
           <string name="Name">Pulse</string>
           <string name="Source"><![CDATA[-- Shared world pulse across every Roblox server (wave 7): the live strike feed and government announcements.
@@ -54894,7 +54452,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="103">
+      <Item class="ModuleScript" referent="102">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -55241,7 +54799,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="104">
+      <Item class="ModuleScript" referent="103">
         <Properties>
           <string name="Name">Report</string>
           <string name="Source"><![CDATA[-- Weekly empire report (web wrS, wrSeg, wrDay, wrHtml 12368-12392). Rules only; the card is the "📊 Report" tab of the Head
@@ -55504,7 +55062,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="105">
+      <Item class="ModuleScript" referent="104">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -55705,7 +55263,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="106">
+      <Item class="ModuleScript" referent="105">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -56414,7 +55972,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="107">
+      <Item class="ModuleScript" referent="106">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -57113,7 +56671,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="108">
+      <Item class="ModuleScript" referent="107">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -57335,7 +56893,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="109">
+      <Item class="ModuleScript" referent="108">
         <Properties>
           <string name="Name">Royo</string>
           <string name="Source"><![CDATA[-- Royalty offers between players (web royOfferPub / royoListen / royoOpen / royTake / royCancel, Firestore royoffer/{cityId}).
@@ -57557,7 +57115,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="110">
+      <Item class="ModuleScript" referent="109">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -57840,7 +57398,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="111">
+      <Item class="ModuleScript" referent="110">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -57955,7 +57513,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="112">
+      <Item class="ModuleScript" referent="111">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -58711,7 +58269,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="113">
+      <Item class="ModuleScript" referent="112">
         <Properties>
           <string name="Name">ShopPins</string>
           <string name="Source"><![CDATA[-- Other players' shop pins in a city district (web pinsPub 10640 / obPins 10641: each player's placed shops "<city>:<kind>:<lat>:<lon>"
@@ -58841,7 +58399,7 @@ return PN
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="114">
+      <Item class="ModuleScript" referent="113">
         <Properties>
           <string name="Name">ShopPos</string>
           <string name="Source"><![CDATA[-- Map placement of shops (web entities / autoPos 3029 / ensurePositions 3046 / pickSpot / confirmPlace 3747, S.pos).
@@ -59306,7 +58864,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="115">
+      <Item class="ModuleScript" referent="114">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -60131,7 +59689,7 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="116">
+      <Item class="ModuleScript" referent="115">
         <Properties>
           <string name="Name">SmStore</string>
           <string name="Source"><![CDATA[-- Walk-in 3D supermarket and build mode (web parts/supermarket.js: build, bmToggle, palRender, ghost, bmMove, bmClick, bmKey).
@@ -60622,7 +60180,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="117">
+      <Item class="ModuleScript" referent="116">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -60924,7 +60482,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="118">
+      <Item class="ModuleScript" referent="117">
         <Properties>
           <string name="Name">SpaceNet</string>
           <string name="Source"><![CDATA[-- Shared space world across every Roblox server (wave 10). Web systems (index.html):
@@ -61715,7 +61273,7 @@ return N
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="119">
+      <Item class="ModuleScript" referent="118">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -62395,7 +61953,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="120">
+      <Item class="ModuleScript" referent="119">
         <Properties>
           <string name="Name">StockTabs</string>
           <string name="Source"><![CDATA[-- Stocks phone app tab layout (web mktApp 6742: the ph-seg row 📈 Stocks / 🪙 Crypto / ⏳ Futures / 👥 Players / 🚀 My IPO /
@@ -62460,7 +62018,7 @@ return ST
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="121">
+      <Item class="ModuleScript" referent="120">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -63351,7 +62909,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="122">
+      <Item class="ModuleScript" referent="121">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -64197,7 +63755,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="123">
+      <Item class="ModuleScript" referent="122">
         <Properties>
           <string name="Name">TravelUI</string>
           <string name="Source"><![CDATA[-- Travel app pieces kept out of Main.client.lua (lazily required): web rideOptions "🚗 Ride" tab and the full LUX list (luxHtml).
@@ -64266,7 +63824,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="124">
+      <Item class="ModuleScript" referent="123">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -64642,7 +64200,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="125">
+      <Item class="ModuleScript" referent="124">
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
@@ -65289,7 +64847,7 @@ return WW
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="126">
+      <Item class="ModuleScript" referent="125">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -66007,7 +65565,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="127">
+      <Item class="ModuleScript" referent="126">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -66881,7 +66439,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="128">
+      <Item class="ModuleScript" referent="127">
         <Properties>
           <string name="Name">Weekly</string>
           <string name="Source"><![CDATA[-- Shared weekly auction house and world-event leaderboard across every Roblox server (wave 10). Web systems (index.html):
@@ -67465,7 +67023,7 @@ return W
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="129">
+      <Item class="ModuleScript" referent="128">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -67576,7 +67134,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="130">
+      <Item class="ModuleScript" referent="129">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -68241,7 +67799,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="131">
+      <Item class="ModuleScript" referent="130">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -68433,11 +67991,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="132">
+  <Item class="ServerScriptService" referent="131">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="133">
+    <Item class="Script" referent="132">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -68882,7 +68440,6 @@ end
 
 require(Shared:WaitForChild("Sites")).Install(handlers) -- shop, land and logistics-center handlers (Shared/Sites.lua)
 require(Shared:WaitForChild("DevKit")).Install(handlers, { isDev = function(p) return Economy.IsDev(p) end }) -- dev test kit (Studio checks)
-require(Shared:WaitForChild("HQDash")).Install(handlers, { isDev = function(p) return Economy.IsDev(p) end }) -- opt-in HQ theme + HQ rename
 require(Shared:WaitForChild("Death")).Install(handlers, { newState = newState, save = save, isDev = function(p) return Economy.IsDev(p) end })
 -- sound settings: m = sound effects off, mu = music off
 function handlers.snd(player, s, k)
@@ -72307,7 +71864,7 @@ require(Shared:WaitForChild("ShopPins")).Roblox(states) -- other players' shop p
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="134">
+    <Item class="ModuleScript" referent="133">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -72852,15 +72409,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="135">
+  <Item class="StarterPlayer" referent="134">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="136">
+    <Item class="StarterPlayerScripts" referent="135">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="137">
+      <Item class="LocalScript" referent="136">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -78518,11 +78075,7 @@ function renderDesk()
 		bdPage(deskBody)
 	elseif deskPage == "fin" or deskPage == "biz" then
 		local d = finData()
-		if deskPage == "fin" and require(Shared:WaitForChild("HQDash")).On(state) then
-			-- opt-in VANZ.CORP HQ theme (Shared/HQDash.lua); Classic stays the default
-			require(Shared:WaitForChild("HQDash")).Page(deskBody, { state = state, act = act, render = render, money = money, nw = netWorth(), d = d, hist = deskHist, news = newsLog, ledger = deskLedger, go = openBizDash, coName = coName, SANS = SANS, BOLD = BOLD })
-		elseif deskPage == "fin" then
-			require(Shared:WaitForChild("HQDash")).OptIn(deskBody, { act = act, render = render, BOLD = BOLD })
+		if deskPage == "fin" then
 			finPage(deskBody, d)
 		else
 			bizPage(deskBody, d)
@@ -80178,12 +79731,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="138">
+  <Item class="Workspace" referent="137">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="139">
+    <Item class="Part" referent="138">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -80210,7 +79763,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="140">
+    <Item class="SpawnLocation" referent="139">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
