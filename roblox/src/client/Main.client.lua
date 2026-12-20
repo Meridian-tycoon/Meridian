@@ -6714,6 +6714,12 @@ local function leaveStreets()
 	dist = Config.GlobeRadius * 1.5
 	focusCity(i)
 end
+require(Shared:WaitForChild("ShopPos")).Enter = function(i) -- "📍 Place on map" from another city flies to its street view
+	if street and street.city ~= i then
+		leaveStreets()
+	end
+	enterStreets(i)
+end
 backPill = corner(make("TextButton", {
 	Text = "",
 	Font = BOLD,
