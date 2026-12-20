@@ -546,7 +546,7 @@ function G.Client(ctx)
 			if tc and fc then
 				for _, slot in ipairs(flights) do
 					if not slot.busy then
-						slot.busy, slot.a, slot.b, slot.t0, slot.icpt = true, G.Unit(fc.lat, fc.lon), G.Unit(tc.lat, tc.lon), os.clock(), f.icpt
+						slot.busy, slot.a, slot.e, slot.t0, slot.icpt = true, G.Unit(fc.lat, fc.lon), G.Unit(tc.lat, tc.lon), os.clock(), f.icpt
 						table.insert(live, slot)
 						break
 					end
@@ -579,12 +579,12 @@ function G.Client(ctx)
 				elseif t >= stop then -- burst: interception (yellow puff mid-air) or impact
 					local k = (t - stop) / 0.25
 					f.p.Transparency = 1
-					f.b.Position = C + G.Arc(f.a, f.b, stop, R)
+					f.b.Position = C + G.Arc(f.a, f.e, stop, R)
 					f.b.Size = Vector3.one * (1 + 5 * k)
 					f.b.Color = f.icpt and Color3.fromRGB(255, 230, 120) or Color3.fromRGB(255, 90, 40)
 					f.b.Transparency = 0.2 + 0.8 * k
 				else
-					f.p.Position, f.p.Transparency = C + G.Arc(f.a, f.b, t, R), 0
+					f.p.Position, f.p.Transparency = C + G.Arc(f.a, f.e, t, R), 0
 				end
 			end
 			-- troop marches (web troopFly): dots along a low arc, staggered
