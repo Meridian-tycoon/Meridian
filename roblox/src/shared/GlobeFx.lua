@@ -436,7 +436,18 @@ function G.Client(ctx)
 		trails[i] = tr
 	end
 	-- the God's Scythe (wave 15 orbit view): a dark body with a spinning cyan ring, hidden until G.ScyAt says it is up
-	local tripM = part(Color3.fromRGB(110, 231, 200), Vector3.new(0.7, 0.7, 0.7)) -- web trip marker (tripPos), one pooled part
+	local tripM = part(Color3.fromRGB(110, 231, 200), Vector3.new(2.2, 2.2, 2.2)) -- web trip marker (tripPos), one pooled part
+	tripM.Material = Enum.Material.Neon -- glowing and big enough to spot at the normal globe zoom (Mark 12-20: 0.7 was invisible)
+	local tripL = Instance.new("BillboardGui")
+	tripL.Size, tripL.StudsOffset, tripL.AlwaysOnTop, tripL.LightInfluence, tripL.Enabled = UDim2.fromOffset(84, 22), Vector3.new(0, 2.4, 0), true, 0, false
+	tripL.Adornee, tripL.Parent = tripM, tripM
+	do
+		local l = Instance.new("TextLabel")
+		l.Size, l.BackgroundColor3, l.TextColor3, l.Font, l.TextSize, l.Text = UDim2.fromScale(1, 1), Color3.fromRGB(15, 118, 110), Color3.new(1, 1, 1), Enum.Font.GothamBold, 12, "✈ You"
+		l.Parent = tripL
+		local cr = Instance.new("UICorner")
+		cr.CornerRadius, cr.Parent = UDim.new(1, 0), l
+	end
 	local scyM = { b = part(Color3.fromRGB(30, 41, 59), Vector3.new(0.9, 0.5, 0.5), Enum.PartType.Block), r = part(Color3.fromRGB(103, 232, 249), Vector3.new(0.08, 1.6, 1.6), Enum.PartType.Cylinder), at = nil }
 	scyM.b.Material = Enum.Material.Metal
 	-- interception rings (wave 15): pooled flat blue rings with a pooled "🛡 INTERCEPTED" label
@@ -729,10 +740,10 @@ function G.Client(ctx)
 				local tp = G.TripPos(Data, s, os.time())
 				if tp then
 					local a, b = G.Unit(tp.a[1], tp.a[2]), G.Unit(tp.b[1], tp.b[2])
-					tripM.Position = C + G.Arc(a, b, tp.u, R).Unit * (R + 0.5)
-					tripM.Transparency = 0
+					tripM.Position = C + G.Arc(a, b, tp.u, R).Unit * (R + 1.2)
+					tripM.Transparency, tripL.Enabled = 0, true
 				else
-					tripM.Transparency = 1
+					tripM.Transparency, tripL.Enabled = 1, false
 				end
 			end
 			-- helicopter shuttles from each rig to its nearest habitable city (hub cached per rig for 60 s)
