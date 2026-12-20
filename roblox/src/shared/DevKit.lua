@@ -4,6 +4,7 @@
 --   "cash", n  add n cash (1 .. 1e14)
 --   "depot", ci  stock city ci's depot with 10 orbital launches, 5000 fuel and 40000 helium-3 ore (Mars crew ship, Command Station)
 --   "land"     land a Mars crew ship that is on its way now
+--   "wpn", k   add 5 of weapon k to the army stock (weapon tests, strikes)
 --   "tech"     mark every research step done (Data.Tech), government-only ones too
 -- Client side: LocalPlayer attribute OpenApp = "desk:<tab>" | "galaxy" | "mars" (Main.client.lua test hook).
 local Data = require(script.Parent:WaitForChild("GameData"))
@@ -48,6 +49,14 @@ function M.Install(handlers, ctx)
 			end
 			m.ship.eta = os.time()
 			return true, "Dev: crew ship lands at the next tick"
+		elseif a == "wpn" then
+			local Army = require(script.Parent:WaitForChild("Army"))
+			if type(n) ~= "string" or not Army.W[n] then
+				return false, "Pick a weapon"
+			end
+			local m = Army.M(s)
+			m.wpn[n] = (m.wpn[n] or 0) + 5
+			return true, "Dev: +5 " .. Army.W[n].n
 		elseif a == "tech" then
 			s.tech = s.tech or {}
 			local c = 0
