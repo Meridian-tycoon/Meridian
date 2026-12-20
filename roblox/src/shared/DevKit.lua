@@ -2,7 +2,7 @@
 -- handlers.devkit(player, s, a, n):
 --   "rp", n    add n research points (1 .. 1e7)
 --   "cash", n  add n cash (1 .. 1e14)
---   "depot", ci  stock city ci's depot with 10 orbital launches and 5000 fuel (Mars crew ship test)
+--   "depot", ci  stock city ci's depot with 10 orbital launches, 5000 fuel and 40000 helium-3 ore (Mars crew ship, Command Station)
 --   "land"     land a Mars crew ship that is on its way now
 --   "tech"     mark every research step done (Data.Tech), government-only ones too
 -- Client side: LocalPlayer attribute OpenApp = "desk:<tab>" | "galaxy" | "mars" (Main.client.lua test hook).
@@ -39,6 +39,7 @@ function M.Install(handlers, ctx)
 			s.inv[tostring(ci)] = inv
 			inv.launches = (inv.launches or 0) + 10
 			inv.fuel = (inv.fuel or 0) + 5000
+			inv.he3 = (inv.he3 or 0) + 40000 -- depot ores count as colony ore (Deep.lua D.Ore / D.ICSDEP)
 			return true, "Dev: depot stocked"
 		elseif a == "land" then
 			local m = type(s.mb) == "table" and s.mb
