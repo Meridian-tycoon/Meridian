@@ -16,11 +16,22 @@ function M.Clean(n)
 	end
 	n = n:gsub("[%c<>\"'`&\\]", ""):gsub("%s+", " ")
 	n = n:match("^%s*(.-)%s*$") or ""
-	return n:sub(1, M.MAXN)
+	return M.Cut(n)
+end
+-- cut to MAXN characters (UTF-8 safe); invalid UTF-8 becomes ""
+function M.Cut(n)
+	local len = utf8.len(n)
+	if not len then
+		return ""
+	end
+	if len > M.MAXN then
+		n = n:sub(1, utf8.offset(n, M.MAXN + 1) - 1)
+	end
+	return n
 end
 -- why a rename is refused (nil = allowed); the filter runs after this
 function M.Why(s, n, now, dev)
-	if #n < M.MINN then
+	if (utf8.len(n) or 0) < M.MINN then
 		return ("Give your HQ a name (%d-%d letters)"):format(M.MINN, M.MAXN)
 	end
 	local t = tonumber(s.hqnT) or 0
@@ -271,8 +282,8 @@ function M.Page(body, k)
 			BackgroundColor3 = C.card2, Size = UDim2.new(0.5, 0, 1, 0), LayoutOrder = 1 }, rr), 12)
 		pad(box, 14, 0)
 		box:GetPropertyChangedSignal("Text"):Connect(function()
-			if #box.Text > M.MAXN then
-				box.Text = box.Text:sub(1, M.MAXN)
+			if (utf8.len(box.Text) or 0) > M.MAXN then
+				box.Text = M.Cut(box.Text)
 			end
 		end)
 		btn(rr, "Save name", C.green, Color3.fromHex("052e16"), function()
