@@ -147,7 +147,7 @@ function BP.Sync(s)
 	return true
 end
 
--- The offer bar under the top bar: base name, "🗺 Visit base" (or why you can't) and ✕. Built once, then reused.
+-- The offer bar under the top bar: base name, "🗺 Visit base" (or why you can't) and ×. Built once, then reused.
 local function offerUI()
 	if st.offer then
 		return st.offer
@@ -176,7 +176,7 @@ local function offerUI()
 	}, f)
 	new("UICorner", { CornerRadius = UDim.new(0, 20) }, go)
 	local x = new("TextButton", {
-		BackgroundTransparency = 1, TextColor3 = T.muted or hex("94a3a0"), Font = Enum.Font.GothamBold, TextSize = 16, Text = "✕",
+		BackgroundTransparency = 1, TextColor3 = T.muted or hex("94a3a0"), Font = Enum.Font.GothamBold, TextSize = 16, Text = "×",
 		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 6), Size = UDim2.fromOffset(32, 28), ZIndex = 21,
 	}, f)
 	go.Activated:Connect(function()

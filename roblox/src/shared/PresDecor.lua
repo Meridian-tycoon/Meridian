@@ -310,7 +310,7 @@ function P.Mount(ctx)
 		mk("UICorner", { CornerRadius = UDim.new(0, 14) }, panel)
 		mk("UISizeConstraint", { MaxSize = Vector2.new(400, 640) }, panel)
 		lbl(panel, "  🏛 PRESIDENTIAL DECOR", 15, "f1f5f9", 0).Size = UDim2.new(1, -60, 0, 36)
-		local x = btn(panel, "✕", "334155", function()
+		local x = btn(panel, "×", "334155", function()
 			panel:Destroy()
 			panel = nil
 		end)

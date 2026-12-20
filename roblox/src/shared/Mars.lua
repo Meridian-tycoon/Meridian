@@ -17,14 +17,14 @@ M.C = { max = 500, refund = 0.5, ship = { cash = 2e9, ln = 4, fuel = 2000, days 
 M.UP = { max = 12, mul = 3, eff = 0.5 }
 M.ORDER = { "hab", "oxy", "food", "green", "ice", "solar", "lander", "mast", "rover", "lab" }
 M.K = {
-	hab = { "Habitat dome", "🫧", 2e11, "Pressurised glass dome where colonists live" },
+	hab = { "Habitat dome", "🏠", 2e11, "Pressurised glass dome where colonists live" },
 	lander = { "Lander pad", "🚀", 1.5e11, "+10% colony income each (up to 5)" },
 	green = { "Greenhouse dome", "🌱", 3e11, "Feeds 2 habitats" },
 	solar = { "Solar array", "🔆", 1e11, "Powers 4 factories, drills, greenhouses, labs or rover garages" },
 	ice = { "Ice drill", "🧊", 2.5e11, "Water for 2 habitats" },
 	lab = { "Research station", "🔬", 4e11, "Terraforming funding costs 5% less each (up to 25%)" },
 	mast = { "Comms mast", "📡", 1.2e11, "+10% colony income each (up to 3)" },
-	oxy = { "Oxygen factory", "🫁", 3e11, "Air for 2 habitats" },
+	oxy = { "Oxygen factory", "💨", 3e11, "Air for 2 habitats" },
 	food = { "Food factory", "🥫", 2.5e11, "Feeds 2 habitats" },
 	rover = { "Rover garage", "🛞", 1.8e11, "+$200M a day each (needs power)" },
 }
