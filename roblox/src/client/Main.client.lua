@@ -935,6 +935,12 @@ shopRows = function(parent, filterCity, order)
 			pill(br, x.nostaff and "Hire staff" or "Let staff go", x.nostaff and "solid" or "chip", function()
 				act("staff", x.id)
 			end)
+			if x.k == "smkt" then -- the store menu lives on the city's Supermarket tab
+				pill(br, "🛒 Manage supermarket", "solid", function()
+					cityTab = "Supermarket"
+					render()
+				end)
+			end
 			if x.nostaff and not Retail.TENANT[x.k] then
 				text(r, "No staff: opens (up to 60%) only while you are in this city. Wages 25%.", 12, T.bad, SANS, 6)
 			end
@@ -1090,12 +1096,6 @@ local function shopPage(parent, ci)
 		end
 	end
 	local nShops = shopRows(parent, ci, 1)
-	if Supermarket.Lv(state, ci) > 0 then -- the store itself lives on its own Supermarket tab (Mark: keep Business uncluttered)
-		pill(buttonRow(parent, 150), "🛒 Manage your supermarket · Supermarket tab", "solid", function()
-			cityTab = "Supermarket"
-			render()
-		end)
-	end
 	do
 		local RE = RealEstate
 		section(parent, "Real estate developments", 170)
