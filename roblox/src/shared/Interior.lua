@@ -309,6 +309,11 @@ function I.Enter(key, s)
 	Lighting.Brightness = 2
 	Lighting.ClockTime = 12
 	Lighting.FogEnd = 100000
+	if key == "sm" then -- open-roof store with a pale marble floor: noon sun at full brightness + bloom washed it out to white
+		Lighting.Brightness = 0.7
+		Lighting.Ambient = Color3.fromRGB(120, 120, 125)
+		Lighting.OutdoorAmbient = Color3.fromRGB(130, 130, 135)
+	end
 	plr.CameraMaxZoomDistance = 14
 	plr.CameraMinZoomDistance = 0.5
 	hrp.AssemblyLinearVelocity = Vector3.zero

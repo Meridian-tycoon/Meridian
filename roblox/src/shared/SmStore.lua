@@ -97,7 +97,7 @@ function S.Build(s, ci, origin)
 	local lo = low()
 	local m = Instance.new("Model")
 	m.Name = "MeridiaInterior_Sm"
-	part(m, Vector3.new(w * S.SC, 1, d * S.SC), CFrame.new(origin + Vector3.new(0, -0.5, 0)), "e7e5e4", { mat = Enum.Material.Marble })
+	part(m, Vector3.new(w * S.SC, 1, d * S.SC), CFrame.new(origin + Vector3.new(0, -0.5, 0)), "cfccc8", { mat = Enum.Material.Marble })
 	part(m, Vector3.new((w + 30) * S.SC, 1, 12 * S.SC), CFrame.new(origin + Vector3.new(0, -0.6, (hd + 6) * S.SC)), "9ca3af", { mat = Enum.Material.Concrete })
 	local WH, WC = 3.6, "f5efe3"
 	part(m, Vector3.new(w * S.SC, WH * S.SC, 0.2 * S.SC), at(origin, 0, WH / 2, -hd), WC)
