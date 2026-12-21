@@ -10,10 +10,11 @@ local UIS = game:GetService("UserInputService")
 local Shared = script.Parent
 local SM = require(Shared:WaitForChild("Supermarket"))
 local Data = require(Shared:WaitForChild("GameData"))
+local Look = require(Shared:WaitForChild("SmLook"))
 
 local S = {}
 S.SC = 3.5 -- studs per metre (as the presidential office)
-local W = { ci = nil, model = nil, fx = nil, conns = {}, bm = nil, panel = nil, sig = "" }
+local W = { ci = nil, model = nil, fx = nil, conns = {}, bm = nil, panel = nil, sig = "", day = 0 }
 
 local function low()
 	local ok, q = pcall(function()
@@ -37,50 +38,38 @@ local function part(parent, size, pos, col, o)
 	p.Parent = parent
 	return p
 end
-local function label(p, txt, h)
-	local bb = Instance.new("BillboardGui")
-	bb.Size, bb.StudsOffset, bb.MaxDistance, bb.AlwaysOnTop = UDim2.fromOffset(150, 34), Vector3.new(0, h, 0), 45, false
-	local t = Instance.new("TextLabel")
-	t.Size, t.BackgroundTransparency, t.Text, t.TextScaled, t.Font = UDim2.fromScale(1, 1), 1, txt, true, Enum.Font.GothamBold
-	t.TextColor3, t.TextStrokeTransparency = Color3.new(1, 1, 1), 0.3
-	t.Parent = bb
-	bb.Adornee, bb.Parent = p, p
-end
 -- world CFrame of a floor point (metres from the store centre)
 local function at(origin, x, y, z, r)
 	return CFrame.new(origin + Vector3.new(x * S.SC, y * S.SC, z * S.SC)) * CFrame.Angles(0, -(r or 0) * math.pi / 2, 0)
 end
-local function goodCol(g)
-	local h = 0
-	for i = 1, #g do
-		h = (h * 31 + g:byte(i)) % 360
-	end
-	return Color3.fromHSV(h / 360, 0.65, 0.9):ToHex()
-end
 
 -- one fixture (web drawFx, simplified): body by kind, slot goods on top, a name tag; the hit box carries the fixture id
-function S.DrawFx(parent, origin, f, lo)
+local function gname(g)
+	return Data.Goods[g] and Data.Goods[g].name or g
+end
+function S.DrawFx(parent, origin, f, lo, t, cap)
 	local d = SM.FX[f.k]
 	if not d then
 		return
 	end
-	local h = f.k == "freezer" and 0.9 or f.k == "endcap" and 1.2 or f.k == "produce" and 0.85 or 1.8
-	local body = part(parent, Vector3.new(d.w * S.SC, h * S.SC, d.d * S.SC), at(origin, f.x, h / 2, f.z, f.r), KC[f.k], { q = true, tr = f.k == "fridge" and 0.15 or 0 })
+	local h = f.k == "freezer" and 0.9 or f.k == "endcap" and 1.9 or f.k == "produce" and 0.85 or 2.1
+	-- hit box: build mode picks it, players bump into it; drawn only on low graphics
+	local body = part(parent, Vector3.new(d.w * S.SC, h * S.SC, d.d * S.SC), at(origin, f.x, h / 2, f.z, f.r), KC[f.k], { q = true, tr = lo and 0 or 1 })
 	body.Name = "Fx"
 	body:SetAttribute("fx", f.i)
 	if lo then
 		return body
 	end
-	local names = {}
-	for j, g in ipairs(f.g or {}) do
-		if g then
-			table.insert(names, Data.Goods[g] and Data.Goods[g].name or g)
-			local n = #f.g
-			local off = (j - (n + 1) / 2) * (d.d / n)
-			part(parent, Vector3.new(d.w * 0.8 * S.SC, 0.18 * S.SC, d.d / n * 0.8 * S.SC), at(origin, f.x, h + 0.09, f.z, f.r) * CFrame.new(0, 0, off * S.SC), goodCol(g), { ghost = true })
+	cap = math.max(1, cap or 1)
+	local function fr(g)
+		if not g then
+			return 0
 		end
+		local r = math.min(1, ((t and t.sh and t.sh[g]) or 0) / cap)
+		return r <= 0 and 0 or math.max(0.1, math.floor(r * 8 + 0.5) / 8)
 	end
-	label(body, d.ic .. " " .. (#names > 0 and table.concat(names, " · ") or "empty"), h * S.SC / 2 + 1.4)
+	local promo = t and (tonumber(t.pu) or 0) > (W.day or 0)
+	Look.Fixture(parent, at(origin, f.x, 0, f.z, f.r), f, d, t, fr, gname, promo)
 	return body
 end
 
@@ -97,50 +86,11 @@ function S.Build(s, ci, origin)
 	local lo = low()
 	local m = Instance.new("Model")
 	m.Name = "MeridiaInterior_Sm"
-	part(m, Vector3.new(w * S.SC, 1, d * S.SC), CFrame.new(origin + Vector3.new(0, -0.5, 0)), "cfccc8", { mat = Enum.Material.Marble })
-	part(m, Vector3.new((w + 30) * S.SC, 1, 12 * S.SC), CFrame.new(origin + Vector3.new(0, -0.6, (hd + 6) * S.SC)), "9ca3af", { mat = Enum.Material.Concrete })
-	local WH, WC = 3.6, "f5efe3"
-	part(m, Vector3.new(w * S.SC, WH * S.SC, 0.2 * S.SC), at(origin, 0, WH / 2, -hd), WC)
-	part(m, Vector3.new(0.2 * S.SC, WH * S.SC, d * S.SC), at(origin, -hw, WH / 2, 0), WC)
-	part(m, Vector3.new(0.2 * S.SC, WH * S.SC, d * S.SC), at(origin, hw, WH / 2, 0), WC)
-	part(m, Vector3.new(w * S.SC, 0.22 * S.SC, 0.24 * S.SC), at(origin, 0, 2.4, -hd + 0.02), "0f766e", { ghost = true })
-	local sw = (w - 3) / 2
-	for _, sd in ipairs({ -1, 1 }) do -- front: low wall + glass on both sides of a 3 m door
-		local cx = sd * (1.5 + sw / 2)
-		part(m, Vector3.new(sw * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, cx, 0.3, hd), WC)
-		part(m, Vector3.new(sw * S.SC, 2.4 * S.SC, 0.05 * S.SC), at(origin, cx, 1.8, hd), "bfdbfe", { tr = 0.6, mat = Enum.Material.Glass })
-		part(m, Vector3.new(sw * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, cx, 3.3, hd), WC)
-	end
-	part(m, Vector3.new(3 * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, 0, 3.3, hd), WC)
-	local sign = part(m, Vector3.new(6.4 * S.SC, 1.3 * S.SC, 0.12 * S.SC), at(origin, 0, 4.05, hd + 0.16), "14532d")
-	if not lo then
-		label(sign, "🛒 " .. SM.TIER[tier].n:upper(), 1)
-	end
-	-- checkout strip (web smZones front, zc = hd - 3): the yellow line and one lane per cashier, split around a 3 m walkway
-	part(m, Vector3.new((w - 0.4) * S.SC, 0.05, 0.08 * S.SC), at(origin, 0, 0.005, hd - 4.2), "fbbf24", { ghost = true })
-	local nc = math.clamp(math.floor(tonumber(t.st and t.st.cash) or 0), 0, 12)
-	local per = math.max(1, math.floor((hw - 2.3) / 1.6))
-	for i = 0, math.min(nc, per * 2) - 1 do
-		local sd = i % 2 == 1 and 1 or -1
-		local x = sd * (1.5 + 0.8 + math.floor(i / 2) * 1.6)
-		part(m, Vector3.new(0.7 * S.SC, 0.9 * S.SC, 1.7 * S.SC), at(origin, x, 0.45, hd - 3), "334155")
-		part(m, Vector3.new(0.72 * S.SC, 0.05 * S.SC, 1.72 * S.SC), at(origin, x, 0.92, hd - 3), "111827", { ghost = true })
-	end
-	-- back counters of bought add-ons and the PC corner (web smZones rectangles)
-	local Z = SM.Zones(t)
-	local cols = { "d97706", "be123c", "0369a1", "475569" }
-	for i, r in ipairs(Z.z) do
-		local cx, cz = (r[1] + r[2]) / 2, (r[3] + r[4]) / 2
-		local c = part(m, Vector3.new((r[2] - r[1]) * S.SC * 0.9, 0.95 * S.SC, (r[4] - r[3]) * S.SC * 0.6), at(origin, cx, 0.475, cz), i == #Z.z and cols[4] or cols[i] or "d97706")
-		if not lo and i == #Z.z then
-			label(c, "🖥 Office PC", 2)
-		end
-	end
-	if not lo then
-		local lt = Instance.new("PointLight")
-		lt.Range, lt.Brightness = math.max(w, d) * S.SC, 0.6
-		lt.Parent = part(m, Vector3.new(1, 1, 1), at(origin, 0, 3.4, 0), "ffffff", { ghost = true, tr = 1 })
-	end
+	local brand = tostring(s.name or s.co or "Meridian"):upper():sub(1, 18)
+	local cityName = (Data.Cities and Data.Cities[tonumber(ci) or 0] and Data.Cities[tonumber(ci) or 0].name) or ""
+	W.day = tonumber(s.hrs) or 0
+	Look.Room(m, origin, { w = w, d = d, tn = SM.TIER[tier].n, brand = brand, city = cityName, add = t.add or {},
+		nc = math.clamp(math.floor(tonumber(t.st and t.st.cash) or 0), 0, 12), promo = (tonumber(t.pu) or 0) > W.day, hi = not lo })
 	W.fx = Instance.new("Folder")
 	W.fx.Name = "Fixtures"
 	W.fx.Parent = m
@@ -173,10 +123,15 @@ function S.Fixtures(s, ci, origin)
 	end
 	W.fx:ClearAllChildren()
 	local lo = low()
+	local okc, cap = pcall(SM.Cap, s, ci, t)
+	cap = okc and tonumber(cap) or 1
 	for _, f in ipairs(type(t.lay) == "table" and t.lay or {}) do
 		if type(f) == "table" and tonumber(f.x) and tonumber(f.z) then
-			pcall(S.DrawFx, W.fx, origin, f, lo)
+			pcall(S.DrawFx, W.fx, origin, f, lo, t, cap)
 		end
+	end
+	if not lo then
+		pcall(Look.AisleSigns, W.fx, origin, type(t.lay) == "table" and t.lay or {}, at, gname)
 	end
 	W.sig = sig(t)
 end

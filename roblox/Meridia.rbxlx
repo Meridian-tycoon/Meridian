@@ -60337,6 +60337,663 @@ return Sites
       </Item>
       <Item class="ModuleScript" referent="116">
         <Properties>
+          <string name="Name">SmLook</string>
+          <string name="Source"><![CDATA[-- Supermarket interior look, ported from web parts/supermarket.js (build, drawFx0, checkout, cartParts) so the Roblox store looks like
+-- the web one: warm white walls with dark skirting and a teal band, section-coloured wall panels with stripes and banners (PRODUCE, DAIRY,
+-- HOUSEHOLD, BAKERY, FROZEN, DELI), coloured aisle runners, welcome mat, potted plants, flower stand, window mullions, sliding doors, the
+-- green brand sign, ceiling troffers and security domes, checkout lanes (green top, belt, scanner, card reader, numbered lane pole),
+-- trolley corral, ATM, hanging aisle signs, bakery / deli / freezer back counters, office PC corner, bunting, hanging promo signs, flyer
+-- posters, wet-floor sign, and detailed fixtures (shelves with 4 levels of goods in their web pack colours, glass-door fridges, freezer
+-- chests, red stepped end-caps, wooden produce crates) with slot signs. Client only; parts are anchored and mostly non-colliding.
+-- Coordinates are metres from the store centre like the web; y is the bottom of a box (web bx). SC studs per metre.
+local L = {}
+L.SC = 3.5
+local SC = L.SC
+local PI = math.pi
+
+-- web GC (pack colour, text colour) and PT (product shape) per good
+L.GC = {
+	softdrinks = { "dc2626", "fde047" }, water = { "0ea5e9", "ffffff" }, juice = { "f97316", "fef08a" }, wine = { "7f1d1d", "fde68a" },
+	canned = { "15803d", "ffffff" }, cbeans = { "ea580c", "ffffff" }, ccorn = { "eab308", "14532d" }, cmeat = { "9f1239", "ffffff" },
+	cbeef = { "7c2d12", "ffffff" }, soup = { "b91c1c", "ffffff" }, pasta = { "1d4ed8", "fde047" }, rice = { "f5f5f4", "b91c1c" },
+	flour = { "fafaf9", "1e3a8a" }, sugar = { "e0f2fe", "0c4a6e" }, salt = { "1e40af", "ffffff" }, coffee = { "3f2a1d", "fbbf24" },
+	snacks = { "facc15", "b91c1c" }, eggs = { "d6c7a1", "78350f" }, milk = { "eff6ff", "1d4ed8" }, cheese = { "fde047", "7c2d12" },
+	butter = { "fef3c7", "b45309" }, yoghurt = { "fdf2f8", "be185d" }, beef = { "7f1d1d", "ffffff" }, pork = { "f9a8d4", "831843" },
+	chicken = { "fde68a", "7c2d12" }, burgers = { "991b1b", "fde047" }, bread = { "d97706", "ffffff" }, fruit = { "16a34a", "ffffff" },
+	veg = { "65a30d", "ffffff" }, detergent = { "7c3aed", "ffffff" }, tpaper = { "f8fafc", "0369a1" }, soap = { "ec4899", "ffffff" },
+	paper = { "f1f5f9", "334155" }, clothes = { "475569", "ffffff" }, batteries = { "111827", "facc15" },
+}
+local PT = {
+	softdrinks = "bot", water = "bot", juice = "crt", wine = "wine", canned = "can", cbeans = "can", ccorn = "can", cmeat = "can", cbeef = "can",
+	soup = "can", pasta = "pbx", rice = "bag", flour = "bag", sugar = "bag", coffee = "bag", salt = "salt", snacks = "chip", eggs = "egg",
+	milk = "jug", cheese = "chz", butter = "but", yoghurt = "yog", beef = "tray", pork = "tray", chicken = "tray", burgers = "tray",
+	bread = "loaf", fruit = "pile", veg = "pile", detergent = "det", tpaper = "tp", soap = "soap", paper = "ream", clothes = "clo", batteries = "bat",
+}
+-- product footprint width and height (web FP widths, prod() heights)
+local PH = { bot = { 0.09, 0.27 }, wine = { 0.085, 0.33 }, crt = { 0.09, 0.21 }, can = { 0.085, 0.22 }, pbx = { 0.13, 0.19 }, bag = { 0.13, 0.21 },
+	salt = { 0.09, 0.13 }, chip = { 0.17, 0.21 }, egg = { 0.17, 0.13 }, jug = { 0.115, 0.22 }, chz = { 0.2, 0.14 }, but = { 0.12, 0.09 },
+	yog = { 0.1, 0.07 }, tray = { 0.22, 0.1 }, loaf = { 0.13, 0.12 }, pile = { 0.2, 0.15 }, det = { 0.16, 0.25 }, tp = { 0.22, 0.2 },
+	soap = { 0.1, 0.08 }, ream = { 0.23, 0.17 }, clo = { 0.3, 0.16 }, bat = { 0.1, 0.13 }, box = { 0.12, 0.15 } }
+local VIV = { "e53935", "fb8c00", "fdd835", "43a047", "00acc1", "1e88e5", "8e24aa", "d81b60" }
+L.VIV = VIV
+
+local MAT = { m = Enum.Material.Metal, g = Enum.Material.Glass, e = Enum.Material.Neon, f = Enum.Material.Glass, b = Enum.Material.Fabric, w = Enum.Material.Wood }
+-- box: size (sx, sy, sz) metres, bottom-centre at (x, y, z) in the frame cf (studs, rotation)
+local function bx(par, cf, sx, sy, sz, col, x, y, z, k, rot)
+	local p = Instance.new("Part")
+	p.Anchored, p.CanTouch, p.CanCollide, p.CanQuery, p.CastShadow = true, false, false, false, false
+	p.TopSurface, p.BottomSurface = Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	p.Material = (k and MAT[k]) or Enum.Material.SmoothPlastic
+	p.Color = Color3.fromHex(col)
+	if k == "g" then
+		p.Transparency = 0.65
+	elseif k == "f" then
+		p.Transparency = 0.8
+	end
+	p.Size = Vector3.new(math.max(sx * SC, 0.02), math.max(sy * SC, 0.02), math.max(sz * SC, 0.02))
+	p.CFrame = cf * CFrame.new(x * SC, (y + sy / 2) * SC, z * SC) * (rot or CFrame.identity)
+	p.Parent = par
+	return p
+end
+L.bx = bx
+-- cylinder standing up (web cy: radius, height, bottom y)
+local function cy(par, cf, r, h, col, x, y, z, k, rot)
+	local p = bx(par, cf, h, r * 2, r * 2, col, x, y, z, k)
+	p.Shape = Enum.PartType.Cylinder
+	p.CFrame = cf * CFrame.new(x * SC, (y + h / 2) * SC, z * SC) * (rot or CFrame.identity) * CFrame.Angles(0, 0, PI / 2)
+	return p
+end
+local function sp(par, cf, r, col, x, y, z)
+	local p = bx(par, cf, r * 2, r * 2, r * 2, col, x, y - r, z)
+	p.Shape = Enum.PartType.Ball
+	return p
+end
+-- sign: a flat panel with text, facing +z of its frame (web sg plane), two = text on both sides
+local function sg(par, cf, lines, w, h, x, y, z, ry, bg, fg, two)
+	local p = bx(par, cf * CFrame.new(x * SC, 0, z * SC) * CFrame.Angles(0, ry or 0, 0), w, h, 0.02, bg or "14532d", 0, y - h / 2, 0)
+	for i, face in ipairs(two and { Enum.NormalId.Back, Enum.NormalId.Front } or { Enum.NormalId.Back }) do
+		local g = Instance.new("SurfaceGui")
+		g.Face, g.SizingMode, g.PixelsPerStud, g.LightInfluence = face, Enum.SurfaceGuiSizingMode.PixelsPerStud, 40, 0
+		local fr = Instance.new("Frame")
+		fr.Size, fr.BackgroundColor3, fr.BorderSizePixel = UDim2.fromScale(1, 1), Color3.fromHex(bg or "14532d"), 0
+		fr.Parent = g
+		local st = Instance.new("UIStroke")
+		st.Color, st.Transparency, st.Thickness = Color3.new(1, 1, 1), 0.65, 3
+		st.Parent = fr
+		local n = #lines
+		for j, t in ipairs(lines) do
+			local tl = Instance.new("TextLabel")
+			tl.BackgroundTransparency, tl.TextScaled, tl.Font, tl.Text = 1, true, j == 1 and Enum.Font.GothamBlack or Enum.Font.GothamMedium, t
+			tl.TextColor3 = Color3.fromHex(fg or "ffffff")
+			local hh = n == 1 and 0.8 or (j == 1 and 0.55 or 0.35 / (n - 1))
+			local yy = n == 1 and 0.1 or (j == 1 and 0.06 or 0.62 + (j - 2) * hh)
+			tl.Size, tl.Position = UDim2.fromScale(0.92, hh), UDim2.fromScale(0.04, yy)
+			tl.Parent = fr
+		end
+		g.Parent = p
+		_ = i
+	end
+	return p
+end
+L.sg = sg
+
+-- a row of goods along local x (length len) with the front at z = 0 going back to -dep; fr = how full (web fillRow, packs merged per item)
+local function rnd(a, b, c)
+	local v = math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453
+	return v - math.floor(v)
+end
+local function fillRow(par, cf, g, len, dep, fr, seed)
+	if not g or fr <= 0 then
+		return
+	end
+	local ty = PT[g] or "box"
+	local fw, ph = PH[ty][1], PH[ty][2]
+	local cc = L.GC[g] or { "64748b", "ffffff" }
+	if ty == "pile" then
+		local cols = g == "fruit" and { "dc2626", "f97316", "facc15" } or { "65a30d", "ef4444", "4d7c0f" }
+		local r = g == "veg" and 0.075 or 0.05
+		local nx, nz = math.floor(len / (2 * r)), math.floor(dep / (2 * r))
+		for i = 0, nx - 1, 2 do
+			for j = 0, nz - 1, 2 do
+				if rnd(seed, i, j) <= fr * 1.1 then
+					sp(par, cf, r * 1.6, cols[(i + j) % 3 + 1], -len / 2 + r * (2 * i + 2), r * 1.6, -r * (2 * j + 2))
+				end
+			end
+		end
+		return
+	end
+	-- runs of the same good: one part per ~4 facings, with a white label band like the web packs
+	local nf = math.max(1, math.floor(len / fw))
+	local grp = math.max(1, math.floor(0.36 / fw))
+	local i = 0
+	while i < nf do
+		local n = math.min(grp, nf - i)
+		if rnd(seed, i, 1) <= fr * 1.08 then
+			local x = -len / 2 + fw * (i + n / 2) + (len - nf * fw) / 2
+			local d = dep * math.clamp(fr + 0.15, 0.3, 1)
+			bx(par, cf, fw * n - 0.012, ph, d, cc[1], x, 0, -d / 2)
+			if ty ~= "pile" and ty ~= "tray" then
+				bx(par, cf, fw * n - 0.008, ph * 0.38, 0.01, cc[2] == "ffffff" and "ffffff" or cc[2], x, ph * 0.3, 0.002)
+			end
+		end
+		i = i + n
+	end
+end
+L.fillRow = fillRow
+
+-- slot sign: good name + stock, blue when stocked, red when empty, slate when unassigned (web slotSign)
+local function slotSign(par, cf, t, f, s, x, y, z, ry, w, two, gname)
+	local g = f.g and f.g[s]
+	local lines, bg
+	if not g then
+		lines, bg = { "EMPTY SLOT", "Press build to stock" }, "475569"
+	else
+		local q = (t and t.sh and t.sh[g]) or 0
+		lines = { gname(g), q >= 0.5 and ("%d in stock"):format(math.floor(q)) or "EMPTY" }
+		bg = q >= 0.5 and (f.k == "endcap" and "a16207" or "1e3a8a") or "7f1d1d"
+	end
+	sg(par, cf, lines, w or 1.2, 0.38, x, y, z, ry, bg, "ffffff", two)
+end
+
+-- one fixture in detail (web drawFx0). cf = fixture frame on the floor. fr(g) = fill 0..1. promo = flyer week.
+function L.Fixture(par, cf, f, d, t, fr, gname, promo)
+	local seed = (tonumber(f.i) or 1) * 131 + 7
+	local G = f.g or {}
+	if f.k == "shelf" then
+		local Ln = d.d - 0.08
+		bx(par, cf, 0.9, 0.12, d.d, "1e293b", 0, 0, 0)
+		bx(par, cf, 0.05, 1.8, d.d, "e2e8f0", 0, 0.12, 0)
+		for _, z in ipairs({ -1, 1 }) do
+			bx(par, cf, 0.9, 1.95, 0.05, "94a3b8", 0, 0, z * (d.d / 2 - 0.025), "m")
+		end
+		bx(par, cf, 0.92, 0.06, d.d + 0.02, "f8fafc", 0, 1.93, 0)
+		for s, sd in ipairs({ -1, 1 }) do
+			local g = G[s]
+			for li, y in ipairs({ 0.12, 0.55, 0.98, 1.41 }) do
+				if li > 1 then
+					bx(par, cf, 0.4, 0.025, Ln, "cbd5e1", sd * 0.225, y - 0.025, 0, "m")
+				end
+				bx(par, cf, 0.015, 0.05, Ln, g and "1e3a8a" or "475569", sd * 0.448, y - 0.05, 0)
+				if g then
+					bx(par, cf, 0.012, 0.045, Ln * 0.9, "fde047", sd * 0.457, y - 0.045, 0)
+				end
+				fillRow(par, cf * CFrame.new(sd * 0.44 * SC, y * SC, 0) * CFrame.Angles(0, sd * PI / 2, 0), g, Ln - 0.06, 0.38, fr(g), seed + s * 17 + li * 5)
+			end
+			slotSign(par, cf, t, f, s, sd * 0.47, 2.2, 0, sd * PI / 2, 1.15, false, gname)
+		end
+	elseif f.k == "fridge" then
+		local Ln, nd = d.d - 0.1, 3
+		local dw = d.d / nd
+		bx(par, cf, 0.9, 0.15, d.d, "334155", 0, 0, 0)
+		bx(par, cf, 0.9, 0.28, d.d, "f8fafc", 0, 1.95, 0)
+		for _, z in ipairs({ -1, 1 }) do
+			bx(par, cf, 0.9, 2.1, 0.06, "e2e8f0", 0, 0, z * (d.d / 2 - 0.03))
+		end
+		bx(par, cf, 0.06, 1.8, Ln, "e0f2fe", 0, 0.15, 0, "e")
+		for s, sd in ipairs({ -1, 1 }) do
+			local g = G[s]
+			bx(par, cf, 0.02, 0.07, d.d, "38bdf8", sd * 0.455, 2.08, 0, "e")
+			for li, y in ipairs({ 0.2, 0.62, 1.04, 1.46 }) do
+				bx(par, cf, 0.38, 0.02, Ln, "94a3b8", sd * 0.23, y - 0.02, 0, "m")
+				fillRow(par, cf * CFrame.new(sd * 0.41 * SC, y * SC, 0) * CFrame.Angles(0, sd * PI / 2, 0), g, Ln - 0.06, 0.36, fr(g), seed + s * 17 + li * 5)
+			end
+			for k = 0, nd - 1 do
+				local z = -d.d / 2 + dw * (k + 0.5)
+				bx(par, cf, 0.025, 1.76, dw - 0.06, "e0f2fe", sd * 0.44, 0.17, z, "f")
+				bx(par, cf, 0.025, 0.55, 0.025, "cbd5e1", sd * 0.465, 0.85, z + dw / 2 - 0.12, "m")
+			end
+			for k = 0, nd do
+				bx(par, cf, 0.04, 1.8, 0.05, "94a3b8", sd * 0.44, 0.15, -d.d / 2 + dw * k, "m")
+			end
+			slotSign(par, cf, t, f, s, sd * 0.46, 2.45, 0, sd * PI / 2, 1.15, false, gname)
+		end
+	elseif f.k == "freezer" then
+		bx(par, cf, d.w, 0.45, d.d, "f8fafc", 0, 0, 0)
+		bx(par, cf, d.w + 0.02, 0.07, d.d + 0.02, "0284c7", 0, 0.32, 0)
+		for _, sd in ipairs({ -1, 1 }) do
+			bx(par, cf, 0.06, 0.42, d.d, "f1f5f9", sd * (d.w / 2 - 0.03), 0.45, 0)
+			bx(par, cf, d.w, 0.42, 0.06, "f1f5f9", 0, 0.45, sd * (d.d / 2 - 0.03))
+		end
+		bx(par, cf, d.w - 0.12, 0.01, d.d - 0.12, "bae6fd", 0, 0.45, 0, "e")
+		bx(par, cf, 0.04, 0.4, d.d - 0.12, "e0f2fe", 0, 0.45, 0, "e")
+		bx(par, cf, d.w, 0.025, 0.04, "94a3b8", 0, 0.87, 0, "m")
+		for s, sd in ipairs({ -1, 1 }) do
+			local g = G[s]
+			fillRow(par, cf * CFrame.new(0, 0.46 * SC, sd * (d.d / 2 - 0.07) * SC) * CFrame.Angles(0, sd > 0 and 0 or PI, 0), g, d.w - 0.16, d.d / 2 - 0.1, fr(g), seed + s * 17)
+			bx(par, cf, d.w - 0.06, 0.02, d.d / 2 - 0.05, "e0f2fe", 0, 0.86, sd * d.d / 4, "f")
+			cy(par, cf, 0.01, 0.5, "64748b", 0, 0.87, sd * d.d / 4, "m")
+			slotSign(par, cf, t, f, s, 0, 1.55, sd * d.d / 4, 0, 0.95, true, gname)
+		end
+	elseif f.k == "endcap" then
+		local g = G[1]
+		bx(par, cf, d.w, 0.5, d.d, "b91c1c", 0, 0, 0)
+		bx(par, cf, d.w - 0.1, 0.42, d.d - 0.3, "dc2626", 0, 0.5, -0.15)
+		bx(par, cf, d.w - 0.2, 0.42, d.d - 0.6, "ef4444", 0, 0.92, -0.3)
+		bx(par, cf, d.w, 1.9, 0.05, "991b1b", 0, 0, -d.d / 2 + 0.025)
+		for k, yz in ipairs({ { 0.5, d.d / 2 }, { 0.92, d.d / 2 - 0.3 }, { 1.34, d.d / 2 - 0.6 } }) do
+			fillRow(par, cf * CFrame.new(0, yz[1] * SC, (yz[2] - 0.02) * SC), g, d.w - 0.12 - (k - 1) * 0.1, 0.26, fr(g), seed + k)
+		end
+		if promo then
+			sg(par, cf, { "🔥 FLYER DEAL", "This week only" }, d.w - 0.04, 0.38, 0, 1.62, -d.d / 2 + 0.06, 0, "dc2626", "fef08a")
+		else
+			sg(par, cf, { "⭐ SPECIAL", "Great value" }, d.w - 0.04, 0.38, 0, 1.62, -d.d / 2 + 0.06, 0, "facc15", "7f1d1d")
+		end
+		slotSign(par, cf, t, f, 1, 0, 2.12, -d.d / 2 + 0.06, 0, 1.1, false, gname)
+	elseif f.k == "produce" then
+		bx(par, cf, d.w, 0.55, d.d, "78350f", 0, 0, 0)
+		bx(par, cf, d.w + 0.04, 0.04, d.d + 0.04, "92400e", 0, 0.55, 0)
+		for s, sd in ipairs({ -1, 1 }) do
+			local g = G[s]
+			local sc = cf * CFrame.new(0, 0.6 * SC, sd * d.d / 4 * SC) * CFrame.Angles(0, sd > 0 and 0 or PI, 0)
+			for k, cx in ipairs({ -0.4, 0.4 }) do
+				local cc = sc * CFrame.new(cx * SC, 0.05 * SC, 0.02 * SC) * CFrame.Angles(0.22, 0, 0)
+				bx(par, cc, 0.72, 0.02, 0.62, "a16207", 0, 0, 0)
+				for _, yy in ipairs({ 0.02, 0.09 }) do
+					bx(par, cc, 0.72, 0.05, 0.02, "b45309", 0, yy, 0.3)
+					bx(par, cc, 0.72, 0.05, 0.02, "b45309", 0, yy, -0.3)
+					bx(par, cc, 0.02, 0.05, 0.62, "b45309", 0.35, yy, 0)
+					bx(par, cc, 0.02, 0.05, 0.62, "b45309", -0.35, yy, 0)
+				end
+				fillRow(par, cc * CFrame.new(0, 0.02 * SC, 0.29 * SC), g, 0.68, 0.58, fr(g), seed + s * 17 + k * 3)
+			end
+			slotSign(par, cf, t, f, s, 0, 1.5, sd * d.d / 4, 0, 1.1, true, gname)
+			cy(par, cf, 0.01, 0.7, "64748b", 0, 0.6, sd * d.d / 4, "m")
+		end
+	end
+end
+
+-- shopping trolley (web cartParts, handle toward -z)
+function L.Trolley(par, cf)
+	local M = "cbd5e1"
+	for _, ab in ipairs({ { -0.2, -0.3 }, { 0.2, -0.3 }, { -0.2, 0.3 }, { 0.2, 0.3 } }) do
+		bx(par, cf, 0.04, 0.1, 0.1, "111827", ab[1] + 0.02, 0, ab[2])
+	end
+	bx(par, cf, 0.03, 0.03, 0.72, M, -0.21, 0.1, 0, "m")
+	bx(par, cf, 0.03, 0.03, 0.72, M, 0.21, 0.1, 0, "m")
+	bx(par, cf, 0.42, 0.015, 0.6, "94a3b8", 0, 0.14, 0, "m")
+	for _, a in ipairs({ -0.24, 0.24 }) do
+		bx(par, cf, 0.025, 0.36, 0.025, M, a, 0.1, -0.36, "m")
+	end
+	bx(par, cf, 0.54, 0.015, 0.78, M, 0, 0.46, 0, "m")
+	bx(par, cf, 0.54, 0.4, 0.015, M, 0, 0.46, 0.39, "m")
+	bx(par, cf, 0.5, 0.4, 0.015, M, 0, 0.46, -0.39, "m")
+	bx(par, cf, 0.015, 0.4, 0.78, M, 0.27, 0.46, 0, "m")
+	bx(par, cf, 0.015, 0.4, 0.78, M, -0.27, 0.46, 0, "m")
+	bx(par, cf, 0.6, 0.035, 0.035, "dc2626", 0, 0.93, -0.45)
+	for _, a in ipairs({ -0.26, 0.26 }) do
+		bx(par, cf, 0.02, 0.1, 0.06, M, a, 0.84, -0.43, "m")
+	end
+end
+
+-- one checkout lane (web checkout): counter, green top, belt, scanner, card reader, screen, bagging area, numbered lane pole
+function L.Checkout(par, cf, n)
+	bx(par, cf, 0.6, 0.7, 1.6, "1e293b", 0, 0, 0)
+	bx(par, cf, 0.62, 0.1, 1.62, "16a34a", 0, 0.7, 0)
+	bx(par, cf, 0.64, 0.04, 1.64, "cbd5e1", 0, 0.8, 0, "m")
+	bx(par, cf, 0.44, 0.025, 0.95, "1f2937", 0, 0.84, -0.3, "b")
+	for _, zz in ipairs({ -0.78, 0.18 }) do
+		bx(par, cf, 0.46, 0.06, 0.06, "94a3b8", 0.0, 0.84, zz, "m")
+	end
+	bx(par, cf, 0.04, 0.04, 0.3, "facc15", 0.14, 0.865, -0.45)
+	bx(par, cf, 0.32, 0.012, 0.22, "7f1d1d", 0, 0.84, 0.3, "e")
+	bx(par, cf, 0.32, 0.2, 0.05, "111827", 0, 0.84, 0.44)
+	bx(par, cf, 0.26, 0.12, 0.01, "ef4444", 0, 0.88, 0.41, "e")
+	cy(par, cf, 0.015, 0.22, "334155", 0.25, 0.84, 0.12)
+	bx(par, cf, 0.09, 0.14, 0.045, "111827", 0.25, 1.04, 0.12, nil, CFrame.Angles(-0.4, 0, 0))
+	bx(par, cf, 0.06, 0.05, 0.005, "22c55e", 0.25, 1.1, 0.15, "e", CFrame.Angles(-0.4, 0, 0))
+	cy(par, cf, 0.02, 0.2, "334155", -0.2, 0.84, 0.25)
+	bx(par, cf, 0.04, 0.22, 0.32, "111827", -0.2, 1.04, 0.25)
+	bx(par, cf, 0.006, 0.18, 0.27, "38bdf8", -0.225, 1.06, 0.25, "e")
+	bx(par, cf, 0.36, 0.1, 0.36, "0f172a", -0.12, 0.84, -0.15)
+	bx(par, cf, 0.56, 0.03, 0.5, "94a3b8", 0, 0.7, 0.62, "m")
+	for _, a in ipairs({ -0.16, 0.14 }) do
+		bx(par, cf, 0.2, 0.24, 0.13, a < 0 and "f8fafc" or "16a34a", a, 0.73, 0.66)
+	end
+	cy(par, cf, 0.025, 1.65, "94a3b8", 0.28, 0.82, 0.74, "m")
+	bx(par, cf, 0.36, 0.36, 0.04, "14532d", 0.28, 2.47, 0.74)
+	sg(par, cf, { tostring(n) }, 0.32, 0.32, 0.28, 2.82, 0.765, 0, "16a34a", "ffffff", true)
+end
+
+-- the whole room decor (web build) around the fixtures. o = {w, d, tier name, brand, city, add, nc (cashiers), promo, hi, zc}
+function L.Room(m, origin, o)
+	local cf = CFrame.new(origin)
+	local w, d = o.w, o.d
+	local hw, hd = w / 2, d / 2
+	local hi = o.hi
+	-- floor tiles (checker like web floorTex), pavement and kerb outside
+	local fl = bx(m, cf, w, 0.2, d, "f5f5f4", 0, -0.2, 0)
+	fl.CanCollide, fl.Material = true, Enum.Material.Marble
+	local pv = bx(m, cf, w + 30, 0.2, 12, "9ca3af", 0, -0.26, hd + 6, "m")
+	pv.Material, pv.CanCollide = Enum.Material.Concrete, true
+	bx(m, cf, w + 30, 0.14, 0.3, "d6d3d1", 0, -0.06, hd + 11.8)
+	-- walls: warm white, dark skirting, teal accent band
+	local WC, SK, AC = "f5efe3", "475569", "0f766e"
+	for _, wl in ipairs({ { w, 0.2, 0, -hd }, { 0.2, d, -hw, 0 }, { 0.2, d, hw, 0 } }) do
+		bx(m, cf, wl[1], 3.6, wl[2], WC, wl[3], 0, wl[4]).CanCollide = true
+	end
+	bx(m, cf, w, 0.14, 0.24, SK, 0, 0, -hd)
+	bx(m, cf, 0.24, 0.14, d, SK, -hw, 0, 0)
+	bx(m, cf, 0.24, 0.14, d, SK, hw, 0, 0)
+	bx(m, cf, w, 0.22, 0.23, AC, 0, 2.3, -hd)
+	bx(m, cf, 0.23, 0.22, d, AC, -hw, 2.3, 0)
+	bx(m, cf, 0.23, 0.22, d, AC, hw, 2.3, 0)
+	-- section-coloured wall panels with stripes
+	local function pnl(col, col2, x, z, ry, len)
+		local pc = cf * CFrame.new(x * SC, 0, z * SC) * CFrame.Angles(0, ry, 0)
+		bx(m, pc, len, 2.05, 0.03, col, 0, 0.14, 0)
+		for i = 0, 2 do
+			bx(m, pc, len, 0.06, 0.035, col2, 0, 0.4 + i * 0.12, 0)
+		end
+		bx(m, pc, len, 0.1, 0.04, "ffffff", 0, 2.15, 0, "e")
+	end
+	pnl("2e7d32", "9ccc65", -hw + 0.12, hd * 0.15 - 1, PI / 2, d * 0.55)
+	pnl("1565c0", "64b5f6", -hw + 0.12, -hd * 0.6, PI / 2, d * 0.35)
+	pnl("6a1b9a", "ce93d8", hw - 0.12, 0, -PI / 2, d * 0.8)
+	pnl("ef6c00", "ffcc80", -hw / 2, -hd + 0.12, 0, w / 3 - 0.2)
+	pnl("c62828", "ef9a9a", 0, -hd + 0.12, 0, w / 3 - 0.2)
+	pnl("0277bd", "81d4fa", hw / 2, -hd + 0.12, 0, w / 3 - 0.2)
+	-- floor runners and welcome mat
+	for _, r in ipairs({ { -hw * 0.55, "c8e6c9" }, { 0, "fff3e0" }, { hw * 0.55, "e1f5fe" } }) do
+		bx(m, cf, 2.2, 0.004, d - 8, r[2], r[1], 0.002, -2)
+	end
+	bx(m, cf, 3, 0.01, 1.6, "1b5e20", 0, 0.003, hd - 1, "b")
+	-- potted plants in the corners and the flower stand by the door
+	for _, xz in ipairs({ { -hw + 0.6, hd - 0.6 }, { hw - 0.6, hd - 0.6 }, { -hw + 0.6, -hd + 0.6 }, { hw - 0.6, -hd + 0.6 } }) do
+		cy(m, cf, 0.22, 0.45, "8d6e63", xz[1], 0, xz[2])
+		for i = 0, 6 do
+			sp(m, cf, 0.24, i % 2 == 1 and "2e7d32" or "43a047", xz[1] + 0.14 * math.cos(i), 0.75 + 0.1 * (i % 3), xz[2] + 0.14 * math.sin(i))
+		end
+	end
+	do
+		local fc = cf * CFrame.new(-2.3 * SC, 0, (hd - 1.2) * SC)
+		bx(m, fc, 1.2, 0.5, 0.5, "5d4037", 0, 0, 0, "w")
+		local FL = { "ff4081", "ffeb3b", "ff7043", "ba68c8", "f44336" }
+		for i = 0, 9 do
+			local xx, zz = -0.45 + (i % 5) * 0.22, (i < 5 and -0.1 or 0.12)
+			cy(m, fc, 0.08, 0.18, "37474f", xx, 0.5, zz)
+			if hi then
+				for k = 0, 3 do
+					sp(m, fc, 0.06, FL[(i + k) % 5 + 1], xx + 0.05 * math.cos(k * 1.6), 0.78 + 0.04 * k, zz + 0.05 * math.sin(k * 1.6))
+				end
+			else
+				sp(m, fc, 0.09, FL[i % 5 + 1], xx, 0.8, zz)
+			end
+		end
+		sg(m, fc, { "💐 Fresh flowers" }, 1.1, 0.26, 0, 0.95, -0.3, 0, "d81b60", "ffffff", true)
+	end
+	-- front: low wall, big windows with mullions, door frame and brand sign
+	local sw = (w - 3) / 2
+	for _, s in ipairs({ -1, 1 }) do
+		local cx = s * (1.5 + sw / 2)
+		bx(m, cf, sw, 0.6, 0.2, WC, cx, 0, hd).CanCollide = true
+		bx(m, cf, sw, 0.6, 0.2, WC, cx, 3, hd)
+		bx(m, cf, sw, 2.4, 0.04, "bfdbfe", cx, 0.6, hd, "g").CanCollide = true
+		bx(m, cf, sw, 0.05, 0.16, "64748b", cx, 0.58, hd, "m")
+		local x = 1.5
+		while x < hw + 0.01 do
+			bx(m, cf, 0.08, 2.4, 0.14, "64748b", s * math.min(x, hw - 0.06), 0.6, hd, "m")
+			x = x + 1.5
+		end
+	end
+	bx(m, cf, 3, 0.6, 0.2, WC, 0, 3, hd)
+	for _, s in ipairs({ -1, 1 }) do
+		bx(m, cf, 0.12, 3, 0.2, "64748b", s * 1.5, 0, hd, "m")
+	end
+	bx(m, cf, 3.2, 0.14, 0.22, "475569", 0, 2.86, hd - 0.12, "m")
+	bx(m, cf, 0.12, 0.05, 0.06, "ef4444", 0, 2.8, hd - 0.24, "e")
+	bx(m, cf, 6.4, 1.3, 0.12, "14532d", 0, 3.4, hd + 0.16)
+	sg(m, cf, { "🛒 " .. o.brand, o.tn:upper() }, 6, 1.1, 0, 4.05, hd + 0.23, 0, "166534", "fef08a")
+	sg(m, cf, { o.brand .. " " .. o.tn:upper(), o.city .. " · thanks for shopping with us" }, 2.9, 0.5, 0, 3.3, hd - 0.11, PI, "166534", "ffffff")
+	sg(m, cf, { "📹 CCTV in operation" }, 0.9, 0.24, -2.2, 2.1, hd - 0.11, PI, "facc15", "111827")
+	-- sliding doors, shown parted open
+	for _, s in ipairs({ -1, 1 }) do
+		local dc = cf * CFrame.new(s * 1.85 * SC, 0, (hd - 0.08) * SC)
+		bx(m, dc, 1.5, 0.06, 0.06, "94a3b8", 0, 0, 0, "m")
+		bx(m, dc, 1.5, 0.06, 0.06, "94a3b8", 0, 2.6, 0, "m")
+		bx(m, dc, 0.06, 2.66, 0.06, "94a3b8", -0.72, 0, 0, "m")
+		bx(m, dc, 0.06, 2.66, 0.06, "94a3b8", 0.72, 0, 0, "m")
+		bx(m, dc, 1.38, 2.54, 0.02, "e0f2fe", 0, 0.06, 0, "g")
+		sg(m, dc, { "WELCOME" }, 0.5, 0.24, 0, 1.47, 0.02, 0, "16a34a", "ffffff")
+		sg(m, dc, { s < 0 and "⇠ AUTO" or "AUTO ⇢" }, 0.5, 0.24, 0, 1.47, -0.02, PI, "16a34a", "ffffff")
+	end
+	-- ceiling, light troffers, security domes, wall cameras
+	bx(m, cf, w, 0.05, d, "f1f5f9", 0, 3.6, 0)
+	local z = -hd + 1.6
+	local nl = 0
+	while z < hd - 0.4 do
+		local x = -hw + 1.8
+		while x < hw - 1 do
+			bx(m, cf, 2.5, 0.05, 0.34, "94a3b8", x, 3.53, z, "m")
+			local p = bx(m, cf, 2.4, 0.02, 0.26, "ffffff", x, 3.515, z, "e")
+			nl = nl + 1
+			if hi and nl % 3 == 1 then
+				local lt = Instance.new("PointLight")
+				lt.Range, lt.Brightness, lt.Color, lt.Shadows = 7 * SC, 0.7, Color3.fromHex("fff7ed"), false
+				lt.Parent = p
+			end
+			x = x + 3.4
+		end
+		z = z + 2.6
+	end
+	for _, xz in ipairs({ { -hw + 1, -hd + 1 }, { hw - 1, -hd + 1 }, { -hw + 1, hd - 1.2 }, { hw - 1, hd - 1.2 }, { 0, 0 } }) do
+		cy(m, cf, 0.12, 0.04, "f1f5f9", xz[1], 3.55, xz[2])
+		sp(m, cf, 0.16, "0f172a", xz[1], 3.5, xz[2])
+	end
+	for _, s in ipairs({ -1, 1 }) do
+		local cc = cf * CFrame.new(s * (hw - 0.25) * SC, 2.95 * SC, (-hd + 0.25) * SC) * CFrame.Angles(0, s < 0 and PI * 0.75 or -PI * 0.75, 0)
+		bx(m, cc, 0.06, 0.2, 0.06, "e5e7eb", 0, 0, -0.1)
+		bx(m, cc, 0.12, 0.1, 0.28, "f8fafc", 0, 0.12, 0, nil, CFrame.Angles(0.3, 0, 0))
+		bx(m, cc, 0.02, 0.02, 0.02, "ef4444", 0.04, 0.2, -0.05, "e")
+	end
+	-- checkouts: one lane per cashier, split around the 3 m walkway; yellow line
+	local zc, lw = hd - 3, 1.6
+	local per = math.max(1, math.floor((hw - 2.3) / lw))
+	local shown = math.min(o.nc, per * 2)
+	for i = 0, shown - 1 do
+		local sd = i % 2 == 1 and 1 or -1
+		local x = sd * (1.5 + lw / 2 + math.floor(i / 2) * lw)
+		local lc = cf * CFrame.new(x * SC, 0, zc * SC)
+		L.Checkout(m, lc, i + 1)
+		local hb = bx(m, lc, 0.6, 0.9, 1.6, "1e293b", 0, 0, 0)
+		hb.Transparency, hb.CanCollide = 1, true
+	end
+	if o.nc <= 0 then
+		sg(m, cf, { "No cashiers", "Hire some on the PC" }, 2.4, 0.9, -3, 1.6, zc, 0, "7f1d1d", "ffffff", true)
+	end
+	bx(m, cf, w - 0.4, 0.01, 0.08, "fbbf24", 0, 0, hd - 4.2)
+	-- trolley corral by the door
+	local ncar = math.max(2, math.min(hi and 6 or 3, math.floor((hw - 3.4) / 0.28)))
+	for k = 0, ncar - 1 do
+		L.Trolley(m, cf * CFrame.new((2.4 + k * 0.26) * SC, 0, (hd - 0.75) * SC) * CFrame.Angles(0, PI / 2, 0))
+	end
+	local cr1 = 2.4 + ncar * 0.26 + 0.5
+	for _, zz in ipairs({ hd - 1.15, hd - 0.35 }) do
+		bx(m, cf, cr1 - 1.9, 0.04, 0.04, "94a3b8", (cr1 + 1.9) / 2, 0.85, zz, "m")
+		for _, x in ipairs({ 1.95, cr1 }) do
+			cy(m, cf, 0.025, 0.9, "64748b", x, 0, zz, "m")
+		end
+	end
+	sg(m, cf, { "🛒 Trolleys" }, 0.7, 0.22, 1.95, 1.05, hd - 0.75, PI / 2, "1d4ed8", "ffffff", true)
+	-- ATM
+	do
+		local ac = cf * CFrame.new((-hw + 0.45) * SC, 0, (hd - 1.35) * SC) * CFrame.Angles(0, PI / 2, 0)
+		bx(m, ac, 0.6, 1.55, 0.5, "334155", 0, 0, 0).CanCollide = true
+		bx(m, ac, 0.62, 0.2, 0.52, "1d4ed8", 0, 1.55, 0)
+		sg(m, ac, { "🏧 ATM", "Cash 24/7" }, 0.56, 0.18, 0, 1.74, 0.27, 0, "1d4ed8", "ffffff")
+		bx(m, ac, 0.38, 0.28, 0.02, "38bdf8", 0, 1.08, 0.26, "e", CFrame.Angles(-0.15, 0, 0))
+		bx(m, ac, 0.3, 0.04, 0.18, "94a3b8", 0, 0.92, 0.3, "m")
+		bx(m, ac, 0.12, 0.02, 0.02, "22c55e", 0.16, 1.0, 0.26, "e")
+		bx(m, ac, 0.2, 0.03, 0.02, "111827", 0, 0.75, 0.26)
+	end
+	-- section banners on the walls
+	local function ban(lines, col, x, z, ry, bw)
+		sg(m, cf, lines, bw or 3, 0.7, x, 3.3, z, ry, col, "ffffff")
+	end
+	ban({ "🍎 PRODUCE", "Fresh fruit & veg" }, "15803d", -hw + 0.14, hd * 0.15, PI / 2)
+	ban({ "🥛 DAIRY", "Milk · cheese · yoghurt" }, "1d4ed8", -hw + 0.14, -hd * 0.45, PI / 2)
+	ban({ "🧴 HOUSEHOLD", "Cleaning · paper · soap" }, "7c3aed", hw - 0.14, -hd * 0.05, -PI / 2, 3.4)
+	ban({ "🥖 BAKERY", "Baked every morning" }, "b45309", -hw / 2, -hd + 0.14, 0)
+	ban({ "🧊 FROZEN", "Meat · burgers · ice" }, "0369a1", hw / 2, -hd + 0.14, 0)
+	if o.add.deli then
+		ban({ "🧀 DELI", "Cut to order" }, "be123c", 0, -hd + 0.14, 0, 2.4)
+	end
+	-- fresh counters on the back wall
+	local bx3 = { -hw / 2, 0, hw / 2 }
+	if o.add.bakery then
+		local x0, z0 = bx3[1], -hd
+		for _, a in ipairs({ -0.4, 0.4 }) do
+			for _, b in ipairs({ 0.2, 0.68 }) do
+				bx(m, cf, 0.04, 1.9, 0.04, "78350f", x0 - 1.05 + a, 0, z0 + b)
+			end
+		end
+		for k, y in ipairs({ 0.35, 0.75, 1.15, 1.55 }) do
+			local rc = cf * CFrame.new((x0 - 1.05) * SC, y * SC, (z0 + 0.44) * SC) * CFrame.Angles(0.25, 0, 0)
+			bx(m, rc, 0.84, 0.03, 0.5, "a16207", 0, 0, 0, "w")
+			for i = 0, 3 do
+				if k % 2 == 0 then
+					bx(m, rc, 0.5, 0.06, 0.06, "d97706", 0.25 - 0.25, 0.03 + (i % 2) * 0.06, -0.15 + i * 0.1)
+				else
+					bx(m, rc, 0.16, 0.08, 0.12, "b45309", -0.3 + i * 0.2, 0.03, 0)
+				end
+			end
+		end
+		bx(m, cf, 2.2, 0.9, 0.8, "d97706", x0 + 0.4, 0, z0 + 1.0).CanCollide = true
+		bx(m, cf, 2.24, 0.04, 0.84, "78350f", x0 + 0.4, 0.9, z0 + 1.0)
+		bx(m, cf, 2.1, 0.38, 0.5, "ffffff", x0 + 0.4, 0.94, z0 + 1.12, "g")
+		bx(m, cf, 2.08, 0.02, 0.48, "fef3c7", x0 + 0.4, 0.95, z0 + 1.12, "e")
+		for i = 0, 11 do
+			sp(m, cf, 0.05, ({ "f472b6", "92400e", "fbbf24" })[i % 3 + 1], x0 - 0.55 + (i % 6) * 0.38, 1.02, z0 + 1.0 + math.floor(i / 6) * 0.22)
+		end
+		cy(m, cf, 0.15, 0.25, "a16207", x0 + 1.3, 0.94, z0 + 0.75)
+	end
+	if o.add.deli then
+		local x0, z0 = bx3[2], -hd
+		bx(m, cf, 3, 0.75, 0.85, "be123c", x0, 0, z0 + 1.05).CanCollide = true
+		bx(m, cf, 2.9, 0.03, 0.75, "fef3c7", x0, 0.75, z0 + 1.05, "e")
+		for i = 0, 6 do
+			local xx = x0 - 1.25 + i * 0.42
+			if i % 3 == 0 then
+				cy(m, cf, 0.12, 0.1, "facc15", xx, 0.78, z0 + 1.05)
+			elseif i % 3 == 1 then
+				for k = 0, 2 do
+					bx(m, cf, 0.06, 0.06, 0.3, k % 2 == 1 and "7f1d1d" or "9f1239", xx - 0.1 + k * 0.08, 0.78, z0 + 1.05)
+				end
+			else
+				sp(m, cf, 0.1, "fda4af", xx, 0.86, z0 + 1.0)
+			end
+		end
+		bx(m, cf, 2.95, 0.5, 0.02, "e0f2fe", x0, 0.75, z0 + 1.47, "g", CFrame.Angles(-0.35, 0, 0))
+		bx(m, cf, 2.95, 0.02, 0.55, "e0f2fe", x0, 1.22, z0 + 1.0, "g")
+		bx(m, cf, 2.6, 0.03, 0.22, "78350f", x0, 1.7, z0 + 0.22, "w")
+		for i = 0, 5 do
+			sp(m, cf, 0.08, i % 2 == 1 and "b45309" or "7f1d1d", x0 - 1.1 + i * 0.44, 1.55, z0 + 0.22)
+		end
+		cy(m, cf, 0.02, 1.2, "dc2626", x0 - 1.75, 0, z0 + 1.1)
+		sg(m, cf, { "🎟 Take a number" }, 0.7, 0.22, x0 - 1.75, 1.41, z0 + 1.2, 0, "be123c", "ffffff")
+	end
+	if o.add.freezer then
+		local x0, z0 = bx3[3], -hd
+		for _, s in ipairs({ -1, 1 }) do
+			local xc = x0 + s * 0.75
+			bx(m, cf, 1.4, 0.8, 0.9, "f8fafc", xc, 0, z0 + 0.9).CanCollide = true
+			bx(m, cf, 1.42, 0.08, 0.92, "0284c7", xc, 0.6, z0 + 0.9)
+			bx(m, cf, 1.3, 0.01, 0.8, "bae6fd", xc, 0.8, z0 + 0.9, "e")
+			for i = 0, 9 do
+				local xx, zz = xc - 0.5 + (i % 5) * 0.25, z0 + 0.72 + math.floor(i / 5) * 0.36
+				if s < 0 then
+					cy(m, cf, 0.07, 0.12, ({ "f9a8d4", "92400e", "fef3c7" })[i % 3 + 1], xx, 0.81, zz)
+				else
+					bx(m, cf, 0.22, 0.04, 0.3, ({ "dc2626", "1d4ed8" })[i % 2 + 1], xx, 0.81, zz)
+				end
+			end
+			bx(m, cf, 1.36, 0.025, 0.86, "e0f2fe", xc, 0.98, z0 + 0.9, "f")
+			bx(m, cf, 1.4, 0.18, 0.04, "cbd5e1", xc, 0.8, z0 + 1.33, "m")
+		end
+	end
+	-- office PC in the back-right corner
+	do
+		local px, pz = hw - 1.2, -hd + 2.2
+		bx(m, cf, 1.4, 0.05, 0.8, "6b4a33", px, 0.72, pz, "w")
+		for _, a in ipairs({ -0.65, 0.65 }) do
+			bx(m, cf, 0.05, 0.72, 0.75, "57534e", px + a, 0, pz)
+		end
+		bx(m, cf, 0.72, 0.44, 0.04, "111827", px, 0.83, pz + 0.06)
+		bx(m, cf, 0.05, 0.12, 0.05, "111827", px, 0.72, pz + 0.02)
+		sg(m, cf, { "🖥 STORE PC", "Manage" }, 0.66, 0.38, px, 1.24, pz + 0.085, 0, "0b1220", "38bdf8")
+		bx(m, cf, 0.42, 0.02, 0.14, "334155", px, 0.77, pz + 0.3)
+		cy(m, cf, 0.03, 0.42, "111827", px + 0.2, 0, pz + 0.85)
+		bx(m, cf, 0.45, 0.08, 0.45, "1e293b", px + 0.2, 0.42, pz + 0.85)
+		bx(m, cf, 0.45, 0.5, 0.06, "1e293b", px + 0.2, 0.5, pz + 1.07)
+		sg(m, cf, { "🔒 STAFF ONLY · OFFICE" }, 1.5, 0.28, hw - 0.14, 2.19, pz, -PI / 2, "334155", "ffffff")
+	end
+	-- bunting and hanging promo signs
+	if hi then
+		for _, bz in ipairs({ -hd * 0.55, -hd * 0.05, hd * 0.35 }) do
+			bx(m, cf, w - 1, 0.012, 0.012, "334155", 0, 3.45, bz)
+			local x, n = -hw + 1, 0
+			while x < hw - 0.8 do
+				bx(m, cf, 0.14, 0.14, 0.01, VIV[n % #VIV + 1], x, 3.33, bz, nil, CFrame.Angles(0, 0, PI / 4))
+				x, n = x + 0.32, n + 1
+			end
+		end
+	end
+	for _, h in ipairs({ { -hw * 0.5, -hd * 0.3, "🍓 FRESH DAILY", "e53935" }, { hw * 0.5, -hd * 0.3, "💰 LOW PRICES", "fb8c00" }, { 0, hd * 0.05, "😊 WELCOME!", "43a047" } }) do
+		cy(m, cf, 0.006, 0.3, "64748b", h[1], 3.3, h[2], "m")
+		sg(m, cf, { h[3] }, 1.3, 0.4, h[1], 3.3, h[2], 0, h[4], "ffffff", true)
+	end
+	if o.promo then
+		for _, s in ipairs({ -1, 1 }) do
+			local x = s * (1.5 + sw / 2)
+			sg(m, cf, { "🔥 FLYER DEALS", "Up to 30% off this week" }, math.min(2, sw - 0.4), 1.1, x, 2.3, hd - 0.05, PI, "dc2626", "fef08a")
+			sg(m, cf, { "🔥 FLYER DEALS", "Up to 30% off" }, math.min(2, sw - 0.4), 1.1, x, 2.3, hd + 0.05, 0, "dc2626", "fef08a")
+		end
+		sg(m, cf, { "SALE", "Flyer prices inside" }, 2.2, 0.7, hw - 0.14, 1.95, hd * 0.35, -PI / 2, "dc2626", "fef08a")
+	end
+	-- wet floor sign in an open spot near the middle-left
+	do
+		local wc = cf * CFrame.new(-hw * 0.45 * SC, 0, 0) * CFrame.Angles(0, 0.6, 0)
+		bx(m, wc, 0.32, 0.62, 0.015, "facc15", 0, 0, 0.08, nil, CFrame.Angles(-0.13, 0, 0))
+		bx(m, wc, 0.32, 0.62, 0.015, "facc15", 0, 0, -0.08, nil, CFrame.Angles(0.13, 0, 0))
+		sg(m, wc, { "⚠ CAUTION", "WET FLOOR" }, 0.26, 0.36, 0, 0.5, 0.1, 0, "facc15", "111827")
+	end
+end
+
+-- hanging aisle signs over shelves, fridges and freezers, numbered left to right (web AC2 colours)
+function L.AisleSigns(par, origin, lay, at, gname)
+	local AC2 = { "1d4ed8", "0f766e", "7c3aed", "b45309", "be123c", "0369a1" }
+	local list = {}
+	for _, f in ipairs(lay) do
+		if type(f) == "table" and (f.k == "shelf" or f.k == "fridge" or f.k == "freezer") and tonumber(f.x) and tonumber(f.z) then
+			table.insert(list, f)
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.x ~= b.x then
+			return a.x < b.x
+		end
+		return a.z < b.z
+	end)
+	for i, f in ipairs(list) do
+		local cf = at(origin, f.x, 0, f.z, f.r)
+		local names = {}
+		for _, g in ipairs(f.g or {}) do
+			if g then
+				table.insert(names, gname(g))
+			end
+		end
+		for _, a in ipairs({ -0.55, 0.55 }) do
+			cy(par, cf, 0.008, 0.1, "64748b", a, 3.5, 0, "m")
+		end
+		sg(par, cf, { "AISLE " .. i, #names > 0 and table.concat(names, " · ") or "Empty" }, 1.3, 0.4, 0, 3.5, 0, 0, AC2[(i - 1) % #AC2 + 1], "ffffff", true)
+	end
+end
+
+return L
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="117">
+        <Properties>
           <string name="Name">SmStore</string>
           <string name="Source"><![CDATA[-- Walk-in 3D supermarket and build mode (web parts/supermarket.js: build, bmToggle, palRender, ghost, bmMove, bmClick, bmKey).
 -- Client only, required lazily from the city Business tab. The store floor comes from Shared/Supermarket.lua (SM_DIM, smFxR, smZones):
@@ -60350,6 +61007,7 @@ local UIS = game:GetService("UserInputService")
 local Shared = script.Parent
 local SM = require(Shared:WaitForChild("Supermarket"))
 local Data = require(Shared:WaitForChild("GameData"))
+local Look = require(Shared:WaitForChild("SmLook"))
 
 local S = {}
 S.SC = 3.5 -- studs per metre (as the presidential office)
@@ -60399,28 +61057,32 @@ local function goodCol(g)
 end
 
 -- one fixture (web drawFx, simplified): body by kind, slot goods on top, a name tag; the hit box carries the fixture id
-function S.DrawFx(parent, origin, f, lo)
+local function gname(g)
+	return Data.Goods[g] and Data.Goods[g].name or g
+end
+function S.DrawFx(parent, origin, f, lo, t, cap)
 	local d = SM.FX[f.k]
 	if not d then
 		return
 	end
-	local h = f.k == "freezer" and 0.9 or f.k == "endcap" and 1.2 or f.k == "produce" and 0.85 or 1.8
-	local body = part(parent, Vector3.new(d.w * S.SC, h * S.SC, d.d * S.SC), at(origin, f.x, h / 2, f.z, f.r), KC[f.k], { q = true, tr = f.k == "fridge" and 0.15 or 0 })
+	local h = f.k == "freezer" and 0.9 or f.k == "endcap" and 1.9 or f.k == "produce" and 0.85 or 2.1
+	-- hit box: build mode picks it, players bump into it; drawn only on low graphics
+	local body = part(parent, Vector3.new(d.w * S.SC, h * S.SC, d.d * S.SC), at(origin, f.x, h / 2, f.z, f.r), KC[f.k], { q = true, tr = lo and 0 or 1 })
 	body.Name = "Fx"
 	body:SetAttribute("fx", f.i)
 	if lo then
 		return body
 	end
-	local names = {}
-	for j, g in ipairs(f.g or {}) do
-		if g then
-			table.insert(names, Data.Goods[g] and Data.Goods[g].name or g)
-			local n = #f.g
-			local off = (j - (n + 1) / 2) * (d.d / n)
-			part(parent, Vector3.new(d.w * 0.8 * S.SC, 0.18 * S.SC, d.d / n * 0.8 * S.SC), at(origin, f.x, h + 0.09, f.z, f.r) * CFrame.new(0, 0, off * S.SC), goodCol(g), { ghost = true })
+	cap = math.max(1, cap or 1)
+	local function fr(g)
+		if not g then
+			return 0
 		end
+		local r = math.min(1, ((t and t.sh and t.sh[g]) or 0) / cap)
+		return r <= 0 and 0 or math.max(0.1, math.floor(r * 8 + 0.5) / 8)
 	end
-	label(body, d.ic .. " " .. (#names > 0 and table.concat(names, " · ") or "empty"), h * S.SC / 2 + 1.4)
+	local promo = t and (tonumber(t.pu) or 0) > (W.day or 0)
+	Look.Fixture(parent, at(origin, f.x, 0, f.z, f.r), f, d, t, fr, gname, promo)
 	return body
 end
 
@@ -60437,50 +61099,11 @@ function S.Build(s, ci, origin)
 	local lo = low()
 	local m = Instance.new("Model")
 	m.Name = "MeridiaInterior_Sm"
-	part(m, Vector3.new(w * S.SC, 1, d * S.SC), CFrame.new(origin + Vector3.new(0, -0.5, 0)), "cfccc8", { mat = Enum.Material.Marble })
-	part(m, Vector3.new((w + 30) * S.SC, 1, 12 * S.SC), CFrame.new(origin + Vector3.new(0, -0.6, (hd + 6) * S.SC)), "9ca3af", { mat = Enum.Material.Concrete })
-	local WH, WC = 3.6, "f5efe3"
-	part(m, Vector3.new(w * S.SC, WH * S.SC, 0.2 * S.SC), at(origin, 0, WH / 2, -hd), WC)
-	part(m, Vector3.new(0.2 * S.SC, WH * S.SC, d * S.SC), at(origin, -hw, WH / 2, 0), WC)
-	part(m, Vector3.new(0.2 * S.SC, WH * S.SC, d * S.SC), at(origin, hw, WH / 2, 0), WC)
-	part(m, Vector3.new(w * S.SC, 0.22 * S.SC, 0.24 * S.SC), at(origin, 0, 2.4, -hd + 0.02), "0f766e", { ghost = true })
-	local sw = (w - 3) / 2
-	for _, sd in ipairs({ -1, 1 }) do -- front: low wall + glass on both sides of a 3 m door
-		local cx = sd * (1.5 + sw / 2)
-		part(m, Vector3.new(sw * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, cx, 0.3, hd), WC)
-		part(m, Vector3.new(sw * S.SC, 2.4 * S.SC, 0.05 * S.SC), at(origin, cx, 1.8, hd), "bfdbfe", { tr = 0.6, mat = Enum.Material.Glass })
-		part(m, Vector3.new(sw * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, cx, 3.3, hd), WC)
-	end
-	part(m, Vector3.new(3 * S.SC, 0.6 * S.SC, 0.2 * S.SC), at(origin, 0, 3.3, hd), WC)
-	local sign = part(m, Vector3.new(6.4 * S.SC, 1.3 * S.SC, 0.12 * S.SC), at(origin, 0, 4.05, hd + 0.16), "14532d")
-	if not lo then
-		label(sign, "🛒 " .. SM.TIER[tier].n:upper(), 1)
-	end
-	-- checkout strip (web smZones front, zc = hd - 3): the yellow line and one lane per cashier, split around a 3 m walkway
-	part(m, Vector3.new((w - 0.4) * S.SC, 0.05, 0.08 * S.SC), at(origin, 0, 0.005, hd - 4.2), "fbbf24", { ghost = true })
-	local nc = math.clamp(math.floor(tonumber(t.st and t.st.cash) or 0), 0, 12)
-	local per = math.max(1, math.floor((hw - 2.3) / 1.6))
-	for i = 0, math.min(nc, per * 2) - 1 do
-		local sd = i % 2 == 1 and 1 or -1
-		local x = sd * (1.5 + 0.8 + math.floor(i / 2) * 1.6)
-		part(m, Vector3.new(0.7 * S.SC, 0.9 * S.SC, 1.7 * S.SC), at(origin, x, 0.45, hd - 3), "334155")
-		part(m, Vector3.new(0.72 * S.SC, 0.05 * S.SC, 1.72 * S.SC), at(origin, x, 0.92, hd - 3), "111827", { ghost = true })
-	end
-	-- back counters of bought add-ons and the PC corner (web smZones rectangles)
-	local Z = SM.Zones(t)
-	local cols = { "d97706", "be123c", "0369a1", "475569" }
-	for i, r in ipairs(Z.z) do
-		local cx, cz = (r[1] + r[2]) / 2, (r[3] + r[4]) / 2
-		local c = part(m, Vector3.new((r[2] - r[1]) * S.SC * 0.9, 0.95 * S.SC, (r[4] - r[3]) * S.SC * 0.6), at(origin, cx, 0.475, cz), i == #Z.z and cols[4] or cols[i] or "d97706")
-		if not lo and i == #Z.z then
-			label(c, "🖥 Office PC", 2)
-		end
-	end
-	if not lo then
-		local lt = Instance.new("PointLight")
-		lt.Range, lt.Brightness = math.max(w, d) * S.SC, 0.6
-		lt.Parent = part(m, Vector3.new(1, 1, 1), at(origin, 0, 3.4, 0), "ffffff", { ghost = true, tr = 1 })
-	end
+	local brand = tostring(s.name or s.co or "Meridian"):upper():sub(1, 18)
+	local cityName = (Data.Cities and Data.Cities[tonumber(ci) or 0] and Data.Cities[tonumber(ci) or 0].name) or ""
+	W.day = tonumber(s.hrs) or 0
+	Look.Room(m, origin, { w = w, d = d, tn = SM.TIER[tier].n, brand = brand, city = cityName, add = t.add or {},
+		nc = math.clamp(math.floor(tonumber(t.st and t.st.cash) or 0), 0, 12), promo = (tonumber(t.pu) or 0) > W.day, hi = not lo })
 	W.fx = Instance.new("Folder")
 	W.fx.Name = "Fixtures"
 	W.fx.Parent = m
@@ -60513,10 +61136,15 @@ function S.Fixtures(s, ci, origin)
 	end
 	W.fx:ClearAllChildren()
 	local lo = low()
+	local okc, cap = pcall(SM.Cap, s, ci, t)
+	cap = okc and tonumber(cap) or 1
 	for _, f in ipairs(type(t.lay) == "table" and t.lay or {}) do
 		if type(f) == "table" and tonumber(f.x) and tonumber(f.z) then
-			pcall(S.DrawFx, W.fx, origin, f, lo)
+			pcall(S.DrawFx, W.fx, origin, f, lo, t, cap)
 		end
+	end
+	if not lo then
+		pcall(Look.AisleSigns, W.fx, origin, type(t.lay) == "table" and t.lay or {}, at, gname)
 	end
 	W.sig = sig(t)
 end
@@ -60826,7 +61454,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="117">
+      <Item class="ModuleScript" referent="118">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -61128,7 +61756,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="118">
+      <Item class="ModuleScript" referent="119">
         <Properties>
           <string name="Name">SpaceNet</string>
           <string name="Source"><![CDATA[-- Shared space world across every Roblox server (wave 10). Web systems (index.html):
@@ -61919,7 +62547,7 @@ return N
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="119">
+      <Item class="ModuleScript" referent="120">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -62599,7 +63227,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="120">
+      <Item class="ModuleScript" referent="121">
         <Properties>
           <string name="Name">StockTabs</string>
           <string name="Source"><![CDATA[-- Stocks phone app tab layout (web mktApp 6742: the ph-seg row 📈 Stocks / 🪙 Crypto / ⏳ Futures / 👥 Players / 🚀 My IPO /
@@ -62664,7 +63292,7 @@ return ST
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="121">
+      <Item class="ModuleScript" referent="122">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -63555,7 +64183,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="122">
+      <Item class="ModuleScript" referent="123">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -64401,7 +65029,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="123">
+      <Item class="ModuleScript" referent="124">
         <Properties>
           <string name="Name">TravelUI</string>
           <string name="Source"><![CDATA[-- Travel app pieces kept out of Main.client.lua (lazily required): web rideOptions "🚗 Ride" tab and the full LUX list (luxHtml).
@@ -64470,7 +65098,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="124">
+      <Item class="ModuleScript" referent="125">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -64846,7 +65474,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="125">
+      <Item class="ModuleScript" referent="126">
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
@@ -65493,7 +66121,7 @@ return WW
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="126">
+      <Item class="ModuleScript" referent="127">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -66211,7 +66839,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="127">
+      <Item class="ModuleScript" referent="128">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -67085,7 +67713,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="128">
+      <Item class="ModuleScript" referent="129">
         <Properties>
           <string name="Name">Weekly</string>
           <string name="Source"><![CDATA[-- Shared weekly auction house and world-event leaderboard across every Roblox server (wave 10). Web systems (index.html):
@@ -67669,7 +68297,7 @@ return W
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="129">
+      <Item class="ModuleScript" referent="130">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -67780,7 +68408,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="130">
+      <Item class="ModuleScript" referent="131">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -68445,7 +69073,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="131">
+      <Item class="ModuleScript" referent="132">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -68637,11 +69265,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="132">
+  <Item class="ServerScriptService" referent="133">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="133">
+    <Item class="Script" referent="134">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -72511,7 +73139,7 @@ require(Shared:WaitForChild("ShopPins")).Roblox(states) -- other players' shop p
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="134">
+    <Item class="ModuleScript" referent="135">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -73056,15 +73684,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="135">
+  <Item class="StarterPlayer" referent="136">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="136">
+    <Item class="StarterPlayerScripts" referent="137">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="137">
+      <Item class="LocalScript" referent="138">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -80419,12 +81047,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="138">
+  <Item class="Workspace" referent="139">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="139">
+    <Item class="Part" referent="140">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -80451,7 +81079,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="140">
+    <Item class="SpawnLocation" referent="141">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
