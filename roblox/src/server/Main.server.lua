@@ -3860,4 +3860,5 @@ end
 require(Shared:WaitForChild("ATCase")).Roblox({ h = handlers, st = states, log = logLine, nt = notice, push = push, js = joinSyncing, sv = save, dev = function(p)
 	return Economy.IsDev(p) and not Config.AntitrustTestNoImmunity
 end })
+require(Shared:WaitForChild("GrandOpen")).Install(handlers, { states = states, notice = notice, push = push }) -- ribbon-cutting
 require(Shared:WaitForChild("ShopPins")).Roblox(states) -- other players' shop pins (web pinsPub / obPins)

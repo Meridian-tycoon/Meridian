@@ -210,7 +210,7 @@ function Sites.Install(handlers)
 			return false, "Not enough cash"
 		end
 		s.cash -= p
-		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
+		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1, ot = os.time() })
 		s.nextId += 1
 		return true, ("Opened %s in %s"):format(b.name, c.name)
 	end
@@ -235,7 +235,7 @@ function Sites.Install(handlers)
 		end
 		s.cash -= p
 		s.shops = s.shops or {}
-		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1, ls = true })
+		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1, ls = true, ot = os.time() })
 		s.nextId += 1
 		return true, ("Renting premises for %s in %s"):format(b.name, c.name)
 	end

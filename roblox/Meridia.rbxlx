@@ -32758,6 +32758,291 @@ return GM
       </Item>
       <Item class="ModuleScript" referent="55">
         <Properties>
+          <string name="Name">GrandOpen</string>
+          <string name="Source"><![CDATA[-- Grand opening ceremony (Roblox-only feature, approved by Mark 2026-12; no web counterpart).
+-- A player who opens a NEW shop (buyshop / rentshop stamp x.ot = os.time()) may, within GO.WINDOW seconds, host one 2-minute
+-- ribbon-cutting at its street building. Other players on this server who walk up and use the "Join the ceremony" prompt each
+-- add GO.PER to that shop's gross, capped at GO.CAP, for GO.LAST seconds after the ceremony (one web game day = one real hour,
+-- the Retail.Profit cycle). No cash is ever paid. Host and every counted visitor get a cosmetic badge kept in the save (s.bdg).
+-- Rules (server): shop yours, opened within the window, never had a ceremony (x.go), you stand within GO.HOST_R studs of it, one
+-- ceremony at a time per host; visitors: not the host, within GO.VISIT_R studs (server checks the character), counted once.
+-- No DataStore writes of its own: fields ride on the normal autosave. Works inside one server only (visitors must be here).
+local GO = {}
+GO.DUR = 120 -- ceremony length (s)
+GO.WINDOW = 24 * 3600 -- can be hosted up to 24 h after opening
+GO.PER, GO.CAP = 0.02, 0.10 -- +2% sales per visitor, max +10% (5 visitors)
+GO.LAST = 3600 -- boost lasts one web game day (one real hour of Retail.Profit)
+GO.HOST_R, GO.VISIT_R = 60, 40 -- studs from the building
+GO.BADGES = { host = "🎀 Ribbon Cutter", guest = "🎊 Opening Guest" }
+
+-- why shop x can't host a ceremony now ("" = it can)
+function GO.Why(x, now, busy)
+	if type(x) ~= "table" then
+		return "Unknown shop"
+	end
+	if x.go then
+		return "This shop already had its grand opening"
+	end
+	if type(x.ot) ~= "number" or now - x.ot > GO.WINDOW or now < x.ot then
+		return "Grand openings are only for shops opened in the last 24 hours"
+	end
+	if busy then
+		return "You are already hosting a ceremony"
+	end
+	return ""
+end
+function GO.Boost(n)
+	return math.min(GO.CAP, math.max(0, math.floor(tonumber(n) or 0)) * GO.PER)
+end
+-- sales multiplier for shop x (used by Retail.Profit)
+function GO.Mult(x, now)
+	if type(x.gb) == "number" and type(x.ge) == "number" and (now or os.time()) < x.ge then
+		return 1 + math.min(GO.CAP, math.max(0, x.gb))
+	end
+	return 1
+end
+function GO.Give(s, k)
+	s.bdg = type(s.bdg) == "table" and s.bdg or {}
+	s.bdg[k] = (tonumber(s.bdg[k]) or 0) + 1
+end
+function GO.Tags(s)
+	local out = {}
+	for _, k in ipairs({ "host", "guest" }) do
+		local n = type(s.bdg) == "table" and tonumber(s.bdg[k])
+		if n and n > 0 then
+			table.insert(out, GO.BADGES[k] .. (n > 1 and (" ×" .. n) or ""))
+		end
+	end
+	return table.concat(out, "  ")
+end
+-- finish: boost the shop (only if anyone came) and hand out badges; returns the boost
+function GO.Finish(s, x, visitors, now)
+	local b = GO.Boost(#visitors)
+	if x and b > 0 then
+		x.gb, x.ge = b, now + GO.LAST
+	end
+	if s then
+		GO.Give(s, "host")
+	end
+	for _, v in ipairs(visitors) do
+		GO.Give(v, "guest")
+	end
+	return b
+end
+
+-- server ------------------------------------------------------------------------------------------------------------------
+local function shopPos(s, x)
+	local Shared = script.Parent
+	local SP = require(Shared:WaitForChild("ShopPos"))
+	local c = require(Shared:WaitForChild("GameData")).Cities[x.city]
+	local la, lo = SP.Get(s, x)
+	if not (c and la) then
+		return nil
+	end
+	local dx, dz = SP.XZ(c, la, lo)
+	local o = require(Shared:WaitForChild("CityWorld")).Origin(x.city)
+	return Vector3.new(o.X + dx, 0, o.Z + dz)
+end
+local function dist(player, pos)
+	local ch = player.Character
+	local h = ch and ch:FindFirstChild("HumanoidRootPart")
+	return h and (Vector3.new(h.Position.X, 0, h.Position.Z) - pos).Magnitude or math.huge
+end
+local function tag(player, s)
+	local t = GO.Tags(s)
+	player:SetAttribute("Badges", t ~= "" and t or nil)
+	local ch = player.Character
+	local head = ch and ch:FindFirstChild("Head")
+	if not head then
+		return
+	end
+	local bb = head:FindFirstChild("GOTag")
+	if t == "" then
+		return bb and bb:Destroy()
+	end
+	if not bb then
+		bb = Instance.new("BillboardGui")
+		bb.Name = "GOTag"
+		bb.Size = UDim2.fromOffset(220, 20)
+		bb.StudsOffset = Vector3.new(0, 2.6, 0)
+		bb.MaxDistance = 80
+		bb.LightInfluence = 0
+		local l = Instance.new("TextLabel")
+		l.Name = "L"
+		l.BackgroundTransparency = 1
+		l.Size = UDim2.fromScale(1, 1)
+		l.Font = Enum.Font.GothamBold
+		l.TextSize = 13
+		l.TextColor3 = Color3.fromRGB(253, 224, 71)
+		l.TextStrokeTransparency = 0.4
+		l.Parent = bb
+		bb.Parent = head
+	end
+	bb.L.Text = t
+end
+
+-- ctx: states, notice(player, text), push(player)
+function GO.Install(handlers, ctx)
+	local Players = game:GetService("Players")
+	local live = {} -- [host player] = ceremony
+	local function noticeAll(t)
+		for _, p in ipairs(Players:GetPlayers()) do
+			ctx.notice(p, t)
+		end
+	end
+	local function findShop(s, id)
+		for _, x in ipairs(s and s.shops or {}) do
+			if x.id == id then
+				return x
+			end
+		end
+	end
+	Players.PlayerAdded:Connect(function(p)
+		p.CharacterAdded:Connect(function()
+			task.wait(1)
+			local s = ctx.states[p]
+			if s then
+				tag(p, s)
+			end
+		end)
+	end)
+	task.spawn(function() -- players already here and saves that load after the character spawns
+		while true do
+			task.wait(15)
+			for p, s in pairs(ctx.states) do
+				if p.Parent and p.Character and p.Character:FindFirstChild("Head") and not p.Character.Head:FindFirstChild("GOTag") and GO.Tags(s) ~= "" then
+					tag(p, s)
+				end
+			end
+		end
+	end)
+	function handlers.gohost(player, s, id)
+		local x = findShop(s, tonumber(id))
+		local now = os.time()
+		local why = x and GO.Why(x, now, live[player]) or "Unknown shop"
+		if why ~= "" then
+			return false, why
+		end
+		local pos = shopPos(s, x)
+		if not pos or dist(player, pos) > GO.HOST_R then
+			return false, "Stand at the shop's building in its city to cut the ribbon"
+		end
+		local b = require(script.Parent:WaitForChild("Retail")).ByKey[x.k]
+		local cname = require(script.Parent:WaitForChild("GameData")).Cities[x.city].name
+		local label = (x.cn or (b and b.name) or "shop") .. " in " .. cname
+		x.go = 1 -- one ceremony per shop, even if nobody comes
+		local cer = { id = x.id, pos = pos, seen = {}, list = {} }
+		live[player] = cer
+		local f = Instance.new("Folder")
+		f.Name = "GrandOpening_" .. player.UserId
+		local function post(dx)
+			local p = Instance.new("Part")
+			p.Anchored, p.CanCollide = true, false
+			p.Size = Vector3.new(0.6, 5, 0.6)
+			p.Color = Color3.fromRGB(212, 175, 55)
+			p.Material = Enum.Material.Metal
+			p.Position = pos + Vector3.new(dx, 2.5, -14)
+			p.Parent = f
+		end
+		post(-7)
+		post(7)
+		local r = Instance.new("Part")
+		r.Name = "Ribbon"
+		r.Anchored, r.CanCollide = true, false
+		r.Size = Vector3.new(14, 0.6, 0.15)
+		r.Color = Color3.fromRGB(220, 38, 38)
+		r.Material = Enum.Material.Neon
+		r.Position = pos + Vector3.new(0, 4, -14)
+		r.Parent = f
+		local bb = Instance.new("BillboardGui")
+		bb.Size = UDim2.fromOffset(260, 30)
+		bb.StudsOffset = Vector3.new(0, 3, 0)
+		bb.MaxDistance = 300
+		bb.LightInfluence = 0
+		local l = Instance.new("TextLabel")
+		l.BackgroundTransparency = 1
+		l.Size = UDim2.fromScale(1, 1)
+		l.Font = Enum.Font.GothamBold
+		l.TextSize = 15
+		l.TextColor3 = Color3.new(1, 1, 1)
+		l.TextStrokeTransparency = 0.3
+		l.Text = "🎀 Grand opening · " .. player.Name
+		l.Parent = bb
+		bb.Parent = r
+		local pp = Instance.new("ProximityPrompt")
+		pp.ActionText = "Join the ceremony"
+		pp.ObjectText = label
+		pp.MaxActivationDistance = 15
+		pp.RequiresLineOfSight = false
+		pp.Parent = r
+		pp.Triggered:Connect(function(v)
+			local vs = ctx.states[v]
+			if v == player then
+				return ctx.notice(v, "You are the host: wait for guests to join")
+			end
+			if not vs or cer.seen[v.UserId] or live[player] ~= cer then
+				return
+			end
+			if dist(v, pos) > GO.VISIT_R then
+				return ctx.notice(v, "Get closer to the ribbon to join")
+			end
+			cer.seen[v.UserId] = true
+			table.insert(cer.list, v)
+			ctx.notice(v, "🎊 You joined the grand opening of " .. label)
+			if player.Parent then
+				ctx.notice(player, ("🎊 %s joined your grand opening (%d)"):format(v.Name, #cer.list))
+			end
+		end)
+		f.Parent = workspace
+		noticeAll(("🎀 %s is cutting the ribbon at their new %s! Come by in the next 2 minutes"):format(player.Name, label))
+		task.delay(GO.DUR, function()
+			f:Destroy()
+			if live[player] == cer then
+				live[player] = nil
+			end
+			local hs = player.Parent and ctx.states[player]
+			local vss = {}
+			for _, v in ipairs(cer.list) do
+				local vs = v.Parent and ctx.states[v]
+				if vs then
+					table.insert(vss, vs)
+				end
+			end
+			local bst = GO.Finish(hs, hs and findShop(hs, cer.id), vss, os.time())
+			if hs then
+				ctx.notice(player, bst > 0 and ("✂️ Ribbon cut! %d guest%s: +%d%% sales at your %s for the next hour"):format(#vss, #vss == 1 and "" or "s", math.floor(bst * 100 + 0.5), label) or "✂️ Ribbon cut! No guests came this time")
+				tag(player, hs)
+				ctx.push(player)
+			end
+			for _, v in ipairs(cer.list) do
+				if v.Parent and ctx.states[v] then
+					tag(v, ctx.states[v])
+					ctx.push(v)
+				end
+			end
+		end)
+		return true, "🎀 Ceremony started: guests have 2 minutes to join"
+	end
+end
+
+-- client: shop row button (Main.client shopRows), lazily required
+function GO.Pill(br, x, state, act, pill)
+	local now = os.time()
+	if GO.Mult(x, now) > 1 then
+		pill(br, ("🎊 Opening boost +%d%%"):format(math.floor(x.gb * 100 + 0.5)), "chip", function() end)
+	elseif GO.Why(x, now, false) == "" then
+		pill(br, "🎀 Grand opening", "chip", function()
+			act("gohost", x.id)
+		end)
+	end
+end
+
+return GO
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="56">
+        <Properties>
           <string name="Name">HQ</string>
           <string name="Source"><![CDATA[-- Headquarters: one HQ per country, registration, the weekly tax year, audits, staff bonus
 -- and the HQ network. A Luau copy of index.html (hqCost, hqUpkeep, hqCity, HQNET, regFeeBiz,
@@ -33124,7 +33409,7 @@ return HQ
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="56">
+      <Item class="ModuleScript" referent="57">
         <Properties>
           <string name="Name">IPO</string>
           <string name="Source"><![CDATA[-- Going public (web IPOC, ipoRoad, ipoList, ipoAcc, ipoDay, ipoBuyback, ipoSO, ipoDelist) and the board of directors
@@ -33874,7 +34159,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="57">
+      <Item class="ModuleScript" referent="58">
         <Properties>
           <string name="Name">IPOTrade</string>
           <string name="Source"><![CDATA[-- Player share trading: other players' IPO'd companies as tradable stocks (web Company IPO Phase 2/3: IPOC.hold/win/cool/pubGap/spr/tf/imp/
@@ -35362,7 +35647,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="58">
+      <Item class="ModuleScript" referent="59">
         <Properties>
           <string name="Name">Intel</string>
           <string name="Source"><![CDATA[-- Intelligence Agency (web INTCFG, intRun, intEffect, intExpose, intFoil), corporate spies (web SPYCFG, spyHire, spySend, spyResolve),
@@ -36384,7 +36669,7 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="59">
+      <Item class="ModuleScript" referent="60">
         <Properties>
           <string name="Name">Interior</string>
           <string name="Source"><![CDATA[-- Walk-in 3D rooms copied from the web game's three.js scenes (HQ office, presidential office,
@@ -36790,11 +37075,11 @@ return I
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Folder" referent="60">
+      <Item class="Folder" referent="61">
         <Properties>
           <string name="Name">Interiors</string>
         </Properties>
-        <Item class="ModuleScript" referent="61">
+        <Item class="ModuleScript" referent="62">
           <Properties>
             <string name="Name">Bunker</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "bunker"). Do not edit by hand.
@@ -37054,7 +37339,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="62">
+        <Item class="ModuleScript" referent="63">
           <Properties>
             <string name="Name">BunkerTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for bunker (run-length RGBA, base64).
@@ -37066,7 +37351,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="63">
+        <Item class="ModuleScript" referent="64">
           <Properties>
             <string name="Name">Hq</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "hq"). Do not edit by hand.
@@ -37422,7 +37707,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="64">
+        <Item class="ModuleScript" referent="65">
           <Properties>
             <string name="Name">HqTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for hq (run-length RGBA, base64).
@@ -37437,7 +37722,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="65">
+        <Item class="ModuleScript" referent="66">
           <Properties>
             <string name="Name">Lc</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "lc"). Do not edit by hand.
@@ -37916,7 +38201,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="66">
+        <Item class="ModuleScript" referent="67">
           <Properties>
             <string name="Name">LcTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -37945,7 +38230,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="67">
+        <Item class="ModuleScript" referent="68">
           <Properties>
             <string name="Name">LcTex2</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -37975,7 +38260,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="68">
+        <Item class="ModuleScript" referent="69">
           <Properties>
             <string name="Name">LcTex3</string>
             <string name="Source"><![CDATA[-- GENERATED textures for lc (run-length RGBA, base64).
@@ -37998,7 +38283,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="69">
+        <Item class="ModuleScript" referent="70">
           <Properties>
             <string name="Name">Pres</string>
             <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_interiors (web three.js scene "pres"). Do not edit by hand.
@@ -38261,7 +38546,7 @@ return {
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="70">
+        <Item class="ModuleScript" referent="71">
           <Properties>
             <string name="Name">PresTex1</string>
             <string name="Source"><![CDATA[-- GENERATED textures for pres (run-length RGBA, base64).
@@ -38277,7 +38562,7 @@ return {
           </Properties>
         </Item>
       </Item>
-      <Item class="ModuleScript" referent="71">
+      <Item class="ModuleScript" referent="72">
         <Properties>
           <string name="Name">LcOps</string>
           <string name="Source"><![CDATA[-- Logistics center operations (web index.html 15495-15700): the activity log (lcLog), staff (LCW, lcHire/lcFire/lcPromote/lcTrain/
@@ -39293,7 +39578,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="72">
+      <Item class="ModuleScript" referent="73">
         <Properties>
           <string name="Name">LcRacks</string>
           <string name="Source"><![CDATA[-- Rack layout drawn from stock in the walk-in Logistics Center (web lcLayout index.html 15478 + buildRacks parts/logistics.js 407).
@@ -39697,7 +39982,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="73">
+      <Item class="ModuleScript" referent="74">
         <Properties>
           <string name="Name">LcUI</string>
           <string name="Source"><![CDATA[-- Client-only extra sections of the logistics center (Depot → Center tab): Activity log (web lcLog), Staff (lcHire/lcFire/
@@ -39925,7 +40210,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="74">
+      <Item class="ModuleScript" referent="75">
         <Properties>
           <string name="Name">Life</string>
           <string name="Source"><![CDATA[-- Personal life from the web game: needs (health, food, mind), homes, jobs and shop items.
@@ -40139,7 +40424,7 @@ return Life
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="75">
+      <Item class="ModuleScript" referent="76">
         <Properties>
           <string name="Name">LifeX</string>
           <string name="Source"><![CDATA[-- Personal extras from the web game: home gear (GEAR), gigs and rideshare (GIGS, gigTap, rideStart), career ranks (CAREER),
@@ -40775,7 +41060,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="76">
+      <Item class="ModuleScript" referent="77">
         <Properties>
           <string name="Name">LogiCenter</string>
           <string name="Source"><![CDATA[-- Logistics center (web S.lc, LCO, lcCap, lcCost, lcUp, lcTake, lcDay, lcSell, LCUPG): a second, bigger store per city.
@@ -41185,7 +41470,7 @@ return LC
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="77">
+      <Item class="ModuleScript" referent="78">
         <Properties>
           <string name="Name">Logistics</string>
           <string name="Source"><![CDATA[-- Logistics (web: CARR, carrierQuote, S.hired, runHired; trucking contracts LU, makeOffer, acceptOffer, runLogi, trPick).
@@ -41663,7 +41948,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="78">
+      <Item class="ModuleScript" referent="79">
         <Properties>
           <string name="Name">MapImage</string>
           <string name="Source"><![CDATA[-- GENERATED by roblox/tools/export_mapimage: 3072x1536 equirectangular map, 3 colours
@@ -43209,7 +43494,7 @@ return {
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="79">
+      <Item class="ModuleScript" referent="80">
         <Properties>
           <string name="Name">Market</string>
           <string name="Source"><![CDATA[-- Stock market (index.html ASSETS, mktStep, trade, fee, MKT_LIM). Prices are shared by every
@@ -43736,7 +44021,7 @@ return Market
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="80">
+      <Item class="ModuleScript" referent="81">
         <Properties>
           <string name="Name">Marketing</string>
           <string name="Source"><![CDATA[-- Marketing campaigns (web comment 2081, mkc, MKT, mcLive, mktMult, mktBase, mktCost, mktBoost, mktDay, mktLaunch, mktDur, mktLeft,
@@ -44024,7 +44309,7 @@ return MK
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="81">
+      <Item class="ModuleScript" referent="82">
         <Properties>
           <string name="Name">Mars</string>
           <string name="Source"><![CDATA[-- Mars base and terraforming (web MBCFG, MBK, MBUP, mbShip, mbTick, mbLife, mbEco, mbPay, mbUpgrade, TFCFG, tfFund).
@@ -44618,7 +44903,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="82">
+      <Item class="ModuleScript" referent="83">
         <Properties>
           <string name="Name">MarsGlobe</string>
           <string name="Source"><![CDATA[-- Mars globe (web parts/mars-globe.js: mgOpen / mgSync / mgHud / mgBar / mgCard / mgFly / mgStorm / mgSun / mgAtmo).
@@ -45076,7 +45361,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="83">
+      <Item class="ModuleScript" referent="84">
         <Properties>
           <string name="Name">Metals</string>
           <string name="Source"><![CDATA[-- Gold and silver reserves (web GLD / SLV, gldDay / slvDay, gldbuy / gldsell / slvbuy / slvsell).
@@ -45202,7 +45487,7 @@ return X
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="84">
+      <Item class="ModuleScript" referent="85">
         <Properties>
           <string name="Name">MissionCtl</string>
           <string name="Source"><![CDATA[-- Mission control screen (web spOpen / spDraw, index.html ~14390): Overview KPIs and the spaceport table, the Fleet orbit table
@@ -45354,7 +45639,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="85">
+      <Item class="ModuleScript" referent="86">
         <Properties>
           <string name="Name">MktDev</string>
           <string name="Source"><![CDATA[-- Dev market event (web dvmHtml / data-dev dvgo / dvstop) on the shared market. The handler (Main.server.lua mktdev) checks the
@@ -45394,7 +45679,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="86">
+      <Item class="ModuleScript" referent="87">
         <Properties>
           <string name="Name">More</string>
           <string name="Source"><![CDATA[-- Registry for the smaller web systems ported as self-contained modules (one file each: rules + phone screen).
@@ -45481,7 +45766,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="87">
+      <Item class="ModuleScript" referent="88">
         <Properties>
           <string name="Name">MoreData</string>
           <string name="Source"><![CDATA[-- Generated by `node roblox/tools/export_more.js` from index.html. Do not edit by hand.
@@ -45496,7 +45781,7 @@ return D
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="88">
+      <Item class="ModuleScript" referent="89">
         <Properties>
           <string name="Name">NpcMkt</string>
           <string name="Source"><![CDATA[-- Player market: NPC buyers for your listings (web index.html "player market: list goods, NPCs buy minute by minute when local
@@ -45997,7 +46282,7 @@ return NM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="89">
+      <Item class="ModuleScript" referent="90">
         <Properties>
           <string name="Name">OBank</string>
           <string name="Source"><![CDATA[-- Your own bank (web BANKCFG, econMonth, obFound, obMonth, obGenApps, obApprove, obLoanMonth, obDefault, obTierUp, obEmerg, obMoney,
@@ -47108,7 +47393,7 @@ return OB
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="90">
+      <Item class="ModuleScript" referent="91">
         <Properties>
           <string name="Name">ObUI</string>
           <string name="Source"><![CDATA[-- Client-only bank sheets (web obTabs2 "an" Analytics with obChart, and "cu" Customers with the obCust detail sheet), shown under the
@@ -47304,7 +47589,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="91">
+      <Item class="ModuleScript" referent="92">
         <Properties>
           <string name="Name">Office</string>
           <string name="Source"><![CDATA[-- Player offices and the military base (web GOVCFG, pol, polCost, polChance, polRun, polPR, polResign, polFall, polSetTax, polHour,
@@ -48174,7 +48459,7 @@ return Off
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="92">
+      <Item class="ModuleScript" referent="93">
         <Properties>
           <string name="Name">OfficeShop</string>
           <string name="Source"><![CDATA[-- Manager's office in the Logistics Center (web parts/logistics.js: OFI, OF, ofItem, offBuild, offNear, ofsPanel, ofAct).
@@ -48565,7 +48850,7 @@ return OS
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="93">
+      <Item class="ModuleScript" referent="94">
         <Properties>
           <string name="Name">Offline</string>
           <string name="Source"><![CDATA[-- Offline catch-up on join (plan task 22; web catchUp 17241, accrue 4368, saleTick 4365, OFFCAP 4367, bankHour in accrue's
@@ -48745,7 +49030,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="94">
+      <Item class="ModuleScript" referent="95">
         <Properties>
           <string name="Name">Online</string>
           <string name="Source"><![CDATA[-- Online features that work across Roblox servers and players (web leaderboard / onPublish, xfSend / xfClaim with XF_MIN / XF_CAP / XF_DEV_CAP).
@@ -49477,7 +49762,7 @@ return O
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="95">
+      <Item class="ModuleScript" referent="96">
         <Properties>
           <string name="Name">PAuction</string>
           <string name="Source"><![CDATA[-- Player business auctions (web BAC, baMinBid, baCan, baList, baBid, baClaim, baCancel, baSweep; escrow besc and payout bpay from PR #979).
@@ -50438,7 +50723,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="96">
+      <Item class="ModuleScript" referent="97">
         <Properties>
           <string name="Name">PMarket</string>
           <string name="Source"><![CDATA[-- Player markets: the online GOODS exchange (web PMX / PMXCFG, gxList, gxCancel, gxBuy, gxClaim, gxTidy, gxIdle, gxHtml, gxPhone;
@@ -52310,7 +52595,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="97">
+      <Item class="ModuleScript" referent="98">
         <Properties>
           <string name="Name">Personal</string>
           <string name="Source"><![CDATA[-- Personal life (web plHtml, plAct, plCut, plUpkeep, happy, happyMult, carTier, PETS, FAM): your car's comfort, a partner,
@@ -52668,7 +52953,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="98">
+      <Item class="ModuleScript" referent="99">
         <Properties>
           <string name="Name">Pres</string>
           <string name="Source"><![CDATA[-- Presidential computer government apps (web PRESCFG, pres, presEo, presInvest, presBud, presDay, presRel, presDip, presRed, polPR).
@@ -53115,7 +53400,7 @@ return Pres
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="99">
+      <Item class="ModuleScript" referent="100">
         <Properties>
           <string name="Name">PresDecor</string>
           <string name="Source"><![CDATA[-- Presidential office decor (web PRES_ITEMS kind "decor", presData items/inv, presBuy, presSpotOk, presAutoPlace, presWallSnap,
@@ -53450,7 +53735,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="100">
+      <Item class="ModuleScript" referent="101">
         <Properties>
           <string name="Name">ProdDash</string>
           <string name="Source"><![CDATA[-- Production dashboard for a city's Land tab (web pdHtml / pdStockHtml / pdClick, index.html "Production dashboard").
@@ -54082,7 +54367,7 @@ return M
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="101">
+      <Item class="ModuleScript" referent="102">
         <Properties>
           <string name="Name">Props</string>
           <string name="Source"><![CDATA[-- Rental property (web PROPS, propCost, mktRent, simProps) and property flipping (web FLIP, flipMk, flipList, flipDay, flipTick).
@@ -54769,7 +55054,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="102">
+      <Item class="ModuleScript" referent="103">
         <Properties>
           <string name="Name">Pulse</string>
           <string name="Source"><![CDATA[-- Shared world pulse across every Roblox server (wave 7): the live strike feed and government announcements.
@@ -55103,7 +55388,7 @@ return P
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="103">
+      <Item class="ModuleScript" referent="104">
         <Properties>
           <string name="Name">RealEstate</string>
           <string name="Source"><![CDATA[-- Real estate developments (web SKY, skyQuote, skyWhy, skyStep, skyTick, skyDay, skyHit, skyLeft, skyRent, skyVal, skyUpCost, skySettle).
@@ -55450,7 +55735,7 @@ return RE
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="104">
+      <Item class="ModuleScript" referent="105">
         <Properties>
           <string name="Name">Report</string>
           <string name="Source"><![CDATA[-- Weekly empire report (web wrS, wrSeg, wrDay, wrHtml 12368-12392). Rules only; the card is the "📊 Report" tab of the Head
@@ -55713,7 +55998,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="105">
+      <Item class="ModuleScript" referent="106">
         <Properties>
           <string name="Name">Research</string>
           <string name="Source"><![CDATA[-- Research tree (web TECH, TIERS, hasTech, techFx, techOut, techUp, techBiz, techWage, techWh, applyTechs, rpRate).
@@ -55914,7 +56199,7 @@ return Research
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="106">
+      <Item class="ModuleScript" referent="107">
         <Properties>
           <string name="Name">Retail</string>
           <string name="Source"><![CDATA[-- Retail businesses (the web game's BIZ list: carts, shops, restaurants, hotels...).
@@ -56583,6 +56868,7 @@ function Retail.Profit(x, s, hqMult)
 	if s then
 		local MK = require(Shared:WaitForChild("Marketing"))
 		m *= MK.Mult(s, x.city) * MK.Burnout(s)
+		m *= require(Shared:WaitForChild("GrandOpen")).Mult(x) -- grand opening ceremony boost (Shared/GrandOpen.lua)
 	end
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) * (x.um or 1) * require(Shared:WaitForChild("Staff")).WageMult(x) - (x.k == "smkt" and s and Supermarket.Wage(s, x.city) or 0) + 0.5)
 end
@@ -56623,7 +56909,7 @@ return Retail
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="107">
+      <Item class="ModuleScript" referent="108">
         <Properties>
           <string name="Name">Rigs</string>
           <string name="Source"><![CDATA[-- Offshore oil rigs (web RIGCFG, rigs, rigDay, rigCapU, rigTick, rigTk*, rigShip, rigSell, rigPermit, rigPlace, rigUp, rigAssets,
@@ -57322,7 +57608,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="108">
+      <Item class="ModuleScript" referent="109">
         <Properties>
           <string name="Name">RoomLife</string>
           <string name="Source"><![CDATA[-- Warehouse life for the walk-in Logistics Center (web parts/logistics.js: person, veh, freeSpot, route, crew, lifeStep).
@@ -57544,7 +57830,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="109">
+      <Item class="ModuleScript" referent="110">
         <Properties>
           <string name="Name">Royo</string>
           <string name="Source"><![CDATA[-- Royalty offers between players (web royOfferPub / royoListen / royoOpen / royTake / royCancel, Firestore royoffer/{cityId}).
@@ -57766,7 +58052,7 @@ return R
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="110">
+      <Item class="ModuleScript" referent="111">
         <Properties>
           <string name="Name">SaveLock</string>
           <string name="Source"><![CDATA[-- Player-save session lock (ProfileService-style, simple): one player's save ("u<UserId>" in Config.DataStoreName) is open on one
@@ -58049,7 +58335,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="111">
+      <Item class="ModuleScript" referent="112">
         <Properties>
           <string name="Name">Sfx</string>
           <string name="Source"><![CDATA[-- Sound for the Roblox client. Every asset is free audio from the Roblox Creator Store, published by Roblox itself,
@@ -58164,7 +58450,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="112">
+      <Item class="ModuleScript" referent="113">
         <Properties>
           <string name="Name">SharedMarket</string>
           <string name="Source"><![CDATA[-- One stock market for every Roblox server (Mark 2026-12-18), like the web's shared world/mkt (prices, mkwPublish / mkwListen
@@ -58920,7 +59206,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="113">
+      <Item class="ModuleScript" referent="114">
         <Properties>
           <string name="Name">ShopPins</string>
           <string name="Source"><![CDATA[-- Other players' shop pins in a city district (web pinsPub 10640 / obPins 10641: each player's placed shops "<city>:<kind>:<lat>:<lon>"
@@ -59050,7 +59336,7 @@ return PN
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="114">
+      <Item class="ModuleScript" referent="115">
         <Properties>
           <string name="Name">ShopPos</string>
           <string name="Source"><![CDATA[-- Map placement of shops (web entities / autoPos 3029 / ensurePositions 3046 / pickSpot / confirmPlace 3747, S.pos).
@@ -59515,7 +59801,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="115">
+      <Item class="ModuleScript" referent="116">
         <Properties>
           <string name="Name">Sites</string>
           <string name="Source"><![CDATA[-- Server action handlers for shops (Retail), land sites and logistics centers, moved out of Main.server.lua (size limit).
@@ -59730,7 +60016,7 @@ function Sites.Install(handlers)
 			return false, "Not enough cash"
 		end
 		s.cash -= p
-		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1 })
+		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1, ot = os.time() })
 		s.nextId += 1
 		return true, ("Opened %s in %s"):format(b.name, c.name)
 	end
@@ -59755,7 +60041,7 @@ function Sites.Install(handlers)
 		end
 		s.cash -= p
 		s.shops = s.shops or {}
-		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1, ls = true })
+		table.insert(s.shops, { id = s.nextId, k = key, city = ci, level = 1, ls = true, ot = os.time() })
 		s.nextId += 1
 		return true, ("Renting premises for %s in %s"):format(b.name, c.name)
 	end
@@ -60340,7 +60626,7 @@ return Sites
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="116">
+      <Item class="ModuleScript" referent="117">
         <Properties>
           <string name="Name">SmLook</string>
           <string name="Source"><![CDATA[-- Supermarket interior look, ported from web parts/supermarket.js (build, drawFx0, checkout, cartParts) so the Roblox store looks like
@@ -60996,7 +61282,7 @@ return L
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="117">
+      <Item class="ModuleScript" referent="118">
         <Properties>
           <string name="Name">SmStore</string>
           <string name="Source"><![CDATA[-- Walk-in 3D supermarket and build mode (web parts/supermarket.js: build, bmToggle, palRender, ghost, bmMove, bmClick, bmKey).
@@ -61442,7 +61728,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="118">
+      <Item class="ModuleScript" referent="119">
         <Properties>
           <string name="Name">Space</string>
           <string name="Source"><![CDATA[-- Space program (web SPC, SPT, SPAI, SP, spHp, spFail, spPorts, spRate, spEta, spDur, spAcc, spLaunch, spDeorbit,
@@ -61744,7 +62030,7 @@ return SP
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="119">
+      <Item class="ModuleScript" referent="120">
         <Properties>
           <string name="Name">SpaceNet</string>
           <string name="Source"><![CDATA[-- Shared space world across every Roblox server (wave 10). Web systems (index.html):
@@ -62535,7 +62821,7 @@ return N
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="120">
+      <Item class="ModuleScript" referent="121">
         <Properties>
           <string name="Name">Staff</string>
           <string name="Source"><![CDATA[-- Head office departments (web OFD, ofHire, ofFire, ofLv, ofP, ofCamp), the CFO desk (web cfoTaxK, cfoCredK, ofCfoCut, cfoSweep,
@@ -63215,7 +63501,7 @@ return S
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="121">
+      <Item class="ModuleScript" referent="122">
         <Properties>
           <string name="Name">StockTabs</string>
           <string name="Source"><![CDATA[-- Stocks phone app tab layout (web mktApp 6742: the ph-seg row 📈 Stocks / 🪙 Crypto / ⏳ Futures / 👥 Players / 🚀 My IPO /
@@ -63280,7 +63566,7 @@ return ST
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="122">
+      <Item class="ModuleScript" referent="123">
         <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
@@ -64171,7 +64457,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="123">
+      <Item class="ModuleScript" referent="124">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -65017,7 +65303,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="124">
+      <Item class="ModuleScript" referent="125">
         <Properties>
           <string name="Name">TravelUI</string>
           <string name="Source"><![CDATA[-- Travel app pieces kept out of Main.client.lua (lazily required): web rideOptions "🚗 Ride" tab and the full LUX list (luxHtml).
@@ -65086,7 +65372,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="125">
+      <Item class="ModuleScript" referent="126">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -65462,7 +65748,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="126">
+      <Item class="ModuleScript" referent="127">
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
@@ -66109,7 +66395,7 @@ return WW
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="127">
+      <Item class="ModuleScript" referent="128">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -66827,7 +67113,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="128">
+      <Item class="ModuleScript" referent="129">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -67701,7 +67987,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="129">
+      <Item class="ModuleScript" referent="130">
         <Properties>
           <string name="Name">Weekly</string>
           <string name="Source"><![CDATA[-- Shared weekly auction house and world-event leaderboard across every Roblox server (wave 10). Web systems (index.html):
@@ -68285,7 +68571,7 @@ return W
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="130">
+      <Item class="ModuleScript" referent="131">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -68396,7 +68682,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="131">
+      <Item class="ModuleScript" referent="132">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -69061,7 +69347,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="132">
+      <Item class="ModuleScript" referent="133">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -69253,11 +69539,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="133">
+  <Item class="ServerScriptService" referent="134">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="134">
+    <Item class="Script" referent="135">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -73123,11 +73409,12 @@ end
 require(Shared:WaitForChild("ATCase")).Roblox({ h = handlers, st = states, log = logLine, nt = notice, push = push, js = joinSyncing, sv = save, dev = function(p)
 	return Economy.IsDev(p) and not Config.AntitrustTestNoImmunity
 end })
+require(Shared:WaitForChild("GrandOpen")).Install(handlers, { states = states, notice = notice, push = push }) -- ribbon-cutting
 require(Shared:WaitForChild("ShopPins")).Roblox(states) -- other players' shop pins (web pinsPub / obPins)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="135">
+    <Item class="ModuleScript" referent="136">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -73672,15 +73959,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="136">
+  <Item class="StarterPlayer" referent="137">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="137">
+    <Item class="StarterPlayerScripts" referent="138">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="138">
+      <Item class="LocalScript" referent="139">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -74596,6 +74883,7 @@ shopRows = function(parent, filterCity, order)
 			pill(br, (type(state.spos) == "table" and state.spos[tostring(x.id)]) and "📍 Move on map" or "📍 Place on map", "chip", function()
 				require(Shared:WaitForChild("ShopPos")).Start(x, act, showToast)
 			end)
+			require(Shared:WaitForChild("GrandOpen")).Pill(br, x, state, act, pill)
 			if x.ls then -- web "Rented · $/hr" tag and data-own (pay the other 80%)
 				pill(br, ("Rented · %s/hr · Own premises %s"):format(money(Retail.Rent(b, c, x.city, state)), money(Retail.Cost(b, c) * (1 - Retail.FIT))), "chip", function()
 					act("ownshop", x.k, x.city)
@@ -81035,12 +81323,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="139">
+  <Item class="Workspace" referent="140">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="140">
+    <Item class="Part" referent="141">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -81067,7 +81355,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="141">
+    <Item class="SpawnLocation" referent="142">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>

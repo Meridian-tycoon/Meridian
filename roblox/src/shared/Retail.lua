@@ -664,6 +664,7 @@ function Retail.Profit(x, s, hqMult)
 	if s then
 		local MK = require(Shared:WaitForChild("Marketing"))
 		m *= MK.Mult(s, x.city) * MK.Burnout(s)
+		m *= require(Shared:WaitForChild("GrandOpen")).Mult(x) -- grand opening ceremony boost (Shared/GrandOpen.lua)
 	end
 	return math.floor(m * (1 + 0.55 * (lv - 1)) - Retail.Wage(b, c, lv, s, x.city, x) * (x.um or 1) * require(Shared:WaitForChild("Staff")).WageMult(x) - (x.k == "smkt" and s and Supermarket.Wage(s, x.city) or 0) + 0.5)
 end

@@ -73,6 +73,7 @@ local function load(src, name)
 end
 local MK = load(mkSrc, "Marketing")
 Mods.Marketing = MK
+Mods.GrandOpen = { Mult = function() return 1 end } -- Shared/GrandOpen.lua: no ceremony boost
 local Retail = load(retailSrc, "Retail")
 
 -- a size-3 city and a size-5 city
