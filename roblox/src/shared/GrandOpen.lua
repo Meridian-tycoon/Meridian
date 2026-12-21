@@ -5,6 +5,8 @@
 -- the Retail.Profit cycle). No cash is ever paid. Host and every counted visitor get a cosmetic badge kept in the save (s.bdg).
 -- Rules (server): shop yours, opened within the window, never had a ceremony (x.go), you stand within GO.HOST_R studs of it, one
 -- ceremony at a time per host; visitors: not the host, within GO.VISIT_R studs (server checks the character), counted once.
+-- A shop that changes owner (PAuction: the winner gets a fresh shop record) never carries ot/go/gb/ge, so no new ceremony.
+-- Host check uses where the shop's building is drawn (SP.Get, custom pin included): the 3D shop model sits at the pin.
 -- No DataStore writes of its own: fields ride on the normal autosave. Works inside one server only (visitors must be here).
 local GO = {}
 GO.DUR = 120 -- ceremony length (s)
@@ -27,6 +29,13 @@ function GO.Why(x, now, busy)
 	end
 	if busy then
 		return "You are already hosting a ceremony"
+	end
+	return ""
+end
+-- one hosted ceremony per player per 24 h (s.gol = when they last hosted); stops sell/rebuy loops farming boosts and badges
+function GO.Cool(s, now)
+	if type(s.gol) == "number" and now - s.gol < GO.WINDOW and now >= s.gol then
+		return "You can host one grand opening every 24 hours"
 	end
 	return ""
 end
@@ -121,9 +130,22 @@ local function tag(player, s)
 end
 
 -- ctx: states, notice(player, text), push(player)
+function GO.Close() end -- replaced by GO.Install
 function GO.Install(handlers, ctx)
 	local Players = game:GetService("Players")
 	local live = {} -- [host player] = ceremony
+	-- server shutdown: x.go / s.gol are already set, so cut every live ribbon now (boost + badges for guests so far). Main.server's
+	-- save-on-close calls GO.Close() first, before it saves; this hook is only the fallback.
+	function GO.Close()
+		local all = {}
+		for _, cer in pairs(live) do
+			table.insert(all, cer)
+		end
+		for _, cer in ipairs(all) do
+			pcall(cer.done)
+		end
+	end
+	game:BindToClose(GO.Close)
 	local function noticeAll(t)
 		for _, p in ipairs(Players:GetPlayers()) do
 			ctx.notice(p, t)
@@ -159,8 +181,8 @@ function GO.Install(handlers, ctx)
 		local x = findShop(s, tonumber(id))
 		local now = os.time()
 		local why = x and GO.Why(x, now, live[player]) or "Unknown shop"
-		if why == "" and type(s.gol) == "number" and now - s.gol < GO.WINDOW and now >= s.gol then
-			why = "You can host one grand opening every 24 hours" -- stops sell/rebuy loops farming boosts and badges
+		if why == "" then
+			why = GO.Cool(s, now)
 		end
 		if why ~= "" then
 			return false, why
@@ -238,7 +260,11 @@ function GO.Install(handlers, ctx)
 		end)
 		f.Parent = workspace
 		noticeAll(("🎀 %s is cutting the ribbon at their new %s! Come by in the next 2 minutes"):format(player.Name, label))
-		task.delay(GO.DUR, function()
+		cer.done = function() -- the 2-minute timer, or GO.Close when the server shuts down (pays guests so far)
+			if cer.over then
+				return
+			end
+			cer.over = true
 			f:Destroy()
 			if live[player] == cer then
 				live[player] = nil
@@ -263,7 +289,8 @@ function GO.Install(handlers, ctx)
 					ctx.push(v)
 				end
 			end
-		end)
+		end
+		task.delay(GO.DUR, cer.done)
 		return true, "🎀 Ceremony started: guests have 2 minutes to join"
 	end
 end

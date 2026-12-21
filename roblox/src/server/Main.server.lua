@@ -2317,6 +2317,7 @@ Players.PlayerRemoving:Connect(function(player)
 end)
 
 game:BindToClose(function()
+	pcall(require(Shared:WaitForChild("GrandOpen")).Close) -- finish live ribbon-cuttings before the saves
 	local n, t = 0, os.clock()
 	for _, p in ipairs(Players:GetPlayers()) do
 		n += 1
