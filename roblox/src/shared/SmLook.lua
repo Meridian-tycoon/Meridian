@@ -37,7 +37,7 @@ local PH = { bot = { 0.09, 0.27 }, wine = { 0.085, 0.33 }, crt = { 0.09, 0.21 },
 local VIV = { "e53935", "fb8c00", "fdd835", "43a047", "00acc1", "1e88e5", "8e24aa", "d81b60" }
 L.VIV = VIV
 
-local MAT = { m = Enum.Material.Metal, g = Enum.Material.Glass, e = Enum.Material.Neon, f = Enum.Material.Glass, b = Enum.Material.Fabric, w = Enum.Material.Wood }
+local MAT = { m = Enum.Material.Metal, g = Enum.Material.Glass, e = Enum.Material.SmoothPlastic, f = Enum.Material.Glass, b = Enum.Material.Fabric, w = Enum.Material.Wood }
 -- box: size (sx, sy, sz) metres, bottom-centre at (x, y, z) in the frame cf (studs, rotation)
 local function bx(par, cf, sx, sy, sz, col, x, y, z, k, rot)
 	local p = Instance.new("Part")
@@ -73,7 +73,7 @@ local function sg(par, cf, lines, w, h, x, y, z, ry, bg, fg, two)
 	local p = bx(par, cf * CFrame.new(x * SC, 0, z * SC) * CFrame.Angles(0, ry or 0, 0), w, h, 0.02, bg or "14532d", 0, y - h / 2, 0)
 	for _, face in ipairs(two and { Enum.NormalId.Back, Enum.NormalId.Front } or { Enum.NormalId.Back }) do
 		local g = Instance.new("SurfaceGui")
-		g.Face, g.SizingMode, g.PixelsPerStud, g.LightInfluence = face, Enum.SurfaceGuiSizingMode.PixelsPerStud, 40, 0
+		g.Face, g.SizingMode, g.PixelsPerStud, g.LightInfluence, g.Brightness = face, Enum.SurfaceGuiSizingMode.PixelsPerStud, 40, 1, 1
 		local fr = Instance.new("Frame")
 		fr.Size, fr.BackgroundColor3, fr.BorderSizePixel = UDim2.fromScale(1, 1), Color3.fromHex(bg or "14532d"), 0
 		fr.Parent = g
@@ -427,7 +427,7 @@ function L.Room(m, origin, o)
 			nl = nl + 1
 			if hi and nl % 3 == 1 then
 				local lt = Instance.new("PointLight")
-				lt.Range, lt.Brightness, lt.Color, lt.Shadows = 7 * SC, 0.7, Color3.fromHex("fff7ed"), false
+				lt.Range, lt.Brightness, lt.Color, lt.Shadows = 6 * SC, 0.25, Color3.fromHex("fff7ed"), false
 				lt.Parent = p
 			end
 			x = x + 3.4
