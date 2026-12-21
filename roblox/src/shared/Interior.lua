@@ -315,6 +315,11 @@ function I.Enter(key, s)
 		Lighting.OutdoorAmbient = Color3.fromRGB(130, 130, 135)
 	end
 	local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
+	if key == "sm" and bloom then -- Mark 12-21: new store look (neon strips, white walls) bloomed to white
+		cur.bloom = { bloom, bloom.Intensity, bloom.Threshold }
+		bloom.Intensity = 0.2
+		bloom.Threshold = 1.8
+	end
 	if key == "hq" then -- Mark 12-20 "hq office too bright": white walls/ceiling bloomed into a glow; softer, warmer light
 		Lighting.Brightness = 0.8
 		Lighting.Ambient = Color3.fromRGB(105, 102, 98)
