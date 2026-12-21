@@ -8,7 +8,8 @@ local Data = require(Shared:WaitForChild("GameData"))
 local Economy = require(Shared:WaitForChild("Economy"))
 
 local M = { v = "sites", f = "all", sort = "out" }
-local sellArm = nil -- two-tap "Sell all land here" (web pdSell)
+local sellArm = nil
+local W = {} -- the open window (M.Open) -- two-tap "Sell all land here" (web pdSell)
 
 -- web EQ (equipment level names) and GIC (goods icons, opIc)
 M.EQ = {
@@ -205,9 +206,9 @@ function M.Install(handlers)
 	end
 end
 
--- Client UI. kit = { state, act, render, money, make, text, pill, buttons, T, SANS, BOLD, shop = function(parent, order) (the plot shop), depot = function() }
+-- Client UI. kit = { get (returns the live state), act, render, money, make, text, pill, buttons, T, SANS, BOLD, shop = function(parent, order) (the plot shop), depot = function() }
 function M.Page(parent, kit, ci)
-	local s, money, make, T, SANS, BOLD = kit.state, kit.money, kit.make, kit.T, kit.SANS, kit.BOLD
+	local s, money, make, T, SANS, BOLD = kit.get(), kit.money, kit.make, kit.T, kit.SANS, kit.BOLD
 	local c = Data.Cities[ci]
 	local d = M.Stats(s, ci)
 	local o = 0
@@ -232,11 +233,11 @@ function M.Page(parent, kit, ci)
 	local function lbl(p, str, size, col, font, order)
 		return kit.text(p, str, size, col, font, order)
 	end
-	local W = parent.AbsoluteSize.X > 0 and parent.AbsoluteSize.X or 400
+	local WD = (W.body and W.body.AbsoluteSize.X or 0) > 0 and W.body.AbsoluteSize.X - 32 or (parent.AbsoluteSize.X > 0 and parent.AbsoluteSize.X or 400)
 
 	-- KPI cards (web pd-k)
 	local kp = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nx() }, parent)
-	local cols = W >= 700 and 4 or 2
+	local cols = WD >= 700 and 4 or 2
 	make("UIGridLayout", { CellSize = UDim2.new(1 / cols, -6, 0, 74), CellPadding = UDim2.new(0, 6, 0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, kp)
 	local function kpi(i, t, v, sub, col)
 		local f = box(kp, i)
@@ -445,7 +446,7 @@ function M.Page(parent, kit, ci)
 		return
 	end
 	local grid = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = nx() }, parent)
-	local gc = W >= 1000 and 3 or W >= 620 and 2 or 1
+	local gc = WD >= 1000 and 3 or WD >= 620 and 2 or 1
 	make("UIGridLayout", { CellSize = UDim2.new(1 / gc, -8, 0, 124), CellPadding = UDim2.new(0, 8, 0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
 	local function card(i, colHex)
 		local f = make("Frame", { BackgroundColor3 = T.card, LayoutOrder = i, ClipsDescendants = true }, grid)
@@ -512,7 +513,7 @@ end
 
 -- web pdStockHtml: depot use and a table of goods here with price and worth
 function M.StockPage(parent, kit, ci, order)
-	local s, money, T, SANS, BOLD = kit.state, kit.money, kit.T, kit.SANS, kit.BOLD
+	local s, money, T, SANS, BOLD = kit.get(), kit.money, kit.T, kit.SANS, kit.BOLD
 	local Fleet = require(Shared:WaitForChild("Fleet"))
 	local c = Data.Cities[ci]
 	local f = kit.make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, parent)
@@ -551,6 +552,75 @@ function M.StockPage(parent, kit, ci, order)
 		line(2 + i, (M.GIC[g] or "📦") .. " " .. Data.Goods[g].name, q >= 100 and tostring(math.floor(q)) or string.format("%.1f", q), money(p), money(q * p))
 	end
 	line(3 + #keys, "Total", "", "", money(tv), BOLD)
+end
+
+-- Window (web pdOpen / pdRender / pdClose): full-screen panel "🏭 Production · <city>" with ×, opened from the Land tab button.
+-- Re-renders itself every second from kit.get() (keeps the scroll position) and after every tap.
+function M.Close()
+	if W.gui then
+		W.gui:Destroy()
+	end
+	W = {}
+end
+function M.Open(kit, ci)
+	M.Close()
+	local T, make = kit.T, kit.make
+	local pg = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+	local gui = make("ScreenGui", { Name = "MeridiaProdDash", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 60, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, pg)
+	local shade = make("TextButton", { Text = "", AutoButtonColor = false, BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.45, Size = UDim2.new(1, 0, 1, 0) }, gui)
+	shade.Activated:Connect(M.Close)
+	local win = make("Frame", { BackgroundColor3 = Color3.fromHex("0b1220"), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.new(1, -40, 1, -40), Active = true }, gui)
+	make("UISizeConstraint", { MaxSize = Vector2.new(1400, 99999) }, win)
+	make("UICorner", { CornerRadius = UDim.new(0, 14) }, win)
+	make("UIStroke", { Color = T.line, Thickness = 1 }, win)
+	local head = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 52) }, win)
+	make("TextLabel", { BackgroundTransparency = 1, Text = "🏭", TextSize = 22, Font = kit.SANS, TextColor3 = T.ink, Position = UDim2.new(0, 16, 0, 0), Size = UDim2.new(0, 30, 1, 0) }, head)
+	make("TextLabel", { BackgroundTransparency = 1, Text = "Production · " .. Data.Cities[ci].name, TextSize = 18, Font = kit.BOLD, TextColor3 = T.ink, TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.new(0, 52, 0, 0), Size = UDim2.new(1, -110, 1, 0) }, head)
+	local x = make("TextButton", { Text = "×", TextSize = 22, Font = kit.BOLD, TextColor3 = T.ink, BackgroundColor3 = T.chip, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.new(0, 36, 0, 36) }, head)
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, x)
+	x.Activated:Connect(M.Close)
+	make("Frame", { BackgroundColor3 = T.line, BorderSizePixel = 0, Position = UDim2.new(0, 0, 0, 52), Size = UDim2.new(1, 0, 0, 1) }, win)
+	local body = make("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0, 0, 0, 53), Size = UDim2.new(1, 0, 1, -53), CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 6, ScrollingDirection = Enum.ScrollingDirection.Y }, win)
+	W = { gui = gui, body = body, kit = kit, ci = ci }
+	local wk = setmetatable({}, { __index = kit })
+	wk.render = function()
+		M.Repaint()
+	end
+	wk.act = function(...)
+		kit.act(...)
+		M.Repaint()
+	end
+	W.wk = wk
+	M.Repaint()
+	task.spawn(function()
+		local g = gui
+		while W.gui == g and g.Parent do
+			task.wait(1)
+			if W.gui == g and not W.busy then
+				M.Repaint()
+			end
+		end
+	end)
+end
+function M.Repaint()
+	if not (W.gui and W.body) then
+		return
+	end
+	W.busy = true
+	local body, pos = W.body, W.body.CanvasPosition
+	local inner = W.kit.make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, nil)
+	W.kit.make("UIPadding", { PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 16), PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 40) }, inner)
+	W.kit.make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, inner)
+	for _, c in ipairs(body:GetChildren()) do
+		c:Destroy()
+	end
+	inner.Parent = body
+	local ok, err = pcall(M.Page, inner, W.wk, W.ci)
+	if not ok then
+		warn("ProdDash: " .. tostring(err))
+	end
+	body.CanvasPosition = pos
+	W.busy = false
 end
 
 return M

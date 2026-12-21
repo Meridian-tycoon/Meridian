@@ -1364,19 +1364,43 @@ local function landShop(parent, ci)
 end
 -- Land tab = web Production dashboard (Shared/ProdDash.lua); the plot shop opens from its "Buy land" button.
 local function landPage(parent, ci)
-	require(Shared:WaitForChild("ProdDash")).Page(parent, { state = state, act = act, render = render, money = money, make = make, text = text, pill = pill, buttons = buttonRow, T = T, SANS = SANS, BOLD = BOLD,
+	local PD = require(Shared:WaitForChild("ProdDash"))
+	local kit -- web pdOpen: the Production dashboard opens in its own window (data-pd="tog")
+	kit = { get = function() return state end, act = act, money = money, make = make, text = text, pill = pill, buttons = buttonRow, T = T, SANS = SANS, BOLD = BOLD, vlist = vlist,
 		shop = function(p, order)
 			local box = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, p)
 			vlist(box, 6)
 			landShop(box, ci)
 		end,
 		depot = function()
-			cityTab = "Depot"
+			PD.Close()
+			selectedCity, sheetMode, cityTab = ci, "city", "Depot"
+			sheet.Visible = true
 			render()
-		end }, ci)
+		end }
+	local b = pill(buttonRow(parent, 0), ("📊 Production dashboard · %s"):format(Data.Cities[ci].name), "solid", function()
+		PD.Open(kit, ci)
+	end)
+	PD.lastKit = kit
+	b.Size = UDim2.new(1, 0, 0, 38)
+	b.AutomaticSize = Enum.AutomaticSize.None
+	b.TextSize = 15
+	landShop(parent, ci)
+	local mine = false
+	for _, x in ipairs(state.biz) do
+		if x.city == ci then
+			mine = true
+		end
+	end
+	if mine then
+		section(parent, "Your land here", 60)
+		local holder = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 61 }, parent)
+		vlist(holder, 8)
+		bizList(holder, ci)
+	end
 	pcall(function() -- web marketHtml: NPC listings (Shared/NpcMkt.lua), then gxHtml: goods other players list in this city (Shared/PMarket.lua CityRows)
-		require(Shared:WaitForChild("NpcMkt")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, BOLD = BOLD, money = money, make = make }, 900, state, ci)
-		require(Shared:WaitForChild("PMarket")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, make = make }, 910, state, ci)
+		require(Shared:WaitForChild("NpcMkt")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, BOLD = BOLD, money = money, make = make }, 64, state, ci)
+		require(Shared:WaitForChild("PMarket")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, make = make }, 70, state, ci)
 	end)
 end
 
@@ -7291,6 +7315,14 @@ game:GetService("Players").LocalPlayer:GetAttributeChangedSignal("OpenApp"):Conn
 			selectedCity, sheetMode, cityTab = tonumber(ci), "city", tb ~= "" and tb or "Land"
 			sheet.Visible = true
 			render()
+			if tb == "Dash" then
+				local PD = require(Shared:WaitForChild("ProdDash"))
+				cityTab = "Land"
+				render()
+				if PD.lastKit then
+					PD.Open(PD.lastKit, tonumber(ci))
+				end
+			end
 		end
 		return
 	elseif k == "galaxy" then
