@@ -1,6 +1,6 @@
 # Meridian Tycoon player guide
 
-_Last checked: 2026-12-18 (against main f41b6ce)_
+_Last checked: 2026-12-21 (against main b6178a4)_
 
 One page per area of the game. Time in Meridian: 1 real hour = 1 game day.
 
