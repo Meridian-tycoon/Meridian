@@ -7285,6 +7285,14 @@ game:GetService("Players").LocalPlayer:GetAttributeChangedSignal("OpenApp"):Conn
 	if type(k) == "string" and k:sub(1, 5) == "desk:" then
 		openBizDash(k)
 		return
+	elseif type(k) == "string" and k:sub(1, 5) == "city:" then -- "city:<index>:<tab>" opens a city sheet tab
+		local ci, tb = k:match("^city:(%d+):?(%a*)")
+		if ci and Data.Cities[tonumber(ci)] then
+			selectedCity, sheetMode, cityTab = tonumber(ci), "city", tb ~= "" and tb or "Land"
+			sheet.Visible = true
+			render()
+		end
+		return
 	elseif k == "galaxy" then
 		pcall(function() require(Shared:WaitForChild("GalaxyMap")).Open({ state = state, act = act, money = money, T = T, repaint = render }) end)
 		return
