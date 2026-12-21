@@ -159,6 +159,9 @@ function GO.Install(handlers, ctx)
 		local x = findShop(s, tonumber(id))
 		local now = os.time()
 		local why = x and GO.Why(x, now, live[player]) or "Unknown shop"
+		if why == "" and type(s.gol) == "number" and now - s.gol < GO.WINDOW and now >= s.gol then
+			why = "You can host one grand opening every 24 hours" -- stops sell/rebuy loops farming boosts and badges
+		end
 		if why ~= "" then
 			return false, why
 		end
@@ -170,6 +173,7 @@ function GO.Install(handlers, ctx)
 		local cname = require(script.Parent:WaitForChild("GameData")).Cities[x.city].name
 		local label = (x.cn or (b and b.name) or "shop") .. " in " .. cname
 		x.go = 1 -- one ceremony per shop, even if nobody comes
+		s.gol = now -- one ceremony per player per 24 h
 		local cer = { id = x.id, pos = pos, seen = {}, list = {} }
 		live[player] = cer
 		local f = Instance.new("Folder")
