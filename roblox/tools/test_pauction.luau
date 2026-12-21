@@ -165,6 +165,7 @@ do
 	local S = newStore()
 	local sel, b1, b2, dev = player(1, 1e6), player(2, 1e7), player(3, 1e7), player(4, 1e9, true)
 	local x = addShop(sel, "hotel", 3)
+	x.ot, x.go, x.gb, x.ge = 100, 1, 0.1, 9e9 -- grand opening state must not follow the shop to its new owner
 	P.List(sel.s, sel.ctx(), S.st, x.id, 1e6)
 	local id = "1_1"
 	local total0 = money(sel) + money(b1) + money(b2)
@@ -193,6 +194,8 @@ do
 	end)())
 	local log = P.Sweep(b1.s, b1.ctx(), S.st)
 	check("winner gets the business", #b1.s.shops == 1 and b1.s.shops[1].k == "hotel" and b1.s.shops[1].level == 3, #b1.s.shops)
+	local w = b1.s.shops[1]
+	check("transfer clears grand opening", w and w.ot == nil and w.go == nil and w.gb == nil and w.ge == nil)
 	check("escrow spent", P.Held(b1.s) == 0 and b1.s.cash == 8e6)
 	check("payout queued for seller", S.q[1] and #S.q[1] == 1 and S.q[1][1].amt == 2e6)
 	check("sold record kept (it settles both sides)", S.map[id] and S.map[id].st == "sold" and S.map[id].rt == clock)

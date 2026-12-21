@@ -479,7 +479,7 @@ local function finish(s, ctx, st, A, id, a, e, log)
 	s.shops = s.shops or {}
 	s.nextId = s.nextId or (#s.shops + 1)
 	local nid = s.nextId
-	local x = { id = nid, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu }
+	local x = { id = nid, k = a.k, city = a.c, level = a.lv or 1, menu = a.menu } -- fresh record: no ot/go/gb/ge, so no grand opening or boost carries over to the new owner
 	table.insert(s.shops, x)
 	s.nextId += 1
 	local bn, cn = nm(ctx, a.k, a.c)
