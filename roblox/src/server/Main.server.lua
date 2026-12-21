@@ -438,6 +438,7 @@ function handlers.build(player, s, opKey, cityIndex)
 end
 
 require(Shared:WaitForChild("Sites")).Install(handlers) -- shop, land and logistics-center handlers (Shared/Sites.lua)
+require(Shared:WaitForChild("ProdDash")).Install(handlers) -- Land tab production dashboard bulk actions
 require(Shared:WaitForChild("DevKit")).Install(handlers, { isDev = function(p) return Economy.IsDev(p) end }) -- dev test kit (Studio checks)
 require(Shared:WaitForChild("Death")).Install(handlers, { newState = newState, save = save, isDev = function(p) return Economy.IsDev(p) end })
 -- sound settings: m = sound effects off, mu = music off
