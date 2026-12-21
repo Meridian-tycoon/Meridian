@@ -1306,7 +1306,7 @@ roomUI.smPage = function(parent, ci) -- city sheet "Supermarket" tab: the whole 
 end
 -- City sheet Land tab: buy zoned plots, build on them (LAND / ZONE / plotPrice).
 local landZone = "farm"
-local function landPage(parent, ci)
+local function landShop(parent, ci)
 	local c = Data.Cities[ci]
 	local chips = buttonRow(parent, 1)
 	for _, z in ipairs(Economy.ZONES) do
@@ -1361,21 +1361,22 @@ local function landPage(parent, ci)
 			end)
 		end
 	end
-	local mine = false
-	for _, b in ipairs(state.biz) do
-		if b.city == ci then
-			mine = true
-		end
-	end
-	if mine then
-		section(parent, "Your sites here", 60)
-		local holder = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 61 }, parent)
-		vlist(holder, 8)
-		bizList(holder, ci)
-	end
+end
+-- Land tab = web Production dashboard (Shared/ProdDash.lua); the plot shop opens from its "Buy land" button.
+local function landPage(parent, ci)
+	require(Shared:WaitForChild("ProdDash")).Page(parent, { state = state, act = act, render = render, money = money, make = make, text = text, pill = pill, buttons = buttonRow, T = T, SANS = SANS, BOLD = BOLD,
+		shop = function(p, order)
+			local box = make("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = order }, p)
+			vlist(box, 6)
+			landShop(box, ci)
+		end,
+		depot = function()
+			cityTab = "Depot"
+			render()
+		end }, ci)
 	pcall(function() -- web marketHtml: NPC listings (Shared/NpcMkt.lua), then gxHtml: goods other players list in this city (Shared/PMarket.lua CityRows)
-		require(Shared:WaitForChild("NpcMkt")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, BOLD = BOLD, money = money, make = make }, 64, state, ci)
-		require(Shared:WaitForChild("PMarket")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, make = make }, 70, state, ci)
+		require(Shared:WaitForChild("NpcMkt")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, BOLD = BOLD, money = money, make = make }, 900, state, ci)
+		require(Shared:WaitForChild("PMarket")).CityRows(parent, { section = section, row = row, text = text, pill = pill, buttons = buttonRow, act = act, repaint = render, T = T, SANS = SANS, make = make }, 910, state, ci)
 	end)
 end
 
