@@ -1,5 +1,5 @@
 -- Blender-built look of the walk-in rooms (Mark, 2026-12-22): the HQ office, the vehicles and crew of the logistics center,
--- the store's checkouts, trolleys and plants, the president's office and the Antarctic bunker. Shapes: roblox/tools/blender/build_rooms.py. Client only, view only.
+-- the store's checkouts, trolleys and plants (its shelves and goods: SmLook), the president's office and the Antarctic bunker. Shapes: roblox/tools/blender/build_rooms.py. Client only, view only.
 -- The rooms are built as before (Interior, SmStore); once a new piece is ready the simple parts under it are hidden and stay
 -- as the walls you bump into. Low graphics, or a device that can't build meshes, keeps the simple rooms.
 local RL = {}
@@ -341,6 +341,19 @@ function RL.Dress(key, model, origin, s, city)
 		end
 		require(script.Parent:WaitForChild("RoomLife")).Swap(kit, tune)
 	elseif key == "sm" then
+		-- fixtures and goods: SmLook asks for the meshes of what stands in the store, also for goods put on a shelf later
+		local L = require(script.Parent:WaitForChild("SmLook"))
+		L.Kit(function(u)
+			task.spawn(function()
+				local list = UM.Get(u, SC, RL.TAG)
+				if list and not gone() then
+					for _, t in ipairs(list) do
+						tune({ t.part })
+					end
+					L.Ready(u, list)
+				end
+			end)
+		end)
 		for _, m in ipairs(old) do
 			local u = m:IsA("Model") and RL.SWAP[m.Name:match("^Swap_(%w+)$") or ""]
 			local list = u and UM.Get(u, SC, RL.TAG)
@@ -360,6 +373,7 @@ end
 -- Leaving: the room itself is destroyed by Interior; give the mesh memory back.
 function RL.Strip()
 	run += 1
+	require(script.Parent:WaitForChild("SmLook")).Kit(nil)
 	require(script.Parent:WaitForChild("UnitMesh")).Free(RL.TAG)
 	if flagImg then
 		flagImg:Destroy()

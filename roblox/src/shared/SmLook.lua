@@ -4,7 +4,7 @@
 -- green brand sign, ceiling troffers and security domes, checkout lanes (green top, belt, scanner, card reader, numbered lane pole),
 -- trolley corral, ATM, hanging aisle signs, bakery / deli / freezer back counters, office PC corner, bunting, hanging promo signs, flyer
 -- posters, wet-floor sign, and detailed fixtures (shelves with 4 levels of goods in their web pack colours, glass-door fridges, freezer
--- chests, red stepped end-caps, wooden produce crates) with slot signs. Client only; parts are anchored and mostly non-colliding.
+-- chests, red stepped end-caps, wooden produce crates) with slot signs; goods and fixtures become Blender models once loaded. Client only; parts are anchored and mostly non-colliding.
 -- Coordinates are metres from the store centre like the web; y is the bottom of a box (web bx). SC studs per metre.
 local L = {}
 L.SC = 3.5
@@ -96,15 +96,94 @@ local function sg(par, cf, lines, w, h, x, y, z, ry, bg, fg, two)
 end
 L.sg = sg
 
+-- Blender-built goods and fixtures (tools/blender/build_store.py, Shared/BaseUnits/Mesh_s_<name>.lua; Mark's own goods models). Every
+-- piece is drawn simple first, in a model of its own, and redrawn from its mesh when that is ready; Shared/RoomLook.lua loads the
+-- meshes the store needs (L.Kit) and hands each one over (L.Ready). Low graphics never gets that far.
+L.BLOCK = { clothes = 0.6, paper = 0.46, beef = 0.4, pork = 0.4, chicken = 0.4, burgers = 0.4, fruit = 0.34, veg = 0.34 } -- width of a block of a good (m), 0.36 when left out
+L.DEEP = { fruit = 0.29, veg = 0.29 } -- and its depth, 0.37 when left out
+local FIXED = { "s_shelf", "s_fridge", "s_freezer", "s_endcap", "s_produce", "s_crate" }
+local kits, waiting, want = {}, {}, nil -- unit -> templates; unit -> pieces still simple; asks for a mesh
+
+-- one copy of a mesh in a frame (sx = stretch along x)
+local function put(par, list, cf, sx)
+	for _, t in ipairs(list) do
+		local p = t.part:Clone()
+		p.CastShadow = false
+		local s = Vector3.new(sx or 1, 1, 1)
+		p.Size *= s
+		p.CFrame = cf * CFrame.new(t.mid * s)
+		p.Parent = par
+	end
+end
+local function piece(par, unit, simple, nice)
+	local m = Instance.new("Model")
+	m.Name = "Kit_" .. unit
+	m.Parent = par
+	if kits[unit] then
+		nice(m, kits[unit])
+		return
+	end
+	simple(m)
+	local first = not waiting[unit]
+	waiting[unit] = waiting[unit] or {}
+	table.insert(waiting[unit], { m, nice })
+	if first and want then
+		want(unit)
+	end
+end
+-- fn(unit) loads a mesh and calls L.Ready; it is asked for everything on show now (fixtures first) and for what comes later.
+-- L.Kit(nil) = the player left the store.
+function L.Kit(fn)
+	want = fn
+	if not fn then
+		kits, waiting = {}, {}
+		return
+	end
+	local list = {}
+	for unit in pairs(waiting) do
+		table.insert(list, unit)
+	end
+	table.sort(list, function(a, b)
+		local x, y = table.find(FIXED, a) or 99, table.find(FIXED, b) or 99
+		return x < y or x == y and a < b
+	end)
+	for _, unit in ipairs(list) do
+		fn(unit)
+	end
+end
+function L.Ready(unit, list)
+	kits[unit] = list
+	local w = waiting[unit]
+	waiting[unit] = nil
+	for _, q in ipairs(w or {}) do
+		if q[1].Parent then
+			q[1]:ClearAllChildren()
+			q[2](q[1], list)
+		end
+	end
+end
+-- Pure: where the blocks of a row stand: { x, z, stretch } in metres, fewer when the stock is low but always one
+function L.Blocks(g, len, dep, fr, rnd)
+	local w, deep = L.BLOCK[g] or 0.36, L.DEEP[g] or 0.37
+	local nx, nz = math.max(1, math.floor(len / w + 0.15)), math.max(1, math.floor(dep / deep + 0.2))
+	local sx = math.min(1, len / nx / w)
+	local out = {}
+	for i = 0, nx - 1 do
+		for j = 0, nz - 1 do
+			if rnd(i, j) <= fr * 1.08 or (i == nx - 1 and j == nz - 1 and #out == 0) then
+				table.insert(out, { -len / 2 + len / nx * (i + 0.5), -j * math.max(deep, dep / nz), sx })
+			end
+		end
+	end
+	return out
+end
+
 -- a row of goods along local x (length len) with the front at z = 0 going back to -dep; fr = how full (web fillRow, packs merged per item)
 local function rnd(a, b, c)
 	local v = math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453
 	return v - math.floor(v)
 end
-local function fillRow(par, cf, g, len, dep, fr, seed)
-	if not g or fr <= 0 then
-		return
-	end
+local function simpleRow(par, cf, g, len, dep, fr, seed)
 	local ty = PT[g] or "box"
 	local fw, ph = PH[ty][1], PH[ty][2]
 	local cc = L.GC[g] or { "64748b", "ffffff" }
@@ -138,6 +217,20 @@ local function fillRow(par, cf, g, len, dep, fr, seed)
 		i = i + n
 	end
 end
+local function fillRow(par, cf, g, len, dep, fr, seed)
+	if not g or fr <= 0 then
+		return
+	end
+	piece(par, "s_" .. g, function(m)
+		simpleRow(m, cf, g, len, dep, fr, seed)
+	end, function(m, list)
+		for _, b in ipairs(L.Blocks(g, len, dep, fr, function(i, j)
+			return rnd(seed, i, j + 1)
+		end)) do
+			put(m, list, cf * CFrame.new(b[1] * SC, 0, (b[2] - 0.015) * SC), b[3])
+		end
+	end)
+end
 L.fillRow = fillRow
 
 -- slot sign: good name + stock, blue when stocked, red when empty, slate when unassigned (web slotSign)
@@ -158,24 +251,36 @@ end
 function L.Fixture(par, cf, f, d, t, fr, gname, promo)
 	local seed = (tonumber(f.i) or 1) * 131 + 7
 	local G = f.g or {}
+	-- the body of a fixture: simple parts, or its mesh
+	local function body(simple)
+		piece(par, "s_" .. f.k, simple, function(m, list)
+			put(m, list, cf)
+		end)
+	end
 	if f.k == "shelf" then
 		local Ln = d.d - 0.08
-		bx(par, cf, 0.9, 0.12, d.d, "1e293b", 0, 0, 0)
-		bx(par, cf, 0.05, 1.8, d.d, "e2e8f0", 0, 0.12, 0)
-		for _, z in ipairs({ -1, 1 }) do
-			bx(par, cf, 0.9, 1.95, 0.05, "94a3b8", 0, 0, z * (d.d / 2 - 0.025), "m")
-		end
-		bx(par, cf, 0.92, 0.06, d.d + 0.02, "f8fafc", 0, 1.93, 0)
+		body(function(m)
+			bx(m, cf, 0.9, 0.12, d.d, "1e293b", 0, 0, 0)
+			bx(m, cf, 0.05, 1.8, d.d, "e2e8f0", 0, 0.12, 0)
+			for _, z in ipairs({ -1, 1 }) do
+				bx(m, cf, 0.9, 1.95, 0.05, "94a3b8", 0, 0, z * (d.d / 2 - 0.025), "m")
+			end
+			bx(m, cf, 0.92, 0.06, d.d + 0.02, "f8fafc", 0, 1.93, 0)
+			for s, sd in ipairs({ -1, 1 }) do
+				for li, y in ipairs({ 0.12, 0.55, 0.98, 1.41 }) do
+					if li > 1 then
+						bx(m, cf, 0.4, 0.025, Ln, "cbd5e1", sd * 0.225, y - 0.025, 0, "m")
+					end
+					bx(m, cf, 0.015, 0.05, Ln, G[s] and "1e3a8a" or "475569", sd * 0.448, y - 0.05, 0)
+					if G[s] then
+						bx(m, cf, 0.012, 0.045, Ln * 0.9, "fde047", sd * 0.457, y - 0.045, 0)
+					end
+				end
+			end
+		end)
 		for s, sd in ipairs({ -1, 1 }) do
 			local g = G[s]
 			for li, y in ipairs({ 0.12, 0.55, 0.98, 1.41 }) do
-				if li > 1 then
-					bx(par, cf, 0.4, 0.025, Ln, "cbd5e1", sd * 0.225, y - 0.025, 0, "m")
-				end
-				bx(par, cf, 0.015, 0.05, Ln, g and "1e3a8a" or "475569", sd * 0.448, y - 0.05, 0)
-				if g then
-					bx(par, cf, 0.012, 0.045, Ln * 0.9, "fde047", sd * 0.457, y - 0.045, 0)
-				end
 				fillRow(par, cf * CFrame.new(sd * 0.44 * SC, y * SC, 0) * CFrame.Angles(0, sd * PI / 2, 0), g, Ln - 0.06, 0.38, fr(g), seed + s * 17 + li * 5)
 			end
 			slotSign(par, cf, t, f, s, sd * 0.47, 2.2, 0, sd * PI / 2, 1.15, false, gname)
@@ -183,52 +288,63 @@ function L.Fixture(par, cf, f, d, t, fr, gname, promo)
 	elseif f.k == "fridge" then
 		local Ln, nd = d.d - 0.1, 3
 		local dw = d.d / nd
-		bx(par, cf, 0.9, 0.15, d.d, "334155", 0, 0, 0)
-		bx(par, cf, 0.9, 0.28, d.d, "f8fafc", 0, 1.95, 0)
-		for _, z in ipairs({ -1, 1 }) do
-			bx(par, cf, 0.9, 2.1, 0.06, "e2e8f0", 0, 0, z * (d.d / 2 - 0.03))
-		end
-		bx(par, cf, 0.06, 1.8, Ln, "e0f2fe", 0, 0.15, 0, "e")
+		body(function(m)
+			bx(m, cf, 0.9, 0.15, d.d, "334155", 0, 0, 0)
+			bx(m, cf, 0.9, 0.28, d.d, "f8fafc", 0, 1.95, 0)
+			for _, z in ipairs({ -1, 1 }) do
+				bx(m, cf, 0.9, 2.1, 0.06, "e2e8f0", 0, 0, z * (d.d / 2 - 0.03))
+			end
+			bx(m, cf, 0.06, 1.8, Ln, "e0f2fe", 0, 0.15, 0, "e")
+			for _, sd in ipairs({ -1, 1 }) do
+				bx(m, cf, 0.02, 0.07, d.d, "38bdf8", sd * 0.455, 2.08, 0, "e")
+				for _, y in ipairs({ 0.2, 0.62, 1.04, 1.46 }) do
+					bx(m, cf, 0.38, 0.02, Ln, "94a3b8", sd * 0.23, y - 0.02, 0, "m")
+				end
+				for k = 0, nd - 1 do
+					bx(m, cf, 0.025, 0.55, 0.025, "cbd5e1", sd * 0.465, 0.85, -d.d / 2 + dw * (k + 1) - 0.12, "m")
+				end
+				for k = 0, nd do
+					bx(m, cf, 0.04, 1.8, 0.05, "94a3b8", sd * 0.44, 0.15, -d.d / 2 + dw * k, "m")
+				end
+			end
+		end)
 		for s, sd in ipairs({ -1, 1 }) do
 			local g = G[s]
-			bx(par, cf, 0.02, 0.07, d.d, "38bdf8", sd * 0.455, 2.08, 0, "e")
 			for li, y in ipairs({ 0.2, 0.62, 1.04, 1.46 }) do
-				bx(par, cf, 0.38, 0.02, Ln, "94a3b8", sd * 0.23, y - 0.02, 0, "m")
 				fillRow(par, cf * CFrame.new(sd * 0.41 * SC, y * SC, 0) * CFrame.Angles(0, sd * PI / 2, 0), g, Ln - 0.06, 0.36, fr(g), seed + s * 17 + li * 5)
 			end
 			for k = 0, nd - 1 do
-				local z = -d.d / 2 + dw * (k + 0.5)
-				bx(par, cf, 0.025, 1.76, dw - 0.06, "e0f2fe", sd * 0.44, 0.17, z, "f")
-				bx(par, cf, 0.025, 0.55, 0.025, "cbd5e1", sd * 0.465, 0.85, z + dw / 2 - 0.12, "m")
-			end
-			for k = 0, nd do
-				bx(par, cf, 0.04, 1.8, 0.05, "94a3b8", sd * 0.44, 0.15, -d.d / 2 + dw * k, "m")
+				bx(par, cf, 0.025, 1.76, dw - 0.06, "e0f2fe", sd * 0.44, 0.17, -d.d / 2 + dw * (k + 0.5), "f")
 			end
 			slotSign(par, cf, t, f, s, sd * 0.46, 2.45, 0, sd * PI / 2, 1.15, false, gname)
 		end
 	elseif f.k == "freezer" then
-		bx(par, cf, d.w, 0.45, d.d, "f8fafc", 0, 0, 0)
-		bx(par, cf, d.w + 0.02, 0.07, d.d + 0.02, "0284c7", 0, 0.32, 0)
-		for _, sd in ipairs({ -1, 1 }) do
-			bx(par, cf, 0.06, 0.42, d.d, "f1f5f9", sd * (d.w / 2 - 0.03), 0.45, 0)
-			bx(par, cf, d.w, 0.42, 0.06, "f1f5f9", 0, 0.45, sd * (d.d / 2 - 0.03))
-		end
-		bx(par, cf, d.w - 0.12, 0.01, d.d - 0.12, "bae6fd", 0, 0.45, 0, "e")
-		bx(par, cf, 0.04, 0.4, d.d - 0.12, "e0f2fe", 0, 0.45, 0, "e")
-		bx(par, cf, d.w, 0.025, 0.04, "94a3b8", 0, 0.87, 0, "m")
+		body(function(m)
+			bx(m, cf, d.w, 0.45, d.d, "f8fafc", 0, 0, 0)
+			bx(m, cf, d.w + 0.02, 0.07, d.d + 0.02, "0284c7", 0, 0.32, 0)
+			for _, sd in ipairs({ -1, 1 }) do
+				bx(m, cf, 0.06, 0.42, d.d, "f1f5f9", sd * (d.w / 2 - 0.03), 0.45, 0)
+				bx(m, cf, d.w, 0.42, 0.06, "f1f5f9", 0, 0.45, sd * (d.d / 2 - 0.03))
+				cy(m, cf, 0.01, 0.5, "64748b", 0, 0.87, sd * d.d / 4, "m")
+			end
+			bx(m, cf, d.w - 0.12, 0.01, d.d - 0.12, "bae6fd", 0, 0.45, 0, "e")
+			bx(m, cf, 0.04, 0.4, d.d - 0.12, "e0f2fe", 0, 0.45, 0, "e")
+			bx(m, cf, d.w, 0.025, 0.04, "94a3b8", 0, 0.87, 0, "m")
+		end)
 		for s, sd in ipairs({ -1, 1 }) do
 			local g = G[s]
 			fillRow(par, cf * CFrame.new(0, 0.46 * SC, sd * (d.d / 2 - 0.07) * SC) * CFrame.Angles(0, sd > 0 and 0 or PI, 0), g, d.w - 0.16, d.d / 2 - 0.1, fr(g), seed + s * 17)
 			bx(par, cf, d.w - 0.06, 0.02, d.d / 2 - 0.05, "e0f2fe", 0, 0.86, sd * d.d / 4, "f")
-			cy(par, cf, 0.01, 0.5, "64748b", 0, 0.87, sd * d.d / 4, "m")
 			slotSign(par, cf, t, f, s, 0, 1.55, sd * d.d / 4, 0, 0.95, true, gname)
 		end
 	elseif f.k == "endcap" then
 		local g = G[1]
-		bx(par, cf, d.w, 0.5, d.d, "b91c1c", 0, 0, 0)
-		bx(par, cf, d.w - 0.1, 0.42, d.d - 0.3, "dc2626", 0, 0.5, -0.15)
-		bx(par, cf, d.w - 0.2, 0.42, d.d - 0.6, "ef4444", 0, 0.92, -0.3)
-		bx(par, cf, d.w, 1.9, 0.05, "991b1b", 0, 0, -d.d / 2 + 0.025)
+		body(function(m)
+			bx(m, cf, d.w, 0.5, d.d, "b91c1c", 0, 0, 0)
+			bx(m, cf, d.w - 0.1, 0.42, d.d - 0.3, "dc2626", 0, 0.5, -0.15)
+			bx(m, cf, d.w - 0.2, 0.42, d.d - 0.6, "ef4444", 0, 0.92, -0.3)
+			bx(m, cf, d.w, 1.9, 0.05, "991b1b", 0, 0, -d.d / 2 + 0.025)
+		end)
 		for k, yz in ipairs({ { 0.5, d.d / 2 }, { 0.92, d.d / 2 - 0.3 }, { 1.34, d.d / 2 - 0.6 } }) do
 			fillRow(par, cf * CFrame.new(0, yz[1] * SC, (yz[2] - 0.02) * SC), g, d.w - 0.12 - (k - 1) * 0.1, 0.26, fr(g), seed + k)
 		end
@@ -239,20 +355,26 @@ function L.Fixture(par, cf, f, d, t, fr, gname, promo)
 		end
 		slotSign(par, cf, t, f, 1, 0, 2.12, -d.d / 2 + 0.06, 0, 1.1, false, gname)
 	elseif f.k == "produce" then
-		bx(par, cf, d.w, 0.55, d.d, "78350f", 0, 0, 0)
-		bx(par, cf, d.w + 0.04, 0.04, d.d + 0.04, "92400e", 0, 0.55, 0)
+		body(function(m)
+			bx(m, cf, d.w, 0.55, d.d, "78350f", 0, 0, 0)
+			bx(m, cf, d.w + 0.04, 0.04, d.d + 0.04, "92400e", 0, 0.55, 0)
+		end)
 		for s, sd in ipairs({ -1, 1 }) do
 			local g = G[s]
 			local sc = cf * CFrame.new(0, 0.6 * SC, sd * d.d / 4 * SC) * CFrame.Angles(0, sd > 0 and 0 or PI, 0)
 			for k, cx in ipairs({ -0.4, 0.4 }) do
 				local cc = sc * CFrame.new(cx * SC, 0.05 * SC, 0.02 * SC) * CFrame.Angles(0.22, 0, 0)
-				bx(par, cc, 0.72, 0.02, 0.62, "a16207", 0, 0, 0)
-				for _, yy in ipairs({ 0.02, 0.09 }) do
-					bx(par, cc, 0.72, 0.05, 0.02, "b45309", 0, yy, 0.3)
-					bx(par, cc, 0.72, 0.05, 0.02, "b45309", 0, yy, -0.3)
-					bx(par, cc, 0.02, 0.05, 0.62, "b45309", 0.35, yy, 0)
-					bx(par, cc, 0.02, 0.05, 0.62, "b45309", -0.35, yy, 0)
-				end
+				piece(par, "s_crate", function(m)
+					bx(m, cc, 0.72, 0.02, 0.62, "a16207", 0, 0, 0)
+					for _, yy in ipairs({ 0.02, 0.09 }) do
+						bx(m, cc, 0.72, 0.05, 0.02, "b45309", 0, yy, 0.3)
+						bx(m, cc, 0.72, 0.05, 0.02, "b45309", 0, yy, -0.3)
+						bx(m, cc, 0.02, 0.05, 0.62, "b45309", 0.35, yy, 0)
+						bx(m, cc, 0.02, 0.05, 0.62, "b45309", -0.35, yy, 0)
+					end
+				end, function(m, list)
+					put(m, list, cc)
+				end)
 				fillRow(par, cc * CFrame.new(0, 0.02 * SC, 0.29 * SC), g, 0.68, 0.58, fr(g), seed + s * 17 + k * 3)
 			end
 			slotSign(par, cf, t, f, s, 0, 1.5, sd * d.d / 4, 0, 1.1, true, gname)
