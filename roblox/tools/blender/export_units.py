@@ -4,6 +4,7 @@
     pip install bpy zstandard
     python3 roblox/tools/blender/export_units.py            # all four units
     python3 roblox/tools/blender/export_units.py tank jet   # some of them
+    python3 roblox/tools/blender/export_units.py city       # the street view (build_city.py, Roblox only)
     python3 roblox/tools/blender/export_units.py base       # everything on the military base (build_base.py, Roblox only)
 
 Web:    data/mil/<unit>.glb, one mesh per material (parts/military-units.js loads them).
@@ -27,6 +28,7 @@ import zstandard
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 import build_base  # noqa: E402  (adds the buildings to B.UNITS)
+import build_city  # noqa: E402  (the same for the city streets)
 import build_units as B  # noqa: E402
 import bpy  # noqa: E402
 from mathutils import Matrix  # noqa: E402
@@ -52,6 +54,12 @@ BASE_PIECES = {
 # Roblox only: share of each unit's triangles to keep. The whole base has to fit in the memory Roblox gives a game for
 # run-time meshes (roughly 100,000 triangles, globe included), and the units are seen from walking distance.
 LIGHT = {"tank": 0.5, "soldier": 0.6, "helicopter": 0.75, "jet": 0.75}
+# the city: "Accent" takes the shop's colour in the game, lit windows glow
+CITY_PIECES = {
+    "Accent": {"name": "Accent"},
+    "Lit": {"name": "Lit", "neon": True},
+    "GlowRed": {"name": "GlowRed", "neon": True},
+}
 MAXB64 = 180000  # a Roblox script source may hold 200,000 characters
 
 
@@ -160,9 +168,10 @@ def lua(unit, ps):
 
 def main(units):
     base = os.path.join(ROOT, "roblox", "src", "shared", "BaseUnits")
-    for k in build_base.BASE if "base" in units else [u for u in units if u in build_base.BASE]:
+    todo = [k for kit, all_ in ((build_base.BASE, "base"), (build_city.CITY, "city")) for k in kit if all_ in units or k in units]
+    for k in todo:
         B.build(k)
-        ps = pieces(Matrix.Identity(4), BASE_PIECES, k)
+        ps = pieces(Matrix.Identity(4), CITY_PIECES if k in build_city.CITY else BASE_PIECES, k)
         s, tris = lua(k, ps)
         with open(os.path.join(base, "Mesh_%s.lua" % k), "w") as h:
             h.write(s)

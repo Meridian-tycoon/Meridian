@@ -18,7 +18,8 @@ local function fnv01(str) -- web hash01 (Travel.Hash01)
 end
 local Mods = { GameData = Data, Travel = { Hash01 = fnv01 }, Retail = { ByKey = { cart = { name = "Street cart" } } } }
 local f = loadstring(src, "ShopPos")
-setfenv(f, setmetatable({ script = { Parent = { WaitForChild = function(_, n) return n end } }, require = function(n) return Mods[n] end }, { __index = getfenv() }))
+local sigStub = { Connect = function() end }
+setfenv(f, setmetatable({ workspace = { GetAttributeChangedSignal = function() return sigStub end }, script = { Parent = { WaitForChild = function(_, n) return n end } }, require = function(n) return Mods[n] end }, { __index = getfenv() }))
 local SP = f()
 local c = Data.Cities[1]
 local s = { shops = { { id = 7, k = "cart", city = 1, level = 2 } } }
