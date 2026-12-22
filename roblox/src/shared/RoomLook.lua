@@ -1,5 +1,5 @@
 -- Blender-built look of the walk-in rooms (Mark, 2026-12-22): the HQ office, the vehicles and crew of the logistics center,
--- and the store's checkouts, trolleys and plants. Shapes: roblox/tools/blender/build_rooms.py. Client only, view only.
+-- the store's checkouts, trolleys and plants, the president's office and the Antarctic bunker. Shapes: roblox/tools/blender/build_rooms.py. Client only, view only.
 -- The rooms are built as before (Interior, SmStore); once a new piece is ready the simple parts under it are hidden and stay
 -- as the walls you bump into. Low graphics, or a device that can't build meshes, keeps the simple rooms.
 local RL = {}
@@ -35,7 +35,66 @@ RL.ROOMS = {
 		{ hide = { { -1, 2, 62, 1, 5.5, 64 } }, put = { { "r_crew", 0, 0, 18, 0 } } },
 	},
 	sm = {},
+	pres = {
+		{ hide = { { -30, 2, -30, 30, 16, -23 }, { -25.5, 3.5, -21.7, -13.5, 10.95, -20.1 }, { 13.5, 3.5, -21.7, 25.5, 10.95, -20.1 } },
+			put = { { "r_sky", 0, 1.8, -6.2, 0 }, { "p_win", -5.6, 0, -6.01, 0 }, { "p_win", 5.6, 0, -6.01, 0 } } },
+		{ hide = { { -30, -0.1, -21, 30, 3.8, -20.7 }, { -30, 0, 20.7, -4, 3.8, 21 }, { 4, 0, 20.7, 30, 3.8, 21 }, { -28, 0, -21, -27.7, 3.8, 21 }, { 27.7, 0, -21, 28, 3.8, 21 },
+				{ -30, 10.5, -21, 30, 11.05, -20.7 }, { -30, 10.5, 20.7, 30, 11.05, 21 }, { -28, 10.5, -1, -27.7, 11.05, 1 }, { 27.7, 10.5, -1, 28, 11.05, 1 } }, put = { { "p_shell", 0, 0, 0, 0 } } },
+		{ hide = { { -4, 0.1, 20.6, 4, 8.4, 21.2 } }, put = { { "p_door", 0, 0, 6.0, 180 } } },
+		{ hide = { { -6, 0, -1, 6, 0.2, 20.7 } }, put = { { "p_floor", 0, 0, 0, 0 }, { "p_carpet", 0, 0, 1.55, 0 }, { "p_medal", 0, 0.034, 0.26, 0, false, { 1.25, 1, 1.25 } } } },
+		{ hide = { { -1, 6, -21, 1, 8, -20.5 } }, put = { { "p_seal", 0, 2.0, -5.99, 0, false, { 0.76, 0.76, 1 } } } },
+		{ hide = { { -10.4, 0, -19, -10, 10, -18.4 }, { 10, 0, -19, 10.4, 10, -18.4 } }, put = { { "p_flag", -2.914, 0, -5.314, 0 }, { "p_flag", 2.914, 0, -5.314, 0 } } },
+		{ hide = { { -14, 0, -4.5, -10.5, 11, -1 }, { 10.5, 0, -4.5, 14, 11, -1 }, { -14, 0, 10, -10.5, 11, 14 }, { 10.5, 0, 10, 14, 11, 14 } },
+			put = { { "p_col", -3.49, 0, -0.8, 0 }, { "p_col", 3.49, 0, -0.8, 0 }, { "p_col", -3.49, 0, 3.4, 0 }, { "p_col", 3.49, 0, 3.4, 0 } } },
+		{ hide = { { -20, 11.05, -12, 20, 11.2, 7 } }, put = { { "p_ceil", 0, 3.2, 0, 0 } } },
+		{ hide = { { -1.5, 9.8, -1, 1.5, 10.9, 2.3 } }, put = { { "p_chand", 0, 3.12, 0.26, 0 } } },
+		{ hide = { { -5.2, 0, -16, 5.2, 5, -11.3 } }, put = { { "p_desk", 0, 0, -3.91, 0 } } },
+		{ hide = { { -1.5, 0, -18, 1.5, 5.2, -16 } }, put = { { "p_chair", 0, 0, -4.85, 0 } } },
+		{ hide = { { -27.2, 0, -14.2, -25, 3.3, -1.2 } }, put = { { "p_cab", -7.96, 0, -2.2, 90 } } },
+		{ hide = { { 25, 0, 9, 27.6, 8, 15.5 } }, put = { { "p_shop", 7.93, 0, 3.49, -90 } } },
+		{ off = true, hide = { { -1, 0, 7.5, 1, 5, 9 } }, put = { { "r_staff", 3.6, 0, -1.75, -15 } } }, -- the simple aide stood in the way in
+	},
+	bunker = {
+		{ hide = { { -43, 0, -28.5, 43, 0.025, 28.5 }, { -43, 6.9, -31.2, 43, 7.1, -31.05 }, { -45.3, 6.9, -22, -45, 7.1, 22 }, { 45, 6.9, -22, 45.3, 7.1, 22 } }, put = { { "b_shell", 0, 0, 0, 0 } } },
+		{ hide = { { -30, 13.8, -19, 30, 14, 19 } }, put = { { "b_ceil", 0, 3.98, 0, 0 } } },
+		{ hide = { { -5, 0.1, 31.2, 5, 10, 31.8 } }, put = { { "b_door", 0, 0, 9.0, 180 } } },
+		{ hide = { { -1, 7.5, -31.05, 1, 8, -30.5 } }, put = { { "b_board", 0, 0, -9.0, 0 } } },
+		{ hide = { { -16, 0.1, -11, 16, 3.5, 0.6 } }, put = { { "b_table", 0, 0, -1.486, 0 } } },
+		{ hide = { { -1, 5, -6, 1, 6, -4 } }, put = { { "b_holo", 0, 1.56, -1.486, 0 } } },
+		{ hide = { { -13.5, 0.1, -13.7, 13.5, 4, -11.8 }, { -13.5, 0.1, 1.3, 13.5, 4, 3.2 }, { -19, 0.1, -6, -17.5, 4, -4.5 }, { 17.5, 0.1, -6, 19, 4, -4.5 } }, put = {} },
+		{ hide = { { -45.2, 0, -23, -42, 5, 3 }, { 42, 0, -23, 45.2, 5, 3 } }, put = {} },
+		{ hide = { { -45.5, 0, 10, -41, 8, 24 }, { 41, 0, 10, 45.5, 8, 24 } }, put = {} },
+		{ hide = { { -30.5, 1, 24, -20, 4.5, 29 }, { 24, 1, 24, 28.5, 4.5, 28.5 } }, put = { { "b_crate", -8, 0, 7.49, 0 }, { "b_crate", -6.4, 0, 7.8, 0, false, { 0.8, 0.8, 0.8 } }, { "b_crate", 7.49, 0, 7.49, 90 } } },
+		{ hide = { { -30, 7, 30.5, -16, 8.5, 31.6 }, { 16, 7, 30.5, 30, 8.5, 31.6 } }, put = { { "b_win", -6.51, 0, 8.92, 180 }, { "b_win", 6.51, 0, 8.92, 180 } } },
+		{ hide = { { 33, 1, 30, 41, 5.5, 31.3 } }, put = { { "b_air", 10.51, 0, 9.0, 180 } } },
+	},
 }
+-- the bunker's rows: ten chairs along the table and one at each end, three desks and three racks on both sides, four operators
+do
+	local b = RL.ROOMS.bunker
+	for i = -2, 2 do
+		table.insert(b[7].put, { "b_chair", i * 1.8, 0, -3.62, 0 })
+		table.insert(b[7].put, { "b_chair", i * 1.8, 0, 0.65, 180 })
+	end
+	table.insert(b[7].put, { "b_chair", -5.05, 0, -1.486, 90 })
+	table.insert(b[7].put, { "b_chair", 5.05, 0, -1.486, -90 })
+	for _, s in ipairs({ -1, 1 }) do
+		for i, z in ipairs({ -5.8, -2.8, 0.2 }) do
+			table.insert(b[8].put, { "b_desk", 13 * s, 0, z, -90 * s })
+			table.insert(b[8].put, { i == 2 + s and "b_chair" or "b_op", 11.72 * s, 0, z, 90 * s })
+		end
+		for _, z in ipairs({ 3.66, 4.95, 6.25 }) do
+			table.insert(b[9].put, { "b_rack", 13 * s, 0, z, -90 * s })
+		end
+	end
+end
+-- light in a room: brightness, ambient, outdoor ambient. Mark 12-20 found the office too bright, so only a step up from the old light.
+RL.LIGHT = {
+	hq = { 1.3, { 165, 160, 152 }, { 175, 170, 164 } },
+	pres = { 1.4, { 172, 163, 150 }, { 180, 172, 160 } },
+	bunker = { 1.4, { 164, 170, 178 }, { 172, 178, 186 } },
+}
+RL.ROOF = { hq = 23.25, pres = 11.36 } -- studs: rooms that had no ceiling get one
 -- supermarket pieces: SmLook puts each one in a model "Swap_<name>" that knows where it stands
 RL.SWAP = { trolley = "r_trolley", check = "r_check", plant = "r_plant" }
 
@@ -77,6 +136,7 @@ function RL.Calm(r, g, b)
 end
 
 local run = 0
+local flagImg = nil -- the flag picture of the president's office while it is open
 local function hide(p, off)
 	p.Transparency = 1
 	if off then
@@ -125,6 +185,27 @@ local function signs(key, model, origin, s, city)
 		L.sg(model, cf, { "MERIDIAN NEWS · LIVE", name .. " holds " .. RL.Money(s.cash) .. " in cash", n .. (n == 1 and " business open" or " businesses open") .. " worldwide" }, 2.4, 1.3, 7.9, 2.09, -3.6, -math.pi / 2, "101a2c", "ffffff")
 		clear({ -17, 5, -19.15, -15, 6, -19 })
 		L.sg(model, cf, { "COMPANY DASHBOARD", "Cash " .. RL.Money(s.cash), "Businesses " .. n }, 1.94, 1.08, -4.6, 1.59, -5.45, 0, "0f1b2d", "8fd0ff")
+	elseif key == "pres" then
+		-- both flags were Canada's for everyone: the player's own country now
+		local fd = require(script.Parent:WaitForChild("Flags"))[type(s.pol) == "table" and s.pol.c or "Canada"]
+		if fd then
+			flagImg = flagImg or require(script.Parent:WaitForChild("Interior")).Image(fd)
+		end
+		for _, p in ipairs(flagImg and parts or {}) do
+			local c = p:IsA("BasePart") and p.Position - origin
+			if c and RL.In({ { -13, 8, -19, 13, 9, -18 } }, math.abs(c.X), c.Y, c.Z) and p.Size.X > 4 then
+				for _, x in ipairs(p:GetChildren()) do
+					if x:IsA("Texture") then
+						x.ColorMapContent = Content.fromObject(flagImg)
+					end
+				end
+			end
+		end
+		L.sg(model, cf, { "THE LEADER" }, 0.62, 0.1, 0, 0.9, -3.37, 0, "b8923f", "2a1a0c")
+		L.sg(model, cf, { "OFFICE SHOP" }, 1.1, 0.09, 7.31, 2.15, 3.49, -math.pi / 2, "46301f", "e8d9b5")
+	elseif key == "bunker" then
+		L.sg(model, cf, { "MISSION BOARD" }, 2.4, 0.22, 0, 3.75, -8.62, 0, "22292f", "8fd0ff")
+		L.sg(model, cf, { "AIRFIELD", "SR-71 · C-130 · B-2" }, 1.4, 0.76, 10.51, 1.47, 8.885, math.pi, "10293b", "8fd0ff")
 	elseif key == "lc" and city then
 		clear({ -0.5, 28, 83, 0.5, 28.8, 83.5 })
 		L.sg(model, cf, { RL.Upper(city) .. " LOGISTICS CENTER" }, 10, 1.3, 0, 8.1, 23.78, math.pi, "14181f", "f2c14e")
@@ -149,19 +230,21 @@ function RL.Dress(key, model, origin, s, city)
 		return me ~= run or not model.Parent
 	end
 	local old = model:GetChildren()
-	if key == "hq" then
-		-- Mark 12-20 found this office too bright, so only a step up from the old light: the new pieces have no glare to add
+	local light, top = RL.LIGHT[key], RL.ROOF[key]
+	if light then
 		local Lighting = game:GetService("Lighting")
-		Lighting.Brightness = 1.3
-		Lighting.Ambient = Color3.fromRGB(165, 160, 152)
-		Lighting.OutdoorAmbient = Color3.fromRGB(175, 170, 164)
-		local roof = Instance.new("Part") -- the upper floor had no ceiling
+		Lighting.Brightness = light[1]
+		Lighting.Ambient = Color3.fromRGB(table.unpack(light[2]))
+		Lighting.OutdoorAmbient = Color3.fromRGB(table.unpack(light[3]))
+	end
+	if top then
+		local roof = Instance.new("Part")
 		roof.Name = "Roof"
 		roof.Anchored, roof.CanTouch, roof.CanQuery, roof.CastShadow = true, false, false, false
 		roof.Material = Enum.Material.SmoothPlastic
 		roof.Color = Color3.fromHex("e6e2da")
 		roof.Size = Vector3.new(56, 0.3, 42)
-		roof.CFrame = CFrame.new(origin + Vector3.new(0, 23.25, 0))
+		roof.CFrame = CFrame.new(origin + Vector3.new(0, top, 0))
 		roof.Parent = model
 	end
 	if key ~= "sm" then
@@ -264,6 +347,10 @@ end
 function RL.Strip()
 	run += 1
 	require(script.Parent:WaitForChild("UnitMesh")).Free(RL.TAG)
+	if flagImg then
+		flagImg:Destroy()
+		flagImg = nil
+	end
 end
 
 return RL
