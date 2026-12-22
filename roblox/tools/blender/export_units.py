@@ -6,6 +6,7 @@
     python3 roblox/tools/blender/export_units.py tank jet   # some of them
     python3 roblox/tools/blender/export_units.py city       # the street view (build_city.py, Roblox only)
     python3 roblox/tools/blender/export_units.py rooms      # the walk-in rooms (build_rooms.py, Roblox only)
+    python3 roblox/tools/blender/export_units.py globe      # planes and ships over the globe (build_globe.py, Roblox only)
     python3 roblox/tools/blender/export_units.py base       # everything on the military base (build_base.py, Roblox only)
 
 Web:    data/mil/<unit>.glb, one mesh per material (parts/military-units.js loads them).
@@ -31,6 +32,7 @@ sys.dont_write_bytecode = True
 import build_base  # noqa: E402  (adds the buildings to B.UNITS)
 import build_city  # noqa: E402  (the same for the city streets)
 import build_rooms  # noqa: E402  (and for the walk-in rooms)
+import build_globe  # noqa: E402  (and for the traffic over the globe)
 import build_units as B  # noqa: E402
 import bpy  # noqa: E402
 from mathutils import Matrix  # noqa: E402
@@ -68,6 +70,9 @@ ROOM_PIECES = {
     "Screen": {"name": "Screen", "neon": True},
     "Water": {"name": "Glass", "shine": 0.2},
 }
+# the globe's traffic is one Neon piece per model, which has no light and shade of its own: every face gets one of these
+# steps of its colour, by how much it looks up (game axes)
+SHADE = ((.55, 1.0), (.1, .8), (-.3, .62), (-2, .42))
 MAXB64 = 180000  # a Roblox script source may hold 200,000 characters
 
 
@@ -103,6 +108,22 @@ def pieces(turn, special=PIECES, unit=None):
         p = out.setdefault(info["name"], {"info": info, "groups": []})
         p["groups"].append((B.COL[mat][0], yup(co[vi[li]]), yup(no[li])))
     return out
+
+
+def shaded(ps):
+    """One Neon piece with the light from above baked into the face colours."""
+    out = {}
+    for p in ps.values():
+        for hexc, co, no in p["groups"]:
+            f = np.cross(co[1::3] - co[0::3], co[2::3] - co[0::3])
+            ny = f[:, 1] / np.maximum(np.linalg.norm(f, axis=1), 1e-9) + .12 * np.sign(f[:, 0])  # and a little from the right
+            for i in range(len(ny)):
+                k = next(s for lim, s in SHADE if ny[i] > lim)
+                c = "".join("%02x" % round(int(hexc[j:j + 2], 16) * k) for j in (0, 2, 4))
+                a, b = out.setdefault(c, ([], []))
+                a.append(co[i * 3:i * 3 + 3])
+                b.append(no[i * 3:i * 3 + 3])
+    return {"Body": {"info": {"name": "Body", "neon": True}, "groups": [(c, np.concatenate(a), np.concatenate(b)) for c, (a, b) in sorted(out.items())]}}
 
 
 def lighten(ratio):
@@ -176,10 +197,12 @@ def lua(unit, ps):
 
 def main(units):
     base = os.path.join(ROOT, "roblox", "src", "shared", "BaseUnits")
-    todo = [k for kit, all_ in ((build_base.BASE, "base"), (build_city.CITY, "city"), (build_rooms.ROOMS, "rooms")) for k in kit if all_ in units or k in units]
+    todo = [k for kit, all_ in ((build_base.BASE, "base"), (build_city.CITY, "city"), (build_rooms.ROOMS, "rooms"), (build_globe.GLOBE, "globe")) for k in kit if all_ in units or k in units]
     for k in todo:
         B.build(k)
         ps = pieces(Matrix.Identity(4), ROOM_PIECES if k in build_rooms.ROOMS else CITY_PIECES if k in build_city.CITY else BASE_PIECES, k)
+        if k in build_globe.GLOBE:
+            ps = shaded(ps)
         s, tris = lua(k, ps)
         with open(os.path.join(base, "Mesh_%s.lua" % k), "w") as h:
             h.write(s)
