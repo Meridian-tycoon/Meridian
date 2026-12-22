@@ -6755,6 +6755,7 @@ local function leaveStreets()
 	dist = Config.GlobeRadius * 1.5
 	focusCity(i)
 end
+require(Shared:WaitForChild("StreetLook")).Start() -- night haze and window glow while the streets are open
 require(Shared:WaitForChild("ShopPos")).Enter = function(i) -- "📍 Place on map" from another city flies to its street view
 	if street and street.city ~= i then
 		leaveStreets()
