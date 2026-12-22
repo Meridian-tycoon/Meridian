@@ -35,7 +35,7 @@ B.COL.update({
     "NavySeal": ("1f3358", 0.8, 0), "NavyDk": ("182844", 0.8, 0), "Oxblood": ("6d2b26", 0.55, 0), "OxbloodLt": ("7f3730", 0.55, 0), "OxbloodDk": ("4c1c19", 0.55, 0),
     # the bunker
     "BnkWall": ("5d6a76", 0.8, 0), "BnkWallLt": ("73818d", 0.8, 0), "BnkLow": ("414c57", 0.8, 0), "BnkDk": ("22292f", 0.9, 0), "BnkRib": ("4a5661", 0.6, 0.2), "Deck": ("3d464e", 0.8, 0),
-    "DeckLt": ("46505a", 0.8, 0), "Copper": ("a8663c", 0.5, 0.3), "MapSea": ("10293b", 0.5, 0), "MapGrid": ("1f4c66", 0.6, 0), "MapLand": ("3fa9c9", 0.5, 0), "LedG": ("4fd07c", 0.5, 0),
+    "DeckLt": ("46505a", 0.8, 0), "Copper": ("a8663c", 0.5, 0.3), "MapSea": ("10293b", 0.5, 0), "MapGrid": ("1f4c66", 0.6, 0), "MapLand": ("3fa9c9", 0.5, 0), "HoloSea": ("17566f", 0.4, 0), "HoloLand": ("63e0f2", 0.4, 0), "LedG": ("4fd07c", 0.5, 0),
     "Seat": ("2d343b", 0.8, 0), "SeatLt": ("3d464f", 0.8, 0), "BlastDoor": ("66727d", 0.5, 0.3), "BlastLt": ("7b8893", 0.5, 0.3), "IceLt": ("e3eef5", 0.9, 0), "IceDk": ("9fbacd", 0.9, 0),
     "OpsShirt": ("4b5a48", 0.9, 0), "OpsPants": ("343d35", 0.9, 0),
 })
@@ -604,7 +604,7 @@ def pres_shell():
     for u in (-6.55, -3.0, 3.0, 6.55):
         moulding("s", u, 1.6 if abs(u) > 4 else 2.4, 1.22, 1.5, "PlasterHi")
     moulding("n", 0, 2.7, 1.16, 1.68, "PlasterHi")
-    for side, us in (("w", (-3.25, 0, 3.25)), ("e", (-3.25, 0, 3.25)), ("s", (-5.1, 5.1))):  # wall lamps
+    for side, us in (("w", (-3.25, 0, 3.25)), ("e", (-3.25, 0)), ("s", (-5.1, 5.1))):  # wall lamps
         for u in us:
             wallbox(side, "Brass", .1, .26, .03, u, 1.86)
             wallbox(side, "Brass", .05, .04, .12, u, 1.94)
@@ -642,7 +642,7 @@ def leaf2(m, x, y, z, a, r0, r1, w, up=-1):
     """Flat diamond petal between two radii, seen from below (up = -1) or above."""
     c, s = math.cos(a), math.sin(a)
     P = [(x + c * r - s * q, y, z + s * r + c * q) for r, q in ((r0, 0), ((r0 + r1) / 2, w), (r1, 0), ((r0 + r1) / 2, -w))]
-    face(m, P if up < 0 else P[::-1])
+    face(m, P[::-1] if up < 0 else P)
 
 
 def chandelier():
@@ -806,7 +806,7 @@ def medal(wall=False):
             u = a + math.pi / 2 + tw
             cu, su = math.cos(u), math.sin(u)
             q = [P(c * dr + cu * k - su * v, s * dr + su * k + cu * v, .003) for k, v in ((-.075, 0), (0, .028), (.075, 0), (0, -.028))]
-            face("Gold", q[::-1])
+            face("Gold", q)
     for k in range(16):  # star: every point has a light and a dark half
         i = k // 2
         a = i * math.tau / 8 - math.pi / 2
@@ -1039,10 +1039,10 @@ def bunker_ceiling():
     for x in (-8, 0, 8):
         for z in (-5, 0, 5):
             bx("SteelDk", 3.1, .1, .46, x, -.22, z)
-            bx("Lit", 2.9, .03, .3, x, -.245, z, hide=top)
+            bx("Lit", 2.9, .07, .3, x, -.29, z, hide=top)
             for s in (-1, 1):
                 bx("SteelDk", .03, .14, .03, x + s * 1.2, -.13, z, hide=top)
-                bx("SteelDk", 3.1, .07, .03, x, -.29, z + s * .22)
+                bx("SteelDk", 3.1, .04, .03, x, -.26, z + s * .22)
 
 
 def war_table():
@@ -1071,6 +1071,25 @@ def war_table():
             bx("BnkWallLt", .2, .012, .1, x + .2, .915, s * 1.12)
     lathe("SteelDk", [(.5, 0), (.5, .06), (.34, .12), (.3, .12), (.26, .06), (0, .06)], g(0, .885, 0), "z", 16)
     B.lathe("Screen", [(.29, .1), (.24, .085)], g(0, .885, 0), "z", 16)
+
+
+def hologram():
+    """The globe over the war table, radius 0.42 m round its middle: sea, land and three orbits."""
+    from global_land_mask import globe
+    P = lambda la, lo, r: (r * math.cos(math.radians(la)) * math.sin(math.radians(lo)), r * math.sin(math.radians(la)), r * math.cos(math.radians(la)) * math.cos(math.radians(lo)))  # noqa: E731
+    B.lathe("HoloSea", [(.4 * math.cos(math.radians(a)) if abs(a) < 90 else 0, .4 * math.sin(math.radians(a))) for a in range(-90, 91, 15)], (0, 0, 0), "z", 20)
+    d = 8
+    for la in range(-84, 84, d):
+        st = d if abs(la + d / 2) < 60 else 2 * d
+        for lo in range(-180, 180, st):
+            if globe.is_land(la + d / 2, lo + st / 2):
+                q = [(la + .7, lo + .7), (la + .7, lo + st - .7), (la + d - .7, lo + st - .7), (la + d - .7, lo + .7)]
+                face("HoloLand", [P(a, b, .412) for a, b in q])
+    for k in range(3):  # orbits with a satellite each
+        tilt, n, r = .5 + k * 1.05, 24, .5 + k * .035
+        pts = [(r * math.cos(i * math.tau / n), r * math.sin(i * math.tau / n) * math.sin(tilt), r * math.sin(i * math.tau / n) * math.cos(tilt)) for i in range(n + 1)]
+        pipe("HoloLand", pts, .005)
+        bx("Hazard", .035, .035, .035, pts[4 + k * 5][0], pts[4 + k * 5][1] - .017, pts[4 + k * 5][2])
 
 
 def land(x0, x1, d, y, step, flat):
@@ -1339,6 +1358,6 @@ ROOMS = {"r_floor": floor, "r_ceil": ceiling, "r_win": windows, "r_sky": sky, "r
          "r_crew": crew, "r_driver": lambda: crew(True), "r_fork": fork, "r_jack": jack, "r_cart": cart, "r_trolley": trolley, "r_check": checkout,
          "p_shell": pres_shell, "p_ceil": pres_ceiling, "p_chand": chandelier, "p_col": column, "p_win": pres_window, "p_door": pres_door, "p_floor": parquet, "p_carpet": carpet,
          "p_medal": medal, "p_seal": lambda: medal(True), "p_desk": pres_desk, "p_chair": pres_chair, "p_flag": flagstand, "p_cab": pres_cabinet, "p_shop": pres_shop,
-         "b_shell": bunker_shell, "b_ceil": bunker_ceiling, "b_table": war_table, "b_board": mission_board, "b_chair": bunker_chair, "b_desk": workstation, "b_op": operator,
+         "b_shell": bunker_shell, "b_ceil": bunker_ceiling, "b_table": war_table, "b_holo": hologram, "b_board": mission_board, "b_chair": bunker_chair, "b_desk": workstation, "b_op": operator,
          "b_rack": server_rack, "b_door": blast_door, "b_win": snow_window, "b_air": air_console, "b_crate": crate}
 B.UNITS.update(ROOMS)

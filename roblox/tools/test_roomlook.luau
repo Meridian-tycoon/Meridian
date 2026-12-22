@@ -14,7 +14,7 @@ end
 local RL = loadstring(src, "RoomLook")()
 local DATA = { hq = require("../src/shared/Interiors/Hq"), lc = require("../src/shared/Interiors/Lc"), pres = require("../src/shared/Interiors/Pres"), bunker = require("../src/shared/Interiors/Bunker") }
 local SPAWN = { hq = { 0, 20.1 }, lc = { 0, 79.1 }, pres = { 0, 20.1 }, bunker = { 0, 30.45 } }
-local KEEP = { pres = { [132] = true, [136] = true }, bunker = { [24] = true, [25] = true, [26] = true, [27] = true, [133] = true } } -- flags; floor lights and the hologram
+local KEEP = { pres = { [132] = true, [136] = true }, bunker = { [24] = true, [25] = true, [26] = true, [27] = true } } -- flags; floor lights
 for key, D in pairs(DATA) do
 	local tris, seen, hidden = 0, {}, 0
 	for _, step in ipairs(RL.ROOMS[key]) do

@@ -60,6 +60,7 @@ RL.ROOMS = {
 		{ hide = { { -5, 0.1, 31.2, 5, 10, 31.8 } }, put = { { "b_door", 0, 0, 9.0, 180 } } },
 		{ hide = { { -1, 7.5, -31.05, 1, 8, -30.5 } }, put = { { "b_board", 0, 0, -9.0, 0 } } },
 		{ hide = { { -16, 0.1, -11, 16, 3.5, 0.6 } }, put = { { "b_table", 0, 0, -1.486, 0 } } },
+		{ hide = { { -1, 5, -6, 1, 6, -4 } }, put = { { "b_holo", 0, 1.56, -1.486, 0 } } },
 		{ hide = { { -13.5, 0.1, -13.7, 13.5, 4, -11.8 }, { -13.5, 0.1, 1.3, 13.5, 4, 3.2 }, { -19, 0.1, -6, -17.5, 4, -4.5 }, { 17.5, 0.1, -6, 19, 4, -4.5 } }, put = {} },
 		{ hide = { { -45.2, 0, -23, -42, 5, 3 }, { 42, 0, -23, 45.2, 5, 3 } }, put = {} },
 		{ hide = { { -45.5, 0, 10, -41, 8, 24 }, { 41, 0, 10, 45.5, 8, 24 } }, put = {} },
@@ -72,26 +73,26 @@ RL.ROOMS = {
 do
 	local b = RL.ROOMS.bunker
 	for i = -2, 2 do
-		table.insert(b[6].put, { "b_chair", i * 1.8, 0, -3.62, 0 })
-		table.insert(b[6].put, { "b_chair", i * 1.8, 0, 0.65, 180 })
+		table.insert(b[7].put, { "b_chair", i * 1.8, 0, -3.62, 0 })
+		table.insert(b[7].put, { "b_chair", i * 1.8, 0, 0.65, 180 })
 	end
-	table.insert(b[6].put, { "b_chair", -5.05, 0, -1.486, 90 })
-	table.insert(b[6].put, { "b_chair", 5.05, 0, -1.486, -90 })
+	table.insert(b[7].put, { "b_chair", -5.05, 0, -1.486, 90 })
+	table.insert(b[7].put, { "b_chair", 5.05, 0, -1.486, -90 })
 	for _, s in ipairs({ -1, 1 }) do
 		for i, z in ipairs({ -5.8, -2.8, 0.2 }) do
-			table.insert(b[7].put, { "b_desk", 13 * s, 0, z, -90 * s })
-			table.insert(b[7].put, { i == 2 + s and "b_chair" or "b_op", 11.72 * s, 0, z, 90 * s })
+			table.insert(b[8].put, { "b_desk", 13 * s, 0, z, -90 * s })
+			table.insert(b[8].put, { i == 2 + s and "b_chair" or "b_op", 11.72 * s, 0, z, 90 * s })
 		end
 		for _, z in ipairs({ 3.66, 4.95, 6.25 }) do
-			table.insert(b[8].put, { "b_rack", 13 * s, 0, z, -90 * s })
+			table.insert(b[9].put, { "b_rack", 13 * s, 0, z, -90 * s })
 		end
 	end
 end
 -- light in a room: brightness, ambient, outdoor ambient. Mark 12-20 found the office too bright, so only a step up from the old light.
 RL.LIGHT = {
 	hq = { 1.3, { 165, 160, 152 }, { 175, 170, 164 } },
-	pres = { 1.3, { 160, 153, 143 }, { 172, 166, 157 } },
-	bunker = { 1.1, { 134, 142, 152 }, { 146, 154, 164 } },
+	pres = { 1.4, { 172, 163, 150 }, { 180, 172, 160 } },
+	bunker = { 1.4, { 164, 170, 178 }, { 172, 178, 186 } },
 }
 RL.ROOF = { hq = 23.25, pres = 11.36 } -- studs: rooms that had no ceiling get one
 -- supermarket pieces: SmLook puts each one in a model "Swap_<name>" that knows where it stands
