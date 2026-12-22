@@ -213,6 +213,9 @@ env.require = function(n)
 	if type(n) == "table" and n._unit then
 		return require("../src/shared/BaseUnits/" .. n._unit)
 	end
+	if n == "UnitMesh" and Mods[n] == nil then -- a device that can't build meshes: the simple part models stay
+		return { Ready = function() end, Get = function() end }
+	end
 	local m = Mods[n]
 	assert(m ~= nil, "unstubbed module " .. tostring(n))
 	return m
@@ -878,6 +881,62 @@ for _, z in ipairs(SIZES) do
 	check("total parts under 1,500 " .. z, n <= 1500, n)
 	BV.Exit()
 	check("clean exit " .. z, nlive() == 0)
+end
+
+-- Blender meshes (Shared/UnitMesh): every visible part of the simple models goes, the hitbox stays, one mesh set per unit
+do
+	local real = require("../src/shared/UnitMesh")
+	local names, spots = {}, {}
+	Mods.UnitMesh = {
+		Ready = function(u)
+			return { unit = u }
+		end,
+		Place = function(list, at)
+			table.insert(names, list.unit)
+			table.insert(spots, at)
+			return list.unit == "helicopter" and { { hub = at, axis = "z", parts = {} } } or {}
+		end,
+	}
+	local s = base("Small", {}, { inf = 9, arm = 9, air = 9 })
+	BV.Enter(s)
+	table.sort(names)
+	check("one mesh set per unit", table.concat(names, ",") == "armored,armored,helicopter,infantry,infantry,infantry,jet", table.concat(names, ","))
+	local n = 0
+	for _, m in ipairs(find(workspaceStub:GetChildren()[1], "Model")) do
+		if m.Name == "Units" then
+			for _, q in ipairs(m:GetChildren()) do
+				n += q.Name == "UnitLabel" and 0 or 1
+			end
+		end
+	end
+	check("only the hitboxes and the helipad (4 parts) are left of the simple models", n == 7 + 4, n)
+	BV.Exit()
+	check("meshes: clean exit", nlive() == 0, nlive())
+	names = {}
+	s.set = { gfx = "low" }
+	BV.Enter(s)
+	check("low graphics keeps the simple models", #names == 0)
+	BV.Exit()
+	Mods.UnitMesh = nil
+	-- the unpacker, on one hand-packed quad: 4 vertices, 2 triangles, all normals up
+	local b = {}
+	local function put(vals)
+		for _, v in ipairs(vals) do
+			table.insert(b, string.char(v % 256))
+		end
+		for _, v in ipairs(vals) do
+			table.insert(b, string.char(v // 256))
+		end
+	end
+	put({ 0, 65535, 0, 1 }) -- x 0 1 1 0 as steps
+	put({ 0, 0, 0, 0 })
+	put({ 0, 0, 65535, 0 }) -- z 0 0 1 1
+	table.insert(b, string.char(128, 128, 128, 128, 255, 255, 255, 255)) -- octahedral +y
+	put({ 0, 0, 0, 3, 1, 0 })
+	local pos, nor, tri = real.Decode(buffer.fromstring(table.concat(b)), { nv = 4, nt = 2, lo = { -1, 0, 2 }, hi = { 1, 0, 4 } })
+	check("decode positions", table.concat(pos, " ") == "-1 0 2 1 0 2 1 0 4 -1 0 4", table.concat(pos, " "))
+	check("decode normals", math.abs(nor[2] - 1) < 1e-3 and math.abs(nor[10 + 1] - 1) < 1e-3)
+	check("decode corners", table.concat(tri, " ") == "1 2 3 1 3 4", table.concat(tri, " "))
 end
 
 print("parts per unit: infantry " .. NPART.infantry .. " · armoured " .. NPART.armored .. " · jet " .. NPART.jet .. " · helicopter " .. NPART.helicopter .. " (each incl. 1 hitbox)")
