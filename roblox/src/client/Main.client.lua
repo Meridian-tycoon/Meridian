@@ -6517,7 +6517,7 @@ local function enterStreets(i)
 	task.spawn(function()
 		Action:InvokeServer("streets", i)
 	end)
-	task.spawn(require(Shared:WaitForChild("StreetBuild")).Show, i, Action) -- roads and lit buildings
+	task.spawn(require(Shared:WaitForChild("StreetBuild")).Show, i, Action, require(Shared:WaitForChild("BaseView")).Low(state)) -- roads and lit buildings
 	workspace:SetAttribute("StreetCity", i)
 	street = { pan = Vector3.zero, city = i, yaw = math.rad(35), pitch = math.rad(50), dist = 320, fly = { from = camera.CFrame, t0 = os.clock() } }
 	sheet.Visible = false

@@ -6,6 +6,8 @@ local AssetService = game:GetService("AssetService")
 
 local SB = {}
 local folders = {} -- city index → Folder
+local boxes = {} -- city index → { { part, k, mh } }, nearest the centre first
+local shown -- the city on show
 
 -- Lit 3D buildings for street view, built here from the server's OpenFreeMap footprints:
 -- walls extruded from each footprint with the web game's night window textures (winTex),
@@ -38,7 +40,20 @@ local function winImage(kind)
 	for i = 0, 3 do
 		for j = 0, 3 do
 			local x, y = i * 64, j * 64
-			if kind == "glass" then
+			if kind == "shop" then -- four shop fronts, 8 m each: awning colour, lit window, door
+				if j == 0 then
+					local aw = ({ { 176, 58, 46 }, { 38, 110, 96 }, { 196, 140, 48 }, { 52, 84, 140 } })[i + 1]
+					rect(x, 0, 64, S, { 44, 42, 40 })
+					rect(x + 2, 24, 60, 44, aw)
+					for q = 0, 5 do
+						rect(x + 2 + q * 10, 72, 5, 28, aw)
+						rect(x + 7 + q * 10, 72, 5, 28, { 220, 214, 200 })
+					end
+					rect(x + 4, 108, 38, 108, LW[i + 1])
+					rect(x + 22, 108, 2, 108, line)
+					rect(x + 46, 108, 14, 140, i % 2 == 0 and LW[2] or { 60, 48, 38 })
+				end
+			elseif kind == "glass" then
 				win(x + 8, y + 8, 48, 40)
 				rect(x, y, 2, 64, line)
 				rect(x, y + 60, 64, 4, line)
@@ -70,9 +85,26 @@ local function bldKind(h, k)
 	end
 	return "home"
 end
-function SB.Show(i, Action)
+local function dress(i, low)
+	if low or shown ~= i or not boxes[i] then
+		return
+	end
+	local ok, e = pcall(function()
+		require(Shared:WaitForChild("CityLook")).Dress(boxes[i], CityWorld.Origin(i), Content.fromObject(winImage("shop")))
+	end)
+	if not ok then
+		warn("Street detail unavailable: " .. tostring(e)) -- the plain buildings stay
+	end
+	if shown == i then
+		workspace:SetAttribute("StreetReady", (workspace:GetAttribute("StreetReady") or 0) + 1) -- ShopPos hides what stands under your shops
+	end
+end
+-- low = low graphics: the plain buildings only
+function SB.Show(i, Action, low)
+	shown = i
 	if folders[i] then
 		folders[i].Parent = workspace
+		dress(i, low)
 		return
 	end
 	local folder = Instance.new("Folder")
@@ -122,7 +154,7 @@ function SB.Show(i, Action)
 			task.wait()
 		end
 	end
-	local imgs = {}
+	local imgs, list = {}, {}
 	for k, b in ipairs(all) do
 		local flat, mh, h = b[1], b[2], b[3]
 		local kind = bldKind(h, k)
@@ -158,13 +190,18 @@ function SB.Show(i, Action)
 				t.OffsetStudsU = (k * 5.3) % 14.4
 				t.Parent = part
 			end
+			table.insert(list, { part, k, mh })
 		end
 		if k % 150 == 0 then
 			task.wait()
 		end
 	end
+	boxes[i] = list
+	dress(i, low)
 end
 function SB.Hide(i)
+	shown = nil
+	require(Shared:WaitForChild("CityLook")).Strip()
 	if folders[i] then
 		folders[i].Parent = nil
 	end

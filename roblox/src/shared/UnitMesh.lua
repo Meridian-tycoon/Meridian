@@ -104,10 +104,11 @@ function UM.Ready(unit)
 	return c and c.list or nil
 end
 -- The templates of a unit (yields the first time), or nil when this device can't build them.
-function UM.Get(unit, SC)
+-- tag = who it belongs to (UM.Free); the military base when left out.
+function UM.Get(unit, SC, tag)
 	local c = cache[unit]
 	if not c then
-		c = {}
+		c = { tag = tag or "base" }
 		cache[unit] = c
 		while busy do
 			task.wait()
@@ -143,10 +144,13 @@ function UM.Get(unit, SC)
 	end
 	return c.list
 end
--- Gives the memory of every template back (leaving the base: the street view and rooms need it). Parts placed from them
+-- Gives the memory of one place's templates back (leaving the base or the street view: the next place needs it). Parts placed from them
 -- must be gone by then. A model still being built is dropped when it is done.
-function UM.Free()
+function UM.Free(tag)
 	for unit, c in pairs(cache) do
+		if c.tag ~= (tag or "base") then
+			continue
+		end
 		c.dead = true
 		for _, t in ipairs(c.list or {}) do
 			t.part:Destroy()
@@ -172,6 +176,19 @@ function UM.Place(list, at, parent, k, turn)
 		end
 	end
 	return rot
+end
+
+-- One copy at a CFrame, stretched by the Vector3 s along its own axes. Returns its parts.
+function UM.Stretch(list, cf, s, parent)
+	local out = {}
+	for _, t in ipairs(list) do
+		local part = t.part:Clone()
+		part.Size *= s
+		part.CFrame = cf * CFrame.new(t.mid * s)
+		part.Parent = parent
+		table.insert(out, part)
+	end
+	return out
 end
 
 return UM

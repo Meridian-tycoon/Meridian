@@ -225,8 +225,8 @@ local function hideUnder(pos)
 					if math.abs(q.X) <= p.Size.X / 2 + 4 and math.abs(q.Z) <= p.Size.Z / 2 + 4 then
 						hidden[p] = p.Transparency
 						p.Transparency = 1
-						for _, t in ipairs(p:GetChildren()) do
-							if t:IsA("Texture") then
+						for _, t in ipairs(p:GetDescendants()) do -- its windows, roof and shop front (CityLook)
+							if t:IsA("Texture") or t:IsA("BasePart") then
 								hidden[t] = t.Transparency
 								t.Transparency = 1
 							end
@@ -244,6 +244,7 @@ local function hashKey(str)
 	end
 	return h
 end
+local lastS
 local function shopModel(parent, pos, key, lv)
 	local m = Instance.new("Model")
 	m.Name = "ShopBuilding"
@@ -278,9 +279,17 @@ local function shopModel(parent, pos, key, lv)
 	b(0.5, 2.4, 0.5, 6.4, h - 0.4, 5.9, Color3.fromHex("444a52"))
 	b(0.3, 1.8, 2.6, 6.4, h + 2, 5.9, c, true)
 	m.Parent = parent
+	if not require(Shared:WaitForChild("BaseView")).Low(lastS) then
+		require(Shared:WaitForChild("CityLook")).Shop(m, pos, fl, c, night) -- the Blender shop; these parts stay if it can't be built
+	end
 	return m
 end
-local lastS
+workspace:GetAttributeChangedSignal("StreetReady"):Connect(function() -- the street's buildings and roofs are up
+	if lastS then
+		sig = nil
+		SP.Sync(lastS)
+	end
+end)
 workspace:GetAttributeChangedSignal("StreetCity"):Connect(function() -- entering or leaving street view redraws the pins
 	if lastS then
 		sig = nil
