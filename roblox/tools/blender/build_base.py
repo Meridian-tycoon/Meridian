@@ -90,9 +90,13 @@ def poly(m, faces):
 
 def face(m, pts):
     """One flat face that looks to the side its corners run counter-clockwise on."""
+    c = [Vector(g(*v)) for v in pts]
     bm = bmesh.new()
-    bm.faces.new([bm.verts.new(g(*v)) for v in pts])
-    return B.add(bm, m)
+    bm.faces.new([bm.verts.new(v) for v in c])
+    o = B.add(bm, m)
+    if o.data.polygons[0].normal.dot((c[1] - c[0]).cross(c[2] - c[0])) < 0:  # B.add guesses the side of a lone face
+        o.data.flip_normals()
+    return o
 
 
 def window(x, y, z, w, h, s=1, axis="z", frame="White2", mull=1):
