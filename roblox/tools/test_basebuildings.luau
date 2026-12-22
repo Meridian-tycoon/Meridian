@@ -158,6 +158,9 @@ local Task = {
 		threads[t] = true
 		return t
 	end,
+	defer = function(fn) -- one-shot work (mesh loading), not a loop
+		fn()
+	end,
 	cancel = function(t)
 		threads[t] = nil
 	end,
@@ -204,7 +207,7 @@ env.require = function(n)
 		return Rooms[n._room]
 	end
 	if n == "UnitMesh" and Mods[n] == nil then -- a device that can't build meshes: the simple part models stay
-		return { Ready = function() end, Get = function() end }
+		return { Ready = function() end, Get = function() end, Free = function() end }
 	end
 	local m = Mods[n]
 	assert(m ~= nil, "unstubbed module " .. tostring(n))
@@ -930,6 +933,51 @@ do
 	check("flags registered to wave", BV.FLAGS[bld] ~= nil and BV.WaveStep(bld, 1) >= 4)
 	BV.Exit()
 end
+-- Blender meshes (Shared/UnitMesh): solid parts stay as invisible walls, the rest goes, scaffold towers stay, the dish turns
+do
+	local placed, lots = {}, {} -- the seven buildings, and the support lots
+	Mods.UnitMesh = {
+		Free = function() end,
+		Ready = function(u)
+			return { unit = u }
+		end,
+		Place = function(list, at, _, k)
+			table.insert(BM.NAME[list.unit] and placed or lots, list.unit .. ("%.2f"):format(k))
+			return list.unit == "rad" and { { hub = at, axis = "y", parts = { Instance.new("Part") } } } or {}
+		end,
+	}
+	local s = base("Vast", { bar = { lv = 5, to = NOW + 99 }, rad = { lv = 1 }, dep = { lv = 0, to = NOW + 99 } })
+	local model = BV.Buildings(s, NOW)
+	table.sort(placed)
+	check("mesh: finished buildings only, at their level's size", table.concat(placed, " ") == "bar1.20 rad1.04", table.concat(placed, " "))
+	local _, FR = BV.Fillers(s.mbase, 150, {}, false)
+	check("mesh: one model per support lot", #lots > 5 and #lots <= #FR, #lots .. "/" .. #FR)
+	check("mesh: the dish of the mesh turns", BV.SPIN[model] and #BV.SPIN[model] == 1 and BV.SPIN[model].at ~= nil)
+	local want, hidden, seen, tower = 0, 0, 0, 0
+	for _, k in ipairs({ "bar", "rad" }) do
+		for _, q in ipairs(BM.Model(k, false)) do
+			want += q[8] and 1 or 0
+		end
+	end
+	for _, q in ipairs(model:GetChildren()) do
+		if q.Transparency == 1 and q.CanCollide then
+			hidden += 1
+		elseif q.Name == "Part" or q.Name == nil then
+			seen += 1
+		end
+	end
+	for _, q in ipairs(BM.Layout(s.mbase, 150, NOW, false)) do
+		tower += (q[1] == 3 and q[2] == 10) and 1 or 0
+	end
+	check("mesh: every solid part is kept as an invisible wall", hidden == want, hidden .. "/" .. want)
+	check("mesh: one scaffold tower for the upgrade", tower == 1)
+	local n, nl = #placed, #lots
+	s.set = { gfx = "low" }
+	BV.Buildings(s, NOW)
+	check("mesh: low graphics keeps the simple buildings", #placed == n and #lots == nl)
+	Mods.UnitMesh = nil
+end
+
 print(("test_basebuildings: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failures")

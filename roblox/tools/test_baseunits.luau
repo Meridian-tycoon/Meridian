@@ -157,6 +157,9 @@ local Task = {
 		threads[t] = true
 		return t
 	end,
+	defer = function(fn) -- one-shot work (mesh loading), not a loop
+		fn()
+	end,
 	cancel = function(t)
 		threads[t] = nil
 	end,
@@ -214,7 +217,7 @@ env.require = function(n)
 		return require("../src/shared/BaseUnits/" .. n._unit)
 	end
 	if n == "UnitMesh" and Mods[n] == nil then -- a device that can't build meshes: the simple part models stay
-		return { Ready = function() end, Get = function() end }
+		return { Ready = function() end, Get = function() end, Free = function() end }
 	end
 	local m = Mods[n]
 	assert(m ~= nil, "unstubbed module " .. tostring(n))
@@ -888,10 +891,14 @@ do
 	local real = require("../src/shared/UnitMesh")
 	local names, spots = {}, {}
 	Mods.UnitMesh = {
+		Free = function() end,
 		Ready = function(u)
 			return { unit = u }
 		end,
 		Place = function(list, at)
+			if not table.find(BV.UNITS, list.unit) then -- the compound's own models
+				return {}
+			end
 			table.insert(names, list.unit)
 			table.insert(spots, at)
 			return list.unit == "helicopter" and { { hub = at, axis = "z", parts = {} } } or {}
