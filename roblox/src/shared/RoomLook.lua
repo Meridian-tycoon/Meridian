@@ -91,8 +91,7 @@ end
 local function tune(parts)
 	for _, p in ipairs(parts) do
 		if p.Name == "Lit" then
-			p.Material = Enum.Material.SmoothPlastic -- neon turned these strips yellow
-			p.Color = Color3.fromHex("fff8ea")
+			p.Color = Color3.fromRGB(150, 170, 215) -- over the warm face colour this neon is a soft white, without a glow
 		elseif p.Name == "Screen" then
 			p.Material = Enum.Material.SmoothPlastic
 			p.Color = Color3.fromHex("5b93bd")
@@ -153,9 +152,9 @@ function RL.Dress(key, model, origin, s, city)
 	if key == "hq" then
 		-- Mark 12-20 found this office too bright, so only a step up from the old light: the new pieces have no glare to add
 		local Lighting = game:GetService("Lighting")
-		Lighting.Brightness = 1.1
-		Lighting.Ambient = Color3.fromRGB(140, 135, 128)
-		Lighting.OutdoorAmbient = Color3.fromRGB(150, 146, 140)
+		Lighting.Brightness = 1.3
+		Lighting.Ambient = Color3.fromRGB(165, 160, 152)
+		Lighting.OutdoorAmbient = Color3.fromRGB(175, 170, 164)
 		local roof = Instance.new("Part") -- the upper floor had no ceiling
 		roof.Name = "Roof"
 		roof.Anchored, roof.CanTouch, roof.CanQuery, roof.CastShadow = true, false, false, false
@@ -168,6 +167,9 @@ function RL.Dress(key, model, origin, s, city)
 	if key ~= "sm" then
 		for _, p in ipairs(old) do
 			if p:IsA("BasePart") and p.Transparency < 1 then
+				if key == "hq" and p.Color == Color3.fromHex("b98a5a") and p.Position.Y - origin.Y > 11 then
+					p.Color = Color3.fromHex("9c7f60") -- the strip by the stairs, next to the new planks
+				end
 				if p.Material == Enum.Material.Neon and key == "hq" then
 					p.Material = Enum.Material.SmoothPlastic
 				elseif p.Material ~= Enum.Material.Neon then
