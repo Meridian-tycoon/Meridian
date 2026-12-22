@@ -40,6 +40,8 @@ RL.ROOMS = {
 			put = { { "r_sky", 0, 1.8, -6.2, 0 }, { "p_win", -5.6, 0, -6.01, 0 }, { "p_win", 5.6, 0, -6.01, 0 } } },
 		{ hide = { { -30, -0.1, -21, 30, 3.8, -20.7 }, { -30, 0, 20.7, -4, 3.8, 21 }, { 4, 0, 20.7, 30, 3.8, 21 }, { -28, 0, -21, -27.7, 3.8, 21 }, { 27.7, 0, -21, 28, 3.8, 21 },
 				{ -30, 10.5, -21, 30, 11.05, -20.7 }, { -30, 10.5, 20.7, 30, 11.05, 21 }, { -28, 10.5, -1, -27.7, 11.05, 1 }, { 27.7, 10.5, -1, 28, 11.05, 1 } }, put = { { "p_shell", 0, 0, 0, 0 } } },
+		{ put = { { "p_lamp", -8, 1.86, -3.25, 90 }, { "p_lamp", -8, 1.86, 0, 90 }, { "p_lamp", -8, 1.86, 3.25, 90 }, { "p_lamp", 8, 1.86, -3.25, -90 }, { "p_lamp", 8, 1.86, 0, -90 },
+			{ "p_lamp", -5.1, 1.86, 6, 180 }, { "p_lamp", 5.1, 1.86, 6, 180 } } }, -- a painting may take their place (PresDecor.Lamps)
 		{ hide = { { -4, 0.1, 20.6, 4, 8.4, 21.2 } }, put = { { "p_door", 0, 0, 6.0, 180 } } },
 		{ hide = { { -6, 0, -1, 6, 0.2, 20.7 } }, put = { { "p_floor", 0, 0, 0, 0 }, { "p_carpet", 0, 0, 1.55, 0 }, { "p_medal", 0, 0.034, 0.26, 0, false, { 1.25, 1, 1.25 } } } },
 		{ hide = { { -1, 6, -21, 1, 8, -20.5 } }, put = { { "p_seal", 0, 2.0, -5.99, 0, false, { 0.76, 0.76, 1 } } } },
@@ -160,6 +162,15 @@ local function tune(parts)
 	return parts
 end
 
+-- the picture of the player's flag while the president's office is open (also for the flag stands of PresDecor), or nil
+function RL.Flag(s)
+	local fd = require(script.Parent:WaitForChild("Flags"))[type(s.pol) == "table" and s.pol.c or "Canada"]
+	if fd and not flagImg then
+		flagImg = require(script.Parent:WaitForChild("Interior")).Image(fd)
+	end
+	return flagImg
+end
+
 -- signs that were pictures of a demo save: the player's own name, money and city
 local function signs(key, model, origin, s, city)
 	local L = require(script.Parent:WaitForChild("SmLook"))
@@ -187,10 +198,7 @@ local function signs(key, model, origin, s, city)
 		L.sg(model, cf, { "COMPANY DASHBOARD", "Cash " .. RL.Money(s.cash), "Businesses " .. n }, 1.94, 1.08, -4.6, 1.59, -5.45, 0, "0f1b2d", "8fd0ff")
 	elseif key == "pres" then
 		-- both flags were Canada's for everyone: the player's own country now
-		local fd = require(script.Parent:WaitForChild("Flags"))[type(s.pol) == "table" and s.pol.c or "Canada"]
-		if fd then
-			flagImg = flagImg or require(script.Parent:WaitForChild("Interior")).Image(fd)
-		end
+		RL.Flag(s)
 		for _, p in ipairs(flagImg and parts or {}) do
 			local c = p:IsA("BasePart") and p.Position - origin
 			if c and RL.In({ { -13, 8, -19, 13, 9, -18 } }, math.abs(c.X), c.Y, c.Z) and p.Size.X > 4 then
@@ -304,6 +312,9 @@ function RL.Dress(key, model, origin, s, city)
 				local at = CFrame.new(origin + Vector3.new(q[2], q[3], q[4]) * SC) * CFrame.Angles(0, math.rad(q[5]), 0)
 				for _, p in ipairs(tune(UM.Stretch(kit[q[1]], at, q[7] and Vector3.new(table.unpack(q[7])) or Vector3.one, model))) do
 					p.CastShadow = false
+					if q[1] == "p_lamp" then
+						p.Name = "WallLamp"
+					end
 				end
 				if q[6] then
 					local b = Instance.new("Part")
@@ -316,6 +327,9 @@ function RL.Dress(key, model, origin, s, city)
 				end
 			end
 		end
+	end
+	if key == "pres" then
+		require(script.Parent:WaitForChild("PresDecor")).Lamps(model, origin)
 	end
 	if key == "lc" then
 		local kit = {}

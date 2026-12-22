@@ -6,6 +6,7 @@
     python3 roblox/tools/blender/export_units.py tank jet   # some of them
     python3 roblox/tools/blender/export_units.py city       # the street view (build_city.py, Roblox only)
     python3 roblox/tools/blender/export_units.py rooms      # the walk-in rooms (build_rooms.py, Roblox only)
+    python3 roblox/tools/blender/export_units.py decor      # the president's office decor (build_decor.py, Roblox only)
     python3 roblox/tools/blender/export_units.py globe      # planes and ships over the globe (build_globe.py, Roblox only)
     python3 roblox/tools/blender/export_units.py base       # everything on the military base (build_base.py, Roblox only)
 
@@ -32,6 +33,7 @@ sys.dont_write_bytecode = True
 import build_base  # noqa: E402  (adds the buildings to B.UNITS)
 import build_city  # noqa: E402  (the same for the city streets)
 import build_rooms  # noqa: E402  (and for the walk-in rooms)
+import build_decor  # noqa: E402  (and for the president's decor)
 import build_globe  # noqa: E402  (and for the traffic over the globe)
 import build_units as B  # noqa: E402
 import bpy  # noqa: E402
@@ -69,6 +71,7 @@ ROOM_PIECES = {
     "Lit": {"name": "Lit", "neon": True},
     "Screen": {"name": "Screen", "neon": True},
     "Water": {"name": "Glass", "shine": 0.2},
+    "Glass2": {"name": "Glass", "shine": 0.2},
 }
 # the globe's traffic is one Neon piece per model, which has no light and shade of its own: every face gets one of these
 # steps of its colour, by how much it looks up (game axes)
@@ -197,10 +200,10 @@ def lua(unit, ps):
 
 def main(units):
     base = os.path.join(ROOT, "roblox", "src", "shared", "BaseUnits")
-    todo = [k for kit, all_ in ((build_base.BASE, "base"), (build_city.CITY, "city"), (build_rooms.ROOMS, "rooms"), (build_globe.GLOBE, "globe")) for k in kit if all_ in units or k in units]
+    todo = [k for kit, all_ in ((build_base.BASE, "base"), (build_city.CITY, "city"), (build_rooms.ROOMS, "rooms"), (build_decor.DECOR, "decor"), (build_globe.GLOBE, "globe")) for k in kit if all_ in units or k in units]
     for k in todo:
         B.build(k)
-        ps = pieces(Matrix.Identity(4), ROOM_PIECES if k in build_rooms.ROOMS else CITY_PIECES if k in build_city.CITY else BASE_PIECES, k)
+        ps = pieces(Matrix.Identity(4), ROOM_PIECES if k in build_rooms.ROOMS or k in build_decor.DECOR else CITY_PIECES if k in build_city.CITY else BASE_PIECES, k)
         if k in build_globe.GLOBE:
             ps = shaded(ps)
         s, tris = lua(k, ps)
