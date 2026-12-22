@@ -327,13 +327,13 @@ function L.Fixture(par, cf, f, d, t, fr, gname, promo)
 				bx(m, cf, d.w, 0.42, 0.06, "f1f5f9", 0, 0.45, sd * (d.d / 2 - 0.03))
 				cy(m, cf, 0.01, 0.5, "64748b", 0, 0.87, sd * d.d / 4, "m")
 			end
-			bx(m, cf, d.w - 0.12, 0.01, d.d - 0.12, "bae6fd", 0, 0.45, 0, "e")
+			bx(m, cf, d.w - 0.12, 0.01, d.d - 0.12, "bae6fd", 0, 0.59, 0, "e")
 			bx(m, cf, 0.04, 0.4, d.d - 0.12, "e0f2fe", 0, 0.45, 0, "e")
 			bx(m, cf, d.w, 0.025, 0.04, "94a3b8", 0, 0.87, 0, "m")
 		end)
 		for s, sd in ipairs({ -1, 1 }) do
 			local g = G[s]
-			fillRow(par, cf * CFrame.new(0, 0.46 * SC, sd * (d.d / 2 - 0.07) * SC) * CFrame.Angles(0, sd > 0 and 0 or PI, 0), g, d.w - 0.16, d.d / 2 - 0.1, fr(g), seed + s * 17)
+			fillRow(par, cf * CFrame.new(0, 0.6 * SC, sd * (d.d / 2 - 0.07) * SC) * CFrame.Angles(0, sd > 0 and 0 or PI, 0), g, d.w - 0.16, d.d / 2 - 0.1, fr(g), seed + s * 17)
 			bx(par, cf, d.w - 0.06, 0.02, d.d / 2 - 0.05, "e0f2fe", 0, 0.86, sd * d.d / 4, "f")
 			slotSign(par, cf, t, f, s, 0, 1.55, sd * d.d / 4, 0, 0.95, true, gname)
 		end
@@ -349,9 +349,9 @@ function L.Fixture(par, cf, f, d, t, fr, gname, promo)
 			fillRow(par, cf * CFrame.new(0, yz[1] * SC, (yz[2] - 0.02) * SC), g, d.w - 0.12 - (k - 1) * 0.1, 0.26, fr(g), seed + k)
 		end
 		if promo then
-			sg(par, cf, { "🔥 FLYER DEAL", "This week only" }, d.w - 0.04, 0.38, 0, 1.62, -d.d / 2 + 0.06, 0, "dc2626", "fef08a")
+			sg(par, cf, { "🔥 FLYER DEAL", "This week only" }, d.w - 0.04, 0.34, 0, 1.72, -d.d / 2 + 0.06, 0, "dc2626", "fef08a")
 		else
-			sg(par, cf, { "⭐ SPECIAL", "Great value" }, d.w - 0.04, 0.38, 0, 1.62, -d.d / 2 + 0.06, 0, "facc15", "7f1d1d")
+			sg(par, cf, { "⭐ SPECIAL", "Great value" }, d.w - 0.04, 0.34, 0, 1.72, -d.d / 2 + 0.06, 0, "facc15", "7f1d1d")
 		end
 		slotSign(par, cf, t, f, 1, 0, 2.12, -d.d / 2 + 0.06, 0, 1.1, false, gname)
 	elseif f.k == "produce" then
@@ -486,7 +486,7 @@ function L.Room(m, origin, o)
 	pnl("c62828", "ef9a9a", 0, -hd + 0.12, 0, w / 3 - 0.2)
 	pnl("0277bd", "81d4fa", hw / 2, -hd + 0.12, 0, w / 3 - 0.2)
 	-- floor runners and welcome mat
-	for _, r in ipairs({ { -hw * 0.55, "c8e6c9" }, { 0, "fff3e0" }, { hw * 0.55, "e1f5fe" } }) do
+	for _, r in ipairs({ { -hw * 0.55, "a9c9aa" }, { 0, "d9cdb8" }, { hw * 0.55, "b4ccd6" } }) do
 		bx(m, cf, 2.2, 0.004, d - 8, r[2], r[1], 0.002, -2)
 	end
 	bx(m, cf, 3, 0.01, 1.6, "1b5e20", 0, 0.003, hd - 1, "b")
@@ -778,7 +778,7 @@ function L.AisleSigns(par, origin, lay, at, gname)
 		for _, a in ipairs({ -0.55, 0.55 }) do
 			cy(par, cf, 0.008, 0.1, "64748b", a, 3.5, 0, "m")
 		end
-		sg(par, cf, { "AISLE " .. i, #names > 0 and table.concat(names, " · ") or "Empty" }, 1.3, 0.4, 0, 3.5, 0, 0, AC2[(i - 1) % #AC2 + 1], "ffffff", true)
+		sg(par, cf, { "AISLE " .. i, #names > 0 and table.concat(names, " · ") or "Empty" }, 1.3, 0.4, 0, 3.34, 0, 0, AC2[(i - 1) % #AC2 + 1], "ffffff", true)
 	end
 end
 
