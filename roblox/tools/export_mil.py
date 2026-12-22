@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Turn the web's military unit models (data/mil/*.glb, built in Blender by tools/mil/build_units.py) into Roblox Part lists.
+"""NOT RE-RUNNABLE on today's data/mil: since 2026-12-22 those GLBs are the detailed models of blender/export_units.py.
+The part lists this script made earlier stay as the low graphics models.
+
+Turn the web's military unit models (data/mil/*.glb, built in Blender by tools/mil/build_units.py) into Roblox Part lists.
 
 Run from the repo root (plain python3 + numpy; no other libraries):
     python3 roblox/tools/export_mil.py

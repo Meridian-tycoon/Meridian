@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Detailed military base units for Roblox Meridia, built in Blender.
+"""Detailed military base units for both games, built in Blender.
 
     pip install bpy
-    python3 roblox/tools/blender/build_units.py OUTDIR [tank soldier]
+    python3 roblox/tools/blender/build_units.py OUTDIR [tank soldier helicopter jet]
 
-Writes per unit: <unit>.blend (source), <unit>.glb and <unit>.fbx (for the Studio 3D importer). Metres, +X is the front,
-feet / tracks on the ground. Everything that shares a material is joined into one mesh, so a unit becomes one MeshPart
-per material in Studio. No insignia, no roof machine gun (same content rules as export_mil.py). The web models in
-data/mil are not touched.
+Writes per unit: <unit>.blend (source), <unit>.glb and <unit>.fbx. Metres, +X is the front, feet / tracks on the ground.
+Everything that shares a material is joined into one mesh. No insignia, no roof machine gun (same content rules as
+export_mil.py). To put the models into the games run export_units.py, which writes data/mil/*.glb (web) and
+Shared/BaseUnits/Mesh_*.lua (Roblox).
 """
 import math
 import os
@@ -22,6 +22,8 @@ COL = {  # name: (sRGB hex, roughness, metallic)
     "Rubber": ("24262a", 0.85, 0.0), "Track": ("3b3a38", 0.6, 0.45), "Glass": ("27485c", 0.12, 0.1),
     "Lamp": ("fff1c4", 0.2, 0.0), "TailLamp": ("a52a22", 0.3, 0.0), "Canvas": ("9a875f", 0.92, 0.0),
     "Uniform": ("66704a", 0.9, 0.0), "Vest": ("474f36", 0.85, 0.0), "Skin": ("c98f6b", 0.6, 0.0),
+    "JetGrey": ("9aa3ad", 0.5, 0.0), "JetDark": ("6b737d", 0.55, 0.0), "Canopy": ("2b5570", 0.1, 0.1),
+    "Rotor": ("2f3338", 0.6, 0.0), "TailRotor": ("2f3338", 0.6, 0.0), "White": ("e8ebee", 0.6, 0.0),
     "Boot": ("3a2d22", 0.7, 0.0), "Gear": ("2a2d30", 0.5, 0.2),
 }
 
@@ -173,7 +175,7 @@ def tank():
         yc = s * 1.29
         for x in wheels:
             for dy in (-.13, .13):
-                lathe("Rubber", [(R - .06, -.075), (R, -.06), (R, .06), (R - .06, .075)], (x, yc + dy, ZW), "y", 22)
+                lathe("Rubber", [(R - .06, -.075), (R, -.06), (R, .06), (R - .06, .075)], (x, yc + dy, ZW), "y", 16)
             f = s * .16
             lathe("Paint", [(.27, 0), (.25, .055 * s), (.13, .03 * s), (.12, .09 * s), (.06, .11 * s), (0, .11 * s)], (x, yc + f + .04 * s, ZW), None, 18, rot=(-math.pi / 2 * 1, 0, 0) if s > 0 else (-math.pi / 2, 0, 0))
         for x, z, r in (fr, bk):
@@ -191,7 +193,7 @@ def tank():
         L = [0]
         for p, q in zip(pts, pts[1:] + pts[:1]):
             L.append(L[-1] + math.dist(p, q))
-        N = 74
+        N = 60
         cyc = pts + pts[:1]
         for i in range(N):
             d = L[-1] * i / N
@@ -389,7 +391,196 @@ def soldier():
     tube("Gear", [(tuple(M @ Vector((-.3, 0, 0))), .004, .014), ((.02, -.2, 1.25), .004, .014), ((.0, -.12, 1.475), .004, .014), ((-.05, .02, 1.5), .004, .014), ((.03, .13, 1.47), .004, .014), (tuple(M @ Vector((.27, 0, 0))), .004, .014)], 6)
 
 
-UNITS = {"tank": tank, "soldier": soldier}
+# ------------------------------------------------------------------------------------------ helicopter
+def mirror(fn):
+    for s in (-1, 1):
+        fn(s)
+
+
+def wing(m, root, tip, t0, t1, bevel=0.0):
+    """Flat-sided wing between two chords: root / tip = [(x, y, z) leading, (x, y, z) trailing], thickness t0 / t1.
+    The section is a six-point diamond so the edges are sharp."""
+    bm = bmesh.new()
+    rings = []
+    for (a, b), t in ((root, t0), (tip, t1)):
+        a, b = Vector(a), Vector(b)
+        span = (Vector(tip[0]) - Vector(root[0]))
+        n = (b - a).cross(span).normalized()
+        p, q = a.lerp(b, .3), a.lerp(b, .72)
+        rings.append([bm.verts.new(v) for v in (a, p + n * t / 2, q + n * t / 2, b, q - n * t / 2, p - n * t / 2)])
+    r0, r1 = rings
+    bm.faces.new(r0)
+    bm.faces.new(r1)
+    for i in range(6):
+        k = (i + 1) % 6
+        bm.faces.new((r0[i], r0[k], r1[k], r1[i]))
+    return add(bm, m, bevel)
+
+
+def curve(secs, xs):
+    """Smooth sections at the given x positions (cubic Hermite through secs, which run front to back)."""
+    P = sorted(secs)
+    tan = []
+    for i in range(len(P)):
+        a, b = P[max(i - 1, 0)], P[min(i + 1, len(P) - 1)]
+        tan.append([(b[k] - a[k]) / (b[0] - a[0]) for k in range(1, 4)])
+    out = []
+    for x in xs:
+        i = next(j for j in range(len(P) - 1) if x <= P[j + 1][0] + 1e-9)
+        a, b, h = P[i], P[i + 1], P[i + 1][0] - P[i][0]
+        t = (x - a[0]) / h
+        v = [(2 * t ** 3 - 3 * t ** 2 + 1) * a[k] + (t ** 3 - 2 * t ** 2 + t) * h * tan[i][k - 1] + (3 * t ** 2 - 2 * t ** 3) * b[k] + (t ** 3 - t ** 2) * h * tan[i + 1][k - 1] for k in range(1, 4)]
+        out.append((x, *v))
+    return out
+
+
+def loft(m, secs, n=20, p=2.4, glass=None):
+    """Body along X from superellipse sections (x, z centre, half width, half height). glass(x, degrees) picks the faces
+    that become a separate Canopy mesh, so windows follow the body exactly."""
+    if glass:
+        for want in (False, True):
+            _loft("Canopy" if want else m, secs, n, p, lambda x, d: glass(x, d) == want, not want)
+        return
+    return _loft(m, secs, n, p, lambda x, d: True, True)
+
+
+def _loft(m, secs, n, p, keep, caps):
+    bm = bmesh.new()
+    rings = []
+    for x, z, w, h in secs:
+        ring = []
+        for k in range(n):
+            t = 2 * math.pi * (k + .5) / n
+            c, s = math.cos(t), math.sin(t)
+            ring.append(bm.verts.new((x, w * math.copysign(abs(c) ** (2 / p), c), z + h * math.copysign(abs(s) ** (2 / p), s))))
+        rings.append(ring)
+    for i, (a, b) in enumerate(zip(rings, rings[1:])):
+        for k in range(n):
+            if keep((secs[i][0] + secs[i + 1][0]) / 2, 360 * (k + 1) / n % 360):
+                bm.faces.new((a[k], a[(k + 1) % n], b[(k + 1) % n], b[k]))
+    if caps:
+        bm.faces.new(rings[0])
+        bm.faces.new(rings[-1])
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+    return add(bm, m)
+
+
+def helicopter():
+    # cabin, engine housing, tail boom
+    body = [(2.5, 1.0, .06, .06), (2.36, 1.03, .36, .27), (2.0, 1.1, .64, .46), (1.45, 1.24, .82, .66), (.7, 1.34, .9, .78), (-.5, 1.35, .9, .78), (-1.15, 1.42, .74, .66), (-1.75, 1.6, .42, .42), (-2.2, 1.68, .28, .3)]
+
+    def glass(x, d):
+        d = min(d, 180 - d) if d <= 180 else 999  # both sides alike: 0 = the side, 90 = the top
+        if 1.32 < x < 2.14:
+            return 25 <= d <= 80          # windscreen halves with a centre post
+        return .74 < x < 1.22 and 15 <= d <= 45   # front door window
+
+    loft("Paint", curve(body, [2.5, 2.44, 2.36, 2.26, 2.14, 1.95, 1.75, 1.55, 1.32, 1.22, 1.0, .74, .3, -.1, -.5, -.85, -1.15, -1.45, -1.75, -2.0, -2.2]), 36, 2.9, glass)
+    tube("Paint", [((-2.1, 0, 1.68), .27, .29), ((-3.0, 0, 1.75), .2, .22), ((-4.2, 0, 1.84), .14, .155)], 16)
+    loft("PaintDark", [(.95, 2.08, .22, .08), (.8, 2.14, .42, .17), (.2, 2.2, .5, .24), (-.8, 2.17, .48, .24), (-1.5, 2.05, .3, .16)], 18, 3)
+    box("PaintDark", (2.6, 1.3, .1), (.1, 0, .6), bevel=.03)
+    def side(s):
+        box("PaintDark", (1.2, .05, 1.02), (.08, s * .895, 1.33), bevel=.02)             # sliding door
+        box("Canopy", (.46, .03, .4), (.36, s * .925, 1.55), bevel=.05, seg=2)
+        box("Canopy", (.46, .03, .4), (-.2, s * .925, 1.55), bevel=.05, seg=2)
+        box("Steel", (.16, .03, .03), (.58, s * .93, 1.26), bevel=.006)
+        box("Steel", (2.3, .025, .035), (-.35, s * .91, 1.87), bevel=.005)               # door rail
+        # engine intake and exhaust
+        lathe("Gear", [(.15, -.03), (.17, .06), (.12, .07), (.1, -.02)], (.82, s * .3, 2.2), "x", 16)
+        tube("Steel", [((-1.05, s * .3, 2.2), .13), ((-1.35, s * .42, 2.24), .13), ((-1.55, s * .55, 2.26), .125)], 14)
+        tube("Gear", [((-1.5, s * .52, 2.255), .1), ((-1.56, s * .555, 2.262), .1)], 14)
+        # skids with cross tubes and step
+        tube("Gear", [((1.95, s * .98, .32), .035), ((1.75, s * .98, .14), .042), ((1.45, s * .98, .06), .045), ((-1.35, s * .98, .06), .045), ((-1.5, s * .98, .07), .035)], 10)
+        for x in (.95, -.75):
+            tube("Gear", [((x, s * .35, .62), .04), ((x, s * .72, .5), .04), ((x, s * .93, .24), .036), ((x, s * .98, .07), .036)], 8)
+        box("Gear", (.42, .16, .03), (1.05, s * .97, .42), bevel=.008)
+        # stabiliser with end plates
+        wing("Paint", [(-3.25, s * .1, 1.76), (-3.68, s * .1, 1.76)], [(-3.38, s * .92, 1.76), (-3.68, s * .92, 1.76)], .06, .04)
+        wing("PaintDark", [(-3.3, s * .92, 1.55), (-3.72, s * .92, 1.55)], [(-3.45, s * .92, 2.05), (-3.76, s * .92, 2.05)], .035, .025)
+        lathe("Lamp" if s > 0 else "TailLamp", [(.035, 0), (.03, .03), (0, .04)], (-3.5, s * .94, 1.72), "z", 8)
+    mirror(side)
+    # nose sensor, landing light, tail fin, bumper
+    lathe("Gear", [(.1, 0), (.14, .05), (.14, .14), (.09, .2), (0, .22)], (1.95, 0, .72), None, 16, rot=(math.pi, 0, 0))
+    lathe("Lamp", [(.075, 0), (.05, .02), (0, .03)], (2.36, 0, .93), "x", 14)
+    lathe("PaintDark", [(.03, 0), (.02, .35), (0, .36)], (2.35, .18, 1.02), "x", 8)
+    wing("Paint", [(-3.85, 0, 1.8), (-4.45, 0, 1.8)], [(-4.42, 0, 2.72), (-4.8, 0, 2.72)], .13, .07)
+    wing("Paint", [(-4.0, 0, 1.8), (-4.4, 0, 1.8)], [(-4.35, 0, 1.3), (-4.6, 0, 1.3)], .1, .05)
+    tube("Gear", [((-4.45, 0, 1.33), .018), ((-4.62, 0, 1.12), .018), ((-4.8, 0, 1.1), .018)], 6)
+    lathe("TailLamp", [(.05, 0), (.045, .05), (0, .07)], (-.9, 0, 2.4), "z", 10)
+    tube("Gear", [((-2.3, 0, 1.97), .01), ((-2.35, 0, 2.3), .006)], 6)
+    # mast and swash plate
+    lathe("Steel", [(.14, 0), (.14, .06), (.07, .08), (.07, .36)], (.0, 0, 2.4), "z", 14)
+    lathe("Steel", [(.17, 0), (.17, .04), (.08, .05)], (.0, 0, 2.55), "z", 14)
+    lathe("Steel", [(.09, -.12), (.09, .02), (.05, .05)], (-4.52, 0, 2.3), "y", 12)
+    # main rotor (4 blades) and tail rotor: separate meshes that the games can turn round their own centre
+    lathe("Rotor", [(.0, -.06), (.15, -.06), (.17, 0), (.15, .06), (.07, .1), (0, .11)], (0, 0, 2.76), "z", 16)
+    for i in range(4):
+        M = Matrix.Translation((0, 0, 2.76)) @ Matrix.Rotation(i * math.pi / 2 + .5, 4, "Z")
+        o = box("Rotor", (.5, .09, .05), (.35, 0, 0), bevel=.012)
+        o.data.transform(M)
+        o = wing("Rotor", [(.55, .12, .0), (.55, -.14, .012)], [(3.4, .12, -.05), (3.4, -.14, -.035)], .035, .02)
+        o.data.transform(M)
+    lathe("TailRotor", [(.0, -.03), (.06, -.03), (.06, .03), (0, .05)], (-4.52, .16, 2.3), None, 12, rot=(-math.pi / 2, 0, 0))
+    for i in range(4):
+        M = Matrix.Translation((-4.52, .16, 2.3)) @ Matrix.Rotation(i * math.pi / 2 + .4, 4, "Y")
+        o = wing("TailRotor", [(.05, .0, .05), (.05, .012, -.05)], [(.55, .0, .045), (.55, .012, -.045)], .02, .012)
+        o.data.transform(M)
+
+
+# ------------------------------------------------------------------------------------------------- jet
+def jet():
+    Z = 1.5
+    # fuselage: pointed nose, cockpit hump, flat rear between the engines
+    loft("JetGrey", [(5.55, Z - .08, .26, .24), (4.9, Z - .05, .4, .38), (4.0, Z, .52, .52), (3.0, Z + .05, .6, .62), (1.6, Z + .08, .66, .62), (0, Z + .04, .72, .5), (-2.2, Z, .74, .4), (-4.2, Z, .6, .28), (-5.0, Z, .3, .12)], 24, 2.5)
+    loft("JetDark", [(6.9, Z - .13, .015, .015), (6.6, Z - .125, .085, .08), (6.1, Z - .105, .18, .165), (5.55, Z - .08, .26, .24)], 24, 2.2)
+    tube("Steel", [((6.85, 0, Z - .13), .014), ((7.15, 0, Z - .13), .008)], 6)
+    # canopy with frame
+    loft("Canopy", [(4.35, Z + .4, .1, .06), (4.05, Z + .5, .27, .2), (3.5, Z + .6, .36, .34), (2.9, Z + .64, .37, .38), (2.3, Z + .62, .3, .3), (1.75, Z + .58, .12, .14)], 20, 2)
+    tube("JetGrey", [((3.62, -.37, Z + .55), .025), ((3.6, -.27, Z + .83), .025), ((3.58, 0, Z + .955), .025), ((3.6, .27, Z + .83), .025), ((3.62, .37, Z + .55), .025)], 6)
+    loft("JetGrey", [(2.35, Z + .58, .2, .22), (1.4, Z + .55, .3, .25), (0, Z + .42, .3, .16), (-1.6, Z + .34, .2, .06)], 16, 2.2)   # spine
+    def side(s):
+        # intake box running back to the engine
+        prism("JetGrey", [(2.55, Z - .5), (2.2, Z + .34), (-.6, Z + .36), (-3.0, Z + .3), (-3.0, Z - .42), (.6, Z - .56)], s * .56, s * 1.18, .06, 2)
+        prism("Gear", [(2.52, Z - .4), (2.24, Z + .26), (2.1, Z + .26), (2.3, Z - .4)], s * .64, s * 1.1, .01)
+        lathe("JetGrey", [(.44, 0), (.46, .9), (.43, 1.9), (.4, 2.2)], (-2.6, s * .72, Z - .04), None, 20, rot=(0, -math.pi / 2, 0))
+        lathe("Steel", [(.4, 0), (.39, .3), (.33, .68), (.29, .68), (.33, .2), (0, .15)], (-4.75, s * .72, Z - .04), None, 20, rot=(0, -math.pi / 2, 0))
+        for i in range(3):
+            lathe("Gear", [(.4 - .02 * i, 0), (.408 - .022 * i, .015), (.4 - .022 * i, .03)], (-4.9 - .16 * i, s * .72, Z - .04), None, 20, rot=(0, -math.pi / 2, 0))
+        # leading edge extension, main wing with flap and aileron, tip rail
+        wing("JetGrey", [(3.1, s * .5, Z + .2), (.2, s * .5, Z + .2)], [(1.3, s * 1.35, Z + .14), (.2, s * 1.35, Z + .14)], .1, .1)
+        wing("JetGrey", [(1.45, s * 1.05, Z + .15), (-2.1, s * 1.05, Z + .15)], [(-1.0, s * 4.25, Z + .05), (-2.1, s * 4.25, Z + .05)], .2, .07)
+        wing("JetDark", [(-1.93, s * 1.25, Z + .15), (-2.45, s * 1.25, Z + .13)], [(-1.98, s * 2.7, Z + .1), (-2.45, s * 2.7, Z + .08)], .09, .07)
+        wing("JetDark", [(-1.98, s * 2.78, Z + .1), (-2.4, s * 2.78, Z + .08)], [(-2.0, s * 4.1, Z + .055), (-2.35, s * 4.1, Z + .04)], .07, .05)
+        tube("JetDark", [((-.75, s * 4.3, Z + .05), .025), ((-.95, s * 4.3, Z + .05), .05), ((-2.3, s * 4.3, Z + .05), .05), ((-2.4, s * 4.3, Z + .05), .03)], 10)
+        lathe("TailLamp" if s > 0 else "Lamp", [(.035, 0), (.03, .03), (0, .045)], (-1.4, s * 4.3, Z + .095), "z", 8)
+        # drop tank on a pylon
+        prism("JetDark", [(.35, Z + .06), (-1.1, Z + .06), (-.95, Z - .22), (.1, Z - .22)], s * 2.3 - .04, s * 2.3 + .04, .012)
+        tube("JetGrey", [((1.35, s * 2.3, Z - .45), .02), ((1.05, s * 2.3, Z - .45), .12), ((.5, s * 2.3, Z - .45), .22), ((-.7, s * 2.3, Z - .45), .23), ((-1.4, s * 2.3, Z - .45), .14), ((-1.75, s * 2.3, Z - .45), .03)], 14)
+        # tailplane and canted fin with rudder
+        wing("JetGrey", [(-3.4, s * 1.05, Z), (-4.9, s * 1.05, Z)], [(-4.75, s * 2.7, Z - .03), (-5.45, s * 2.7, Z - .03)], .11, .05)
+        wing("JetGrey", [(-2.5, s * .92, Z + .32), (-4.2, s * .92, Z + .32)], [(-4.1, s * 1.42, Z + 1.95), (-4.72, s * 1.42, Z + 1.95)], .13, .06)
+        wing("JetDark", [(-4.1, s * .97, Z + .5), (-4.52, s * .97, Z + .5)], [(-4.6, s * 1.34, Z + 1.7), (-4.9, s * 1.34, Z + 1.7)], .06, .04)
+        # main landing gear
+        tube("White", [((-.75, s * .95, Z - .4), .06), ((-.85, s * 1.18, .42), .05)], 10)
+        tube("White", [((-.2, s * .95, Z - .42), .03), ((-.82, s * 1.12, .7), .03)], 8)
+        lathe("Rubber", [(.22, -.1), (.33, -.075), (.33, .075), (.22, .1)], (-.85, s * 1.28, .33), "y", 20)
+        lathe("White", [(.2, -.105), (.2, .105), (.07, .13), (0, .13)], (-.85, s * 1.28, .33), "y", 14)
+        box("JetGrey", (1.0, .03, .42), (-.6, s * .74, Z - .72), (s * -.12, 0, 0), .01)
+        box("JetDark", (.5, .012, .3), (.7, s * 1.185, Z - .05), bevel=0)
+    mirror(side)
+    # nose gear with two wheels and landing light
+    tube("White", [((3.35, 0, Z - .5), .055), ((3.45, 0, .27), .045)], 10)
+    tube("White", [((2.75, 0, Z - .5), .028), ((3.42, 0, .6), .028)], 8)
+    for s in (-1, 1):
+        lathe("Rubber", [(.15, -.055), (.24, -.04), (.24, .04), (.15, .055)], (3.45, s * .13, .24), "y", 18)
+        lathe("White", [(.14, -.058), (.14, .058), (0, .06)], (3.45, s * .13, .24), "y", 12)
+        box("JetGrey", (.9, .025, .32), (3.0, s * .27, Z - .72), (s * -.1, 0, 0), .008)
+    lathe("Lamp", [(.06, 0), (.04, .02), (0, .025)], (3.5, 0, .78), "x", 12)
+    # pilot seat and helmet under the glass are not visible: left out. Aerial and spine light
+    prism("JetDark", [(.9, Z + .74), (.72, Z + 1.0), (.6, Z + 1.0), (.55, Z + .72)], -.015, .015, 0)
+
+
+UNITS = {"tank": tank, "soldier": soldier, "helicopter": helicopter, "jet": jet}
 
 
 def build(name):
