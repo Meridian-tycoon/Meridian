@@ -5,8 +5,9 @@
 -- spot (web presAutoPlace) or to storage; place / move put the item where you stand (like OfficeShop: the web carries a ghost), wall
 -- items snap to the nearest wall (web snaps to the wall you face); storage sells for 50% (web ofInvSell). Footprints must sit in the
 -- room and not overlap the fixtures (desk, kiosk, tool shelf) or other items of the same layer (rugs / wall / floor). The server does
--- not know where your character stands, so the web "never on top of the player" check is skipped. Each item is drawn as a coloured
--- block of its web footprint with its icon (the web's detailed three.js models are not copied).
+-- not know where your character stands, so the web "never on top of the player" check is skipped. Each item is a Blender model
+-- (Mark, 2026-12-22; shapes: roblox/tools/blender/build_decor.py, data: BaseUnits/Mesh_d_<item>.lua). Until that is ready, on low
+-- graphics or when a device can't build meshes, it is a coloured block of its footprint with its icon.
 local Shared = script.Parent
 local Data = require(Shared:WaitForChild("MoreData"))
 local P = { KEY = "pdec" }
@@ -189,33 +190,127 @@ end
 
 -- ===== client =====
 local SC = 3.5
-function P.Render(model, origin, d)
+-- the cloth on the two flag stands: metres { width, height, height of the top edge }
+P.CLOTH = { flag_stand = { 0.9, 0.6, 1.92 }, flag_gold = { 1.14, 0.76, 2.38 } }
+local shown = {} -- { model, items } of the office on show
+-- Pure: is a wall lamp (metres) behind one of the paintings?
+function P.Covered(items, x, z)
+	for _, o in ipairs(items) do
+		if IT[o.type] and IT[o.type].wall then
+			local f = P.Foot(o)
+			if x > f.x0 - 0.1 and x < f.x1 + 0.1 and z > f.z0 - 0.1 and z < f.z1 + 0.1 then
+				return true
+			end
+		end
+	end
+	return false
+end
+-- wall lamps (RoomLook) make way for a painting that hangs there
+function P.Lamps(model, origin)
+	for _, p in ipairs(model:GetChildren()) do
+		if p.Name == "WallLamp" then
+			local c = (p.Position - origin) / SC
+			p.Transparency = P.Covered(shown.model == model and shown.items or {}, c.X, c.Z) and 1 or 0
+		end
+	end
+end
+local function cloth(k, cf, img, parent)
+	local c, n = P.CLOTH[k], 6
+	local w = c[1] * SC / n
+	local z = 0
+	for i = 0, n - 1 do -- strips in a soft wave
+		local z2 = math.sin((i + 1) * 1.15) * 0.05 * SC
+		local L = math.sqrt(w * w + (z2 - z) ^ 2)
+		local p = Instance.new("Part")
+		p.Name = "Cloth"
+		p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = true, false, false, false, false
+		p.Material, p.Color = Enum.Material.SmoothPlastic, Color3.fromHex("cccccc")
+		p.Size = Vector3.new(L, c[2] * SC, 0.05)
+		p.CFrame = cf * CFrame.new((i + 0.5) * w + 0.1, (c[3] - c[2] / 2) * SC, (z + z2) / 2) * CFrame.Angles(0, -math.atan2(z2 - z, w), 0)
+		for _, f in ipairs({ { Enum.NormalId.Back, i }, { Enum.NormalId.Front, n - 1 - i } }) do
+			local t = Instance.new("Texture")
+			t.Face = f[1]
+			t.ColorMapContent = Content.fromObject(img)
+			t.Color3 = Color3.new(0.8, 0.8, 0.8)
+			t.StudsPerTileU, t.StudsPerTileV = L * n, c[2] * SC
+			t.OffsetStudsU = f[2] * L
+			t.Parent = p
+		end
+		p.Parent = parent
+		z = z2
+	end
+end
+-- s = the player's state for the flag; without it (or low = true) the items stay simple blocks
+function P.Render(model, origin, d, s, low)
 	local old = model:FindFirstChild("PresDecor")
 	if old then
 		old:Destroy()
 	end
 	local f = Instance.new("Folder")
 	f.Name = "PresDecor"
+	local UM = s and not low and require(Shared:WaitForChild("UnitMesh")) or nil
+	local function dress(p, o, cf)
+		for _, q in ipairs(UM.Stretch(UM.Ready("d_" .. o.type), cf, Vector3.one, f)) do
+			q.CastShadow = false
+		end
+		if P.CLOTH[o.type] then
+			local img = require(Shared:WaitForChild("RoomLook")).Flag(s)
+			if img then
+				cloth(o.type, cf, img, f)
+			end
+		end
+		p.Transparency = 1 -- stays as the box you bump into
+		local bb = p:FindFirstChildOfClass("BillboardGui")
+		if bb then
+			bb:Destroy()
+		end
+	end
+	local todo, items = {}, {}
 	for _, o in ipairs(d and d.items or {}) do
 		local v = IT[o.type]
 		if v then
+			table.insert(items, o)
 			local w, dd = v.size[1], v.size[2]
 			local h = v.walk and 0.03 or v.wall and 1.1 or (P.H[o.type] or 1)
 			local y = v.wall and 0.7 or 0
+			local at = CFrame.new(origin + Vector3.new(o.x * SC, 0, o.z * SC)) * CFrame.Angles(0, o.rot * math.pi / 2, 0) -- web rotation.y
 			local p = Instance.new("Part")
 			p.Anchored, p.CanCollide, p.CanTouch, p.CanQuery, p.CastShadow = true, not v.walk and not v.wall, false, false, false
 			p.Material, p.Color = Enum.Material.SmoothPlastic, Color3.fromHex(P.COL[o.type] or "999999")
 			p.Size = Vector3.new(w * SC, math.max(0.05, h * SC), dd * SC)
-			p.CFrame = CFrame.new(origin + Vector3.new(o.x * SC, (y + h / 2) * SC + 0.02, o.z * SC)) * CFrame.Angles(0, -o.rot * math.pi / 2, 0)
+			p.CFrame = at * CFrame.new(0, (y + h / 2) * SC + 0.02, 0)
 			p.Parent = f
 			local bb = Instance.new("BillboardGui")
 			bb.Size, bb.StudsOffset, bb.MaxDistance = UDim2.fromOffset(40, 40), Vector3.new(0, h * SC / 2 + 1.2, 0), 60
 			local t = Instance.new("TextLabel", bb)
 			t.Size, t.BackgroundTransparency, t.Text, t.TextScaled = UDim2.fromScale(1, 1), 1, v.icon, true
 			bb.Adornee, bb.Parent = p, p
+			if UM and UM.Ready("d_" .. o.type) then
+				dress(p, o, at)
+			elseif UM then
+				table.insert(todo, { p, o, at })
+			end
 		end
 	end
 	f.Parent = model
+	shown = { model = model, items = items }
+	P.Lamps(model, origin)
+	if #todo > 0 then
+		task.spawn(function()
+			for _, q in ipairs(todo) do
+				if not (f.Parent and model.Parent) then -- redrawn, or left the office
+					return
+				end
+				local list = UM.Get("d_" .. q[2].type, SC, "room")
+				if not (f.Parent and model.Parent) then
+					return
+				end
+				if list then
+					dress(q[1], q[2], q[3])
+				end
+			end
+		end)
+	end
 end
 -- ctx: gui, model, origin, state() -> s, act(a, k, x, z, r), pos() -> web x, z, money(n)
 function P.Mount(ctx)
@@ -223,7 +318,7 @@ function P.Mount(ctx)
 	local function redraw()
 		local s = ctx.state()
 		if ctx.model.Parent and type(s) == "table" then
-			P.Render(ctx.model, ctx.origin, type(s.poff) == "table" and s.poff or nil)
+			P.Render(ctx.model, ctx.origin, type(s.poff) == "table" and s.poff or nil, s, require(Shared:WaitForChild("BaseView")).Low(s))
 		end
 	end
 	local paint

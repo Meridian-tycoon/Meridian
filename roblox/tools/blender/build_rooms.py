@@ -583,7 +583,7 @@ def moulding(side, u, w, y, h, m, t=.05, d=.03):
 
 
 def pres_shell():
-    """Walnut wainscot with raised panels, plaster mouldings, wall lamps and the crown moulding."""
+    """Walnut wainscot with raised panels, plaster mouldings and the crown moulding."""
     SHELL[:] = [8.0, 6.0]
     runs = [("n", -8, 8), ("s", -8, -1.18), ("s", 1.18, 8), ("w", -6, 6), ("e", -6, 6)]
     for side, u0, u1 in runs:
@@ -604,14 +604,17 @@ def pres_shell():
     for u in (-6.55, -3.0, 3.0, 6.55):
         moulding("s", u, 1.6 if abs(u) > 4 else 2.4, 1.22, 1.5, "PlasterHi")
     moulding("n", 0, 2.7, 1.16, 1.68, "PlasterHi")
-    for side, us in (("w", (-3.25, 0, 3.25)), ("e", (-3.25, 0)), ("s", (-5.1, 5.1))):  # wall lamps
-        for u in us:
-            wallbox(side, "Brass", .1, .26, .03, u, 1.86)
-            wallbox(side, "Brass", .05, .04, .12, u, 1.94)
-            wallbox(side, "Lit", .13, .2, .13, u, 1.98, .05)
     for side, L in (("n", 16), ("s", 16), ("w", 12), ("e", 12)):  # crown
         for h, d, y, m in ((.12, .08, 2.84, "PlasterHi"), (.1, .18, 2.96, "Plaster"), (.02, .2, 3.055, "Brass"), (.13, .3, 3.075, "PlasterHi")):
             wallbox(side, m, L, h, d, 0, y, 0, True)
+
+
+def wall_lamp():
+    """Brass wall lamp; z = 0 is the wall. A piece of its own: a painting may take its place."""
+    back = [(0, 0, -1)]
+    bx("Brass", .1, .26, .03, 0, 0, .015, hide=back)
+    bx("Brass", .05, .04, .12, 0, .08, .06, hide=back)
+    bx("Lit", .13, .2, .13, 0, .12, .115)
 
 
 def pres_ceiling():
@@ -1356,7 +1359,7 @@ def crate():
 ROOMS = {"r_floor": floor, "r_ceil": ceiling, "r_win": windows, "r_sky": sky, "r_slats": slats, "r_art": art, "r_rug": lambda: rug(3.6, 2.8), "r_desk": desk, "r_chair": chair,
          "r_sofa": sofa, "r_ctable": ctable, "r_meet": meet, "r_shelf": shelf, "r_plant": plantpot, "r_coffee": coffee, "r_cooler": cooler, "r_staff": staff, "r_dog": dog,
          "r_crew": crew, "r_driver": lambda: crew(True), "r_fork": fork, "r_jack": jack, "r_cart": cart, "r_trolley": trolley, "r_check": checkout,
-         "p_shell": pres_shell, "p_ceil": pres_ceiling, "p_chand": chandelier, "p_col": column, "p_win": pres_window, "p_door": pres_door, "p_floor": parquet, "p_carpet": carpet,
+         "p_shell": pres_shell, "p_lamp": wall_lamp, "p_ceil": pres_ceiling, "p_chand": chandelier, "p_col": column, "p_win": pres_window, "p_door": pres_door, "p_floor": parquet, "p_carpet": carpet,
          "p_medal": medal, "p_seal": lambda: medal(True), "p_desk": pres_desk, "p_chair": pres_chair, "p_flag": flagstand, "p_cab": pres_cabinet, "p_shop": pres_shop,
          "b_shell": bunker_shell, "b_ceil": bunker_ceiling, "b_table": war_table, "b_holo": hologram, "b_board": mission_board, "b_chair": bunker_chair, "b_desk": workstation, "b_op": operator,
          "b_rack": server_rack, "b_door": blast_door, "b_win": snow_window, "b_air": air_console, "b_crate": crate}

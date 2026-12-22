@@ -56,4 +56,24 @@ do
 	P.St(bad)
 	check("junk entries dropped", #bad.poff.items == 0 and next(bad.poff.inv) == nil)
 end
+do -- the Blender models (tools/blender/build_decor.py)
+	local total = 0
+	for k, v in pairs(P.IT) do
+		local M = require("../src/shared/BaseUnits/Mesh_d_" .. k)
+		local lo, hi = { 9, 9, 9 }, { -9, -9, -9 }
+		for _, p in ipairs(M) do
+			total += p.nt
+			for i = 1, 3 do
+				lo[i], hi[i] = math.min(lo[i], p.lo[i]), math.max(hi[i], p.hi[i])
+			end
+		end
+		local out = k == "conf" and 0.55 or 0.1 -- the chairs stand round the table
+		check(k .. " fits its footprint", -lo[1] <= v.size[1] / 2 + 0.1 and hi[1] <= v.size[1] / 2 + 0.1 and -lo[3] <= v.size[2] / 2 + out and hi[3] <= v.size[2] / 2 + out, table.concat(lo, " ") .. " / " .. table.concat(hi, " "))
+		check(k .. " stands on the floor and under the ceiling", lo[2] > -0.05 and hi[2] < 2.9, hi[2])
+		check(k .. (v.wall and " hangs on the wall" or " touches the floor"), v.wall and lo[2] > 1.05 and lo[3] > -0.07 or not v.wall and lo[2] < 0.03, lo[2])
+	end
+	check("all 23 models under 22,000 triangles", total < 22000, total)
+	check("a lamp behind a painting makes way", P.Covered({ { type = "paint_land", x = -7.93, z = 2.9, rot = 1 } }, -7.9, 3.25))
+	check("other lamps stay", not P.Covered({ { type = "paint_land", x = -7.93, z = 2.9, rot = 1 }, { type = "sofa", x = -7.4, z = 0, rot = 1 } }, -7.9, 0))
+end
 print(("presdecor: %d passed, %d failed"):format(pass, fail))
