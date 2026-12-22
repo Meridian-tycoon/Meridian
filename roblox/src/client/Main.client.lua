@@ -6253,6 +6253,13 @@ task.spawn(function()
 			local img = AssetService:CreateEditableImage({ Size = Vector2.new(T, TH) })
 			img:WritePixelsBuffer(Vector2.zero, Vector2.new(T, TH), bufs[t])
 			bufs[t] = nil
+			-- an editable mesh reserves the biggest size a mesh may have; the fixed copy only what it uses, which leaves
+			-- memory for the base's unit models (Shared/UnitMesh)
+			local fixed = AssetService:CreateEditableMeshAsync(Content.fromObject(em), { FixedSize = true })
+			if fixed then
+				em:Destroy()
+				em = fixed
+			end
 			local part = AssetService:CreateMeshPartAsync(Content.fromObject(em))
 			part.Name = "Globe" .. t
 			part.Anchored = true

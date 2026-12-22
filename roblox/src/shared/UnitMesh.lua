@@ -55,6 +55,7 @@ local function piece(p, SC)
 	local pos, nor, tri = UM.Decode(b, p)
 	local mid = Vector3.new(p.lo[1] + p.hi[1], p.lo[2] + p.hi[2], p.lo[3] + p.hi[3]) / 2
 	local em = AssetService:CreateEditableMesh()
+	assert(em, "no memory left for another mesh")
 	local vid, nid = table.create(p.nv), table.create(p.nv)
 	for i = 1, p.nv do
 		local j = i * 3 - 2
@@ -77,6 +78,12 @@ local function piece(p, SC)
 				task.wait()
 			end
 		end
+	end
+	-- keep a fixed-size copy: an editable mesh reserves the biggest size a mesh may have, whatever it holds
+	local fixed = AssetService:CreateEditableMeshAsync(Content.fromObject(em), { FixedSize = true })
+	if fixed then
+		em:Destroy()
+		em = fixed
 	end
 	local part = AssetService:CreateMeshPartAsync(Content.fromObject(em), { CollisionFidelity = Enum.CollisionFidelity.Box })
 	part.Name = p.name
