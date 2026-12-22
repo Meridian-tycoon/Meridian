@@ -130,7 +130,7 @@ local player = { Character = character, CameraMaxZoomDistance = 400, CameraMinZo
 	error("no PlayerModule in the stub")
 end }
 HB = nil
-local Lighting = { Ambient = "amb", OutdoorAmbient = "oamb", Brightness = 1, ClockTime = 3, FogEnd = 500 }
+local Lighting = { Ambient = "amb", OutdoorAmbient = "oamb", Brightness = 1, ClockTime = 3, FogEnd = 500, FindFirstChildOfClass = function() end }
 local game = {
 	GetService = function(_, n)
 		if n == "Players" then
@@ -182,6 +182,8 @@ local env = setmetatable({
 	UDim2 = any,
 	task = { spawn = function()
 		return {}
+	end, defer = function(fn)
+		fn()
 	end, cancel = function() end, wait = function() end },
 }, { __index = getfenv(1) })
 env.require = function(n)
@@ -275,6 +277,25 @@ do
 	end
 	check("4 solid invisible walls", walls == 4, walls)
 	check("5 solid fence panels", glass == 5, glass)
+	-- parts that a Blender model replaces: one group for the Command Post, the gate and each watchtower, never a flag
+	local _, _, G = BV.Layout("Medium", false)
+	local n, once, plain, door = {}, true, true, true
+	local seen = {}
+	for _, g in ipairs(G) do
+		n[g.unit] = (n[g.unit] or 0) + 1
+		for _, i in ipairs(g.parts) do
+			once = once and not seen[i] and L[i] ~= nil
+			seen[i] = true
+			plain = plain and L[i][9] ~= "wall" and L[i][9] ~= "glass" and not (L[i][1] == 2.4 and L[i][2] == 1.5)
+		end
+	end
+	check("mesh groups: Command Post, gate, 4 watchtowers", n.cp == 1 and n.gate == 1 and n.wtower == 4 and #G == 6)
+	check("mesh groups: each part in one group at most", once)
+	check("mesh groups: no boundary walls, fence or flags", plain)
+	for _, p in ipairs(L) do -- the sandbags leave the way to the Command Post door open
+		door = door and not (p[8] and math.abs(p[4]) - p[1] / 2 < 1 and p[6] > 7.5 and p[6] < 14)
+	end
+	check("Command Post door can be reached", door)
 	local sp = BV.Spawn("Medium")
 	check("spawn inside the fence, on the access road", math.abs(sp[1]) < 4 and sp[3] < BV.Half("Medium") and sp[3] > 0)
 end

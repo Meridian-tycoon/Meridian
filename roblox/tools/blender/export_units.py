@@ -4,7 +4,7 @@
     pip install bpy zstandard
     python3 roblox/tools/blender/export_units.py            # all four units
     python3 roblox/tools/blender/export_units.py tank jet   # some of them
-    python3 roblox/tools/blender/export_units.py base       # the seven base buildings (build_base.py, Roblox only)
+    python3 roblox/tools/blender/export_units.py base       # everything on the military base (build_base.py, Roblox only)
 
 Web:    data/mil/<unit>.glb, one mesh per material (parts/military-units.js loads them).
 Roblox: roblox/src/shared/BaseUnits/Mesh_<unit>.lua, read by Shared/UnitMesh.lua, which turns them into MeshParts at run

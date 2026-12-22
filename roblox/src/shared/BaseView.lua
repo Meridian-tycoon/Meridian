@@ -45,9 +45,19 @@ end
 -- The box helper matches the web's box(w,h,d,x,y,z): y is the bottom of the box.
 function BV.Layout(sz, low)
 	local H = BV.Half(sz)
-	local P = {}
+	local P, GR, grp = {}, {}, nil
 	local function bx(w, h, d, x, y, z, c, solid, kind)
 		table.insert(P, { w, h, d, x, y, z, c, solid == true, kind })
+		if grp then
+			table.insert(grp.parts, #P)
+		end
+	end
+	-- the parts built by fn belong to one Blender model (BV.DressGroups): unit at x, z, turned by turn (radians)
+	local function group(unit, x, z, turn, fn)
+		grp = { unit = unit, x = x, z = z, turn = turn, parts = {} }
+		table.insert(GR, grp)
+		fn()
+		grp = nil
 	end
 	-- ground (solid) with an apron outside the fence, and invisible walls round the apron so nobody walks off the edge
 	local G = H + BV.APRON
@@ -98,21 +108,24 @@ function BV.Layout(sz, low)
 	-- corner watchtowers: 4 legs, platform, sandbag walls and posts (full detail), roof, searchlight
 	for _, c in ipairs({ { -H, -H }, { H, -H }, { -H, H }, { H, H } }) do
 		local x, z = c[1], c[2]
-		for _, a in ipairs({ { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }) do
-			bx(0.3, 9, 0.3, x + a[1] * 1.3, 0, z + a[2] * 1.3, COL.ol)
-		end
-		bx(3.6, 0.3, 3.6, x, 9, z, COL.con)
-		if not low then
-			bx(3.6, 1.1, 0.2, x, 9.3, z - 1.7, COL.sand)
-			bx(3.6, 1.1, 0.2, x, 9.3, z + 1.7, COL.sand)
-			bx(0.2, 1.1, 3.6, x - 1.7, 9.3, z, COL.sand)
-			bx(0.2, 1.1, 3.6, x + 1.7, 9.3, z, COL.sand)
+		-- the model's searchlight points to +x +z: turn it to the middle of the base
+		group("wtower", x, z, math.atan2(-x, -z) - math.pi / 4, function()
 			for _, a in ipairs({ { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }) do
-				bx(0.15, 2, 0.15, x + a[1] * 1.6, 10.4, z + a[2] * 1.6, COL.ol)
+				bx(0.3, 9, 0.3, x + a[1] * 1.3, 0, z + a[2] * 1.3, COL.ol)
 			end
-		end
-		bx(4, 0.35, 4, x, 12.4, z, COL.rf)
-		bx(0.7, 0.5, 0.7, x - math.sign(x) * 1.3, 12.75, z - math.sign(z) * 1.3, COL.lamp, false, "neon")
+			bx(3.6, 0.3, 3.6, x, 9, z, COL.con)
+			if not low then
+				bx(3.6, 1.1, 0.2, x, 9.3, z - 1.7, COL.sand)
+				bx(3.6, 1.1, 0.2, x, 9.3, z + 1.7, COL.sand)
+				bx(0.2, 1.1, 3.6, x - 1.7, 9.3, z, COL.sand)
+				bx(0.2, 1.1, 3.6, x + 1.7, 9.3, z, COL.sand)
+				for _, a in ipairs({ { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }) do
+					bx(0.15, 2, 0.15, x + a[1] * 1.6, 10.4, z + a[2] * 1.6, COL.ol)
+				end
+			end
+			bx(4, 0.35, 4, x, 12.4, z, COL.rf)
+			bx(0.7, 0.5, 0.7, x - math.sign(x) * 1.3, 12.75, z - math.sign(z) * 1.3, COL.lamp, false, "neon")
+		end)
 	end
 	-- floodlights along the fence (full detail): pole and lamp head
 	local function flood(x, z, h)
@@ -132,67 +145,75 @@ function BV.Layout(sz, low)
 		bx(2.4, 1.5, 0.05, x + 1.2, h - 1.55, z, COL.flag)
 	end
 	-- sandbag arc: a few short segments (web 8 bags x 2 layers)
-	local function sbag(x, z, r, a0, a1)
+	local function sbag(x, z, r, a0, a1, gap)
 		local k = low and 3 or 5
 		for i = 0, k do
 			local a = a0 + (a1 - a0) * i / k
-			bx(1.6, 0.9, 0.55, x + math.sin(a) * r, 0, z + math.cos(a) * r, COL.sand, true)
+			if not (gap and math.abs(a) < 0.5) then
+				bx(1.6, 0.9, 0.55, x + math.sin(a) * r, 0, z + math.cos(a) * r, COL.sand, true)
+			end
 		end
 	end
 	-- gate: guard house, boom barrier, lights, flags, sandbags, jersey barriers
-	bx(3, 3.4, 3, -8, 0, H - 1, COL.con, true)
-	bx(3.4, 0.4, 3.4, -8, 3.4, H - 1, COL.rf)
-	bx(2.6, 1, 0.15, -8, 1.4, H + 0.55, COL.win)
-	bx(0.3, 1.2, 0.3, 4.2, 0, H, COL.rd)
-	for i = 0, 3 do
-		bx(0.9, 0.25, 0.25, 3.5 - i * 0.9 - 0.45, 1.1, H, i % 2 == 1 and COL.rd or COL.wh)
-	end
+	group("gate", 0, H, 0, function()
+		bx(3, 3.4, 3, -8, 0, H - 1, COL.con, true)
+		bx(3.4, 0.4, 3.4, -8, 3.4, H - 1, COL.rf)
+		bx(2.6, 1, 0.15, -8, 1.4, H + 0.55, COL.win)
+		bx(0.3, 1.2, 0.3, 4.2, 0, H, COL.rd)
+		for i = 0, 3 do
+			bx(0.9, 0.25, 0.25, 3.5 - i * 0.9 - 0.45, 1.1, H, i % 2 == 1 and COL.rd or COL.wh)
+		end
+		for _, s in ipairs({ -1, 1 }) do
+			sbag(s * 7, H + 4, 2.2, s < 0 and -0.5 or -0.5 + math.pi, s < 0 and 1.8 or 1.8 + math.pi)
+		end
+		if not low then
+			for _, q in ipairs({ { -2.2, H + 10 }, { 2.2, H + 15 }, { -2.2, H + 20 } }) do
+				bx(3, 0.9, 0.6, q[1], 0, q[2], COL.con, true)
+			end
+		end
+	end)
 	for _, s in ipairs({ -1, 1 }) do
 		flood(s * 6.5, H - 3, 8)
 		flag(s * 11, H - 2, 9)
-		sbag(s * 7, H + 4, 2.2, s < 0 and -0.5 or -0.5 + math.pi, s < 0 and 1.8 or 1.8 + math.pi)
-	end
-	if not low then
-		for _, q in ipairs({ { -2.2, H + 10 }, { 2.2, H + 15 }, { -2.2, H + 20 } }) do
-			bx(3, 0.9, 0.6, q[1], 0, q[2], COL.con, true)
-		end
 	end
 	-- Command Post (web bldg(0,0,18,14,7,con,dk)) on a parade ground, with antennas, flags and a sandbag arc
-	bx(30, 0.22, 10, 0, 0, 12, COL.pav)
-	do
-		local x, z, w, d, h = 0, 0, 18, 14, 7
-		bx(w, h, d, x, 0, z, COL.con, true)
-		bx(w + 0.6, 0.5, d + 0.6, x, h, z, COL.dk)
-		local nf, nw = math.max(1, math.floor(h / 3.4 + 0.5)), math.max(1, math.floor(w / 3.6))
-		for f = 0, nf - 1 do
-			for j = 0, nw - 1 do
-				local wx = x - w / 2 + (j + 0.5) * w / nw
-				if not (f == 0 and math.abs(wx - x) < 1.8) then
-					for _, s in ipairs(low and { 1 } or { 1, -1 }) do
-						bx(1.4, 1.1, 0.15, wx, f * 3.4 + 1.1, z + s * (d / 2 + 0.05), COL.win)
+	group("cp", 0, 0, 0, function()
+		bx(30, 0.22, 10, 0, 0, 12, COL.pav)
+		do
+			local x, z, w, d, h = 0, 0, 18, 14, 7
+			bx(w, h, d, x, 0, z, COL.con, true)
+			bx(w + 0.6, 0.5, d + 0.6, x, h, z, COL.dk)
+			local nf, nw = math.max(1, math.floor(h / 3.4 + 0.5)), math.max(1, math.floor(w / 3.6))
+			for f = 0, nf - 1 do
+				for j = 0, nw - 1 do
+					local wx = x - w / 2 + (j + 0.5) * w / nw
+					if not (f == 0 and math.abs(wx - x) < 1.8) then
+						for _, s in ipairs(low and { 1 } or { 1, -1 }) do
+							bx(1.4, 1.1, 0.15, wx, f * 3.4 + 1.1, z + s * (d / 2 + 0.05), COL.win)
+						end
 					end
 				end
 			end
+			bx(1.8, 2.3, 0.15, x, 0, z + d / 2 + 0.06, COL.door)
+			bx(2.8, 0.2, 1.3, x, 2.5, z + d / 2 + 0.65, COL.dk)
+			bx(0.4, 0.4, 0.3, x, 2.75, z + d / 2 + 0.2, COL.lamp, false, "neon")
+			if not low then
+				bx(1.8, 0.9, 1.3, x - w / 4, h + 0.5, z, COL.fe)
+				bx(0.6, 1.3, 0.6, x + w / 4, h + 0.5, z - d / 5, COL.fe)
+				bx(0.5, 0.3, 0.5, x + w / 4, h + 1.8, z - d / 5, COL.dk)
+			end
 		end
-		bx(1.8, 2.3, 0.15, x, 0, z + d / 2 + 0.06, COL.door)
-		bx(2.8, 0.2, 1.3, x, 2.5, z + d / 2 + 0.65, COL.dk)
-		bx(0.4, 0.4, 0.3, x, 2.75, z + d / 2 + 0.2, COL.lamp, false, "neon")
+		bx(0.3, 9, 0.3, 6, 7.5, 4, COL.fe)
+		bx(0.2, 5, 0.2, -6, 7.5, -4, COL.fe)
 		if not low then
-			bx(1.8, 0.9, 1.3, x - w / 4, h + 0.5, z, COL.fe)
-			bx(0.6, 1.3, 0.6, x + w / 4, h + 0.5, z - d / 5, COL.fe)
-			bx(0.5, 0.3, 0.5, x + w / 4, h + 1.8, z - d / 5, COL.dk)
+			bx(3, 0.15, 0.15, -6, 11.5, -4, COL.fe)
 		end
-	end
-	bx(0.3, 9, 0.3, 6, 7.5, 4, COL.fe)
-	bx(0.2, 5, 0.2, -6, 7.5, -4, COL.fe)
-	if not low then
-		bx(3, 0.15, 0.15, -6, 11.5, -4, COL.fe)
-	end
+		sbag(0, 7, 4.2, -1.2, 1.2, true) -- open in front of the door
+	end)
 	for _, x in ipairs({ -4, 0, 4 }) do
 		flag(x, 15.5, low and 8 or (x ~= 0 and 9 or 11))
 	end
-	sbag(0, 7, 4.2, -1.2, 1.2)
-	return P, H
+	return P, H, GR
 end
 
 -- Where the character appears (web metres): on the access road just inside the gate, facing the Command Post.
@@ -323,9 +344,12 @@ function BV.FillWant(barLv, low)
 end
 -- returns part tuples and the rects the fillers use (for the unit layout)
 function BV.Fillers(m, H, obs, low)
-	local P, R = {}, {}
+	local P, R, G, grp = {}, {}, {}, nil
 	local function bx(w, h, d, x, y, z, c, solid, kind)
 		table.insert(P, { w, h, d, x, y, z, c, solid == true, kind })
+		if grp and c ~= COL.flag and not (kind == "cyl" and w == 0.16) then -- flags keep waving on their own poles
+			table.insert(grp.parts, #P)
+		end
 	end
 	local function bldg(x, z, w, d, h, c, r)
 		bx(w, h, d, x, 0, z, c, true)
@@ -432,10 +456,12 @@ function BV.Fillers(m, H, obs, low)
 	-- Roblox: low graphics keeps the whole base under 400 parts, so only the first BV.FILLLOW lots are built there
 	for j = 1, math.min(#cells, #want, low and BV.FILLLOW or #want) do
 		local c = cells[j]
+		grp = { unit = want[j], x = c.x, z = c.z, turn = 0, parts = {} }
+		table.insert(G, grp)
 		DEC[want[j]](c.x, c.z)
 		table.insert(R, { c.x - 9.5, c.x + 9.5, c.z - 9.5, c.z + 9.5 })
 	end
-	return P, R
+	return P, R, G
 end
 -- waving flags and turning rotors (web dyn "flag" / "rotor"): parts per Buildings model, moved by the Heartbeat in BV.Enter
 BV.FLAGS = setmetatable({}, { __mode = "k" })
@@ -808,6 +834,36 @@ function BV.DressPads(bld, pads, P, own, parts, low)
 	end
 end
 
+-- The same for the Command Post, gate, watchtowers and support lots: G = the groups of BV.Layout / BV.Fillers, whose
+-- parts are indices into P and parts. Solid parts stay as invisible walls here too.
+function BV.DressGroups(model, G, P, parts)
+	local UM = require(script.Parent:WaitForChild("UnitMesh"))
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	for _, g in ipairs(G) do
+		local function swap(list)
+			UM.Place(list, O + Vector3.new(g.x * SC, 0, g.z * SC), model, 1, g.turn)
+			for _, i in ipairs(g.parts) do
+				if P[i][8] then
+					parts[i].Transparency = 1
+				else
+					parts[i]:Destroy()
+				end
+			end
+		end
+		local list = UM.Ready(g.unit)
+		if list then
+			swap(list)
+		else
+			task.defer(function()
+				list = UM.Get(g.unit, SC)
+				if list and model.Parent then
+					swap(list)
+				end
+			end)
+		end
+	end
+end
+
 -- What the units add to the rebuild key: the shown set and each label's text (counts and strength), or "-" when hidden.
 function BV.UnitSig(s)
 	local set = BV.UnitSet(s, BV.AtWar(s), BV.GovHome(s))
@@ -889,12 +945,13 @@ function BV.Buildings(s, now)
 			table.insert(fobs, r)
 		end
 	end
-	local FP, FR = BV.Fillers(m, Hh, fobs, low)
+	local FP, FR, FG = BV.Fillers(m, Hh, fobs, low)
 	local fm = Instance.new("Model")
 	fm.Name = "Support"
-	local flags = {}
+	local flags, fparts = {}, {}
 	for i, p in ipairs(FP) do
 		local part = mk(p, fm, O, SC)
+		fparts[i] = part
 		table.insert(P, p)
 		if not low and p[7] == COL.flag then
 			local pole = CFrame.new(O + Vector3.new((p[4] - 1.2) * SC, (p[5] + p[2] / 2) * SC, p[6] * SC))
@@ -902,6 +959,9 @@ function BV.Buildings(s, now)
 		end
 	end
 	fm.Parent = model
+	if not low then
+		BV.DressGroups(fm, FG, FP, fparts)
+	end
 	BV.FLAGS[model] = #flags > 0 and flags or nil
 	local set = BV.UnitSet(s, BV.AtWar(s), BV.GovHome(s))
 	local UP, UL, uown, _, one = BV.UnitLayout(m, set, Hh, now, low, nil, FR)
@@ -943,14 +1003,15 @@ end
 function BV.Build(s, now)
 	local m = s.mbase
 	local low = BV.Low(s)
-	local L = BV.Layout(m.sz, low)
+	local L, _, G = BV.Layout(m.sz, low)
 	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
 	local model = Instance.new("Model")
 	model.Name = "MeridiaBase"
 	local cnt = 0
-	local cflags = {}
+	local cflags, lparts = {}, {}
 	for i, p in ipairs(L) do
 		local part = mk(p, model, O, SC)
+		lparts[i] = part
 		cnt += 1
 		if not low and p[7] == COL.flag then -- gate and Command Post flags wave too
 			local pole = CFrame.new(O + Vector3.new((p[4] - 1.2) * SC, (p[5] + p[2] / 2) * SC, p[6] * SC))
@@ -967,6 +1028,9 @@ function BV.Build(s, now)
 	end
 	bld.Parent = model
 	cnt += nb
+	if not low then
+		BV.DressGroups(model, G, L, lparts)
+	end
 	-- "Leave the base" at the gate: the client's room handler (Interior.OnUse "exit") takes the player back
 	local H = BV.Half(m.sz)
 	local a = Instance.new("Part")

@@ -895,6 +895,9 @@ do
 			return { unit = u }
 		end,
 		Place = function(list, at)
+			if not table.find(BV.UNITS, list.unit) then -- the compound's own models
+				return {}
+			end
 			table.insert(names, list.unit)
 			table.insert(spots, at)
 			return list.unit == "helicopter" and { { hub = at, axis = "z", parts = {} } } or {}

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The seven military base buildings in Blender, on the same footprints as Shared/BaseModels.lua.
+"""The military base in Blender: the seven buildings on the footprints of Shared/BaseModels.lua, and the Command Post,
+gate, watchtowers and support lots on those of Shared/BaseView.lua (BV.Layout, BV.Fillers).
 
-    python3 roblox/tools/blender/build_base.py OUTDIR [bar air sil rad pat dep lab]
+    python3 roblox/tools/blender/build_base.py OUTDIR [bar air sil rad pat dep lab ...]
 
 Uses the shape helpers of build_units.py. Written in game axes: x right, y up, z towards the viewer (the doors face +z);
 g() turns them into Blender axes. Content rules as in BaseModels.lua: plain paint, no insignia, the silo is a closed hatch.
@@ -23,6 +24,7 @@ B.COL.update({
     "Sand": ("bfae7e", 0.95, 0), "SandDk": ("a89868", 0.95, 0), "Camo": ("55663e", 0.95, 0), "Wood": ("80694c", 0.9, 0), "Red": ("a8382e", 0.6, 0),
     "Tank": ("c9cdca", 0.55, 0), "TankGreen": ("74825f", 0.6, 0), "Tyre": ("24262a", 0.9, 0), "Dish": ("d3d7da", 0.6, 0), "DishArm": ("8f98a1", 0.5, 0),
     "Glow": ("ffe9b8", 0.4, 0), "GlowRed": ("ff4a3a", 0.4, 0), "Solar": ("1f3150", 0.2, 0.2),
+    "Brick": ("8f6b55", 0.9, 0), "Dirt": ("94805f", 0.98, 0), "DirtDk": ("7d6b4e", 0.98, 0), "Rope": ("b59f74", 0.95, 0),
 })
 
 
@@ -608,7 +610,368 @@ def lab():
             B.lathe("Camo", [(0, -.35), (.33, -.2), (.4, 0), (.28, .25), (0, .36)], g(x + q, .75, 5.75), "z", 9)
 
 
-BASE = {"bar": bar, "air": air, "sil": sil, "rad": rad, "pat": pat, "dep": dep, "lab": lab}
+# ------------------------------------------------------- Command Post, gate, watchtowers and support lots
+def lattice(x, z, y0, y1, r0, r1, n, r=.05):
+    leg = lambda q, y: q * (r0 + (r1 - r0) * (y - y0) / (y1 - y0))  # noqa: E731
+    C = ((-1, -1), (1, -1), (1, 1), (-1, 1))
+    for a, b in C:
+        pipe("Metal", [(x + leg(a, y0), y0, z + leg(b, y0)), (x + leg(a, y1), y1, z + leg(b, y1))], r, 5)
+    for i in range(n):
+        ya, yb = y0 + (y1 - y0) * i / n, y0 + (y1 - y0) * (i + 1) / n
+        p = [(x + leg(a, ya), ya, z + leg(b, ya)) for a, b in C]
+        q = [(x + leg(a, yb), yb, z + leg(b, yb)) for a, b in C]
+        for k in range(4):
+            pipe("Metal", [p[k], q[(k + 1) % 4]] if i % 2 else [p[(k + 1) % 4], q[k]], r * .5, 3)
+            pipe("Metal", [q[k], q[(k + 1) % 4]], r * .5, 3)
+
+
+def satdish(x, y, z, r, turn=0.0):
+    pipe("MetalDk", [(x, y, z), (x, y + r * .9, z)], r * .09, 6)
+    B.lathe("White2", [(0, 0), (r * .5, r * .07), (r, r * .28), (r * .98, r * .32), (r * .5, r * .12), (0, r * .05)], g(x, y + r, z), None, 20, rot=(1.0, 0, turn))
+
+
+def paving(w, d, x, z, step=2.0, h=.22):
+    bx("Pave", w, h, d, x, 0, z)
+    for i in range(1, int(w / step)):
+        bx("PaveDk", .05, h + .006, d, x - w / 2 + i * step, 0, z)
+    for i in range(1, int(d / step)):
+        bx("PaveDk", w, h + .006, .05, x, 0, z - d / 2 + i * step)
+
+
+def cp():
+    paving(30, 10, 0, 12, 2.5)
+    flat(0, 0, 18, 14, 7, "Concrete", "RoofGreen", 2, 6, "OliveDk")
+    # entrance block
+    bx("OliveDk", 6.0, .3, 2.6, 0, 3.1, 8.2, .04)
+    for s in (-1, 1):
+        bx("Concrete", .45, 3.1, .45, s * 2.6, 0, 9.0, .03)
+    bx("Window", 3.2, 2.5, .1, 0, .2, 7.06)
+    for q in (-1.6, -.8, 0, .8, 1.6):
+        bx("White2", .09, 2.6, .16, q, .18, 7.08)
+    bx("White2", 3.3, .1, .16, 0, 2.7, 7.08)
+    bx("Glow", 2.0, .05, .3, 0, 3.05, 8.3)
+    for i in range(2):
+        bx("ConcreteDk", 5.6 - i * .5, .12 + i * .1, 2.4 - i * .4, 0, 0.02, 8.3 - i * .1, .02)
+    # roof: masts, dishes, plant
+    lattice(6, 4, 7, 15.4, .55, .2, 7)
+    B.lathe("GlowRed", [(.14, 0), (.14, .12), (0, .24)], g(6, 15.4, 4), "z", 10)
+    pipe("Metal", [(-6, 7, -4), (-6, 12.4, -4)], .06, 6)
+    for y in (9.6, 10.6, 11.6):
+        pipe("Metal", [(-7.4, y, -4), (-4.6, y, -4)], .025, 4)
+    satdish(-3.2, 7.05, 3.6, 1.1, .5)
+    satdish(-6.4, 7.05, 2.4, .8, -.3)
+    aircon(2.0, 7.06, -3.6, 2.2, 1.1, 1.5)
+    aircon(-1.2, 7.06, -3.6, 2.2, 1.1, 1.5)
+    bx("Concrete", 2.4, 2.1, 2.6, 6, 7, -3.6, .04)
+    bx("Door", .9, 1.8, .08, 5.6, 7.05, -2.26)
+    bx("RoofGreen", 2.7, .15, 2.9, 6, 9.1, -3.6, .03)
+    sandbags(0, 7, 4.4, .62, 1.25, 3)
+    sandbags(0, 7, 4.4, -1.25, -.62, 3)
+
+
+def wtower():
+    """Corner watchtower; the searchlight points to +x +z."""
+    for a in (-1, 1):
+        for b in (-1, 1):
+            pipe("OliveDk", [(a * 1.55, 0, b * 1.55), (a * 1.25, 9.05, b * 1.25)], .14, 6)
+            bx("ConcreteDk", .6, .25, .6, a * 1.55, 0, b * 1.55)
+            pipe("OliveDk", [(a * 1.6, 9.3, b * 1.6), (a * 1.6, 12.4, b * 1.6)], .08, 6)
+    r = lambda y: 1.55 - .3 * y / 9.05  # noqa: E731
+    for y0, y1 in ((.6, 4.6), (4.6, 8.6)):
+        for s in (-1, 1):
+            for k in (-1, 1):
+                pipe("OliveDk", [(-k * r(y0), y0, s * r(y0)), (k * r(y1), y1, s * r(y1))], .05, 4)
+                pipe("OliveDk", [(s * r(y0), y0, -k * r(y0)), (s * r(y1), y1, k * r(y1))], .05, 4)
+            pipe("OliveDk", [(-r(y1), y1, s * r(y1)), (r(y1), y1, s * r(y1))], .06, 4)
+            pipe("OliveDk", [(s * r(y1), y1, -r(y1)), (s * r(y1), y1, r(y1))], .06, 4)
+    bx("Wood", 3.8, .25, 3.8, 0, 9.02, 0, .02)
+    for s in (-1, 1):  # sandbagged parapet
+        for k in range(3):
+            for i in range(4):
+                m = "Sand" if (i + k) % 3 else "SandDk"
+                bx(m, .84, .32, .34, -1.27 + i * .85 + (k % 2) * .1 - .05, 9.27 + k * .29, s * 1.66, .06)
+                bx(m, .34, .32, .7, s * 1.66, 9.27 + k * .29, -.98 + i * .65, .06)
+    poly("RoofGreen", [[(-2.3, 12.35, -2.3), (2.3, 12.35, -2.3), (0, 13.35, 0)], [(2.3, 12.35, -2.3), (2.3, 12.35, 2.3), (0, 13.35, 0)],
+                       [(2.3, 12.35, 2.3), (-2.3, 12.35, 2.3), (0, 13.35, 0)], [(-2.3, 12.35, 2.3), (-2.3, 12.35, -2.3), (0, 13.35, 0)], [(-2.3, 12.3, -2.3), (2.3, 12.3, -2.3), (2.3, 12.3, 2.3), (-2.3, 12.3, 2.3)]])
+    ladder(-1.0, .1, 9.2, -1.78, 0, -1)
+    pipe("MetalDk", [(1.35, 10.1, 1.35), (1.35, 10.75, 1.35)], .06, 6)
+    o = B.lathe("MetalDk", [(0, -.25), (.22, -.22), (.36, .1), (.36, .2), (.32, .2)], g(1.35, 10.95, 1.35), None, 16, rot=(math.pi / 2, 0, math.pi / 4))
+    o = B.lathe("Glow", [(.32, .17), (0, .19)], g(1.35, 10.95, 1.35), None, 16, rot=(math.pi / 2, 0, math.pi / 4))
+
+
+def gate():
+    """Origin on the fence line, +z = outside."""
+    x, z = -8, -1
+    bx("ConcreteDk", 3.4, .2, 3.4, x, 0, z)
+    bx("Concrete", 3, 1.25, 3, x, 0, z, .03)
+    bx("Window", 2.8, 1.4, 2.8, x, 1.25, z)
+    for a in (-1, 1):
+        for b in (-1, 1):
+            bx("White2", .16, 1.45, .16, x + a * 1.42, 1.22, z + b * 1.42)
+        bx("White2", .1, 1.4, .1, x + a * .45, 1.25, z + 1.4)
+        bx("White2", .1, 1.4, .1, x + a * 1.4, 1.25, z)
+    bx("Concrete", 3, .75, 3, x, 2.65, z, .03)
+    bx("RoofGreen", 3.9, .2, 3.9, x, 3.4, z, .05)
+    bx("Door", .06, 2.1, .9, x + 1.53, .1, z - .7)
+    aircon(x - .6, 3.6, z - .5, 1.1, .55, .8)
+    bx("Glow", .5, .12, .12, x, 3.2, z + 1.98)
+    # boom barrier: cabinet, striped arm, rest post
+    bx("Hazard", .45, 1.15, .45, 4.3, 0, 0, .04)
+    for i in range(9):
+        bx("Red" if i % 2 else "White2", .92, .16, .1, 3.7 - i * .9, 1.02, 0)
+    bx("MetalDk", .9, .3, .22, 4.6, .95, 0, .03)
+    pipe("MetalDk", [(-4.2, 0, 0), (-4.2, .98, 0)], .07, 6)
+    B.lathe("GlowRed", [(.09, 0), (.09, .1), (0, .16)], g(4.3, 1.15, 0), "z", 8)
+    for q, zz in ((-2.2, 10), (2.2, 15), (-2.2, 20)):  # concrete road blocks
+        o = B.prism("Concrete", [(-.38, 0), (-.38, .18), (-.18, .42), (-.13, .95), (.13, .95), (.18, .42), (.38, .18), (.38, 0)], -1.5, 1.5, .02)
+        o.data.transform(Matrix.Translation(g(q, 0, zz)) @ Matrix.Rotation(math.pi / 2, 4, "Z"))
+        for i in range(3):
+            bx("Hazard", .4, .3, .03, q - 1 + i, .52, zz + .165)
+    sandbags(-7, 4, 2.2, -.5, 1.8, 3)
+    sandbags(7, 4, 2.2, -.5 + math.pi, 1.8 + math.pi, 3)
+
+
+def admin():
+    paving(14, 6, 0, 6, 2)
+    flat(0, -2, 14, 9, 7, "Concrete", "RoofGrey", 2, 5, "Navy")
+    door(0, 2.5, "RoofGrey", 2.0)
+    aircon(-3, 7.06, -3, 2, 1, 1.4)
+    aircon(3, 7.06, -3.4, 1.6, .9, 1.2)
+    satdish(4.6, 7.05, .4, .8, .4)
+    for x in (-5, 5):
+        bx("Concrete", 2.4, .5, .8, x, .22, 3.4, .04)
+        for q in (-.7, 0, .7):
+            B.lathe("Camo", [(0, -.35), (.33, -.2), (.4, 0), (.28, .25), (0, .36)], g(x + q, .95, 3.4), "z", 9)
+
+
+def mess():
+    gable(0, 0, 16, 10, 4.0, 2.1, "Brick", "RoofGrey", 5)
+    door(0, 5, "RoofGrey", 2.0)
+    cyl("Metal", .4, 2.6, -5, 4.6, -2, 16)
+    cyl("MetalDk", .55, .2, -5, 7.2, -2, 16, .35)
+    for x in (-5.5, 5.5):  # picnic tables
+        bx("Wood", 2.0, .07, .8, x, .75, 7.2)
+        for s in (-1, 1):
+            bx("Wood", 2.0, .06, .28, x, .45, 7.2 + s * .75)
+            pipe("MetalDk", [(x + s * .7, .75, 7.2), (x + s * .7, .02, 7.9)], .04, 4)
+            pipe("MetalDk", [(x + s * .7, .75, 7.2), (x + s * .7, .02, 6.5)], .04, 4)
+    for i in range(3):
+        bx("OliveDk", .8, 1.1, .8, 7.0 - i, 0, -5.8, .05)
+
+
+def yard():
+    bx("DirtDk", 19, .2, 19, 0, 0, 0, .04)
+    bx("Dirt", 18.2, .23, 18.2, 0, 0, 0)
+    # climbing wall with ropes
+    for i in range(5):
+        bx("Wood", 4, .43, .3, 6, .2 + i * .44, -7, .02)
+    for s in (-1.7, 1.7):
+        bx("Wood", .22, 2.5, .5, 6 + s, .1, -7.1)
+    for q in (-.9, .3):
+        pipe("Rope", [(6 + q, 2.42, -6.84), (6 + q, .25, -6.6)], .03, 4)
+    # monkey bars
+    for z in (-2, 2):
+        for x in (7.4, 8.6):
+            pipe("Metal", [(x, .1, z), (x, 2.7, z)], .06, 6)
+    for x in (7.4, 8.6):
+        pipe("Metal", [(x, 2.7, -2), (x, 2.7, 2)], .05, 6)
+    for i in range(9):
+        pipe("Metal", [(7.4, 2.7, -1.8 + i * .45), (8.6, 2.7, -1.8 + i * .45)], .03, 5)
+    for i in range(10):  # tyre run
+        B.lathe("Tyre", [(.28, 0), (.48, .02), (.5, .13), (.48, .24), (.28, .26)], g(-6.5 + (i // 2) * 1.05, .2, 6 + (i % 2) * 1.05), "z", 12)
+    for i in range(4):  # hurdles
+        z = -6 + i * 2.2
+        for x in (-7.5, -4.5):
+            pipe("Wood", [(x, .1, z), (x, 1.0, z)], .07, 5)
+        pipe("Wood", [(-7.7, .95, z), (-4.3, .95, z)], .08, 6)
+    pipe("Wood", [(-1.5, .7, -7), (-1.5, .7, -1)], .14, 8)  # balance beam
+    for z in (-6.5, -1.5):
+        bx("Wood", .5, .55, .2, -1.5, .15, z)
+    for i in range(5):  # crawl net
+        pipe("Rope", [(1.2, .75, 1.5 + i), (4.6, .75, 1.5 + i)], .025, 4)
+        for x in (1.2, 4.6):
+            pipe("Wood", [(x, .1, 1.5 + i), (x, .8, 1.5 + i)], .04, 4)
+    for i in range(5):
+        pipe("Rope", [(1.2 + i * .85, .75, 1.5), (1.2 + i * .85, .75, 5.5)], .02, 4)
+
+
+def fuel():
+    paving(14, 12, 0, 0, 2.4)
+    for x in (-4, 4):
+        for z in (-3, 3):
+            bx("White2", .38, 4.5, .38, x, .1, z, .03)
+            bx("Hazard", .5, .9, .5, x, .1, z, .03)
+    bx("White2", 10, .5, 8, 0, 4.5, 0, .05)
+    bx("Red", 10.06, .16, 8.06, 0, 4.67, 0)
+    for x in (-2.5, 2.5):
+        bx("Glow", 1.2, .04, .6, x, 4.47, 0)
+    bx("Concrete", 6.4, .3, 1.3, 0, .1, 0, .04)
+    for x in (-1.8, 1.8):  # pumps
+        bx("Olive", .9, 1.6, .55, x, .4, 0, .05)
+        for s in (-1, 1):
+            bx("Black", .6, .4, .04, x, 1.4, s * .28)
+            pipe("Black", [(x + .4, 1.5, s * .3), (x + .7, 1.0, s * .42), (x + .5, .7, s * .4), (x + .47, 1.1, s * .32)], .03, 5)
+    flat(0, -5, 3, 3, 2.6, "Concrete", "RoofGrey", 1, 1, "White2", False)
+    bx("Door", .85, 2.0, .08, .7, .24, -3.46)
+    truck(0, 5, math.pi / 2, "Tank", True)
+
+
+def motor():
+    for z, s in ((-4, -1), (4.5, 1)):
+        bx("ConcreteDk", 14.2, .25, 8.2, 0, 0, z)
+        bx("Olive", 14, 4, 8, 0, 0, z, .03)
+        bx("RoofGreen", 14.5, .22, 8.4, 0, 4, z, .04)
+        for i in range(17):
+            bx("RoofGreen", .07, .1, 8.4, -7 + i * .875, 4.18, z)
+        for i in range(3):
+            x = -4.6 + i * 4.6
+            bx("MetalDk", 3.7, 3.2, .1, x, .05, z + s * 4.02)
+            for k in range(9):
+                bx("Metal", 3.4, .28, .08, x, .1 + k * .335, z + s * 4.07, .01)
+            for q in (-1, 1):
+                bx("Hazard", .16, 1.2, .2, x + q * 1.95, .05, z + s * 4.12)
+            bx("Glow", .5, .12, .16, x, 3.45, z + s * 4.08)
+        for x in (-5, 5):
+            cyl("Metal", .3, .5, x, 4.2, z, 12)
+            cyl("MetalDk", .42, .14, x, 4.7, z, 12, .2)
+        for q in (-2, 2):
+            window(-7, 1.6, z + q, 1.3, 1.0, -1, "x")
+    for i in range(4):  # tyre stack and drums on the side
+        B.lathe("Tyre", [(.3, 0), (.5, .02), (.52, .14), (.5, .28), (.3, .3)], g(8.6, i * .3, -1), "z", 14)
+    for i in range(3):
+        cyl("OliveDk" if i % 2 else "Red", .3, .88, 8.3 + i * .62, 0, .6, 14)
+
+
+def heli():
+    bx("Concrete", 16, .24, 16, 0, 0, 0, .04)
+    P = lambda r, i: (r * math.cos(i * math.tau / 48), .254, r * math.sin(i * math.tau / 48))  # noqa: E731
+    poly("Mark", [[P(5.7, i), P(5.7, i + 1), P(6.1, i + 1), P(6.1, i)] for i in range(48)])
+    for s in (-1, 1):
+        bx("Mark", .8, .014, 4.6, s * 1.6, .24, 0)
+        bx("Hazard", 15.4, .012, .2, 0, .24, s * 7.6)
+        bx("Hazard", .2, .012, 15, s * 7.6, .24, 0)
+    bx("Mark", 2.4, .013, .8, 0, .24, 0)
+    for a in (-1, -.33, .33, 1):
+        for s in (-1, 1):
+            for x, z in ((a * 7.8, s * 7.8), (s * 7.8, a * 7.8)):
+                B.lathe("Glow", [(.13, 0), (.13, .08), (.07, .15), (0, .16)], g(x, .24, z), "z", 8)
+    bx("Red", .8, 1.1, .5, 8.4, 0, -6, .04)
+
+
+def water():
+    for a in (-1, 1):
+        for b in (-1, 1):
+            pipe("Metal", [(a * 2.3, 0, b * 2.3), (a * 1.9, 12.1, b * 1.9)], .17, 8)
+            bx("ConcreteDk", .8, .3, .8, a * 2.3, 0, b * 2.3)
+    r = lambda y: 2.3 - .4 * y / 12.1  # noqa: E731
+    for y0, y1 in ((.6, 4.2), (4.2, 7.9), (7.9, 11.6)):
+        for s in (-1, 1):
+            for k in (-1, 1):
+                pipe("Metal", [(-k * r(y0), y0, s * r(y0)), (k * r(y1), y1, s * r(y1))], .045, 4)
+                pipe("Metal", [(s * r(y0), y0, -k * r(y0)), (s * r(y1), y1, k * r(y1))], .045, 4)
+            pipe("Metal", [(-r(y1), y1, s * r(y1)), (r(y1), y1, s * r(y1))], .06, 4)
+            pipe("Metal", [(s * r(y1), y1, -r(y1)), (s * r(y1), y1, r(y1))], .06, 4)
+    B.lathe("Tank", [(0, 11.2), (2.4, 11.7), (3.3, 12.4), (3.3, 15.9), (3.45, 16.0), (0, 17.5)], g(0, 0, 0), "z", 32)
+    B.lathe("Navy", [(3.32, 0), (3.34, 0), (3.34, .5), (3.32, .5)], g(0, 14.6, 0), "z", 32)
+    ring = [(3.75 * math.cos(k * math.tau / 16), 12.4, 3.75 * math.sin(k * math.tau / 16)) for k in range(17)]
+    B.lathe("MetalDk", [(3.3, 0), (3.85, 0), (3.85, .08), (3.3, .08)], g(0, 12.3, 0), "z", 32)
+    for h in (.5, 1.0):
+        pipe("Metal", [(p[0], p[1] + h, p[2]) for p in ring], .025, 4)
+    for p in ring[:-1:2]:
+        pipe("Metal", [p, (p[0], p[1] + 1, p[2])], .025, 4)
+    pipe("Metal", [(0, 0, 0), (0, 11.3, 0)], .22, 10)
+    ladder(1.3, .2, 13.3, 2.5, 0, 1)
+    B.lathe("GlowRed", [(.18, 0), (.18, .16), (0, .32)], g(0, 17.45, 0), "z", 10)
+
+
+def mast():
+    lattice(-2, 0, 0, 27.6, .7, .2, 14, .06)
+    bx("ConcreteDk", 2.0, .3, 2.0, -2, 0, 0, .04)
+    B.lathe("GlowRed", [(.18, 0), (.18, .16), (0, .32)], g(-2, 27.6, 0), "z", 10)
+    for y, a in ((18, .3), (21, 2.2), (24, 4.0)):
+        o = B.lathe("White2", [(0, .02), (.6, .1), (.75, .3), (.75, .45), (0, .45)], g(-2 + .75 * math.cos(a), y, .75 * math.sin(a)), None, 16, rot=(math.pi / 2, 0, math.pi / 2 - a))
+        del o
+    for k in range(3):  # guy wires
+        a = k * math.tau / 3 + .5
+        for y in (13, 24):
+            pipe("MetalDk", [(-2, y, 0), (-2 + 7.2 * math.cos(a), .2, 7.2 * math.sin(a))], .018, 3)
+        bx("ConcreteDk", .7, .4, .7, -2 + 7.2 * math.cos(a), 0, 7.2 * math.sin(a), .03)
+    flat(4, 0, 5, 4, 2.6, "Concrete", "RoofGreen", 1, 1, "OliveDk")
+    bx("Door", .85, 2.0, .08, 4, .3, 2.04)
+    aircon(4.8, 2.66, -.6, 1.2, .6, .9)
+    pipe("Black", [(1.5, 2.2, 0), (-1.4, 2.2, 0)], .06, 5)
+
+
+def range_():
+    bx("DirtDk", 8, .2, 19, 0, 0, 0, .03)
+    for i in range(4):
+        bx("Dirt", 1.7, .23, 15, -3 + i * 2, 0, 0)
+    poly("Dirt", [[(-4.5, 0, -8.1), (4.5, 0, -8.1), (4.1, 2.6, -9.0), (-4.1, 2.6, -9.0)], [(-4.5, 0, -9.9), (4.5, 0, -9.9), (4.1, 2.6, -9.0), (-4.1, 2.6, -9.0)],
+                  [(-4.5, 0, -8.1), (-4.5, 0, -9.9), (-4.1, 2.6, -9.0)], [(4.5, 0, -8.1), (4.5, 0, -9.9), (4.1, 2.6, -9.0)]])
+    for j in range(4):
+        x = -3 + j * 2
+        for q in (-.4, .4):
+            pipe("Wood", [(x + q, 0, -7.5), (x + q, 1.4, -7.5)], .04, 4)
+        for r, m, t in ((.52, "White2", 0), (.36, "Red", .012), (.2, "White2", .024), (.08, "Red", .036)):  # plain round target
+            B.lathe(m, [(0, 0), (r, 0), (r, .04), (0, .04)], g(x, 1.75, -7.5 + t), None, 20, rot=(math.pi / 2, 0, 0))
+    for x in (-3.9, 3.9):
+        for z in (6.8, 9.2):
+            pipe("Wood", [(x, 0, z), (x, 2.45 + (.25 if z < 7 else 0), z)], .09, 6)
+    bx("RoofGrey", 8.4, .14, 3.0, 0, 2.5, 8.0, .02, 0, .1)
+    for i in range(4):
+        bx("Wood", 1.4, .08, .6, -3 + i * 2, .95, 7.0)
+        for q in (-.6, .6):
+            bx("Wood", .08, .95, .5, -3 + i * 2 + q, 0, 7.0)
+        sandbags(-3 + i * 2, 5.9, .5, -.7, .7, 1) if i % 2 else None
+
+
+def bx_():
+    gable(0, 0, 16, 7, 3.6, 1.7, "Olive", "RoofGreen", 5)
+    door(0, 3.5, "RoofGreen")
+    aircon(6.2, 0, -4.0, 1.3, .8, .7)
+
+
+def net(x0, x1, z0, z1, y, nx, nz):
+    H = lambda i, j: y + .35 * math.cos(math.pi * i / nx * 3) - .3 * math.sin(math.pi * j / nz) + .1 * math.sin(i * 2.7 + j * 4.1)  # noqa: E731
+    V = lambda i, j: (x0 + (x1 - x0) * i / nx, H(i, j), z0 + (z1 - z0) * j / nz)  # noqa: E731
+    for k, m in enumerate(("Camo", "OliveDk", "TankGreen")):
+        fs = [[V(i, j), V(i + 1, j), V(i + 1, j + 1), V(i, j + 1)] for i in range(nx) for j in range(nz) if (i * 7 + j * 5 + (i * j) % 3) % 3 == k and (i * 5 + j * 3) % 11]
+        poly(m, fs + [[(p[0], p[1] - .05, p[2]) for p in f][::-1] for f in fs])
+
+
+def park():
+    paving(14, 12, 0, 0, 2.4)
+    for x in (-6, 0, 6):
+        for z in (-5, 5):
+            pipe("Wood", [(x, 0, z), (x, 3.5, z)], .08, 6)
+    net(-6.6, 6.6, -5.6, 5.6, 3.5, 18, 12)
+    truck(-3, 0, math.pi / 2, "OliveDk")
+    for i in range(4):
+        bx("OliveDk" if i % 2 else "Olive", 1.0, .6, .7, 4 + (i % 2) * 1.1, .22 + (i // 2) * .6, -3, .04)
+    for i in range(3):
+        cyl("OliveDk", .3, .88, 4 + i * .66, .22, 2.8, 14)
+
+
+def tent():
+    for a in (-4, 4):
+        w, d, h, e = 2.6, 2.9, 2.9, 1.45
+        for m, k, sc in (("Camo", 0, 1), ("Door", 0, .55)):
+            z = d + (.0 if m == "Camo" else .03)
+            f = [(a - w * sc, 0, z), (a + w * sc, 0, z), (a + w * sc, e * (1 if sc == 1 else 1.3), z), (a, h * (1 if sc == 1 else .85), z), (a - w * sc, e * (1 if sc == 1 else 1.3), z)]
+            poly(m, [f])
+            if m == "Camo":
+                poly(m, [[(p[0], p[1], -d) for p in f]])
+        for s in (-1, 1):
+            poly("Camo", [[(a + s * w, 0, -d), (a + s * w, 0, d), (a + s * w, e, d), (a + s * w, e, -d)]])
+            poly("TankGreen", [[(a, h + .05, -d - .2), (a, h + .05, d + .2), (a + s * (w + .25), e - .1, d + .2), (a + s * (w + .25), e - .1, -d - .2)],
+                               [(a, h - .02, -d - .2), (a, h - .02, d + .2), (a + s * (w + .25), e - .17, d + .2), (a + s * (w + .25), e - .17, -d - .2)]])
+            for z in (-2.6, 0, 2.6):  # guy ropes and pegs
+                pipe("Rope", [(a + s * (w + .2), e - .1, z), (a + s * (w + 1.0), .03, z)], .02, 3)
+        pipe("Wood", [(a, h, -d - .5), (a, h, d + .5)], .05, 5)
+
+
+BASE = {"bar": bar, "air": air, "sil": sil, "rad": rad, "pat": pat, "dep": dep, "lab": lab, "cp": cp, "wtower": wtower, "gate": gate, "admin": admin, "mess": mess,
+        "yard": yard, "fuel": fuel, "motor": motor, "heli": heli, "water": water, "mast": mast, "range": range_, "bx": bx_, "park": park, "tent": tent}
 B.UNITS.update(BASE)
 
 if __name__ == "__main__":

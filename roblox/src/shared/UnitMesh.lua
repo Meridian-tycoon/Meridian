@@ -96,6 +96,7 @@ local function piece(p, SC)
 	return { part = part, mid = mid * SC, hub = p.hub and Vector3.new(p.hub[1], p.hub[2], p.hub[3]) * SC, axis = p.axis }
 end
 
+local busy = false -- one model at a time: a mesh being built holds the whole budget of a mesh until its fixed copy exists
 local cache = {} -- unit -> list of templates, false (failed) or a thread list while it is being built
 -- The templates if they are ready now (no yield), else nil
 function UM.Ready(unit)
@@ -108,6 +109,10 @@ function UM.Get(unit, SC)
 	if not c then
 		c = {}
 		cache[unit] = c
+		while busy do
+			task.wait()
+		end
+		busy = true
 		local ok, res = pcall(function()
 			local list = {}
 			for _, p in ipairs(require(script.Parent:WaitForChild("BaseUnits"):WaitForChild("Mesh_" .. unit))) do
@@ -115,6 +120,7 @@ function UM.Get(unit, SC)
 			end
 			return list
 		end)
+		busy = false
 		c.list, c.done = ok and res or nil, true
 		if not ok then
 			warn("Unit model " .. unit .. " unavailable, using the simple one: " .. tostring(res))
@@ -125,17 +131,19 @@ function UM.Get(unit, SC)
 	end
 	return c.list
 end
--- One unit with its feet at `at` (studs) under parent, k times its size. Returns its turning pieces { hub, axis, parts }.
-function UM.Place(list, at, parent, k)
+-- One unit with its feet at `at` (studs) under parent, k times its size, turned by turn
+-- (radians, round the vertical axis). Returns its turning pieces { hub, axis, parts }.
+function UM.Place(list, at, parent, k, turn)
 	k = k or 1
+	local base = CFrame.new(at) * CFrame.Angles(0, turn or 0, 0)
 	local rot = {}
 	for _, t in ipairs(list) do
 		local part = t.part:Clone()
 		part.Size *= k
-		part.CFrame = CFrame.new(at + t.mid * k)
+		part.CFrame = base * CFrame.new(t.mid * k)
 		part.Parent = parent
 		if t.hub then
-			table.insert(rot, { hub = at + t.hub * k, axis = t.axis, parts = { part } })
+			table.insert(rot, { hub = base * (t.hub * k), axis = t.axis, parts = { part } })
 		end
 	end
 	return rot

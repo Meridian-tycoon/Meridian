@@ -935,13 +935,13 @@ do
 end
 -- Blender meshes (Shared/UnitMesh): solid parts stay as invisible walls, the rest goes, scaffold towers stay, the dish turns
 do
-	local placed = {}
+	local placed, lots = {}, {} -- the seven buildings, and the support lots
 	Mods.UnitMesh = {
 		Ready = function(u)
 			return { unit = u }
 		end,
 		Place = function(list, at, _, k)
-			table.insert(placed, list.unit .. ("%.2f"):format(k))
+			table.insert(BM.NAME[list.unit] and placed or lots, list.unit .. ("%.2f"):format(k))
 			return list.unit == "rad" and { { hub = at, axis = "y", parts = { Instance.new("Part") } } } or {}
 		end,
 	}
@@ -949,6 +949,8 @@ do
 	local model = BV.Buildings(s, NOW)
 	table.sort(placed)
 	check("mesh: finished buildings only, at their level's size", table.concat(placed, " ") == "bar1.20 rad1.04", table.concat(placed, " "))
+	local _, FR = BV.Fillers(s.mbase, 150, {}, false)
+	check("mesh: one model per support lot", #lots > 5 and #lots <= #FR, #lots .. "/" .. #FR)
 	check("mesh: the dish of the mesh turns", BV.SPIN[model] and #BV.SPIN[model] == 1 and BV.SPIN[model].at ~= nil)
 	local want, hidden, seen, tower = 0, 0, 0, 0
 	for _, k in ipairs({ "bar", "rad" }) do
@@ -968,10 +970,10 @@ do
 	end
 	check("mesh: every solid part is kept as an invisible wall", hidden == want, hidden .. "/" .. want)
 	check("mesh: one scaffold tower for the upgrade", tower == 1)
-	local n = #placed
+	local n, nl = #placed, #lots
 	s.set = { gfx = "low" }
 	BV.Buildings(s, NOW)
-	check("mesh: low graphics keeps the simple buildings", #placed == n)
+	check("mesh: low graphics keeps the simple buildings", #placed == n and #lots == nl)
 	Mods.UnitMesh = nil
 end
 
