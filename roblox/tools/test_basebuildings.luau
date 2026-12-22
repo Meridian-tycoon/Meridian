@@ -158,6 +158,9 @@ local Task = {
 		threads[t] = true
 		return t
 	end,
+	defer = function(fn) -- one-shot work (mesh loading), not a loop
+		fn()
+	end,
 	cancel = function(t)
 		threads[t] = nil
 	end,
@@ -930,6 +933,48 @@ do
 	check("flags registered to wave", BV.FLAGS[bld] ~= nil and BV.WaveStep(bld, 1) >= 4)
 	BV.Exit()
 end
+-- Blender meshes (Shared/UnitMesh): solid parts stay as invisible walls, the rest goes, scaffold towers stay, the dish turns
+do
+	local placed = {}
+	Mods.UnitMesh = {
+		Ready = function(u)
+			return { unit = u }
+		end,
+		Place = function(list, at, _, k)
+			table.insert(placed, list.unit .. ("%.2f"):format(k))
+			return list.unit == "rad" and { { hub = at, axis = "y", parts = { Instance.new("Part") } } } or {}
+		end,
+	}
+	local s = base("Vast", { bar = { lv = 5, to = NOW + 99 }, rad = { lv = 1 }, dep = { lv = 0, to = NOW + 99 } })
+	local model = BV.Buildings(s, NOW)
+	table.sort(placed)
+	check("mesh: finished buildings only, at their level's size", table.concat(placed, " ") == "bar1.20 rad1.04", table.concat(placed, " "))
+	check("mesh: the dish of the mesh turns", BV.SPIN[model] and #BV.SPIN[model] == 1 and BV.SPIN[model].at ~= nil)
+	local want, hidden, seen, tower = 0, 0, 0, 0
+	for _, k in ipairs({ "bar", "rad" }) do
+		for _, q in ipairs(BM.Model(k, false)) do
+			want += q[8] and 1 or 0
+		end
+	end
+	for _, q in ipairs(model:GetChildren()) do
+		if q.Transparency == 1 and q.CanCollide then
+			hidden += 1
+		elseif q.Name == "Part" or q.Name == nil then
+			seen += 1
+		end
+	end
+	for _, q in ipairs(BM.Layout(s.mbase, 150, NOW, false)) do
+		tower += (q[1] == 3 and q[2] == 10) and 1 or 0
+	end
+	check("mesh: every solid part is kept as an invisible wall", hidden == want, hidden .. "/" .. want)
+	check("mesh: one scaffold tower for the upgrade", tower == 1)
+	local n = #placed
+	s.set = { gfx = "low" }
+	BV.Buildings(s, NOW)
+	check("mesh: low graphics keeps the simple buildings", #placed == n)
+	Mods.UnitMesh = nil
+end
+
 print(("test_basebuildings: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failures")

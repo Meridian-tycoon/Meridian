@@ -157,6 +157,9 @@ local Task = {
 		threads[t] = true
 		return t
 	end,
+	defer = function(fn) -- one-shot work (mesh loading), not a loop
+		fn()
+	end,
 	cancel = function(t)
 		threads[t] = nil
 	end,

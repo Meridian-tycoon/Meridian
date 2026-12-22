@@ -482,7 +482,7 @@ function BV.SpinStep(bld, a)
 	if not list or not list[1].Parent then
 		return 0
 	end
-	local pv = list[1].CFrame.Position -- the dish sits centred on the mast
+	local pv = list.at or list[1].CFrame.Position -- the simple dish sits centred on the mast
 	local r = CFrame.new(pv) * CFrame.Angles(0, a, 0) * CFrame.new(Vector3.zero - pv)
 	for _, part in ipairs(list) do
 		part.CFrame = r * part.CFrame
@@ -758,12 +758,52 @@ function BV.Dress(bld, units, one, P, parts)
 		if list then
 			swap(u, list)
 		else
-			task.spawn(function()
+			task.defer(function()
 				list = UM.Get(u[1], SC)
 				if list and units.Parent == bld and bld.Parent then -- not rebuilt or left meanwhile
 					swap(u, list)
 				end
 			end)
+		end
+	end
+end
+
+-- The same for the base buildings: pads = BM.Pads, P / own / parts = BM.Layout's part tuples, their building and Parts.
+-- Solid parts stay as invisible walls, so walking, Unstick and the footprints don't change; scaffolding stays visible.
+function BV.DressPads(bld, pads, P, own, parts, low)
+	local UM = require(script.Parent:WaitForChild("UnitMesh"))
+	local SC, O = BV.SC, Vector3.new(BV.O[1], BV.O[2], BV.O[3])
+	for _, pd in ipairs(pads) do
+		if pd.lv > 0 then
+			local function swap(list)
+				local rot = UM.Place(list, O + Vector3.new(pd.x * SC, 0, pd.z * SC), bld, pd.s)
+				local left = #BM().Model(pd.k, low) -- an upgrade's scaffold tower comes after the model's own parts
+				for i = 1, #P do
+					if own[i] == pd.k and left > 0 then
+						left -= 1
+						if P[i][8] then
+							parts[i].Transparency = 1
+						else
+							parts[i]:Destroy()
+						end
+					end
+				end
+				if rot[1] then -- the radar dish
+					rot[1].parts.at = rot[1].hub
+					BV.SPIN[bld] = rot[1].parts
+				end
+			end
+			local list = UM.Ready(pd.k)
+			if list then
+				swap(list)
+			else
+				task.defer(function()
+					list = UM.Get(pd.k, SC)
+					if list and bld.Parent then
+						swap(list)
+					end
+				end)
+			end
 		end
 	end
 end
@@ -799,14 +839,18 @@ function BV.Buildings(s, now)
 	local P, L, own = BM().Layout(m, BV.Half(m.sz), now, low)
 	local model = Instance.new("Model")
 	model.Name = "Buildings"
-	local spin = {}
+	local spin, bparts = {}, {}
 	for i, p in ipairs(P) do
 		local part = mk(p, model, O, SC)
+		bparts[i] = part
 		if not low and BM().Spin(p, own and own[i]) then
 			table.insert(spin, part)
 		end
 	end
 	BV.SPIN[model] = #spin > 0 and spin or nil
+	if not low then
+		BV.DressPads(model, BM().Pads(m, BV.Half(m.sz), now, low), table.clone(P), own, bparts, low)
+	end
 	local function board(name, l, w, h, col, text, parent)
 		local a = Instance.new("Part")
 		a.Name = name

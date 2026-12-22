@@ -517,6 +517,8 @@ def pat():
         fs = [[V(i, j), V(i + 1, j), V(i + 1, j + 1), V(i, j + 1)] for i in range(nx) for j in range(nz) if (i * 7 + j * 5 + (i * j) % 3) % 3 == k and (i * 5 + j * 3) % 11]
         poly(m, fs + [[(p[0], p[1] - .05, p[2]) for p in f][::-1] for f in fs])
     sandbags(0, 0, 9.3, -1.0, 1.0, 3)
+    for s in (-1, 1):  # short walls where the hitboxes of BaseModels.lua have their side bags
+        sandbags(0, 0, 9.5, s * 1.44 - .14, s * 1.44 + .14, 3)
 
 
 def dep():
