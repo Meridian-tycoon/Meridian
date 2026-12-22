@@ -29,7 +29,7 @@ for i = 1, 28 do
 end
 check("all three planes fly", n.g_air > 12 and n.g_cargo > 3 and n.g_jet > 2)
 for _, l in ipairs(GT.LANES) do
-	check("lane model", GT.SIZE[l[3]], l[3])
+	check("lane model", GT.SIZE[l[1]], l[1])
 	check("lane points come in pairs", #l[2] % 2 == 0 and #l[2] >= 4)
 	for i = 1, #l[2], 2 do
 		check("lane point on the globe", math.abs(l[2][i]) < 60 and math.abs(l[2][i + 1]) <= 180, l[2][i])

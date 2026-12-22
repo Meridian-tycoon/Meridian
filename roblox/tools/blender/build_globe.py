@@ -19,7 +19,7 @@ from build_base import bx, face, g, lathe, pipe, poly  # noqa: E402
 
 B.COL.update({
     "GBody": ("f2f5fa", 0.6, 0), "GWing": ("c3cddd", 0.6, 0), "GBlue": ("3f7bf0", 0.6, 0), "GGold": ("f0a62e", 0.6, 0), "GEng": ("5f6f8a", 0.6, 0), "GDark": ("27344a", 0.6, 0),
-    "GCargo": ("dfe3e8", 0.6, 0), "GRed": ("e2503f", 0.6, 0), "GGreen": ("3fae72", 0.6, 0), "GTeal": ("35a3b5", 0.6, 0), "GNavy": ("2f5796", 0.6, 0), "GHullRed": ("a8392f", 0.6, 0),
+    "GCargo": ("dfe3e8", 0.6, 0), "GRed": ("e2503f", 0.6, 0), "GGreen": ("3fae72", 0.6, 0), "GTeal": ("35a3b5", 0.6, 0), "GNavy": ("4a80cc", 0.6, 0), "GHullRed": ("a8392f", 0.6, 0),
     "GDeck": ("8593a8", 0.6, 0), "GWhite": ("f4f7fb", 0.6, 0), "GGlass": ("5b86b8", 0.6, 0), "GOrange": ("ef7f35", 0.6, 0), "GPool": ("58c8e8", 0.6, 0),
 })
 
@@ -66,7 +66,7 @@ def airliner(body="GBody", tail="GBlue", four=False, windows=True):
         for s in (-1, 1):
             panel(tail, [(s * (k + .006), -.08, -2.2), (s * (k + .006), -.08, 1.5), (s * (k + .006), .06, 1.5), (s * (k + .006), .06, -2.2)], (s, 0, 0))
     u = k - .4  # the freighter is wider
-    panel("GDark", [(-.2, .25 + u * 1.2, -3.02), (.2, .25 + u * 1.2, -3.02), (.24, .38 + u * 1.2, -2.72), (-.24, .38 + u * 1.2, -2.72)], (0, 1, -1))  # cockpit
+    panel("GDark", [(-.2, .25 + u * 1.9, -3.02), (.2, .25 + u * 1.9, -3.02), (.24, .38 + u * 1.9, -2.72), (-.24, .38 + u * 1.9, -2.72)], (0, 1, -1))  # cockpit
     for s in (-1, 1):
         slab("GWing", [(s * .3, -.14, -.75), (s * 3.6, .12, 1.15), (s * 3.6, .12, 1.55), (s * .3, -.14, .95)], .2, .06)
         slab(tail, [(s * 3.6, .12, 1.15), (s * 3.72, .55, 1.5), (s * 3.72, .55, 1.72), (s * 3.6, .12, 1.55)], .06, .04)  # winglet

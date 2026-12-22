@@ -26,7 +26,7 @@ function GT.PlaneKind(i)
 end
 -- size in the game, and Neon strength: brighter blooms into a white blur
 GT.SIZE = { g_air = 1.2, g_cargo = 1.3, g_jet = 1.1, g_box = 1.05, g_tank = 1.05, g_cruise = 1.05 }
-GT.TINT = 0.45
+GT.TINT = 0.52
 
 local function unit(c)
 	local la, lo = math.rad(c.lat), math.rad(c.lon)
