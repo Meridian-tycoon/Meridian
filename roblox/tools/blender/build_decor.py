@@ -21,7 +21,7 @@ from build_rooms import leaf, leaf2  # noqa: E402  (and its colours)
 B.COL.update({
     "Bronze": ("80603a", 0.45, 0.3), "BronzeLt": ("9a774a", 0.45, 0.3), "BronzeDk": ("5b4227", 0.5, 0.3), "Mahog": ("643021", 0.5, 0), "MahogLt": ("7b4030", 0.5, 0), "MahogDk": ("43201a", 0.6, 0),
     "PorceW": ("dfe0dc", 0.3, 0), "PorceB": ("27468f", 0.3, 0), "NavyLea": ("28406b", 0.6, 0), "NavyLeaLt": ("35507f", 0.6, 0), "NavyLeaDk": ("1b2c4c", 0.6, 0), "Granite": ("555b63", 0.7, 0), "GraniteDk": ("3e434a", 0.7, 0),
-    "RugNavy": ("22396b", 1, 0), "RugNavyDk": ("182a52", 1, 0), "OldSea": ("5b8088", 0.5, 0), "OldLand": ("cbab6c", 0.6, 0), "Dial": ("e2d9bf", 0.6, 0), "Ink": ("1f1c1c", 0.7, 0), "MarbleDk": ("bab4a6", 0.6, 0),
+    "RugNavy": ("22396b", 1, 0), "RugNavyDk": ("182a52", 1, 0), "OldSea": ("5b8088", 0.5, 0), "OldLand": ("cbab6c", 0.6, 0), "Dial": ("e2d9bf", 0.6, 0), "Ink": ("1f1c1c", 0.7, 0), "MarbleDk": ("bab4a6", 0.6, 0), "Page": ("cfcabc", 0.9, 0),
     "Glass2": ("a9c0c4", 0.2, 0), "Bottle1": ("8a4a1a", 0.2, 0), "Bottle2": ("2f6a40", 0.2, 0), "Bottle3": ("7a2a2a", 0.2, 0), "Whisky": ("b9742a", 0.2, 0), "Bark": ("6f5136", 0.9, 0),
     "Dusk1": ("3d4f7c", 1, 0), "Dusk2": ("8b6a8e", 1, 0), "Dusk3": ("d58d6c", 1, 0), "Dusk4": ("eabf7c", 1, 0), "Hill1": ("6b6787", 1, 0), "Hill2": ("4f6257", 1, 0), "Hill3": ("37503a", 1, 0), "Hill4": ("263a2a", 1, 0), "River": ("d7a77a", 1, 0),
     "Dark1": ("2a211b", 1, 0), "Dark2": ("3c2e22", 1, 0), "Dark3": ("57422d", 1, 0), "Glim": ("c9924a", 1, 0), "Flame": ("f0d28a", 1, 0), "Coat": ("20252f", 1, 0), "Fruit1": ("9b3b2a", 1, 0), "Fruit2": ("b98a35", 1, 0), "Fruit3": ("5c6d34", 1, 0),
@@ -421,10 +421,11 @@ def eagle():
             u = t * 2 - k
             p = tuple(A[k][j] + (A[k + 1][j] - A[k][j]) * u for j in range(3))
             L, an = .3 + .2 * math.sin(math.pi * min(1, t * .8 + .1)), -1.45 + t * 1.55
-            e = (min(.5, abs(p[0]) + L * math.cos(an)) * s, p[1] + L * math.sin(an), p[2] - .05 + .02 * (i % 2))
+            e = (min(.5, abs(p[0]) + L * math.cos(an)) * s, p[1] + L * math.sin(an), p[2] - .05 + .02 * (i % 2) + .003 * i)
             nx, ny = -(e[1] - p[1]), (e[0] - p[0])
             q = math.hypot(nx, ny)
             nx, ny = nx / q * .034, ny / q * .034
+            p = (p[0], p[1], p[2] - .012 * (i % 2) + .003 * i)
             P = [(p[0] - nx, p[1] - ny, p[2]), (p[0] + (e[0] - p[0]) * .8 - nx, p[1] + (e[1] - p[1]) * .8 - ny, e[2]), e, (p[0] + (e[0] - p[0]) * .8 + nx, p[1] + (e[1] - p[1]) * .8 + ny, e[2]), (p[0] + nx, p[1] + ny, p[2])]
             face(G if i % 2 else D, P)
             face(D, [(a, b, c - .008) for a, b, c in P][::-1])
@@ -586,7 +587,7 @@ def coffee():
     ball("Gold", 0, .17, 0, .05, 8, 4)
     bx("Glass2", 1.18, .025, .68, 0, .43, 0)
     bx("Oxblood", .3, .035, .22, -.3, .456, .03, ry=.2)
-    bx("Paper", .28, .008, .2, -.3, .491, .03, ry=.2)
+    bx("Page", .28, .008, .2, -.3, .491, .03, ry=.2)
     bx("BookB", .27, .03, .2, -.3, .499, .03, ry=-.1)
     turned("PorceW", [(.05, .456), (.13, .53), (.14, .53), (.06, .5)], .28, 0, 0, 12)
     for i in range(5):
@@ -752,7 +753,7 @@ def conf():
         x = -1.3 + i * .87
         for s in (-1, 1):
             bx("NavyLeaDk", .4, .006, .28, x, .765, s * .4, hide=[(0, -1, 0)])
-            bx("Paper", .2, .006, .27, x - .05, .77, s * .4, ry=.06 * s)
+            bx("Page", .2, .006, .27, x - .05, .77, s * .4, ry=.06 * s)
             bx("Gold", .012, .01, .16, x + .13, .771, s * .4)
             z = s * .9  # chair
             bx("NavyLea", .5, .1, .48, x, .4, z, .06)

@@ -198,7 +198,7 @@ function P.Covered(items, x, z)
 	for _, o in ipairs(items) do
 		if IT[o.type] and IT[o.type].wall then
 			local f = P.Foot(o)
-			if x > f.x0 - 0.2 and x < f.x1 + 0.2 and z > f.z0 - 0.2 and z < f.z1 + 0.2 then
+			if x > f.x0 - 0.1 and x < f.x1 + 0.1 and z > f.z0 - 0.1 and z < f.z1 + 0.1 then
 				return true
 			end
 		end
@@ -233,7 +233,7 @@ local function cloth(k, cf, img, parent)
 			t.ColorMapContent = Content.fromObject(img)
 			t.Color3 = Color3.new(0.8, 0.8, 0.8)
 			t.StudsPerTileU, t.StudsPerTileV = L * n, c[2] * SC
-			t.OffsetStudsU = -f[2] * L
+			t.OffsetStudsU = f[2] * L
 			t.Parent = p
 		end
 		p.Parent = parent
