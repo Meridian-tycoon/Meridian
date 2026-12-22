@@ -191,7 +191,7 @@ env.require = function(n)
 		return Rooms[n._room]
 	end
 	if n == "UnitMesh" and Mods[n] == nil then -- a device that can't build meshes: the simple part models stay
-		return { Ready = function() end, Get = function() end }
+		return { Ready = function() end, Get = function() end, Free = function() end }
 	end
 	local m = Mods[n]
 	assert(m ~= nil, "unstubbed module " .. tostring(n))

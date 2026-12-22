@@ -217,7 +217,7 @@ env.require = function(n)
 		return require("../src/shared/BaseUnits/" .. n._unit)
 	end
 	if n == "UnitMesh" and Mods[n] == nil then -- a device that can't build meshes: the simple part models stay
-		return { Ready = function() end, Get = function() end }
+		return { Ready = function() end, Get = function() end, Free = function() end }
 	end
 	local m = Mods[n]
 	assert(m ~= nil, "unstubbed module " .. tostring(n))
@@ -891,6 +891,7 @@ do
 	local real = require("../src/shared/UnitMesh")
 	local names, spots = {}, {}
 	Mods.UnitMesh = {
+		Free = function() end,
 		Ready = function(u)
 			return { unit = u }
 		end,

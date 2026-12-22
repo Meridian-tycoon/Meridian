@@ -93,7 +93,7 @@ local function piece(p, SC)
 	part.Color = p.neon and Color3.fromHex(p.groups[1][1]) or Color3.new(1, 1, 1)
 	part.Material = p.neon and Enum.Material.Neon or Enum.Material.SmoothPlastic
 	part.Reflectance = p.shine or 0
-	return { part = part, mid = mid * SC, hub = p.hub and Vector3.new(p.hub[1], p.hub[2], p.hub[3]) * SC, axis = p.axis }
+	return { part = part, em = em, mid = mid * SC, hub = p.hub and Vector3.new(p.hub[1], p.hub[2], p.hub[3]) * SC, axis = p.axis }
 end
 
 local busy = false -- one model at a time: a mesh being built holds the whole budget of a mesh until its fixed copy exists
@@ -112,17 +112,29 @@ function UM.Get(unit, SC)
 		while busy do
 			task.wait()
 		end
+		if c.dead then -- left the base while waiting
+			c.done = true
+			return nil
+		end
 		busy = true
 		local ok, res = pcall(function()
 			local list = {}
+			c.part = list
 			for _, p in ipairs(require(script.Parent:WaitForChild("BaseUnits"):WaitForChild("Mesh_" .. unit))) do
 				table.insert(list, piece(p, SC))
+				assert(not c.dead, "left the base")
 			end
 			return list
 		end)
 		busy = false
 		c.list, c.done = ok and res or nil, true
 		if not ok then
+			for _, t in ipairs(c.part or {}) do
+				t.part:Destroy()
+				t.em:Destroy()
+			end
+		end
+		if not ok and not c.dead then
 			warn("Unit model " .. unit .. " unavailable, using the simple one: " .. tostring(res))
 		end
 	end
@@ -130,6 +142,19 @@ function UM.Get(unit, SC)
 		task.wait()
 	end
 	return c.list
+end
+-- Gives the memory of every template back (leaving the base: the street view and rooms need it). Parts placed from them
+-- must be gone by then. A model still being built is dropped when it is done.
+function UM.Free()
+	for unit, c in pairs(cache) do
+		c.dead = true
+		for _, t in ipairs(c.list or {}) do
+			t.part:Destroy()
+			t.em:Destroy()
+		end
+		c.list = nil
+		cache[unit] = nil
+	end
 end
 -- One unit with its feet at `at` (studs) under parent, k times its size, turned by turn
 -- (radians, round the vertical axis). Returns its turning pieces { hub, axis, parts }.

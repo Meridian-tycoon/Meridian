@@ -49,6 +49,9 @@ BASE_PIECES = {
     "Dish": {"name": "Dish", "only": "rad", "hub": (0, 11.3, 0), "axis": "y"},
     "DishArm": {"name": "Dish", "only": "rad", "hub": (0, 11.3, 0), "axis": "y"},
 }
+# Roblox only: share of each unit's triangles to keep. The whole base has to fit in the memory Roblox gives a game for
+# run-time meshes (roughly 100,000 triangles, globe included), and the units are seen from walking distance.
+LIGHT = {"tank": 0.5, "soldier": 0.6, "helicopter": 0.75, "jet": 0.75}
 MAXB64 = 180000  # a Roblox script source may hold 200,000 characters
 
 
@@ -84,6 +87,18 @@ def pieces(turn, special=PIECES, unit=None):
         p = out.setdefault(info["name"], {"info": info, "groups": []})
         p["groups"].append((B.COL[mat][0], yup(co[vi[li]]), yup(no[li])))
     return out
+
+
+def lighten(ratio):
+    """Fewer triangles in every object of the scene that has some to spare."""
+    for o in bpy.data.objects:
+        if len(o.data.polygons) > 40:
+            o.modifiers.new("light", "DECIMATE").ratio = ratio
+    dg = bpy.context.evaluated_depsgraph_get()
+    new = [(o, bpy.data.meshes.new_from_object(o.evaluated_get(dg))) for o in bpy.data.objects]
+    for o, me in new:
+        o.modifiers.clear()
+        o.data = me
 
 
 def pack(p):
@@ -160,6 +175,7 @@ def main(units):
         for o in bpy.data.objects:
             o.matrix_world = turn @ o.matrix_world
         bpy.ops.export_scene.gltf(filepath=os.path.join(ROOT, "data", "mil", f + ".glb"), export_format="GLB", export_texcoords=False)
+        lighten(LIGHT[unit])
         ps = pieces(Matrix.Identity(4))
         s, tris = lua(unit, ps)
         base = os.path.join(ROOT, "roblox", "src", "shared", "BaseUnits")

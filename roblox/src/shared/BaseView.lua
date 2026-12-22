@@ -1183,6 +1183,7 @@ function BV.Exit()
 	Lighting.Ambient, Lighting.OutdoorAmbient, Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd = table.unpack(c.light)
 	plr.CameraMaxZoomDistance, plr.CameraMinZoomDistance = c.zoom[1], c.zoom[2]
 	c.model:Destroy()
+	require(script.Parent:WaitForChild("UnitMesh")).Free()
 	workspace.CurrentCamera.CameraType = Enum.CameraType.Scriptable
 	controls(false)
 end
