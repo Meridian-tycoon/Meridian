@@ -18,7 +18,7 @@ import build_city  # noqa: E402,F401  (its colours)
 from build_base import bx, cyl, face, g, lathe, pipe, poly  # noqa: E402
 
 B.COL.update({
-    "Oak": ("a9794c", 0.7, 0), "OakDk": ("93663e", 0.7, 0), "OakLt": ("b98a5a", 0.7, 0), "Walnut": ("5f4129", 0.6, 0), "WalnutDk": ("46301f", 0.6, 0),
+    "Oak": ("a9794c", 0.7, 0), "Fl1": ("9c7f60", 0.7, 0), "Fl2": ("a68868", 0.7, 0), "Fl3": ("917558", 0.7, 0), "OakDk": ("93663e", 0.7, 0), "OakLt": ("b98a5a", 0.7, 0), "Walnut": ("5f4129", 0.6, 0), "WalnutDk": ("46301f", 0.6, 0),
     "Leather": ("2f343b", 0.6, 0), "LeatherLt": ("434a53", 0.6, 0), "Fabric": ("5b7387", 0.95, 0), "FabricDk": ("475c6d", 0.95, 0), "Cushion": ("d98e3f", 0.95, 0),
     "Chrome": ("b4bac0", 0.3, 0.6), "Plaster": ("e9e6df", 0.9, 0), "PlasterDk": ("cfcbc2", 0.9, 0), "Rug": ("33475a", 1, 0), "RugIn": ("50687d", 1, 0), "RugLine": ("c9a45c", 1, 0),
     "Leaf": ("3d7a3f", 0.8, 0), "LeafDk": ("2c5c31", 0.8, 0), "LeafLt": ("5a9a4f", 0.8, 0), "Pot": ("e2ddd3", 0.7, 0), "PotDk": ("b9b2a4", 0.7, 0), "Soil": ("4a372a", 1, 0),
@@ -36,13 +36,13 @@ B.COL.update({
 def floor():
     """Oak planks in three tones, laid along x."""
     rnd = random.Random(4)
-    rows, w = 24, .5
+    rows, w = 40, .3
     for r in range(rows):
         x, z = -8.0, -6 + r * w
         L = 1.0 + rnd.random() * 1.6
         while x < 8:
             e = min(8, x + L)
-            face(rnd.choice(("Oak", "OakLt", "OakDk", "Oak")), [(x + .008, .012, z + w - .008), (e - .008, .012, z + w - .008), (e - .008, .012, z + .008), (x + .008, .012, z + .008)])
+            face(rnd.choice(("Fl1", "Fl2", "Fl3", "Fl1")), [(x + .008, .012, z + w - .008), (e - .008, .012, z + w - .008), (e - .008, .012, z + .008), (x + .008, .012, z + .008)])
             x, L = e, 2.2 + rnd.random() * 1.2
     face("WalnutDk", [(-8, .006, 6), (8, .006, 6), (8, .006, -6), (-8, .006, -6)])
 

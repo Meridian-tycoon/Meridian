@@ -7,12 +7,12 @@ RL.TAG = "room"
 local SC = 3.5 -- studs per metre in the rooms
 
 -- hide = boxes { x0, y0, z0, x1, y1, z1 } in studs from the room's middle: the simple parts whose centre is inside make way.
--- put = { unit, x, y, z in metres, turn in degrees, { solid box w, h, d in metres } }; off = the hidden parts stop being solid
+-- put = { unit, x, y, z in metres, turn in degrees, { solid box w, h, d in metres } or false, stretch }; off = the hidden parts stop being solid
 RL.ROOMS = {
 	hq = {
 		{ hide = { { -30, 2, -30, 30, 22, -21.5 } }, put = { { "r_sky", 0, 1.8, -6.2, 0 }, { "r_win", 0, 0, -6, 0 }, { "r_win", 0, 3.4, -6, 0 } } },
-		{ put = { { "r_floor", 0, 0, 0, 0 } } },
-		{ hide = { { -20, 11.05, -11, 20, 11.15, -10 }, { -20, 11.05, 5, 20, 11.15, 6 }, { -20, 22.8, -11, 20, 23.2, -10 }, { -20, 22.8, 5, 20, 23.2, 6 } }, put = { { "r_ceil", 0, 3.18, 0, 0 } } },
+		{ put = { { "r_floor", 0, 0, 0, 0 }, { "r_floor", 0.85, 3.4, 0, 0, false, Vector3.new(0.894, 1, 1) } } },
+		{ hide = { { -20, 11.05, -11, 20, 11.15, -10 }, { -20, 11.05, 5, 20, 11.15, 6 }, { -20, 22.8, -11, 20, 23.2, -10 }, { -20, 22.8, 5, 20, 23.2, 6 } }, put = { { "r_ceil", 0, 3.18, 0, 0 }, { "r_ceil", 0, 6.6, 0, 0 } } },
 		{ hide = { { -4, 0, -13, 4, 5.5, -9 }, { 13, 12.05, -15.6, 22, 16, -12.5 } }, put = { { "r_desk", 0, 0, -3.2, 0 }, { "r_desk", 5, 3.42, -4.1, 0 } } },
 		{ hide = { { 16, 12.05, -19.2, 19, 17, -17.5 } }, put = { { "r_chair", 0, 0, -4.05, 0 }, { "r_chair", 5, 3.42, -4.95, 0 } } },
 		-- the exported office was caught in the middle of a party: cake, confetti, the simple people
@@ -60,6 +60,22 @@ function RL.Money(v)
 	return ("%s$%d"):format(v < 0 and "-" or "", math.floor(a))
 end
 
+-- Pure: capitals, also for the accents in our city names (string.upper leaves é as it is)
+function RL.Upper(t)
+	t = t:upper()
+	for a, b in pairs({ ["é"] = "É", ["è"] = "È", ["ã"] = "Ã", ["ó"] = "Ó", ["í"] = "Í", ["á"] = "Á", ["ü"] = "Ü", ["ö"] = "Ö", ["ç"] = "Ç" }) do
+		t = t:gsub(a, b)
+	end
+	return t
+end
+
+-- Pure: a colour (0..1 each) that would glare under the bloom, taken down to at most 0.8
+function RL.Calm(r, g, b)
+	local m = (r + g) / 2
+	local k = m > 0.8 and 0.8 / m or 1
+	return r * k, g * k, b * k
+end
+
 local run = 0
 local function hide(p, off)
 	p.Transparency = 1
@@ -72,13 +88,14 @@ local function hide(p, off)
 		end
 	end
 end
-local WARM = { 128, 116, 96 } -- neon: brighter than this blooms (CityLook)
 local function tune(parts)
 	for _, p in ipairs(parts) do
 		if p.Name == "Lit" then
-			p.Color = Color3.fromRGB(table.unpack(WARM))
+			p.Material = Enum.Material.SmoothPlastic -- neon turned these strips yellow
+			p.Color = Color3.fromHex("fff8ea")
 		elseif p.Name == "Screen" then
-			p.Color = Color3.fromRGB(38, 92, 130)
+			p.Material = Enum.Material.SmoothPlastic
+			p.Color = Color3.fromHex("5b93bd")
 		end
 	end
 	return parts
@@ -100,7 +117,8 @@ local function signs(key, model, origin, s, city)
 		end
 	end
 	if key == "hq" then
-		local name = tostring(s.name or s.co or "Meridian"):upper():sub(1, 18)
+		local name = tostring(s.name or s.co or "Meridian")
+		name = RL.Upper(#name > 22 and "Meridian" or name)
 		local n = type(s.shops) == "table" and #s.shops or 0
 		clear({ -28.02, 7, -0.5, -27.9, 7.6, 0.5 })
 		L.sg(model, cf, { name, "HEADQUARTERS" }, 2.9, 0.75, -7.83, 2.05, 0, math.pi / 2, "14181f", "e8d9b5")
@@ -110,7 +128,12 @@ local function signs(key, model, origin, s, city)
 		L.sg(model, cf, { "COMPANY DASHBOARD", "Cash " .. RL.Money(s.cash), "Businesses " .. n }, 1.94, 1.08, -4.6, 1.59, -5.45, 0, "0f1b2d", "8fd0ff")
 	elseif key == "lc" and city then
 		clear({ -0.5, 28, 83, 0.5, 28.8, 83.5 })
-		L.sg(model, cf, { city:upper() .. " LOGISTICS CENTER" }, 10, 1.3, 0, 8.1, 23.78, math.pi, "14181f", "f2c14e")
+		L.sg(model, cf, { RL.Upper(city) .. " LOGISTICS CENTER" }, 10, 1.3, 0, 8.1, 23.78, math.pi, "14181f", "f2c14e")
+	end
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("SurfaceGui") then
+			d.LightInfluence = 0 -- readable in the softer light
+		end
 	end
 end
 
@@ -127,6 +150,37 @@ function RL.Dress(key, model, origin, s, city)
 		return me ~= run or not model.Parent
 	end
 	local old = model:GetChildren()
+	if key == "hq" then
+		-- Mark 12-20 found this office too bright, so only a step up from the old light: the new pieces have no glare to add
+		local Lighting = game:GetService("Lighting")
+		Lighting.Brightness = 1.1
+		Lighting.Ambient = Color3.fromRGB(140, 135, 128)
+		Lighting.OutdoorAmbient = Color3.fromRGB(150, 146, 140)
+		local roof = Instance.new("Part") -- the upper floor had no ceiling
+		roof.Name = "Roof"
+		roof.Anchored, roof.CanTouch, roof.CanQuery, roof.CastShadow = true, false, false, false
+		roof.Material = Enum.Material.SmoothPlastic
+		roof.Color = Color3.fromHex("e6e2da")
+		roof.Size = Vector3.new(56, 0.3, 42)
+		roof.CFrame = CFrame.new(origin + Vector3.new(0, 23.25, 0))
+		roof.Parent = model
+	end
+	if key ~= "sm" then
+		for _, p in ipairs(old) do
+			if p:IsA("BasePart") and p.Transparency < 1 then
+				if p.Material == Enum.Material.Neon and key == "hq" then
+					p.Material = Enum.Material.SmoothPlastic
+				elseif p.Material ~= Enum.Material.Neon then
+					p.Color = Color3.new(RL.Calm(p.Color.R, p.Color.G, p.Color.B))
+					for _, t in ipairs(p:GetChildren()) do
+						if t:IsA("Texture") then
+							t.Color3 = Color3.new(RL.Calm(t.Color3.R, t.Color3.G, t.Color3.B))
+						end
+					end
+				end
+			end
+		end
+	end
 	pcall(signs, key, model, origin, type(s) == "table" and s or {}, city)
 	if key == "lc" then
 		for _, p in ipairs(old) do -- daylight through the skylights
@@ -163,7 +217,7 @@ function RL.Dress(key, model, origin, s, city)
 			end
 			for _, q in ipairs(step.put) do
 				local at = CFrame.new(origin + Vector3.new(q[2], q[3], q[4]) * SC) * CFrame.Angles(0, math.rad(q[5]), 0)
-				for _, p in ipairs(tune(UM.Stretch(kit[q[1]], at, Vector3.one, model))) do
+				for _, p in ipairs(tune(UM.Stretch(kit[q[1]], at, q[7] or Vector3.one, model))) do
 					p.CastShadow = false
 				end
 				if q[6] then

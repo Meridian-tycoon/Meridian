@@ -51,6 +51,10 @@ end
 for _, u in ipairs({ "r_fork", "r_driver", "r_crew", "r_staff" }) do
 	check("crew model " .. u, #require("../src/shared/BaseUnits/Mesh_" .. u) >= 1)
 end
+check("accents", RL.Upper("Montréal") == "MONTRÉAL" and RL.Upper("Paris") == "PARIS")
+local r, g, b = RL.Calm(1, 1, 1)
+check("white is calmed", math.abs(r - 0.8) < 1e-9 and math.abs(b - 0.8) < 1e-9 and g == r)
+check("dark stays", select(1, RL.Calm(0.2, 0.3, 0.9)) == 0.2)
 check("money", RL.Money(1234567) == "$1.23M" and RL.Money(-5e9) == "-$5.00B" and RL.Money(12) == "$12" and RL.Money(nil) == "$0")
 print(("test_roomlook: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
