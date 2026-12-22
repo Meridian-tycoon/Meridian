@@ -1005,7 +1005,7 @@ def bunker_shell():
             if i % 2 == 0:  # vent
                 for k in range(4):
                     wallbox(side, "BnkDk", .7, .04, .012, u, 2.9 + k * .1, .03)
-    ribs = [("n", x) for x in (-12.6, -9.4, -6.35, 6.35, 9.4, 12.6)] + [("s", x) for x in (-12.6, -10, -3.2, 3.2, 10, 12.6)] + [(q, z) for q in "we" for z in (-7.3, -4.3, -1.3, 2.2, 7.6)]
+    ribs = [("n", x) for x in (-12.6, -9.4, -6.35, 6.35, 9.4, 12.6)] + [("s", x) for x in (-12.6, -9.15, -3.2, 3.2, 9.15, 12.6)] + [(q, z) for q in "we" for z in (-7.3, -4.3, -1.3, 2.2, 7.6)]
     for side, u in ribs:
         wallbox(side, "BnkRib", .3, 4, .1, u, 0)
         wallbox(side, "BnkRib", .12, 4, .16, u, 0, .1)
