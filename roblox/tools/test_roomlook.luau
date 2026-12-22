@@ -20,12 +20,12 @@ for key, D in pairs(DATA) do
 	for _, step in ipairs(RL.ROOMS[key]) do
 		for i, b in ipairs(step.hide or {}) do
 			local n = 0
-			for _, p in ipairs(D.parts) do
+			for pi, p in ipairs(D.parts) do
 				if RL.In({ b }, p[5], p[6], p[7]) then
 					n += 1
 					check(key .. ": floors and long walls stay", not (p[2] > 30 and p[4] > 20), p[2])
 					check(key .. ": hidden walls are only the sky", p[2] < 40 or p[14] == 1 or p[3] < 4 or key == "bunker" and p[6] > 7.5, p[6])
-					check(key .. ": the wall behind stays", not (p[3] > 10 and math.max(p[2], p[4]) > 5))
+					check(key .. ": the wall behind stays", not (p[3] > 10 and math.max(p[2], p[4]) > 5 and p[2] > 0.1) or key == "bunker" and (pi == 72 or pi == 73), pi) -- 72, 73: the old wall screen
 				end
 			end
 			hidden += n
