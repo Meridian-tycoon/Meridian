@@ -1,6 +1,12 @@
 # Release notes
 
-_Last checked: 2026-12-21_
+_Last checked: 2026-12-22_
+
+## 2026-12-21 to 2026-12-22
+- **Grand opening (Roblox):** host a 2-minute ribbon-cutting at a shop you opened in the last day. Each nearby player who joins adds +2% sales for 1 hour (up to +10%), and everyone gets a badge. One ceremony per day. See [grand opening](grand-opening.md).
+- **Production dashboard (Roblox):** a button on the Land tab opens the Production dashboard in its own window, like the web game.
+- **Military base:** new, more detailed tank, soldier, helicopter and jet (web and Roblox).
+- **Roblox looks:** city streets light up at night, and the city buildings, shops, landmarks, HQ, logistics center, supermarket, president's office, bunker, planes and ships have new 3D models. The supermarket inside now matches the web store and no longer glows white.
 
 ## 2026-12-19 to 2026-12-21 (web game)
 - **Stocks and crypto:** prices now rise much more slowly on their own, about +0.2% a day instead of several times over in a day. Wars still push some sectors up or down (defence and energy up, travel down).
