@@ -4,7 +4,7 @@
 -- is small, every roof is a copy of the same few meshes, and it is given back when the street view closes.
 local CL = {}
 CL.TAG = "city"
-CL.MAX = 1300 -- buildings (nearest the centre first) that get a roof
+CL.MAX = 1300 -- buildings (nearest the centre first) that get a roof; towers get theirs everywhere
 CL.FRONTS = 450 -- and a lit shop front at street level
 CL.KIT = { "cap", "gable", "crown", "plant", "tank", "antenna" }
 
@@ -42,9 +42,17 @@ function CL.Front(L, W, h, mh, n)
 	return n <= CL.FRONTS and mh < 1 and h >= 9 and L >= 9 and W >= 7
 end
 
+-- Pure: does the map's own box of a landmark (dx, dz from its middle, top at h) stand where the Blender one goes?
+CL.ROOM = { eiffel = 75, cn = 40, burj = 60 }
+function CL.Under(name, dx, dz, h)
+	return h > 30 and dx * dx + dz * dz < CL.ROOM[name] ^ 2
+end
+
+local WARM = Color3.fromRGB(128, 116, 96) -- neon much brighter than this drowns the street in glow
 local TILES = { "ffffff", "d8c4b8", "b9c0cc", "e8d0c0", "a8aeb8" } -- tints of the house roofs
 local placed = {} -- parts put up by Dress
 local hidden = {} -- the simple landmark parts under the new ones
+local away = {} -- { box, folder }: the map's boxes of those landmarks
 local run = 0
 
 local function UM()
@@ -55,7 +63,7 @@ local function landmarks(o)
 	local city
 	for _, m in ipairs(workspace:GetDescendants()) do
 		local n = m:IsA("Model") and m.Name:match("^Landmark_(%w+)$")
-		if n and (n == "eiffel" or n == "cn" or n == "burj") then
+		if n and CL.ROOM[n] then
 			local ps, sum = {}, Vector3.zero
 			for _, p in ipairs(m:GetDescendants()) do
 				if p:IsA("BasePart") then
@@ -95,25 +103,40 @@ function CL.Dress(list, o, front)
 		end
 		if t then
 			for _, p in ipairs(um.Stretch(t, CFrame.new(lm[2]), Vector3.one, workspace)) do
+				if p.Name == "Lit" then
+					p.Color = WARM
+				end
 				table.insert(placed, p)
 			end
 			for _, p in ipairs(lm[3]) do
 				p.LocalTransparencyModifier = 1
 				table.insert(hidden, p)
 			end
+			for _, b in ipairs(list) do
+				local p = b[1]
+				local d = p.Position - lm[2]
+				if p.Parent and CL.Under(lm[1], d.X, d.Z, b[3] + p.Size.Y) then
+					table.insert(away, { p, p.Parent })
+					p.Parent = nil
+				end
+			end
 		end
 	end
+	local last = 0
 	for n, b in ipairs(list) do
-		if n > CL.MAX then
-			break
-		end
 		local part, k, mh = b[1], b[2], b[3]
 		local L, H, W = part.Size.X, part.Size.Y, part.Size.Z
+		if not part.Parent or (n > CL.MAX and mh + H < 40) then
+			continue
+		end
 		local top = part.CFrame * CFrame.new(0, H / 2, 0)
 		for _, r in ipairs(CL.Roof(L, W, mh + H, mh, k)) do
 			if kit[r[1]] then
 				for _, p in ipairs(um.Stretch(kit[r[1]], top * CFrame.new(r[2], r[3], r[4]), Vector3.new(r[5], r[6], r[7]), part)) do
 					p.CastShadow = false
+					if p.Name == "Lit" then
+						p.Color = WARM
+					end
 					if r[1] == "gable" then
 						p.Color = Color3.fromHex(TILES[k % #TILES + 1])
 					end
@@ -140,7 +163,8 @@ function CL.Dress(list, o, front)
 			p.Parent = part
 			table.insert(placed, p)
 		end
-		if n % 60 == 0 then
+		if #placed - last > 120 then
+			last = #placed
 			task.wait()
 			if me ~= run then
 				return
@@ -158,7 +182,10 @@ function CL.Strip()
 	for _, p in ipairs(hidden) do
 		p.LocalTransparencyModifier = 0
 	end
-	placed, hidden = {}, {}
+	for _, a in ipairs(away) do
+		a[1].Parent = a[2]
+	end
+	placed, hidden, away = {}, {}, {}
 	UM().Free(CL.TAG)
 end
 
@@ -177,8 +204,8 @@ function CL.Shop(m, pos, floors, c, night)
 		for _, p in ipairs(um.Stretch(list, CFrame.new(pos), Vector3.one, m)) do
 			if p.Name == "Accent" then
 				p.Color = c
-			elseif p.Name == "Lit" and not night then
-				p.Material, p.Color = Enum.Material.SmoothPlastic, Color3.fromHex("5d7a96")
+			elseif p.Name == "Lit" then -- lit like the windows of the street, not neon
+				p.Material, p.Color = Enum.Material.SmoothPlastic, Color3.fromHex(night and "ffe0a0" or "5d7a96")
 			end
 		end
 	end

@@ -50,6 +50,10 @@ check("a house gets a gable", CL.Roof(12, 9, 8, 0, 1)[1][1] == "gable")
 check("a tower gets a crown", CL.Roof(40, 30, 150, 0, 1)[1][1] == "crown")
 check("no gable on a tower's upper part", CL.Roof(12, 9, 8, 5, 1)[1][1] == "cap")
 check("shop fronts: near the centre, on the ground, not on sheds", CL.Front(20, 12, 15, 0, 1) and not CL.Front(20, 12, 15, 0, CL.FRONTS + 1) and not CL.Front(20, 12, 60, 20, 1) and not CL.Front(20, 12, 5, 0, 1))
+check("the map's own tower makes room for the landmark", CL.Under("cn", 10, 10, 440) and not CL.Under("cn", 60, 0, 440) and not CL.Under("cn", 10, 0, 9))
+for n in pairs(CL.ROOM) do
+	check("a model for " .. n, #require("../src/shared/BaseUnits/Mesh_" .. n) >= 1)
+end
 print(("test_citylook: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("failures")
