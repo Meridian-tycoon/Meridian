@@ -63599,6 +63599,112 @@ return ST
       </Item>
       <Item class="ModuleScript" referent="123">
         <Properties>
+          <string name="Name">StreetLook</string>
+          <string name="Source"><![CDATA[-- Night look of the city streets (Mark 2026-12-22 "nice lighting!"): thin haze, stronger window glow, warmer contrast and a
+-- soft far blur. Roblox only and view only. The planet and every walk-in room keep their own light: the look is on only while
+-- the street view is open (workspace "StreetCity", set by enterStreets / leaveStreets) with the free street camera
+-- (Interior.Enter and BaseView.Enter switch the camera to Custom, their Exit switches it back to Scriptable).
+local SL = {}
+
+SL.BLOOM = { Intensity = 1.6, Size = 30, Threshold = 0.6 }
+SL.LIGHT = { GlobalShadows = true, EnvironmentDiffuseScale = 1, EnvironmentSpecularScale = 1 }
+
+-- Pure: should the look be on?
+function SL.Want(city, scriptable)
+	return city ~= nil and scriptable == true
+end
+
+-- Set props on obj and return the values it had the first time (known = the result of an earlier Swap): after the supermarket
+-- or the HQ, Interior.Exit puts the street's bloom back first, so reading the values again would lose the planet's own.
+function SL.Swap(obj, props, known)
+	local old = known or {}
+	for k, v in pairs(props) do
+		if known == nil then
+			old[k] = obj[k]
+		end
+		obj[k] = v
+	end
+	return old
+end
+
+-- Put old values back, but only where our value is still there: Interior sets its own bloom before the camera changes.
+function SL.Restore(obj, ours, old)
+	for k, v in pairs(ours) do
+		if type(v) ~= "number" and obj[k] == v or type(v) == "number" and math.abs(obj[k] - v) < 1e-3 then
+			obj[k] = old[k]
+		end
+	end
+end
+
+local on -- { fx = {instances}, bloom = effect } while the look is on
+local lightWas, bloomWas -- the planet's own values, read once
+
+function SL.Set(want)
+	if want == (on ~= nil) then
+		return
+	end
+	local L = game:GetService("Lighting")
+	if not want then
+		local c = on
+		on = nil
+		for _, o in ipairs(c.fx) do
+			o:Destroy()
+		end
+		SL.Restore(L, SL.LIGHT, lightWas)
+		if c.bloom and c.bloom.Parent then
+			SL.Restore(c.bloom, SL.BLOOM, bloomWas)
+		end
+		return
+	end
+	local function fx(class, props)
+		local o = Instance.new(class)
+		o.Name = "StreetLook"
+		for k, v in pairs(props) do
+			o[k] = v
+		end
+		o.Parent = L
+		return o
+	end
+	local bloom = L:FindFirstChildOfClass("BloomEffect")
+	lightWas = SL.Swap(L, SL.LIGHT, lightWas)
+	if bloom then
+		bloomWas = SL.Swap(bloom, SL.BLOOM, bloomWas)
+	end
+	on = {
+		bloom = bloom,
+		fx = {
+			fx("Atmosphere", { Density = 0.18, Offset = 0.1, Haze = 0.6, Glare = 0, Color = Color3.fromRGB(40, 45, 70), Decay = Color3.fromRGB(90, 60, 110) }),
+			fx("ColorCorrectionEffect", { Contrast = 0.2, Saturation = 0.25, TintColor = Color3.fromRGB(255, 245, 235) }),
+			fx("DepthOfFieldEffect", { FarIntensity = 0.25, FocusDistance = 120, InFocusRadius = 150, NearIntensity = 0 }),
+		},
+	}
+end
+
+-- Client, once.
+function SL.Start()
+	local function upd()
+		local cam = workspace.CurrentCamera
+		SL.Set(SL.Want(workspace:GetAttribute("StreetCity"), cam ~= nil and cam.CameraType == Enum.CameraType.Scriptable))
+	end
+	workspace:GetAttributeChangedSignal("StreetCity"):Connect(upd)
+	local con
+	local function hook()
+		if con then
+			con:Disconnect()
+		end
+		con = workspace.CurrentCamera and workspace.CurrentCamera:GetPropertyChangedSignal("CameraType"):Connect(upd)
+		upd()
+	end
+	workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(hook)
+	hook()
+end
+
+return SL
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="124">
+        <Properties>
           <string name="Name">Supermarket</string>
           <string name="Source"><![CDATA[-- Supermarket (web smkt: SM_TIER, SM_MK, SM_ADD, SM_JOB, SM_FX, SM_COLD, SM_PROD, smS, smAutoLay, smFxAdd, smFxSell, smFree, smGF, smSkFx,
 -- smParts, smMult, smWage, smHour, smFill).
@@ -64488,7 +64594,7 @@ return SM
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="124">
+      <Item class="ModuleScript" referent="125">
         <Properties>
           <string name="Name">Travel</string>
           <string name="Source"><![CDATA[-- Travel (web hasAirport, CARS, S.loc, cityOptions, startTrip, runTrip, landmass, kmBetween): you are in one city at a time and must be
@@ -65334,7 +65440,7 @@ return T
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="125">
+      <Item class="ModuleScript" referent="126">
         <Properties>
           <string name="Name">TravelUI</string>
           <string name="Source"><![CDATA[-- Travel app pieces kept out of Main.client.lua (lazily required): web rideOptions "🚗 Ride" tab and the full LUX list (luxHtml).
@@ -65403,7 +65509,7 @@ return U
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="126">
+      <Item class="ModuleScript" referent="127">
         <Properties>
           <string name="Name">Underground</string>
           <string name="Source"><![CDATA[-- Underground (web UGJ, GANGS, UG, ugTick, ugDo, ugAct, bribeCost) plus prison (arrest, jailed, bail, criminal record).
@@ -65779,7 +65885,7 @@ return UG
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="127">
+      <Item class="ModuleScript" referent="128">
         <Properties>
           <string name="Name">WWar</string>
           <string name="Source"><![CDATA[-- Shared wars across every Roblox server and the World War (wave 9). Web (index.html):
@@ -66426,7 +66532,7 @@ return WW
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="128">
+      <Item class="ModuleScript" referent="129">
         <Properties>
           <string name="Name">War</string>
           <string name="Source"><![CDATA[-- Conflicts between countries (web WARL, CF_EFF, warLvl, warMult, warCost, tension, warHour, warAct, WSUP/wsupSign/wsupDay).
@@ -67144,7 +67250,7 @@ return War
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="129">
+      <Item class="ModuleScript" referent="130">
         <Properties>
           <string name="Name">WarFund</string>
           <string name="Source"><![CDATA[-- Anonymous war funding, solo world (web WFCFG, wf, wfPair, wfStage, wfPt, wfActive, wfAtWar, wfSay, wfApply, wfBreak, wfHour,
@@ -68018,7 +68124,7 @@ return WF
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="130">
+      <Item class="ModuleScript" referent="131">
         <Properties>
           <string name="Name">Weekly</string>
           <string name="Source"><![CDATA[-- Shared weekly auction house and world-event leaderboard across every Roblox server (wave 10). Web systems (index.html):
@@ -68602,7 +68708,7 @@ return W
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="131">
+      <Item class="ModuleScript" referent="132">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- City events, industry events and business incidents (index.html simDay):
@@ -68713,7 +68819,7 @@ return World
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="132">
+      <Item class="ModuleScript" referent="133">
         <Properties>
           <string name="Name">WorldExtras</string>
           <string name="Source"><![CDATA[-- World extras (web GXCFG, dzHit/dzDay/dzMult/dzPrem, ssnIdx/ssnMult, ltScratch/ltBuy/ltDraw, spSeason/spMult, gxDay/gxMult/gxUpk/gxAct)
@@ -69378,7 +69484,7 @@ return GX
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="133">
+      <Item class="ModuleScript" referent="134">
         <Properties>
           <string name="Name">WorldMap</string>
           <string name="Source"><![CDATA[-- GENERATED from data/earth.jpg by roblox/tools/export_worldmap.py: 1 degree land mask.
@@ -69570,11 +69676,11 @@ return {
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="134">
+  <Item class="ServerScriptService" referent="135">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="135">
+    <Item class="Script" referent="136">
       <Properties>
         <string name="Name">Meridia</string>
         <token name="RunContext">0</token>
@@ -73446,7 +73552,7 @@ require(Shared:WaitForChild("ShopPins")).Roblox(states) -- other players' shop p
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="136">
+    <Item class="ModuleScript" referent="137">
       <Properties>
         <string name="Name">MeridiaMap</string>
         <string name="Source"><![CDATA[-- Real city streets from OpenFreeMap (the same vector tiles the web game's street view uses).
@@ -73991,15 +74097,15 @@ return MapTiles
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="137">
+  <Item class="StarterPlayer" referent="138">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="138">
+    <Item class="StarterPlayerScripts" referent="139">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="139">
+      <Item class="LocalScript" referent="140">
         <Properties>
           <string name="Name">MeridiaClient</string>
           <string name="Source"><![CDATA[-- Meridia client: the same layout as the web game (HUD, news ticker, city sheet,
@@ -80759,6 +80865,7 @@ local function leaveStreets()
 	dist = Config.GlobeRadius * 1.5
 	focusCity(i)
 end
+require(Shared:WaitForChild("StreetLook")).Start() -- night haze and window glow while the streets are open
 require(Shared:WaitForChild("ShopPos")).Enter = function(i) -- "📍 Place on map" from another city flies to its street view
 	if street and street.city ~= i then
 		leaveStreets()
@@ -81355,12 +81462,12 @@ end)
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="140">
+  <Item class="Workspace" referent="141">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>
     </Properties>
-    <Item class="Part" referent="141">
+    <Item class="Part" referent="142">
       <Properties>
         <string name="Name">Baseplate</string>
         <bool name="Anchored">true</bool>
@@ -81387,7 +81494,7 @@ end)
         </Vector3>
       </Properties>
     </Item>
-    <Item class="SpawnLocation" referent="142">
+    <Item class="SpawnLocation" referent="143">
       <Properties>
         <string name="Name">SpawnLocation</string>
         <bool name="Anchored">true</bool>
