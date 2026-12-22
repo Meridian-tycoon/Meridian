@@ -261,8 +261,18 @@ function L.Fixture(par, cf, f, d, t, fr, gname, promo)
 	end
 end
 
+-- a piece that Shared/RoomLook.lua swaps for its Blender model once that is ready
+local function swap(par, cf, name)
+	local m = Instance.new("Model")
+	m.Name = "Swap_" .. name
+	m:SetAttribute("At", cf)
+	m.Parent = par
+	return m
+end
+
 -- shopping trolley (web cartParts, handle toward -z)
 function L.Trolley(par, cf)
+	par = swap(par, cf, "trolley")
 	local M = "cbd5e1"
 	for _, ab in ipairs({ { -0.2, -0.3 }, { 0.2, -0.3 }, { -0.2, 0.3 }, { 0.2, 0.3 } }) do
 		bx(par, cf, 0.04, 0.1, 0.1, "111827", ab[1] + 0.02, 0, ab[2])
@@ -285,7 +295,8 @@ function L.Trolley(par, cf)
 end
 
 -- one checkout lane (web checkout): counter, green top, belt, scanner, card reader, screen, bagging area, numbered lane pole
-function L.Checkout(par, cf, n)
+function L.Checkout(room, cf, n)
+	local par = swap(room, cf, "check")
 	bx(par, cf, 0.6, 0.7, 1.6, "1e293b", 0, 0, 0)
 	bx(par, cf, 0.62, 0.1, 1.62, "16a34a", 0, 0.7, 0)
 	bx(par, cf, 0.64, 0.04, 1.64, "cbd5e1", 0, 0.8, 0, "m")
@@ -308,6 +319,7 @@ function L.Checkout(par, cf, n)
 	for _, a in ipairs({ -0.16, 0.14 }) do
 		bx(par, cf, 0.2, 0.24, 0.13, a < 0 and "f8fafc" or "16a34a", a, 0.73, 0.66)
 	end
+	par = room -- the numbered pole stays
 	cy(par, cf, 0.025, 1.65, "94a3b8", 0.28, 0.82, 0.74, "m")
 	bx(par, cf, 0.36, 0.36, 0.04, "14532d", 0.28, 2.47, 0.74)
 	sg(par, cf, { tostring(n) }, 0.32, 0.32, 0.28, 2.82, 0.765, 0, "16a34a", "ffffff", true)
@@ -358,9 +370,10 @@ function L.Room(m, origin, o)
 	bx(m, cf, 3, 0.01, 1.6, "1b5e20", 0, 0.003, hd - 1, "b")
 	-- potted plants in the corners and the flower stand by the door
 	for _, xz in ipairs({ { -hw + 0.6, hd - 0.6 }, { hw - 0.6, hd - 0.6 }, { -hw + 0.6, -hd + 0.6 }, { hw - 0.6, -hd + 0.6 } }) do
-		cy(m, cf, 0.22, 0.45, "8d6e63", xz[1], 0, xz[2])
+		local pm = swap(m, cf * CFrame.new(xz[1] * SC, 0, xz[2] * SC), "plant")
+		cy(pm, cf, 0.22, 0.45, "8d6e63", xz[1], 0, xz[2])
 		for i = 0, 6 do
-			sp(m, cf, 0.24, i % 2 == 1 and "2e7d32" or "43a047", xz[1] + 0.14 * math.cos(i), 0.75 + 0.1 * (i % 3), xz[2] + 0.14 * math.sin(i))
+			sp(pm, cf, 0.24, i % 2 == 1 and "2e7d32" or "43a047", xz[1] + 0.14 * math.cos(i), 0.75 + 0.1 * (i % 3), xz[2] + 0.14 * math.sin(i))
 		end
 	end
 	do
