@@ -5,6 +5,7 @@
     python3 roblox/tools/blender/export_units.py            # all four units
     python3 roblox/tools/blender/export_units.py tank jet   # some of them
     python3 roblox/tools/blender/export_units.py city       # the street view (build_city.py, Roblox only)
+    python3 roblox/tools/blender/export_units.py rooms      # the walk-in rooms (build_rooms.py, Roblox only)
     python3 roblox/tools/blender/export_units.py base       # everything on the military base (build_base.py, Roblox only)
 
 Web:    data/mil/<unit>.glb, one mesh per material (parts/military-units.js loads them).
@@ -29,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 import build_base  # noqa: E402  (adds the buildings to B.UNITS)
 import build_city  # noqa: E402  (the same for the city streets)
+import build_rooms  # noqa: E402  (and for the walk-in rooms)
 import build_units as B  # noqa: E402
 import bpy  # noqa: E402
 from mathutils import Matrix  # noqa: E402
@@ -59,6 +61,12 @@ CITY_PIECES = {
     "Accent": {"name": "Accent"},
     "Lit": {"name": "Lit", "neon": True},
     "GlowRed": {"name": "GlowRed", "neon": True},
+}
+# the walk-in rooms: screens and lamps glow, water shines
+ROOM_PIECES = {
+    "Lit": {"name": "Lit", "neon": True},
+    "Screen": {"name": "Screen", "neon": True},
+    "Water": {"name": "Glass", "shine": 0.2},
 }
 MAXB64 = 180000  # a Roblox script source may hold 200,000 characters
 
@@ -168,10 +176,10 @@ def lua(unit, ps):
 
 def main(units):
     base = os.path.join(ROOT, "roblox", "src", "shared", "BaseUnits")
-    todo = [k for kit, all_ in ((build_base.BASE, "base"), (build_city.CITY, "city")) for k in kit if all_ in units or k in units]
+    todo = [k for kit, all_ in ((build_base.BASE, "base"), (build_city.CITY, "city"), (build_rooms.ROOMS, "rooms")) for k in kit if all_ in units or k in units]
     for k in todo:
         B.build(k)
-        ps = pieces(Matrix.Identity(4), CITY_PIECES if k in build_city.CITY else BASE_PIECES, k)
+        ps = pieces(Matrix.Identity(4), ROOM_PIECES if k in build_rooms.ROOMS else CITY_PIECES if k in build_city.CITY else BASE_PIECES, k)
         s, tris = lua(k, ps)
         with open(os.path.join(base, "Mesh_%s.lua" % k), "w") as h:
             h.write(s)

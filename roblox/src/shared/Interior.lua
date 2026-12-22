@@ -347,6 +347,15 @@ function I.Enter(key, s)
 	cam.CameraType = Enum.CameraType.Custom
 	cam.CameraSubject = hum
 	controls(true)
+	if not base().Low(s) then -- the Blender furniture, vehicles and people (Shared/RoomLook.lua)
+		task.spawn(function()
+			local city = key == "lc" and require(script.Parent:WaitForChild("GameData")).Cities[I.lcCity]
+			local ok, e = pcall(require(script.Parent:WaitForChild("RoomLook")).Dress, key, model, ORIGIN, s, city and city.name)
+			if not ok then
+				warn("Room detail unavailable: " .. tostring(e)) -- the simple room stays
+			end
+		end)
+	end
 	return true
 end
 
@@ -394,6 +403,7 @@ function I.Exit()
 	end
 	plr.CameraMaxZoomDistance, plr.CameraMinZoomDistance = c.zoom[1], c.zoom[2]
 	c.model:Destroy()
+	require(script.Parent:WaitForChild("RoomLook")).Strip()
 	workspace.CurrentCamera.CameraType = Enum.CameraType.Scriptable
 	controls(false)
 end

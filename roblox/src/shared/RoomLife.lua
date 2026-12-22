@@ -121,6 +121,7 @@ function R.Start(model, origin, level)
 		route(w)
 		table.insert(crew, w)
 	end
+	R.crew = { origin = origin, folder = folder, list = crew }
 	-- the manager waits by the staff office door
 	do
 		local m = { list = {}, x = HW - 7.5, z = ZEND - 11.5, yaw = -math.pi / 2 }
@@ -130,6 +131,7 @@ function R.Start(model, origin, level)
 			e.p.CFrame = base * e.o
 			e.p.Parent = folder
 		end
+		R.crew.boss = { list = m.list, base = base }
 	end
 
 	local parts, cfs = {}, {}
@@ -211,6 +213,55 @@ function R.Start(model, origin, level)
 		workspace:BulkMoveTo(parts, cfs, Enum.BulkMoveMode.FireCFrameChanged)
 	end)
 	return folder
+end
+
+-- Swaps the box people and forklifts for the Blender ones (RoomLook). kit = unit -> templates of UnitMesh, tune(parts) sets the
+-- lamp colours. The walkers keep their two box legs, which swing.
+function R.Swap(kit, tune)
+	local c = R.crew
+	if not (c and c.folder.Parent) then
+		return
+	end
+	local function add(list, unit, k, o)
+		for _, t in ipairs(kit[unit]) do
+			local p = t.part:Clone()
+			p.Size *= k
+			p.CastShadow = false
+			p.Parent = c.folder
+			tune({ p })
+			table.insert(list, { p = p, o = o * CFrame.new(t.mid * k) })
+		end
+	end
+	local function drop(list, keep)
+		for i, e in ipairs(list) do
+			if i > keep then
+				e.p:Destroy()
+			end
+		end
+	end
+	for _, w in ipairs(c.list) do
+		local list = {}
+		if w.fork then
+			drop(w.list, 0)
+			add(list, "r_fork", 0.87, CFrame.identity)
+			add(list, "r_driver", 0.9, CFrame.new(0, 0.37 * SC, 0.2 * SC))
+		else
+			drop(w.list, 2)
+			for i = 1, 2 do
+				list[i] = w.list[i]
+				list[i].p.Color = Color3.fromHex("38424f")
+			end
+			add(list, "r_crew", 1, CFrame.identity)
+			w.legs = { list[1], list[2] }
+		end
+		w.list = list
+	end
+	local list = {}
+	drop(c.boss.list, 0)
+	add(list, "r_staff", 1, CFrame.Angles(0, math.pi, 0))
+	for _, e in ipairs(list) do
+		e.p.CFrame = c.boss.base * e.o
+	end
 end
 
 return R
