@@ -11,7 +11,7 @@ local SC = 3.5 -- studs per metre in the rooms
 RL.ROOMS = {
 	hq = {
 		{ hide = { { -30, 2, -30, 30, 22, -21.5 } }, put = { { "r_sky", 0, 1.8, -6.2, 0 }, { "r_win", 0, 0, -6, 0 }, { "r_win", 0, 3.4, -6, 0 } } },
-		{ put = { { "r_floor", 0, 0, 0, 0 }, { "r_floor", 0.85, 3.4, 0, 0, false, Vector3.new(0.894, 1, 1) } } },
+		{ put = { { "r_floor", 0, 0, 0, 0 }, { "r_floor", 0.85, 3.4, 0, 0, false, { 0.894, 1, 1 } } } },
 		{ hide = { { -20, 11.05, -11, 20, 11.15, -10 }, { -20, 11.05, 5, 20, 11.15, 6 }, { -20, 22.8, -11, 20, 23.2, -10 }, { -20, 22.8, 5, 20, 23.2, 6 } }, put = { { "r_ceil", 0, 3.18, 0, 0 }, { "r_ceil", 0, 6.6, 0, 0 } } },
 		{ hide = { { -4, 0, -13, 4, 5.5, -9 }, { 13, 12.05, -15.6, 22, 16, -12.5 } }, put = { { "r_desk", 0, 0, -3.2, 0 }, { "r_desk", 5, 3.42, -4.1, 0 } } },
 		{ hide = { { 16, 12.05, -19.2, 19, 17, -17.5 } }, put = { { "r_chair", 0, 0, -4.05, 0 }, { "r_chair", 5, 3.42, -4.95, 0 } } },
@@ -217,7 +217,7 @@ function RL.Dress(key, model, origin, s, city)
 			end
 			for _, q in ipairs(step.put) do
 				local at = CFrame.new(origin + Vector3.new(q[2], q[3], q[4]) * SC) * CFrame.Angles(0, math.rad(q[5]), 0)
-				for _, p in ipairs(tune(UM.Stretch(kit[q[1]], at, q[7] or Vector3.one, model))) do
+				for _, p in ipairs(tune(UM.Stretch(kit[q[1]], at, q[7] and Vector3.new(table.unpack(q[7])) or Vector3.one, model))) do
 					p.CastShadow = false
 				end
 				if q[6] then
