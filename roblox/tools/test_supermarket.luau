@@ -422,6 +422,16 @@ do
 	check("list buy finds a spot", okl and SM.Fits(ot, ot.lay[#ot.lay]))
 end
 
+-- corrupt tier: SM.S clamps it so the hourly tick does not crash
+do
+	for _, bad in ipairs({ "nil", 0, 99, "x" }) do
+		local s = store()
+		local t = SM.S(s, ci)
+		t.tier = bad ~= "nil" and bad or nil
+		local ok, e = pcall(SM.Hour, s, {})
+		check("bad tier " .. tostring(bad) .. ": hour ok", ok and t.tier >= 1 and t.tier <= #SM.TIER, e)
+	end
+end
 print(("supermarket: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")
