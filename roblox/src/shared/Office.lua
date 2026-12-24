@@ -621,9 +621,10 @@ function Off.BaseTick(s, log)
 		return
 	end
 	local now = os.time()
-	for k, b in pairs(m.b) do
-		if b.to and now >= b.to then
-			b.lv, b.to = (b.lv or 0) + 1, nil
+	for k, b in pairs(type(m.b) == "table" and m.b or {}) do
+		-- skip unknown building kinds or corrupt (non-table) entries instead of crashing the tick
+		if type(b) == "table" and Off.MB.b[k] and tonumber(b.to) and now >= b.to then
+			b.lv, b.to = (tonumber(b.lv) or 0) + 1, nil
 			table.insert(log, ("Base: %s reached level %d"):format(Off.MB.b[k].n, b.lv))
 		end
 	end

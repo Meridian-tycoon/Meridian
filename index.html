@@ -676,7 +676,11 @@ const slotKey=n=>n===1?BASEKEY:BASEKEY+"-s"+n; // slot 1 is the original save
 let SLOT=1;try{SLOT=+localStorage.getItem(SLOTKEY)||1}catch(e){}
 const KEY=slotKey(SLOT);
 let S={cash:1500,day:1,own:{},events:{},log:[],hist:[],goals:[],mgr:{},speed:1,debt:0,rivals:null,last:Date.now(),earned:0}; // own[cityId][bizKey]=level
-let FRESHGAME=true;try{const raw=lsGet(KEY);if(raw){FRESHGAME=false;S=Object.assign(S,JSON.parse(raw));if(S.tut==null)S.tut=9}}catch(e){}
+let FRESHGAME=true,BADSAVE=null;{let bad=false;try{const raw=lsGet(KEY);if(raw){FRESHGAME=false;const o=JSON.parse(raw);if(!o||typeof o!=="object")throw 0;S=Object.assign(S,o);if(S.tut==null)S.tut=9}else if(raw===null&&localStorage.getItem(KEY))throw 0}catch(e){bad=true}
+/* an unreadable save used to be silently replaced by a fresh game: keep the raw text under a timestamped backup key and tell the player */
+if(bad){FRESHGAME=true;let st=null;try{st=localStorage.getItem(KEY)}catch(e){}
+  if(st){BADSAVE=KEY+"-bad-"+Date.now();try{localStorage.setItem(BADSAVE,st)}catch(e){BADSAVE=""}
+    setTimeout(()=>{try{toast(BADSAVE?"Your save could not be read, so a new game started. The old save is kept as backup \""+BADSAVE+"\".":"Your save could not be read (storage full, no backup made), so a new game started.")}catch(e){}},2500)}}}
 S.aline=false;S.alNoBuy=true;   // Auto-line removed (Mark, 2026-10-30): always off; trips already on the road finish and park
 if(FRESHGAME)S.alNoBuy=true;   // new players: Auto-line only moves their own stock until they turn market buying on (Mark, 2026-10-30)
 if(FRESHGAME)S.pickStart=1; // new game: choose a starting city before playing (kept in the save so a reload mid-choice asks again; old saves never have it)
@@ -5717,6 +5721,8 @@ function applyCard(){const b=B(),s=creditScore();b.inq.push(Date.now());
   b.card={lim,bal:0,stmt:0,due:Date.now()+24*DAYMS,paidStmt:true,rate:cardRate(s)};b.first=b.first||Date.now();toast(`Card approved: ${fmt(lim)} limit`);logBank(`Credit card approved with a ${fmt(lim)} limit`)}
 function logBank(m){S.log.unshift("Bank: "+m);S.log=S.log.slice(0,3)}
 /* card covers any shortfall automatically, like overdraft protection */
+/* cash advance: a quarter of the limit, but the amount plus its 5% fee never pushes the balance past the limit */
+const cardAdvV=c=>Math.max(0,Math.min(Math.floor((c.lim-c.bal)/1.05),Math.round(c.lim/4)));
 function cardCover(){const c=B().card;if(!c||S.cash>=0)return;const d=Math.min(-S.cash,c.lim-c.bal);if(d>0){c.bal+=d;S.cash+=d}}
 function bankHour(quiet){const b=B();
   const cut=ofCfoCut();for(const l of b.loans){if(cut<1)try{ofSav("cfo",l.bal*l.rate*(1-cut))}catch(e){}l.bal*=1+l.rate*cut;const due=Math.min(l.pay,l.bal);
@@ -5744,7 +5750,7 @@ function bankHtml(){const b=B(),s=creditScore(),[band,col]=scoreBand(s),f=credit
   h+=`<div class="sec">Credit card</div><div class="list">`;
   if(b.card){const c=b.card;h+=`<div class="row"><div class="n">Meridian Card <b style="font-family:var(--mono)">${fmt(c.bal)}</b> / ${fmt(c.lim)}</div>
     <div class="d">${(c.rate*100).toFixed(2)}%/hr interest on unpaid statement balances. Statement ${fmt(c.stmt)} · min due ${fmt(Math.min(c.bal,Math.max(25,c.bal*.03)))} in ${fmtDur(c.due-Date.now())}. Covers you automatically if your cash goes negative. Keep it under 30% for your score.</div>
-    <span style="display:flex;gap:6px;grid-row:1/3;grid-column:2;flex-direction:column"><button class="buy" data-bank="cardall" data-fixed="1" ${!c.bal||S.cash<=0?"disabled":""}>Pay ${fmt(Math.min(c.bal,Math.max(0,S.cash)))}</button><button class="buy up" data-bank="adv" data-fixed="1" ${c.lim-c.bal<100?"disabled":""}>Cash advance ${fmt(Math.min(c.lim-c.bal,Math.round(c.lim/4)))}</button></span></div>`}
+    <span style="display:flex;gap:6px;grid-row:1/3;grid-column:2;flex-direction:column"><button class="buy" data-bank="cardall" data-fixed="1" ${!c.bal||S.cash<=0?"disabled":""}>Pay ${fmt(Math.min(c.bal,Math.max(0,S.cash)))}</button><button class="buy up" data-bank="adv" data-fixed="1" ${cardAdvV(c)<100?"disabled":""}>Cash advance ${fmt(cardAdvV(c))}</button></span></div>`}
   else h+=`<div class="row"><div class="n">Meridian Card</div><div class="d">Needs a 520+ score. Limit depends on your income and score. Applying is a hard inquiry.</div><button class="buy" data-bank="card" data-fixed="1">Apply</button></div>`;
   h+=`</div><div class="sec">Loans · payments ${fmt(bankPayHr())}/hr, taken automatically</div><div class="list">`;
   for(const l of b.loans)h+=`<div class="row"><div class="n">${LOANT[l.type].n} <b style="font-family:var(--mono)">${fmt(l.bal)}</b>${l.coll?'<span class="tag bust">COLLECTIONS</span>':l.miss?'<span class="tag bust">LATE</span>':""}</div>
@@ -5760,7 +5766,7 @@ function bankHtml(){const b=B(),s=creditScore(),[band,col]=scoreBand(s),f=credit
   return h+`</div><p class="d" style="color:var(--muted);font-size:12px;margin:6px 0">Miss 3 payments in a row and a loan goes to collections: 1.5× the rate, a 10% penalty and a big score hit. Every application is a hard inquiry. Debt history sticks: each loan you pay off cuts future loan rates 5% (up to 25%), each one sent to collections raises them 20% (up to 60%).</p>`}
 sheet.addEventListener("click",e=>{const b=e.target.closest("[data-bank]");if(!b)return;const a=b.dataset.bank;
   if(a==="card")applyCard();else if(a==="loan")applyLoan(b.dataset.t,+b.dataset.a,bankTerm(b.dataset.t));else if(a==="term"){const k=b.dataset.t,i=+b.dataset.i;if(LOANT[k]&&i>=0&&i<3){const bk=B();(bk.terms=bk.terms||{})[k]=i}}else if(a==="payall")repayLoan(+b.dataset.id,true);
-  else if(a==="cardall")payCard(true);else if(a==="adv"){const c=B().card,v=Math.min(c.lim-c.bal,Math.round(c.lim/4));c.bal+=v*1.05;S.cash+=v;c.paidStmt=false;toast(`Cash advance ${fmt(v)} (5% fee)`)}
+  else if(a==="cardall")payCard(true);else if(a==="adv"){const c=B().card,v=cardAdvV(c);if(v<100){toast("Not enough credit left");return}c.bal=Math.min(c.lim,c.bal+v*1.05);S.cash+=v;c.paidStmt=false;toast(`Cash advance ${fmt(v)} (5% fee)`)}
   S.debt=bankDebt();save();hud();renderSheet()});
 /* ---------- bank ownership (phase 1): found & run your own bank. S.ob = owned bank, S.bank = personal banking ---------- */
 const BANKCFG={unlockNW:15e6,license:8e6,minCapital:2e6,monthMs:15*60000,maxCatchup:24,histKeep:36,sampleCap:200,baseRate:.04,phKeep:24,atR:[.4,.5,.6,.75], // phase 7: payment-history dots kept per customer; auto-track ratios
@@ -6509,20 +6515,22 @@ function ugTick(){const u=UG(),now=Date.now(),h=(now-u.t)/DAYMS;u.t=now;
   if(u.gang&&u.gang.own){let inc=0;for(const id in u.turf){const c=CITIES[id];inc+=40*c.size*COL(c)*u.turf[id]}const v=inc*h;S.cash+=v;u.earned+=v;u.heat=Math.min(100,u.heat+h*Object.keys(u.turf).length*.8);
     if(Math.random()<h*.08&&Object.keys(u.turf).length){const ids=Object.keys(u.turf),id=ids[Math.floor(Math.random()*ids.length)],enemy=GANGS[Math.floor(Math.random()*GANGS.length)][0];
       if(Math.random()<u.gang.m/(u.gang.m+8)){u.rep+=3;ugLog(`Your crew fought off ${enemy} in ${CITIES[id].name}`)}else{delete u.turf[id];u.gang.m=Math.max(1,u.gang.m-2);ugLog(`${enemy} took your turf in ${CITIES[id].name}`)}}}}
+/* heat right now (after decay since the last tick), for the heat bar and colour */
+const ugHeatNow=u=>Math.max(0,u.heat-(Date.now()-(u.t||Date.now()))/DAYMS*50);
 function ugLog(m){S.log.unshift("Underground: "+m);S.log=S.log.slice(0,3)}
 const ugCity=()=>CITIES[(S.loc||{city:0}).city];
 /* gang cover: being in a crew lowers heat and raises odds; bigger crews a bit more (capped) */
 function ugCover(){const g=UG().gang;if(!g)return{ok:0,heat:1};const m=g.m||1;return{ok:Math.min(.15,.08+m*.005),heat:Math.max(.6,.77-m*.005)}}
 const ugOk=j=>Math.min(.95,j.ok+ugCover().ok),ugHeat=j=>j.heat*ugCover().heat;
 const ugPay=j=>Math.round(j.p*COL(ugCity())*(1+UG().rep*.01)*(UG().gang&&j.gang?1+UG().gang.m*.03:1));
-function ugDo(k){const u=UG(),j=UGJ.find(x=>x.k===k),c=ugCity(),now=Date.now();if(jailed()){toast("Not from prison");return}
+function ugDo(k){if(jailed()){toast("Not from prison");return}ugTick();const u=UG(),j=UGJ.find(x=>x.k===k),c=ugCity(),now=Date.now(); /* ugTick first: the arrest roll uses heat after decay, not the last 10-s tick */
   if(!devGod()&&(u.cd[k]||0)>now)return;if(j.rep&&u.rep<j.rep){toast(`Needs ${j.rep} street rep`);return}if(j.gang&&(!u.gang||u.gang.m<j.gang)){toast(j.gang>1?`Needs a gang with ${j.gang}+ members`:"Join or start a gang first");return}
   u.cd[k]=devGod()?0:now+j.cd*1000;const pol=[.7,1,1.4][law(c,"police")??1];
   const caught=Math.random()<(u.heat/100)*.5*pol;
   if(caught||Math.random()>ugOk(j)){u.heat=Math.min(100,u.heat+ugHeat(j)*1.5);if(arrest(j.reason,j.sev,c)){u.rep=Math.max(0,u.rep-3);return}toast("It went wrong. You got away, barely.");return}
   const v=ugPay(j);S.cash+=v;u.earned+=v;u.heat=Math.min(100,u.heat+ugHeat(j));u.rep+=1;toast(`+${fmt(v)} · heat ${Math.round(u.heat)}%`);vib&&vib(15)}
 const bribeCost=()=>Math.round(800*COL(ugCity())*(1+UG().heat/20));
-function ugAct(a,x){const u=UG(),c=ugCity();
+function ugAct(a,x){if(jailed()){toast("Not from prison");return}ugTick();const u=UG(),c=ugCity(); /* current heat (after decay) for the bribe check and cost */
   if(a==="bribe"){const p=bribeCost();if(S.cash<p||u.heat<1)return;S.cash-=p;if(Math.random()<.85){u.heat=Math.max(0,u.heat-35);toast("The detective looks the other way")}else{toast("The cop was wired!");arrest("bribing a police officer",18,c)}}
   else if(a==="join"){u.gang={n:GANGS[+x][0],col:GANGS[+x][1],m:4,own:false};u.rep+=2;toast(`You're with ${u.gang.n} now`)}
   else if(a==="found"){const p=50000;if(S.cash<p)return;S.cash-=p;u.gang={n:"Your crew",col:"#0f766e",m:3,own:true};toast("You started your own gang")}
@@ -6533,8 +6541,8 @@ function ugAct(a,x){const u=UG(),c=ugCity();
 function ugHeatTxt(u){const t=d=>{const s=Math.ceil(Math.max(0,d)/50*DAYMS/1000),m=Math.floor(s/60);return (m>=60?Math.floor(m/60)+"h ":"")+(m%60)+"m "+String(s%60).padStart(2,"0")+"s"},h=Math.max(0,u.heat-(Date.now()-(u.t||Date.now()))/DAYMS*50);if(h<.5)return"Heat 0% · all clear";
   let s=`Heat ${Math.round(h)}% · clear in ${t(h)}`;if(h>66)s+=` · high arrest risk drops in ${t(h-66)}`;else if(h>33)s+=` · arrest risk eases in ${t(h-33)}`;
   return s+" · the higher it is, the likelier an arrest"}
-function ugApp(){const u=UG(),c=ugCity(),now=Date.now(),hc=u.heat>66?"#ef4444":u.heat>33?"#f59e0b":"#22c55e";
-  let h=`<div class="ph-sub">${c.name} · street rep ${u.rep}</div><div style="height:8px;background:#ffffff22;border-radius:4px;overflow:hidden;margin:6px 0 2px"><div id="ugbar" style="height:100%;width:${u.heat}%;background:${hc}"></div></div><div class="ph-sub" id="ugheat">${ugHeatTxt(u)}</div>`;
+function ugApp(){const u=UG(),c=ugCity(),now=Date.now(),hn=ugHeatNow(u),hc=hn>66?"#ef4444":hn>33?"#f59e0b":"#22c55e";
+  let h=`<div class="ph-sub">${c.name} · street rep ${u.rep}</div><div style="height:8px;background:#ffffff22;border-radius:4px;overflow:hidden;margin:6px 0 2px"><div id="ugbar" style="height:100%;width:${hn}%;background:${hc}"></div></div><div class="ph-sub" id="ugheat">${ugHeatTxt(u)}</div>`;
   if(u.gang){const cv=ugCover();h+=`<div class="ph-sub" style="color:#22c55e">Gang cover: −${Math.round((1-cv.heat)*100)}% heat, +${Math.round(cv.ok*100)}% success</div>`}
   h+=`<div class="ph-list" style="margin-top:8px">`;for(const j of UGJ){const cd=Math.max(0,(u.cd[j.k]||0)-now),lock=(j.rep&&u.rep<j.rep)||(j.gang&&(!u.gang||u.gang.m<j.gang));
     h+=`<div><b>${j.n}</b> <span style="float:right;font-family:var(--mono)">~${fmt(ugPay(j))}</span><small style="display:block">${j.d} ${Math.round(ugOk(j)*100)}% odds · +${Math.round(ugHeat(j)*10)/10}% heat${j.rep?` · ${j.rep} rep`:""}</small>
@@ -6550,7 +6558,7 @@ function ugApp(){const u=UG(),c=ugCity(),now=Date.now(),hc=u.heat>66?"#ef4444":u
   return h+`<p class="ph-sub" style="margin-top:8px">Every arrest goes on your record and can mean prison time.</p>`}
 /* live-update the Underground app in place (no re-render, so scrolling never jumps) */
 every(1000,()=>{if(!PH.open||PH.app!=="ug")return;const u=UG(),now=Date.now(),el=PH.el;
-  const bar=el.querySelector("#ugbar");if(bar){bar.style.width=u.heat+"%";bar.style.background=u.heat>66?"#ef4444":u.heat>33?"#f59e0b":"#22c55e"}
+  const bar=el.querySelector("#ugbar");if(bar){const hn=ugHeatNow(u);bar.style.width=hn+"%";bar.style.background=hn>66?"#ef4444":hn>33?"#f59e0b":"#22c55e"}
   const ht=el.querySelector("#ugheat");if(ht)ht.textContent=ugHeatTxt(u);
   el.querySelectorAll('[data-ph="ug"]').forEach(b=>{const j=UGJ.find(x=>x.k===b.dataset.k),cd=Math.max(0,(u.cd[j.k]||0)-now),lock=(j.rep&&u.rep<j.rep)||(j.gang&&(!u.gang||u.gang.m<j.gang));
     const t=cd?"Lie low "+Math.ceil(cd/1000)+"s":lock?"Locked":"Do it";if(b.textContent!==t)b.textContent=t;b.disabled=!!(cd||lock)})});

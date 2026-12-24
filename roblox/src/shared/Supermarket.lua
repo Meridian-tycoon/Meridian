@@ -122,7 +122,7 @@ function SM.S(s, ci)
 	s.smkt = s.smkt or {}
 	local k = tostring(ci)
 	local t = s.smkt[k]
-	if not t then
+	if type(t) ~= "table" then
 		local ls = {}
 		for i = 1, 12 do
 			if Data.Goods[SM.G[i]] then
@@ -132,6 +132,9 @@ function SM.S(s, ci)
 		t = { tier = 1, mk = 3, ls = ls, sh = {}, st = { cash = 2, stock = 1, sec = 0, mgr = 0 }, add = {}, ab = {}, loy = false, mem = 0, sb = false, pu = 0, pcd = 0, war = 0, wcd = 0, rv = SM.Rival(ci).base, rep = {}, keep = {} }
 		s.smkt[k] = t
 	end
+	-- a missing/corrupt tier would crash every SM.TIER[t.tier] lookup (hourly tick): clamp to a valid tier
+	local tn = math.floor(tonumber(t.tier) or 1)
+	t.tier = math.clamp(tn == tn and tn or 1, 1, #SM.TIER)
 	-- web smS: keep-at targets (t.keep), the daily auto-buy limit (t.cap, SM_CAP0 × PRICE) and today's spend (t.abd)
 	if type(t.keep) ~= "table" then
 		-- old Roblox stores refilled every good to the full shelf: keep that as "keep all at max" (web kmax)

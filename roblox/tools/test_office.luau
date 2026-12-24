@@ -290,6 +290,15 @@ do
 	check("bigmove: Leader name without the crown", s.pol.notes[1].t == "Leader of France: z", s.pol.notes[1].t)
 	Stubs.Bazaar = nil
 end
+-- BaseTick: unknown or corrupt building entries are skipped, real builds still finish
+do
+	local k0 = next(Off.MB.b)
+	local s = { mbase = { b = { zzz = { to = 1 }, bad = 5, [k0] = { lv = 1, to = 1 } } } }
+	local lg = {}
+	local ok, e = pcall(Off.BaseTick, s, lg)
+	check("basetick: no crash on bad entries", ok, e)
+	check("basetick: real build finished", s.mbase.b[k0].lv == 2 and s.mbase.b[k0].to == nil and #lg == 1, #lg)
+end
 print(("office: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("office tests failed")
