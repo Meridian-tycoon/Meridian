@@ -184,6 +184,17 @@ do
 	UG.Arrest(s2, "x", 5, c, true)
 	check("short sentence keeps the job, one line", s2.job ~= nil and #s2.log == 1)
 end
+-- 6. UG.Act catches heat/jail up first (web ugTick in ugAct, PR #1094)
+do
+	local s = { cash = 1e6, shops = {}, ug = { heat = 80, rep = 0, cd = {}, turf = {}, t = clock - 3600, earned = 0 }, jail = { ["until"] = clock - 10, city = "x", reason = "x", bail = 1, lawyer = 0 } }
+	local ok = UG.Act(s, "bail")
+	check("act cools heat to now", math.abs(s.ug.heat - 30) < 0.01 and s.ug.t == clock, s.ug.heat)
+	check("act releases a served sentence first", ok == false and s.jail == nil)
+	check("release line queued for next tick", s.ug.pend and s.ug.pend[1]:find("served") ~= nil)
+	local log = {}
+	UG.Tick(s, log)
+	check("queued line comes out once", #log == 1 and s.ug.pend == nil)
+end
 print(("underground: %d passed, %d failed"):format(pass, fail))
 if fail > 0 then
 	error("tests failed")

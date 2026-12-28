@@ -114,6 +114,12 @@ function UG.Tick(s, log)
 	if not u then
 		return
 	end
+	if u.pend then -- lines from a catch-up step run inside UG.Act
+		for _, l in ipairs(u.pend) do
+			table.insert(log, l)
+		end
+		u.pend = nil
+	end
 	local now = os.time()
 	local h = (now - (u.t or now)) / 3600
 	u.t = now
@@ -233,6 +239,12 @@ end
 
 function UG.Act(s, a, x, isDev)
 	local u, c = UG.S(s), UG.City(s)
+	-- web ugTick at the start of ugAct (PR #1094): bring heat, turf and jail up to now so the arrest roll uses fresh heat
+	local pend = {}
+	UG.Tick(s, pend)
+	if #pend > 0 then
+		u.pend = pend
+	end
 	local now = os.time()
 	if a == "bail" or a == "lawyer" then
 		if not UG.Jailed(s) then
