@@ -440,6 +440,8 @@ end
 require(Shared:WaitForChild("Sites")).Install(handlers) -- shop, land and logistics-center handlers (Shared/Sites.lua)
 require(Shared:WaitForChild("ProdDash")).Install(handlers) -- Land tab production dashboard bulk actions
 require(Shared:WaitForChild("DevKit")).Install(handlers, { isDev = function(p) return Economy.IsDev(p) end }) -- dev test kit (Studio checks)
+local DevTog = require(Shared:WaitForChild("DevToggles"))
+DevTog.Install(handlers, { isDev = function(p) return Economy.IsDev(p) end }) -- dev status switches (Saves tab)
 require(Shared:WaitForChild("Death")).Install(handlers, { newState = newState, save = save, isDev = function(p) return Economy.IsDev(p) end })
 -- sound settings: m = sound effects off, mu = music off
 function handlers.snd(player, s, k)
@@ -1342,7 +1344,7 @@ task.spawn(function()
 			if type(s.dead) == "table" then
 				continue -- GAME OVER: the game stands still (web every(1000) returns on S.dead)
 			end
-			local changed = false
+			local changed = DevTog.Tick(s)
 			if s.air and #(s.air.pl or {}) > 0 and Airline.Tick(s, Economy.IsDev(player)) ~= 0 then
 				changed = true
 			end
@@ -1659,27 +1661,18 @@ function handlers.devstart(player, s)
 	if not Economy.IsDev(player) then
 		return false, "Developer only"
 	end
-	-- the exchange only if no one else owns it (atomic claim; never taken from a different current owner)
-	local nyse = NYSE.claim(player.UserId)
+	-- Mark 2026-12-29: a clean save with no grants; powers are switched on from the Saves tab (DevToggles)
+	if NYSE.owner == player.UserId then
+		NYSE.release(player.UserId)
+	end
 	for k in pairs(s) do
 		s[k] = nil
 	end
 	for k, v in pairs(newState()) do
 		s[k] = v
 	end
-	s.cash = 500e9
-	local p = Office.P(s)
-	p.r, p.c, p.since, p.appr = #Office.O, "Canada", os.time(), 80
-	local g = Gov.G(s, "Canada")
-	g.ctrl, g.polCtrl = true, true
-	s.wcl = { at = os.time() }
-	if nyse == "ok" then
-		s.exch = { name = "Meridia Stock Exchange", at = os.time(), mgr = 1, cap = 0, tot = 0 }
-	end
-	s.devp = true -- web dev powers: government immunity, 100% approval
 	task.spawn(save, player)
-	return true, "Fresh start: $500B, Leader of Canada, World Council Leader"
-		.. (nyse == "ok" and ", stock exchange owner" or nyse == "other" and " (the stock exchange belongs to another player)" or " (the stock exchange couldn't be reached: buy it in its city later)")
+	return true, "Save wiped: fresh start with no extras. Turn on dev switches below."
 end
 function handlers.council(player, s, a, k, v)
 	return Council.Act(s, a, k, v)
