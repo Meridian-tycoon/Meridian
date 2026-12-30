@@ -2580,7 +2580,7 @@ local function importBox(parent)
 		return
 	end
 	local dr = buttonRow(parent, 23)
-	pill(dr, "🧨 Wipe and dev start ($500B, Canada leader)", "ghost", function()
+	pill(dr, "🧨 Wipe save and dev start (no extras)", "ghost", function()
 		if devWipeArm and os.clock() - devWipeArm < 5 then
 			devWipeArm = nil
 			act("devstart")
@@ -2589,6 +2589,7 @@ local function importBox(parent)
 			showToast("Tap again within 5 s to wipe this Roblox save")
 		end
 	end)
+	require(Shared:WaitForChild("DevToggles")).UI(parent, 23, { state = state, act = act, pill = pill, buttonRow = buttonRow, text = text, T = T, SANS = SANS })
 	text(parent, "Developer: or paste an MRB1 code from the web Dev tab.", 12, T.muted, SANS, 23)
 	local box = corner(make("TextBox", {
 		Text = "",
