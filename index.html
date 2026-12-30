@@ -1076,7 +1076,7 @@ function drawNow(){applyView();syncCam();const z=MM.getZoom();
     ctx.beginPath();ctx.arc(px,py,7,0,7);ctx.fillStyle="#be185d";ctx.fill();ctx.lineWidth=2;ctx.strokeStyle="#fff";ctx.stroke();
     ctx.fillStyle="#fff";ctx.font="700 8px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(tp&&S.trip.mode==="plane"?"✈":"YOU".slice(0,1),px,py+.5);ctx.textAlign="start"}}
   // cities on the near side only
-  ctx.textBaseline="middle";
+  ctx.textBaseline="middle";const _lb=[];   // drawn label boxes, so close cities (Ottawa/Montréal) don't print on top of each other
   for(const c of CITIES){if(dotA<=.02||!visible(c.lon,c.lat)){c.sx=c.sy=-1e4;continue}const [x,y]=proj([c.lon,c.lat]);c.sx=x;c.sy=y;
     const edge=1-Math.min(1,d3.geoDistance([c.lon,c.lat],_ce)/(_hz*Math.PI/180))*.6;   // fade toward the horizon
     ctx.globalAlpha=Math.max(.35,edge)*dotA;
@@ -1089,7 +1089,11 @@ function drawNow(){applyView();syncCam();const z=MM.getZoom();
     if(sel===c){ctx.beginPath();ctx.arc(x,y,r+9,0,7);ctx.strokeStyle=C.acc;ctx.lineWidth=2.5;ctx.stroke()}
     const la=owned?dotA:labA;
     if(la>.02&&(V.k>1.8||c.size>=5||owned)){ctx.globalAlpha=Math.max(.35,edge)*la;ctx.font=(owned?"600 ":"")+"12px Figtree, system-ui, sans-serif";
-      const cp=labelProfit(c),tx=c.name+(owned&&cp?"  "+fmt(cp)+"/hr":"");ctx.lineWidth=3;ctx.strokeStyle=C.halo;ctx.lineJoin="round";ctx.strokeText(tx,x+r+4,y);ctx.fillStyle=owned?C.own:C.ink;ctx.fillText(tx,x+r+4,y)}}
+      const cp=labelProfit(c),tx=c.name+(owned&&cp?"  "+fmt(cp)+"/hr":""),lw=ctx.measureText(tx).width;let lx=x+r+4;
+      const hit=(ax,ly)=>_lb.some(q=>ax<q[0]+q[2]&&q[0]<ax+lw&&Math.abs(ly-q[1])<13);let ly=y;
+      if(hit(lx,ly)){const lft=x-r-4-lw;ly=!hit(lx,y+13)?y+13:!hit(lx,y-13)?y-13:!hit(lft,y)?(lx=lft,y):null}
+      if(ly===null&&(owned||sel===c))ly=y+13;
+      if(ly!==null){_lb.push([lx,ly,lw]);ctx.lineWidth=3;ctx.strokeStyle=C.halo;ctx.lineJoin="round";ctx.strokeText(tx,lx,ly);ctx.fillStyle=owned?C.own:C.ink;ctx.fillText(tx,lx,ly)}}}
   ctx.globalAlpha=1;if(typeof drawOnline==="function"&&dotA>.02)drawOnline(ctx);if(typeof drawCityLights==="function")drawCityLights(ctx)}
 /* input belongs to the map: drag pans (spins the globe), wheel and pinch zoom toward the pointer, right-drag or two-finger twist turns it */
 MM.on("click",e=>{const x=e.point.x,y=e.point.y;
